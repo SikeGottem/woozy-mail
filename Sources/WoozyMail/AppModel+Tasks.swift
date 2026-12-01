@@ -1,0 +1,76 @@
+// The Tasks screen's side of the app model: its keys, its command bar items, opening a project from the bar, and reading Woozy Todo's projects while the screen is on show.
+import Foundation
+
+extension AppModel {
+    /// Keys while the Tasks screen is on show. Only what the screen itself answers: the letter keys that act on mail do nothing
+    /// here, so an email out of sight is never archived or moved. Esc closes the step card, then the Sort with AI preview.
+    func handleTasks(_ key: Key, typing: Bool) -> Bool {
+        switch key {
+        case .commandK: toggleCommandBar(); return true
+        case .commandR: Task { await projects.refresh() }; return true
+        case .commandZ:
+            // Only while a toast offers an Undo; otherwise text fields keep their own undo.
+            guard !typing, canRunToast else { return false }
+            runToastAction()
+            return true
+        case .escape:
+            // A field's own Esc (an add line, a rename) belongs to it.
+            guard !typing else { return false }
+            if projects.openStepID != nil { projects.closeStep(); return true }
+            if projects.proposal != nil { projects.cancelProposal(); return true }
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// The command bar's "Show tasks", offered from mail and the calendar while Woozy Todo is there.
+    var showTasksItem: CommandItem {
+        CommandItem(id: "show-tasks", label: "Show tasks", hint: "⌘3", action: .showTasks, search: "tasks projects todo tree switch")
+    }
+
+    /// On the Tasks screen the bar opens a project by name, refreshes, and switches side.
+    var tasksCommandItems: [CommandItem] {
+        var items: [CommandItem] = projects.projects.filter { $0.status != .archived }.map { project in
+            CommandItem(id: "project-\(project.id)", label: project.name, hint: ProjectSheet.word(project.status), action: .openProject(project.id),
+                        search: "project open \(ProjectSheet.word(project.status))")
+        }
+        items.append(CommandItem(id: "refresh-tasks", label: "Refresh tasks", hint: "⌘R", action: .refresh, search: "sync fetch projects"))
+        items.append(CommandItem(id: "show-mail", label: "Show mail", hint: "⌘1", action: .showMail, search: "inbox email switch"))
+        items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
+        items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))
+        let words = commandQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !words.isEmpty else { return items }
+        return items.filter { "\($0.label) \($0.hint) \($0.search)".lowercased().contains(words) }
+    }
+
+    /// Opens a project's tree from the command bar, switching the column's filter to the project's status so it is in sight.
+    func openProject(_ id: Int) {
+        show(.tasks)
+        if let project = projects.project(id), let filter = ProjectsModel.ProjectFilter.allCases.first(where: { $0.status == project.status }) {
+            projects.projectFilter = filter
+        }
+        projects.select(id)
+    }
+
+    /// The Tasks screen came forward: the live app reads the projects again every few seconds while it stays; tests and stills
+    /// read once.
+    func startProjects() {
+        guard projects.isOn else { return }
+        if watchesProjects {
+            guard projectsWatch == nil else { return }
+            let projects = projects
+            projectsWatch = Task { await projects.run() }
+        } else if projects.status == .idle {
+            let projects = projects
+            Task { await projects.refresh() }
+        }
+    }
+
+    /// The Tasks screen went: no more reading in the background, and a drag that never landed is forgotten.
+    func stopProjects() {
+        projectsWatch?.cancel()
+        projectsWatch = nil
+        if projects.dragging != nil { projects.endDrag() }
+    }
+}

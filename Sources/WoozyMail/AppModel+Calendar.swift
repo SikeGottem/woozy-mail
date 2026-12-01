@@ -107,6 +107,7 @@ extension AppModel {
         }
         items.append(CommandItem(id: "refresh-calendar", label: "Refresh calendar", hint: "⌘R", action: .refreshCalendar, search: "sync fetch"))
         items.append(CommandItem(id: "show-mail", label: "Show mail", hint: "⌘1", action: .showMail, search: "inbox email switch"))
+        if projects.isOn { items.append(showTasksItem) }
         items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))
         let query = commandQuery.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return items }

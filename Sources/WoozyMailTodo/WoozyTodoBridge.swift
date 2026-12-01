@@ -113,11 +113,11 @@ public struct WoozyTodoBridge: TodoBridge {
 
     // MARK: - Running
 
-    func call(_ arguments: [String], timeout: TimeInterval) async throws -> [String: Any] {
+    func call(_ arguments: [String], stdin: String? = nil, timeout: TimeInterval) async throws -> [String: Any] {
         guard FileManager.default.fileExists(atPath: woozyctl) else { throw MailError("Woozy Todo wasn't found at \(woozyctl).") }
         var env = environment
         env["WOOZY_TODO_ACTOR"] = Self.actor
-        let result = try await runner.run(python, [woozyctl, "--json"] + arguments, stdin: nil, environment: env, timeout: timeout)
+        let result = try await runner.run(python, [woozyctl, "--json"] + arguments, stdin: stdin, environment: env, timeout: timeout)
         return try Self.read(result)
     }
 
@@ -130,6 +130,10 @@ public struct WoozyTodoBridge: TodoBridge {
         if result.succeeded, let object, object["ok"] as? Bool != false { return object }
         if let reason = (object?["refused"] as? String) ?? (object?["error"] as? String), !reason.isEmpty {
             throw MailError("Woozy Todo said: \(oneLine(reason, limit: 240))")
+        }
+        // An engine from before a command existed: argparse names the command it does not know.
+        if result.stderr.contains("invalid choice:") {
+            throw MailError("Woozy Todo's engine is older than Woozy Mail. Update Woozy Todo, then try again.")
         }
         let line = result.stderr.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
         throw MailError(line.isEmpty ? "Woozy Todo failed with no reason given." : "Woozy Todo failed: \(oneLine(line, limit: 200))")

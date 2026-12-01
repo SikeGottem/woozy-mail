@@ -702,7 +702,67 @@ func stageCases() -> [StageCase] {
         },
         // Just under the width for both: one side at a time, as before.
         StageCase(name: "one-screen-not-yet", width: 1040, liveOnly: true) { model, _ in model.open(maren) },
+        // The Tasks screen: the robot arm's tree, its card, the Sort with AI preview, an entry stub, the table, the board, narrow.
+        StageCase(name: "tasks-tree") { model, _ in await showProject(model, 1) },
+        StageCase(name: "tasks-tree-dark", dark: true) { model, _ in await showProject(model, 1) },
+        StageCase(name: "tasks-tree-card") { model, _ in
+            await showProject(model, 1)
+            model.projects.openStep(4)
+        },
+        StageCase(name: "tasks-tree-sort") { model, _ in
+            await showProject(model, 1)
+            await model.projects.sortWithAI().value
+        },
+        StageCase(name: "tasks-tree-stub") { model, _ in await showProject(model, 4) },
+        StageCase(name: "tasks-table") { model, _ in
+            await showProject(model, 1)
+            model.projects.screen = .table
+        },
+        StageCase(name: "tasks-board", dark: true) { model, _ in
+            await showProject(model, 1)
+            model.projects.screen = .board
+        },
+        StageCase(name: "tasks-narrow", width: 620) { model, _ in await showProject(model, 1) },
+        StageCase(name: "tasks-tree-card-dark", dark: true) { model, _ in
+            await showProject(model, 1)
+            model.projects.openStep(4)
+        },
+        StageCase(name: "tasks-table-dark", dark: true) { model, _ in
+            await showProject(model, 1)
+            model.projects.screen = .table
+        },
+        StageCase(name: "tasks-board-light") { model, _ in
+            await showProject(model, 1)
+            model.projects.screen = .board
+        },
+        // Sheets draw only in a real window.
+        StageCase(name: "tasks-sheet-new", liveOnly: true) { model, _ in
+            await showProject(model, 1)
+            model.projects.openSheet(.new)
+        },
+        StageCase(name: "tasks-sheet-plan", liveOnly: true) { model, _ in
+            await showProject(model, 1)
+            await model.projects.planSteps(name: "Tidepool game", goal: "A small tide-pool explorer for phones").value
+            model.projects.sheet = .new
+        },
+        StageCase(name: "tasks-sheet-plan-dark", dark: true, liveOnly: true) { model, _ in
+            await showProject(model, 1)
+            await model.projects.planSteps(name: "Tidepool game", goal: "A small tide-pool explorer for phones").value
+            model.projects.sheet = .new
+        },
+        StageCase(name: "tasks-sheet-edit", liveOnly: true) { model, _ in
+            await showProject(model, 1)
+            model.projects.openSheet(.edit(id: 1))
+        },
     ]
+}
+
+/// Brings the Tasks screen forward on one project, read in full.
+@MainActor
+private func showProject(_ model: AppModel, _ id: Int) async {
+    model.show(.tasks)
+    await model.projects.refresh()
+    await model.projects.select(id).value
 }
 
 /// Two made-up files for the compose stills: a small invoice and a print file big enough to bring up the size warning. The big
@@ -735,7 +795,8 @@ func runSnapshots(to directory: URL) async -> Int32 {
     for test in cases where only == nil || only == test.name {
         let service = SampleMailService(scenario: test.scenario, now: snapshotNow, draftDelay: .zero, accountErrors: test.errors)
         let model = AppModel(service: service, calendar: CalendarModel(source: SampleCalendarSource(now: snapshotNow), clock: { snapshotNow }),
-                             tasks: TasksModel(source: SampleTaskList(now: snapshotNow), clock: { snapshotNow }), clock: { snapshotNow })
+                             tasks: TasksModel(source: SampleTaskList(now: snapshotNow), clock: { snapshotNow }),
+                             projects: ProjectsModel(source: SampleProjects(now: snapshotNow), planner: SampleProjectPlanner(), clock: { snapshotNow }), clock: { snapshotNow })
         await model.calendar.refresh()
         await model.tasks.refresh()
         // Each case says when a draft is written, so the empty reply pane can still be shown.

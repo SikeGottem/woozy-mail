@@ -35,7 +35,7 @@ struct AppState: Codable, Equatable {
 extension AppModel {
     /// The state as it is now, to be saved.
     var currentState: AppState {
-        AppState(mode: mode == .calendar ? "calendar" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
+        AppState(mode: mode == .calendar ? "calendar" : mode == .tasks ? "tasks" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
                  span: calendar.chosenSpan.rawValue, periodStart: calendar.periodStart, savedAt: now)
     }
 
@@ -54,7 +54,8 @@ extension AppModel {
         bulkOpen = saved.bulkOpen
         if let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
         if let period = saved.period(now: now) { calendar.show(period) }
-        show(saved.mode == "calendar" ? .calendar : .mail)
+        // The Tasks screen comes back only while Woozy Todo is there to fill it.
+        show(saved.mode == "calendar" ? .calendar : saved.mode == "tasks" && projects.isOn ? .tasks : .mail)
     }
 }
 

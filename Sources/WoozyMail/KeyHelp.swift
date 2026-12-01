@@ -1,9 +1,9 @@
-// The key sheet: one table of every key and what it does for the part of the app on show (the mail list, an open email, the reply pane, a new email, the calendar), and the floating card that shows it on ?.
+// The key sheet: one table of every key and what it does for the part of the app on show (the mail list, an open email, the reply pane, a new email, the calendar, the Tasks screen), and the floating card that shows it on ?.
 import SwiftUI
 
 /// The part of the app the keys act on.
 enum KeyContext: CaseIterable {
-    case mailList, openEmail, replyPane, compose, calendar
+    case mailList, openEmail, replyPane, compose, calendar, tasks
 }
 
 /// The one table the key sheet is drawn from. A test checks that every key the app answers in a context is listed for it.
@@ -105,6 +105,23 @@ enum KeyHelp {
                     Row(caps: ["⌘", "R"], words: "Refresh the calendar", keys: [.commandR]),
                     Row(caps: ["⌘", "Z"], words: "Undo, while a note offers it", keys: [.commandZ]),
                     Row(caps: ["⌘", "1"], words: "Show mail", keys: []),
+                    Row(caps: ["⌘", "3"], words: "Show tasks", keys: []),
+                    Row(caps: ["?"], words: "These keys", keys: [.question]),
+                ]),
+            ]
+        case .tasks:
+            return [
+                Section(title: "Projects", rows: [
+                    Row(caps: ["Esc"], words: "Close the step card, then the Sort with AI preview", keys: [.escape]),
+                    Row(caps: ["Return"], words: "Add the step typed in a line", keys: []),
+                ]),
+                Section(title: "Anywhere", rows: [
+                    Row(caps: ["⌘", "K"], words: "Command bar: open a project", keys: [.commandK]),
+                    Row(caps: ["⌘", "F"], words: "Find a project", keys: [.commandF]),
+                    Row(caps: ["⌘", "R"], words: "Read your projects again", keys: [.commandR]),
+                    Row(caps: ["⌘", "Z"], words: "Undo, while a note offers it", keys: [.commandZ]),
+                    Row(caps: ["⌘", "1"], words: "Show mail", keys: []),
+                    Row(caps: ["⌘", "2"], words: "Show the calendar", keys: []),
                     Row(caps: ["?"], words: "These keys", keys: [.question]),
                 ]),
             ]
@@ -119,6 +136,7 @@ enum KeyHelp {
             Row(caps: ["⌘", "Z"], words: "Undo, while a note offers it", keys: [.commandZ]),
             Row(caps: ["⌘", "N"], words: "New email", keys: []),
             Row(caps: ["⌘", "2"], words: "Show the calendar", keys: []),
+            Row(caps: ["⌘", "3"], words: "Show tasks", keys: []),
             Row(caps: ["?"], words: "These keys", keys: [.question]),
         ])
     }

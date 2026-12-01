@@ -1,4 +1,4 @@
-// Where the app gets its MailService: the sample one for --demo, otherwise the live one built from the Gmail and Outlook accounts on this Mac, Claude and Woozy Todo.
+// Where the app gets its MailService, calendar, tasks and projects: the sample ones for --demo, otherwise the live ones built from the Gmail and Outlook accounts on this Mac, Claude, the on-device model and Woozy Todo.
 import Foundation
 import WoozyMailCalendar
 import WoozyMailClaude
@@ -38,6 +38,16 @@ func makeTasks(arguments: [String]) -> TasksModel {
     if arguments.contains("--demo") { return TasksModel(source: SampleTaskList(now: Date())) }
     guard FileManager.default.fileExists(atPath: WoozyTodoBridge.defaultWoozyctl()) else { return TasksModel() }
     return TasksModel(source: WoozyTodoBridge())
+}
+
+/// The Tasks screen: made-up projects for the demo, Woozy Todo's own projects through its engine when it is on this Mac, else off.
+/// The on-device planner is always handed over: whether it can be used is asked each time, so a model that finishes downloading
+/// after launch still brings Sort with AI and Plan it with AI.
+@MainActor
+func makeProjects(arguments: [String]) -> ProjectsModel {
+    if arguments.contains("--demo") { return ProjectsModel(source: SampleProjects(), planner: SampleProjectPlanner()) }
+    guard FileManager.default.fileExists(atPath: WoozyTodoBridge.defaultWoozyctl()) else { return ProjectsModel() }
+    return ProjectsModel(source: WoozyTodoBridge(), planner: LocalProjectPlanner())
 }
 
 /// Everything local: `$WOOZY_MAIL_HOME`, else `~/.woozy-mail`.

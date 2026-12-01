@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, the Mail, Message, View, Calendar and Help menus, the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView, the Mail, Message, View, Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -16,7 +16,7 @@ struct WoozyMailApp: App {
         let demo = arguments.contains("--demo")
         // Remembered state and kept drafts belong to the real app; the demo keeps nothing.
         let model = AppModel(service: makeService(arguments: arguments), calendar: makeCalendar(arguments: arguments),
-                             tasks: makeTasks(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()))
+                             tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()))
         model.sendHold = .seconds(8)
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
         model.releaseFocus = { NSApp.keyWindow?.makeFirstResponder(nil) }
@@ -25,6 +25,8 @@ struct WoozyMailApp: App {
         model.searchesAsYouType = true
         // Replies to mail that needs him are written ahead, so they are there to read. Nothing is sent without a click on Send.
         model.predrafting = true
+        // The Tasks screen reads Woozy Todo's projects again every few seconds while it is on show.
+        model.watchesProjects = true
         // Whose mail this is. The first launch asks; the demo is always the sample person.
         if !demo {
             model.profileURL = MailHome.url().appendingPathComponent("profile.json")
@@ -53,6 +55,7 @@ struct WoozyMailApp: App {
                     // Woozy Todo's list is read again every few seconds, so a change made in the pill or a chat shows here.
                     tasksWatch = tasksWatch ?? Task { await model.tasks.run() }
                     if CommandLine.arguments.contains("--calendar") { model.show(.calendar) }
+                    if CommandLine.arguments.contains("--tasks") { model.show(.tasks) }
                     // For checking the look by hand or by screenshot: `--demo --open-first` starts with the first email open.
                     if CommandLine.arguments.contains("--open-first") {
                         Task { try? await Task.sleep(for: .milliseconds(600)); model.openSelected() }
@@ -99,15 +102,26 @@ struct WoozyMailApp: App {
                 // The key monitor answers these keys first; the menu shows them and works by click.
                 Button("Command Bar") { model.toggleCommandBar() }
                     .keyboardShortcut("k", modifiers: .command)
-                Button(model.mode == .calendar ? "Find an Event" : "Find") { model.find() }
+                Button(model.mode == .calendar ? "Find an Event" : model.mode == .tasks ? "Find a Project" : "Find") { model.find() }
                     .keyboardShortcut("f", modifiers: .command)
-                Button("Refresh") { Task { if model.mode == .calendar { await model.calendar.refresh() } else { await model.refresh() } } }
+                Button("Refresh") {
+                    Task {
+                        switch model.mode {
+                        case .calendar: await model.calendar.refresh()
+                        case .tasks: await model.projects.refresh()
+                        case .mail: await model.refresh()
+                        }
+                    }
+                }
                     .keyboardShortcut("r", modifiers: .command)
                 Divider()
                 Button("Show Mail") { model.show(.mail) }
                     .keyboardShortcut("1", modifiers: .command)
                 Button("Show Calendar") { model.show(.calendar) }
                     .keyboardShortcut("2", modifiers: .command)
+                Button("Show Tasks") { model.show(.tasks) }
+                    .keyboardShortcut("3", modifiers: .command)
+                    .disabled(!model.projects.isOn)
             }
             // Only Command shortcuts go on menu items: a plain letter there would fire while typing in a field. The letter keys
             // are in the key sheet and the command bar.

@@ -53,5 +53,8 @@ Milestones (the `milestones` table) are left untouched.
 ## Words
 Sentence case, prototype voice. Verbs: New project, Add step, Add after, Add beside, Sort with AI, Plan it with AI, Apply, Cancel, Make it a project, Not a project, Remove from project, Done, Undo. Status words: Doing now, Can start, Waiting, Done. Project status: Active, On hold, Done, Archived. Toasts under 60 characters ("Moved to Robot arm", "Robot arm on hold").
 
+## Public repo
+This repository is public. Sample data, tests, docs and comments use made-up names only: never the owner's real projects, clients, friends, course codes or tasks. Use the prototype's names (Robot arm, Tidepool game, Fernhill rebrand, Site studio, and its errands).
+
 ## Safety
 Every write only from a click, drag or key press. AI proposals change nothing until Apply. Nothing deleted. Tests never touch the real database, `claude`, or real `woozyctl`.

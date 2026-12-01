@@ -1,4 +1,4 @@
-// The one window's content: the mail list (or the calendar's column) on the window's ground at the left, then the open email and the calendar on white sheets, the one not in use narrowed to a strip, with the command bar over a veil and the toast under the sheet in use. The event form lives on the calendar's sheet, beside its slot.
+// The one window's content: the mail list (or the calendar's column, or the projects column) on the window's ground at the left, the Tasks screen's tree, table or board on its own sheet, then the open email and the calendar on white sheets, the one not in use narrowed to a strip, with the command bar over a veil and the toast under the sheet in use. The event form lives on the calendar's sheet, beside its slot.
 import SwiftUI
 import WoozyMailCore
 
@@ -30,7 +30,10 @@ private struct RootBody: View {
             // Wide enough for both: mail and calendar share the screen, and the one not in use waits as a strip.
             let both = geometry.size.width >= Self.bothWidth
             Group {
-                if both {
+                if model.mode == .tasks {
+                    // Tasks is a screen of its own at every width: the projects on the ground, the open one on the sheet.
+                    tasksScreen(width: geometry.size.width, compact: compact)
+                } else if both {
                     oneScreen(width: geometry.size.width)
                 } else if model.mode == .calendar {
                     // The same two surfaces as mail: the month and calendars on the ground, the week on the sheet.
@@ -78,7 +81,8 @@ private struct RootBody: View {
             HStack(spacing: Space.s) {
                 ModeSwitch(model: model)
                 // In a window too narrow for the list to sit beside mail or in the calendar's column, it is behind one word.
-                if model.tasks.isOn, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
+                // The Tasks screen has its own list, so the Today button stays away from it.
+                if model.tasks.isOn, model.mode != .tasks, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
             }
                 .padding(.leading, snapshotWidth == nil ? 82 : 20)
                 .padding(.top, snapshotWidth == nil ? 4 : 8)
@@ -139,6 +143,23 @@ private struct RootBody: View {
         .animation(Moves.spring(reduce: reduceMotion, 0.34), value: model.mode)
         .animation(Moves.spring(reduce: reduceMotion, 0.34), value: model.emailBesideShown)
         .animation(Moves.spring(reduce: reduceMotion, 0.3), value: model.openSuggestion == nil)
+    }
+
+    /// The Tasks screen: the projects column on the window's ground and the open project on the sheet; in a narrow window the
+    /// sheet alone, with the projects behind its title.
+    @ViewBuilder private func tasksScreen(width: CGFloat, compact: Bool) -> some View {
+        if compact {
+            TasksSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(ink.paper.ignoresSafeArea())
+                .overlay(alignment: .bottom) { toastLayer }
+        } else {
+            HStack(alignment: .top, spacing: 0) {
+                ProjectsColumn(model: model.projects)
+                    .frame(width: min(360, max(290, width * 0.26)))
+                    .frame(maxHeight: .infinity, alignment: .top)
+                onSheet(TasksSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+            }
+        }
     }
 
     /// The room left around the sheet, and its corner: the window's own corner less that room, so the two curves stay parallel.

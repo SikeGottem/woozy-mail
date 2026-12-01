@@ -181,6 +181,8 @@ extension AppModel.CommandItem {
         case .toggleCalendar: "eye"
         case .today, .span, .showCalendar, .goTo, .openEvent: "calendar"
         case .keys: "keyboard"
+        case .showTasks: "checklist"
+        case .openProject: "folder"
         }
     }
 }

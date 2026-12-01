@@ -157,11 +157,20 @@ final class AppModel {
         case filter(ListFilter)
         case newEvent, today, stepPeriod(Int), span(CalendarSpan), toggleCalendar(String), refreshCalendar
         case showMail, showCalendar, goTo(Date), openEvent(String), keys, resumeReply(String)
+        case showTasks, openProject(Int)
 
         /// True for what acts on the calendar, so running it from the mail side brings the calendar forward first.
         var isCalendar: Bool {
             switch self {
             case .newEvent, .today, .stepPeriod, .span, .toggleCalendar, .refreshCalendar, .showCalendar, .goTo, .openEvent: true
+            default: false
+            }
+        }
+
+        /// True for what acts on the Tasks screen, which comes forward first.
+        var isTasks: Bool {
+            switch self {
+            case .showTasks, .openProject: true
             default: false
             }
         }
@@ -217,6 +226,7 @@ final class AppModel {
 
     /// Which part of the app the keys act on now, for the key sheet.
     var keyContext: KeyContext {
+        if mode == .tasks { return .tasks }
         if mode == .calendar { return .calendar }
         if compose.isOpen { return .compose }
         if pane == .draft { return .replyPane }
@@ -225,7 +235,7 @@ final class AppModel {
 
     /// Command-F: the list's search on the mail side, the command bar (which finds events) on the calendar side.
     func find() {
-        if mode == .calendar {
+        if mode != .mail {
             if !commandOpen { openCommandBar() }
             return
         }
@@ -578,8 +588,8 @@ final class AppModel {
         return parkedDrafts[key]
     }
 
-    /// Mail and calendar share the one window; this says which is on show.
-    enum Mode: Equatable { case mail, calendar }
+    /// Mail, calendar and tasks share the one window; this says which is on show.
+    enum Mode: Equatable { case mail, calendar, tasks }
     private(set) var mode: Mode = .mail
     /// True when the window is wide enough to keep mail and calendar on one screen. The window says so.
     var oneScreen = false
@@ -591,11 +601,17 @@ final class AppModel {
     let tasks: TasksModel
     /// Writing a new email.
     let compose: ComposeModel
+    /// The Tasks screen: Woozy Todo's projects. With no Woozy Todo it is off and the Tasks switch is not offered.
+    let projects: ProjectsModel
+    /// Only the live app reads the projects again every few seconds while the Tasks screen is on show; tests and stills read once.
+    @ObservationIgnored var watchesProjects = false
+    @ObservationIgnored var projectsWatch: Task<Void, Never>?
 
-    init(service: MailService, calendar: CalendarModel? = nil, tasks: TasksModel? = nil, clock: @escaping () -> Date = { Date() },
-         defaults: UserDefaults? = nil, drafts: DraftStore? = nil) {
+    init(service: MailService, calendar: CalendarModel? = nil, tasks: TasksModel? = nil, projects: ProjectsModel? = nil,
+         clock: @escaping () -> Date = { Date() }, defaults: UserDefaults? = nil, drafts: DraftStore? = nil) {
         self.service = service
         self.tasks = tasks ?? TasksModel(clock: clock)
+        self.projects = projects ?? ProjectsModel()
         self.clock = clock
         self.stateDefaults = defaults
         self.draftStore = drafts
@@ -603,6 +619,9 @@ final class AppModel {
         self.compose = ComposeModel(service: service)
         self.compose.toast = { [weak self] text in self?.showToast(text) }
         self.tasks.toast = { [weak self] text, action, duration, run in
+            self?.showToast(text, action: action, duration: duration, run: run)
+        }
+        self.projects.toast = { [weak self] text, action, duration, run in
             self?.showToast(text, action: action, duration: duration, run: run)
         }
         self.compose.actionToast = { [weak self] text, action, duration, countdown, run in
@@ -622,7 +641,7 @@ final class AppModel {
         }
     }
 
-    /// Mail or Calendar. Whatever is open on the other side (a new event's form, a reply) stays as it was.
+    /// Mail, Calendar or Tasks. Whatever is open on the other side (a new event's form, a reply) stays as it was.
     func show(_ mode: Mode) {
         guard self.mode != mode else { return }
         commandOpen = false
@@ -630,6 +649,7 @@ final class AppModel {
         let along = mode == .calendar && oneScreen ? openSuggestion : nil
         self.mode = mode
         emailBeside = along != nil
+        if mode == .tasks { startProjects() } else { stopProjects() }
         if mode == .calendar {
             // What is loaded stays drawn; anything older than two minutes is fetched again meanwhile.
             if !calendar.start() { calendar.refreshIfStale() }
@@ -2048,7 +2068,11 @@ final class AppModel {
     /// What the command bar offers: on the calendar side its own actions, dates and events; on the mail side the open email's
     /// actions, the emails, the filters and the rest. Typed words narrow the list.
     var commandItems: [CommandItem] {
-        mode == .calendar ? calendarCommandItems : mailCommandItems
+        switch mode {
+        case .calendar: calendarCommandItems
+        case .tasks: tasksCommandItems
+        case .mail: mailCommandItems
+        }
     }
 
     private var mailCommandItems: [CommandItem] {
@@ -2100,6 +2124,7 @@ final class AppModel {
             items.append(CommandItem(id: "archive-bulk", label: "Archive all receipts and newsletters", hint: "", action: .archiveBulk, search: "archive all receipts newsletters clear"))
         }
         items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
+        if projects.isOn { items.append(showTasksItem) }
         if calendar.formKept {
             items.append(CommandItem(id: "resume-event", label: "Go on with your event", hint: "", action: .showCalendar, search: "event form kept"))
         }
@@ -2128,16 +2153,21 @@ final class AppModel {
         closeCommandBar()
         // Each item acts on its own side, which comes forward first so the change is in sight. Refresh and Keys stay put.
         switch item.action {
-        case .refresh, .keys, .showMail, .showCalendar: break
+        case .refresh, .keys, .showMail, .showCalendar, .showTasks: break
         default:
-            if item.action.isCalendar { show(.calendar) } else if mode == .calendar { show(.mail) }
+            if item.action.isCalendar { show(.calendar) } else if item.action.isTasks { show(.tasks) } else if mode != .mail { show(.mail) }
         }
         switch item.action {
         case .makeTask: await startTask()
         case .draftReply: startDraft()
         case .archive: await archive()
         case .back: closePane(); back()
-        case .refresh: if mode == .calendar { await calendar.refresh() } else { await refresh() }
+        case .refresh:
+            switch mode {
+            case .calendar: await calendar.refresh()
+            case .tasks: await projects.refresh()
+            case .mail: await refresh()
+            }
         case .filterUnread: filter = .unread
         case .filterAll: filter = .all
         case .toggleBulk: toggleBulk()
@@ -2160,6 +2190,8 @@ final class AppModel {
         case .refreshCalendar: await calendar.refresh()
         case .showMail: show(.mail)
         case .showCalendar: show(.calendar)
+        case .showTasks: show(.tasks)
+        case .openProject(let id): openProject(id)
         case .goTo(let day): calendar.show(day)
         case .openEvent(let id): openEvent(id)
         case .keys: toggleKeys()
@@ -2196,6 +2228,7 @@ final class AppModel {
             }
         }
         if mode == .calendar { return handleCalendar(key, typing: typing) }
+        if mode == .tasks { return handleTasks(key, typing: typing) }
         return handleMail(key, typing: typing)
     }
 

@@ -194,6 +194,8 @@ private func day(_ d: Int, _ m: Int, _ y: Int = 2026) -> Date { Sydney.calendar.
                 case .calendar:
                     model.show(.calendar)
                     model.calendar.selected = model.calendar.events.first { $0.title == "Juniper December shoot" }
+                case .tasks:
+                    model.show(.tasks)
                 }
                 #expect(model.keyContext == context)
                 let used = model.handle(key, typing: false)

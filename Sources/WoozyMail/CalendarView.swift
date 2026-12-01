@@ -10,16 +10,16 @@ struct ModeSwitch: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        let failed = model.mode == .mail && model.calendar.writeFailed
-        let kept = model.mode == .mail && model.calendar.formKept
+        let failed = model.mode != .calendar && model.calendar.writeFailed
+        let kept = model.mode != .calendar && model.calendar.formKept
         let changing = model.calendar.editingID != nil
         Segmented(selection: model.mode,
                   options: [.init(value: .mail, title: "Mail", help: "Mail, ⌘1"),
                             .init(value: .calendar, title: "Calendar",
                                   help: failed ? "Event not saved, ⌘2" : kept ? (changing ? "Go back to the event you were changing, ⌘2" : "Go back to the event you were adding, ⌘2") : "Calendar, ⌘2",
                                   dot: failed ? "event not saved" : kept ? (changing ? "event change in progress" : "new event in progress") : nil,
-                                  dotFailed: failed)],
-                  size: .compact, label: "Mail or calendar") { model.show($0) }
+                                  dotFailed: failed)] + (model.projects.isOn ? [.init(value: .tasks, title: "Tasks", help: "Tasks, ⌘3")] : []),
+                  size: .compact, label: "Mail, calendar or tasks") { model.show($0) }
     }
 }
 
