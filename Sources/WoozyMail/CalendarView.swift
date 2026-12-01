@@ -137,7 +137,7 @@ struct CalendarColumn: View {
                                        help: "Add this to your calendar. Option-click to change it first") {
                                 Task { await model.addToCalendarClick(item.row.id) }
                             }
-                            .disabled(adding || model.emailFormOpen(item.row.id))
+                            .disabled(model.emailFormOpen(item.row.id))
                             .accessibilityLabel("Add \(item.event.title) to your calendar")
                             .padding(.leading, Space.s)
                         } action: {
