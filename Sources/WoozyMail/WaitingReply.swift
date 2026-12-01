@@ -1,4 +1,5 @@
 // The reply waiting on an open email, shown under its brief while the reply pane is closed: one written ahead, or one he left earlier. Send, edit or discard it from there.
+import AppKit
 import SwiftUI
 import WoozyMailCore
 
@@ -81,17 +82,23 @@ struct AdjustLine<F: Hashable>: View {
     /// The change on its way came from the blank, not from a chip.
     private var typedChange: Bool { adjusting.map { !AppModel.quickChanges.contains($0) } ?? false }
     private static var verbWidth: CGFloat { 84 }
+    /// The narrowest the blank gets when it shares the line with the chips: room for its placeholder.
+    private static var shortest: CGFloat { 150 }
+
+    /// The room the blank needs on the chips' line: what is typed in it, whole, plus Change it. Once that is more than the line
+    /// has left, the blank drops under the chips, where it has the pane's width.
+    private var blankWidth: CGFloat {
+        let words = model.draft.adjustLine
+        guard !words.isEmpty else { return Self.shortest }
+        let measured = (words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: TypeStyle.body.size)]).width
+        return max(Self.shortest, ceil(measured) + Self.verbWidth + Space.s)
+    }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: Space.l) {
-                chips
-                blank.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity)
-            }
-            VStack(alignment: .leading, spacing: Space.s) {
-                HStack(spacing: Space.l) { chips }
-                blank.frame(maxWidth: .infinity)
-            }
+        // One layout for both shapes, so the blank stays the same field, with the caret in it, when it drops under the chips.
+        ChipsThenBlank(blankWidth: blankWidth, spacing: Space.l, lineSpacing: Space.s) {
+            chips
+            blank
         }
     }
 
@@ -124,5 +131,54 @@ struct AdjustLine<F: Hashable>: View {
                         .accessibilityHidden(!ready)
                 }
             }
+    }
+}
+
+/// The adjust line's shape: the chips at their own widths, then the blank in the rest of the line when `blankWidth` fits
+/// there, or under the chips across the whole width when it does not. The last subview is the blank.
+private struct ChipsThenBlank: Layout {
+    var blankWidth: CGFloat
+    var spacing: CGFloat
+    var lineSpacing: CGFloat
+
+    private struct Shape {
+        var chips: [CGSize]
+        var chipsWidth: CGFloat
+        var oneLine: Bool
+        var blank: CGSize
+    }
+
+    private func shape(_ width: CGFloat, _ subviews: Subviews) -> Shape {
+        let chips = subviews.dropLast().map { $0.sizeThatFits(.unspecified) }
+        let chipsWidth = chips.map(\.width).reduce(0, +) + spacing * CGFloat(max(chips.count - 1, 0))
+        let lead = chips.isEmpty ? 0 : chipsWidth + spacing
+        let oneLine = lead + blankWidth <= width
+        let blankRoom = oneLine ? width - lead : width
+        let blank = subviews.last?.sizeThatFits(ProposedViewSize(width: blankRoom, height: nil)) ?? .zero
+        return Shape(chips: chips, chipsWidth: chipsWidth, oneLine: oneLine, blank: CGSize(width: blankRoom, height: blank.height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? (subviews.dropLast().map { $0.sizeThatFits(.unspecified).width }.reduce(0, +) + blankWidth + spacing * CGFloat(subviews.count - 1))
+        let shape = shape(width, subviews)
+        let chipsHeight = shape.chips.map(\.height).max() ?? 0
+        let height = shape.oneLine ? max(chipsHeight, shape.blank.height) : chipsHeight + lineSpacing + shape.blank.height
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let last = subviews.last else { return }
+        let shape = shape(bounds.width, subviews)
+        let chipsHeight = shape.chips.map(\.height).max() ?? 0
+        let lineHeight = shape.oneLine ? max(chipsHeight, shape.blank.height) : chipsHeight
+        var x = bounds.minX
+        for (subview, size) in zip(subviews.dropLast(), shape.chips) {
+            subview.place(at: CGPoint(x: x, y: bounds.minY + (lineHeight - size.height) / 2), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+        }
+        let origin = shape.oneLine
+            ? CGPoint(x: x, y: bounds.minY + (lineHeight - shape.blank.height) / 2)
+            : CGPoint(x: bounds.minX, y: bounds.minY + chipsHeight + lineSpacing)
+        last.place(at: origin, proposal: ProposedViewSize(shape.blank))
     }
 }

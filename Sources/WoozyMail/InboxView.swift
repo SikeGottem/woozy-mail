@@ -509,16 +509,16 @@ struct InboxRowView: View {
                         // Marks in the colour of what they say, never in heavier type: heavy black means unread alone.
                         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                             // States as small marks beside the time, so the second line keeps its width for the ask.
-                            if model.hasKeptDraft(row.id) {
-                                mark("square.and.pencil", help: "Your draft is kept")
-                            } else if model.predraft(for: row) != nil {
-                                mark("square.and.pencil", help: "Reply drafted")
+                            // Each its own glyph: the pencil line is not New email's pencil, and a linked task is a list, so a
+                            // check means done and nothing else.
+                            if model.hasKeptDraft(row.id) || model.predraft(for: row) != nil {
+                                mark("pencil.line")
                             }
                             if replied {
-                                mark("arrowshape.turn.up.left", help: "Replied")
+                                mark("arrowshape.turn.up.left")
                             }
                             if let link = row.link {
-                                mark(link.done ? "checkmark.circle.fill" : "checkmark.circle", help: link.done ? "Done in Woozy Todo" : "In Woozy Todo")
+                                mark(link.done ? "checkmark.circle.fill" : "list.bullet")
                             }
                             if row.thread.hasAttachments {
                                 Image(systemName: "paperclip").icon(IconSize.inline).foregroundStyle(ink.secondary)
@@ -566,6 +566,8 @@ struct InboxRowView: View {
             .contentShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
         }
         .buttonStyle(RowPressStyle())
+        // The marks give way to star and archive under the pointer, so their words are the row's own tooltip.
+        .help(stateWords.joined(separator: ". "))
         // The hover buttons sit over the row, not inside its button: Wake now level with the second line's first words, star
         // and archive centred on the first line where the time was.
         .overlay(alignment: .topTrailing) {
@@ -660,11 +662,20 @@ struct InboxRowView: View {
     /// Claude's one-sentence ask when there is one, else the subject.
     private var title: String { brief?.ask ?? row.thread.subject }
 
-    /// One state mark beside the time: a small quiet glyph with its words in the tooltip. VoiceOver reads them in `spoken`.
-    private func mark(_ icon: String, help: String) -> some View {
+    /// One state mark beside the time: a small quiet glyph. Its words are the row's tooltip, `stateWords`, and VoiceOver reads
+    /// them in `spoken`.
+    private func mark(_ icon: String) -> some View {
         Image(systemName: icon).icon(IconSize.inline).foregroundStyle(ink.secondary)
-            .help(help)
             .accessibilityHidden(true)
+    }
+
+    /// What the marks beside the time say, in their order, for the row's tooltip.
+    private var stateWords: [String] {
+        var words: [String] = []
+        if model.hasKeptDraft(row.id) { words.append("Your draft is kept") } else if model.predraft(for: row) != nil { words.append("Reply drafted") }
+        if replied { words.append("Replied") }
+        if let link = row.link { words.append(link.done ? "Done in Woozy Todo" : "In Woozy Todo") }
+        return words
     }
 
     /// The second line: the snooze or due words when there are any, then Claude's ask or the subject. Drafted, replied and
