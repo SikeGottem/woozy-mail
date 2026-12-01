@@ -713,20 +713,19 @@ private struct DayColumn: View {
                 // A stack of their own, so a later event lies over the one it overlaps but never over the ghosts or the now line.
                 ZStack(alignment: .topLeading) {
                     ForEach(laidOut.filter { $0.id != CalendarModel.formSlotID }) { placed in
-                        let cascade = Lanes.cascades(placed, among: laidOut)
-                        let lane = Lanes.frame(column: placed.column, of: placed.columns, in: geometry.size.width, cascade: cascade)
+                        let lane = Lanes.slot(placed, among: laidOut, in: geometry.size.width)
                         let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
                         let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 18)
                         // Faded while it is being dragged, or while the form changes it (its ghost shows the new times on top).
                         let faded = calendar.moving?.event.id == placed.event.id || calendar.editingID == placed.event.id
                         EventBlock(model: model, event: placed.event, height: height, wide: wide,
-                                   cascaded: Lanes.liesOver(column: placed.column, of: placed.columns, in: geometry.size.width, cascade: cascade),
+                                   cascaded: lane.liesOver,
                                    columnWidth: geometry.size.width)
                             .frame(width: lane.width, height: height, alignment: .topLeading)
                             .opacity(faded ? 0.35 : 1)
                             .offset(x: lane.x, y: top)
                             // A later event in a cascade lies over the one it overlaps.
-                            .zIndex(Double(placed.column))
+                            .zIndex(lane.layer)
                     }
                 }
                 SketchGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
@@ -851,7 +850,8 @@ private struct FormGhost: View {
     private func keptSlot(on day: Date) -> (x: CGFloat, width: CGFloat) {
         let laidOut = calendar.laidOut(on: day)
         guard let placed = laidOut.first(where: { $0.id == CalendarModel.formSlotID }) else { return (2, columnWidth - 4) }
-        return Lanes.frame(column: placed.column, of: placed.columns, in: columnWidth, cascade: Lanes.cascades(placed, among: laidOut))
+        let slot = Lanes.slot(placed, among: laidOut, in: columnWidth)
+        return (slot.x, slot.width)
     }
 }
 
@@ -866,14 +866,16 @@ private struct FormGhost: View {
     guard let placed = all.first(where: { $0.event.id == me.id }) else {
         return (2, columnWidth - 4)
     }
-    return Lanes.frame(column: placed.column, of: placed.columns, in: columnWidth, cascade: Lanes.cascades(placed, among: all))
+    let slot = Lanes.slot(placed, among: all, in: columnWidth)
+    return (slot.x, slot.width)
 }
 
 /// Where side-by-side events sit in a day column: an even share of the column while each gets at least 56 points. Past that,
-/// events that start well apart cascade: the first keeps the whole column and each later one lies over it, 16 points further
-/// in, so no title is squeezed into a sliver. Events that start close together are each 56 wide, spread over the room, the
-/// later ones over the earlier ones' trailing side. The block, the drawn slot, the form's ghost and the day strip all use it,
-/// so each lands where the last one was.
+/// a run of overlapping events whose starts are all at least 30 minutes apart cascades: the first keeps the whole column and
+/// each later one lies over the ones it overlaps, 16 points further in for each, the later start always on top, so every
+/// title shows. A run with any two events starting closer than that keeps them side by side, each 56 wide, spread over the
+/// room. The whole run cascades or none of it does, so no block lies over one that is already squeezed. The block, the drawn
+/// slot, the form's ghost and the day strip all use it, so each lands where the last one was.
 enum Lanes {
     static let minimum: CGFloat = 56
     /// How far in each later event of a cascade lies.
@@ -881,6 +883,39 @@ enum Lanes {
     /// How far apart two overlapping events must start to cascade rather than sit side by side.
     static let cascadeGap: TimeInterval = 30 * 60
 
+    /// Where one event's block goes, and whether it lies over another, and how high it stacks.
+    struct Slot: Equatable {
+        var x: CGFloat
+        var width: CGFloat
+        /// A later event lying over an earlier one, so its block takes a paper edge to read as lying on top.
+        var liesOver: Bool
+        /// The block's place in the stack: in a cascade the later start is higher.
+        var layer: Double
+    }
+
+    /// Where `placed` goes among the events of its day, in a column `width` wide.
+    static func slot(_ placed: CalendarModel.Placed, among all: [CalendarModel.Placed], in width: CGFloat, inset: CGFloat = 2) -> Slot {
+        let run = self.run(of: placed, in: all)
+        guard cascades(run), squeezed(placed.columns, in: width, inset: inset) else {
+            let lane = frame(column: placed.column, of: placed.columns, in: width, inset: inset)
+            return Slot(x: lane.x, width: lane.width, liesOver: false, layer: Double(placed.column))
+        }
+        let order = run.sorted(by: earlier)
+        var depths: [String: Int] = [:]
+        for event in order {
+            let under = order.filter { $0.id != event.id && earlier($0, event) && overlap($0, event) }
+            depths[event.id] = under.map { (depths[$0.id] ?? 0) + 1 }.max() ?? 0
+        }
+        // However deep the stack, the top block keeps at least 56 points.
+        let room = max(width - 2 * inset, 0)
+        let deepest = max(Int((room - minimum - 2) / step), 0)
+        let depth = min(depths[placed.id] ?? 0, deepest)
+        let lane = frame(column: depth, of: placed.columns, in: width, inset: inset, cascade: true)
+        let rank = order.firstIndex { $0.id == placed.id } ?? 0
+        return Slot(x: lane.x, width: lane.width, liesOver: (depths[placed.id] ?? 0) > 0, layer: Double(rank))
+    }
+
+    /// The frame of a side-by-side `column`, or, with `cascade`, of a block that lies `column` steps deep in a cascade.
     static func frame(column: Int, of columns: Int, in width: CGFloat, inset: CGFloat = 2, cascade: Bool = false) -> (x: CGFloat, width: CGFloat) {
         let room = max(width - 2 * inset, 0)
         let share = room / CGFloat(max(columns, 1))
@@ -895,24 +930,52 @@ enum Lanes {
         return (inset + CGFloat(column) * spread, max(each - 2, 12))
     }
 
-    /// Whether a later event lies over an earlier one here, so its block takes a paper edge to read as lying on top.
-    static func liesOver(column: Int, of columns: Int, in width: CGFloat, inset: CGFloat = 2, cascade: Bool) -> Bool {
-        cascade && column > 0 && squeezed(columns, in: width, inset: inset)
-    }
-
     /// Whether an even share of the column would leave each event under 56 points.
     private static func squeezed(_ columns: Int, in width: CGFloat, inset: CGFloat) -> Bool {
         let room = max(width - 2 * inset, 0)
         return columns > 1 && room / CGFloat(columns) - 2 < minimum
     }
 
-    /// Whether `placed` cascades: every other event it overlaps in another column starts at least 30 minutes from it.
+    /// Whether the run of overlapping events `placed` belongs to cascades: every two of them that overlap start at least
+    /// 30 minutes apart.
     static func cascades(_ placed: CalendarModel.Placed, among all: [CalendarModel.Placed]) -> Bool {
-        all.allSatisfy { other in
-            guard other.id != placed.id, other.column != placed.column,
-                  other.start < placed.end, placed.start < other.end else { return true }
-            return abs(other.start.timeIntervalSince(placed.start)) >= cascadeGap
+        cascades(run(of: placed, in: all))
+    }
+
+    private static func cascades(_ run: [CalendarModel.Placed]) -> Bool {
+        for (index, one) in run.enumerated() {
+            for other in run[(index + 1)...] where overlap(one, other) {
+                if abs(other.start.timeIntervalSince(one.start)) < cascadeGap { return false }
+            }
         }
+        return true
+    }
+
+    /// The events joined to `placed` by a chain of overlaps, itself included: the run that shares its columns.
+    private static func run(of placed: CalendarModel.Placed, in all: [CalendarModel.Placed]) -> [CalendarModel.Placed] {
+        var run = [placed]
+        var rest = all.filter { $0.id != placed.id }
+        var grew = true
+        while grew {
+            grew = false
+            for (index, other) in rest.enumerated().reversed() where run.contains(where: { overlap($0, other) }) {
+                run.append(other)
+                rest.remove(at: index)
+                grew = true
+            }
+        }
+        return run
+    }
+
+    private static func overlap(_ a: CalendarModel.Placed, _ b: CalendarModel.Placed) -> Bool {
+        a.start < b.end && b.start < a.end
+    }
+
+    /// The order a run stacks in: the earlier start first, then the longer, as the columns are filled.
+    private static func earlier(_ a: CalendarModel.Placed, _ b: CalendarModel.Placed) -> Bool {
+        if a.start != b.start { return a.start < b.start }
+        if a.end != b.end { return a.end > b.end }
+        return a.id < b.id
     }
 }
 
@@ -1399,8 +1462,8 @@ private struct EventLinks: View {
 
 /// An event that cannot be changed here (it has guests, or its calendar is view only), in the form's own frame: the same
 /// title with a close button on its line, the rows as plain text, its links, and Join as the one primary when it has a call.
-/// Why it cannot be changed is the Google Calendar link's own words and tooltip. One that can be changed opens as its form
-/// instead.
+/// Why it cannot be changed is the Google Calendar link's own words and tooltip, or a quiet line when there is no link. One
+/// that can be changed opens as its form instead.
 private struct EventCard: View {
     @Bindable var model: AppModel
     var event: CalendarEvent
@@ -1443,6 +1506,11 @@ private struct EventCard: View {
                        title: guests ? Verb.changeInGoogleCalendar : nil,
                        help: guests ? "It has guests, so change it there: they may be emailed about a change."
                            : fixed ? "This calendar is view only" : nil)
+            // With no link to carry the reason, it is said once in a quiet line, so a card that takes no change says why.
+            if fixed && event.webURL == nil {
+                Text(guests ? "It has guests, so change it in Google Calendar." : "This calendar is view only.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let meeting = event.meetingURL {
                 HStack(spacing: Space.s) {
                     // Opens the call in the default browser, only on this click.

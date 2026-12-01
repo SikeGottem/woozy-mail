@@ -66,7 +66,6 @@ private func event(_ title: String, _ start: Date, _ end: Date, calendar: String
         let later = Lanes.frame(column: 1, of: 2, in: 113, cascade: true)
         #expect(first.x == 2 && first.width == 107)
         #expect(later.x == 18 && later.width == 91)
-        #expect(Lanes.liesOver(column: 1, of: 2, in: 113, cascade: true) && !Lanes.liesOver(column: 0, of: 2, in: 113, cascade: true))
         // Without a cascade they keep the 56 minimum, spread over the room.
         #expect(Lanes.frame(column: 0, of: 2, in: 113).width == 56)
         // Wide enough for an even share, a cascade changes nothing.
@@ -82,6 +81,42 @@ private func event(_ title: String, _ start: Date, _ end: Date, calendar: String
         func find(_ title: String) -> CalendarModel.Placed { placed.first { $0.event.title == title }! }
         #expect(Lanes.cascades(find("studio"), among: placed) && Lanes.cascades(find("hold"), among: placed), "two hours apart: they cascade")
         #expect(!Lanes.cascades(find("call"), among: placed) && !Lanes.cascades(find("talk"), among: placed), "15 minutes apart: side by side")
+        let hold = Lanes.slot(find("hold"), among: placed, in: 113)
+        #expect(hold.liesOver && hold.x == 18 && hold.width == 91)
+        #expect(!Lanes.slot(find("studio"), among: placed, in: 113).liesOver)
+    }
+
+    @Test func aCascadeStacksByStartSoAReusedColumnIsNeverBuried() {
+        // c takes a's freed column 0, but starts after b: it must lie over b, one step further in, not under it.
+        let day = at(0, 0)
+        let placed = CalendarModel.place([
+            event("a", at(0, 9), at(0, 10)),
+            event("b", at(0, 9, 45), at(0, 12)),
+            event("c", at(0, 10, 30), at(0, 11)),
+        ], from: day, to: day.addingTimeInterval(86_400))
+        func slot(_ title: String) -> Lanes.Slot { Lanes.slot(placed.first { $0.event.title == title }!, among: placed, in: 113) }
+        #expect(placed.first { $0.event.title == "c" }!.column == 0, "c reuses a's column")
+        let a = slot("a"), b = slot("b"), c = slot("c")
+        #expect(a.x == 2 && b.x == 18 && c.x == 34, "each later start one step further in")
+        #expect(c.layer > b.layer && b.layer > a.layer, "the later start lies on top")
+        #expect(c.liesOver && b.liesOver && !a.liesOver)
+        #expect(c.width >= Lanes.minimum)
+    }
+
+    @Test func aRunWithTwoCloseStartsStaysSideBySideThroughout() {
+        // a and b start 10 minutes apart, so the run keeps its columns; c, two hours later, must not lie over a squeezed a.
+        let day = at(0, 0)
+        let placed = CalendarModel.place([
+            event("a", at(0, 13), at(0, 16)),
+            event("b", at(0, 13, 10), at(0, 14)),
+            event("c", at(0, 15), at(0, 16)),
+        ], from: day, to: day.addingTimeInterval(86_400))
+        func find(_ title: String) -> CalendarModel.Placed { placed.first { $0.event.title == title }! }
+        #expect(!Lanes.cascades(find("c"), among: placed), "the run does not cascade")
+        let a = Lanes.slot(find("a"), among: placed, in: 113), c = Lanes.slot(find("c"), among: placed, in: 113)
+        #expect(!c.liesOver && c.width == 56 && a.width == 56)
+        let b = Lanes.slot(find("b"), among: placed, in: 113)
+        #expect(c.x == b.x && c.x > a.x + a.width / 2, "c sits in b's column beside a, not over a's words")
     }
 
     @Test func hidingACalendarHidesItsEvents() async {

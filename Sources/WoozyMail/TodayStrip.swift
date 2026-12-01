@@ -161,15 +161,14 @@ struct TodayStrip: View {
                 // A stack of their own, so a later event lies over the one it overlaps but never over the stated block or now.
                 ZStack(alignment: .topLeading) {
                     ForEach(timed) { placed in
-                        let cascade = Lanes.cascades(placed, among: timed)
-                        let frame = Lanes.frame(column: placed.column, of: placed.columns, in: lane, inset: 0, cascade: cascade)
+                        let frame = Lanes.slot(placed, among: timed, in: lane, inset: 0)
                         let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
                         let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 16)
                         block(placed.event, height: height,
-                              cascaded: Lanes.liesOver(column: placed.column, of: placed.columns, in: lane, inset: 0, cascade: cascade))
+                              cascaded: frame.liesOver)
                             .frame(width: frame.width, height: height, alignment: .topLeading)
                             .offset(x: Self.gutter + frame.x, y: top)
-                            .zIndex(Double(placed.column))
+                            .zIndex(frame.layer)
                     }
                 }
                 if let span = model.suggestionSpan, let stated = model.openSuggestion, !model.emailFormOpen {
