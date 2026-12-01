@@ -43,7 +43,8 @@ struct TodayStrip: View {
     /// Today's tasks from Woozy Todo, pinned under the day: the circles in the hour gutter, the words on the events' edge. A
     /// long list scrolls inside its own room and never pushes the day out.
     private var tasks: some View {
-        let list = TasksList(model: model, margin: Self.gutter, headingInset: Space.m + Space.hair, style: .note).padding(.bottom, Space.m)
+        // No times: the grid above holds the day's hours, and a time would cut the title. The tooltip keeps it.
+        let list = TasksList(model: model, margin: Self.gutter, headingInset: Space.m + Space.hair, style: .note, showsTime: false).padding(.bottom, Space.m)
         return VStack(spacing: 0) {
             Rectangle().fill(ink.rule).frame(height: ink.hairline)
             if isSnapshot {
@@ -71,7 +72,7 @@ struct TodayStrip: View {
     /// The hour at the top: an hour before the stated event, else a little before now on today, else before the day's first event.
     private func openingHour(_ day: Date) -> Double {
         if let span = model.suggestionSpan { return max(0, CalendarModel.wallHours(of: span.start, on: day) - 1.5) }
-        if Sydney.calendar.isDate(day, inSameDayAs: model.now) { return max(0, CalendarModel.wallHours(of: model.now, on: day) - 1.5) }
+        if Sydney.calendar.isDate(day, inSameDayAs: model.now) { return model.stripOpeningHourToday }
         let first = calendar.timed(on: day).map(\.start).min()
         return first.map { max(0, CalendarModel.wallHours(of: $0, on: day) - 1) } ?? 8
     }
@@ -86,8 +87,11 @@ struct TodayStrip: View {
                 Text(isToday(day) ? "Today" : "\(Words.weekday(day)) \(Words.dayMonth(day, now: model.now))")
                     .type(.title, .bold).foregroundStyle(ink.primary).lineLimit(1).minimumScaleFactor(0.8)
                     .accessibilityAddTraits(.isHeader)
-                Text(model.stripLine).type(.note).foregroundStyle(ink.secondary).lineLimit(2).multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Left out when it would only name what the grid below already shows.
+                if !model.stripLine.isEmpty {
+                    Text(model.stripLine).type(.note).foregroundStyle(ink.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if calendar.isStale(day) {
                     // Older events are on show: say so, and when they were loaded.
                     Text(calendar.fetchedAt.map { "Couldn't refresh, showing \(fullTime($0, now: model.now))" } ?? "Couldn't refresh")

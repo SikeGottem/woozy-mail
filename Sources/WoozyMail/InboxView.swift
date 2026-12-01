@@ -12,6 +12,10 @@ struct ListColumn: View {
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
+    /// The magnifier, / or Command-F asked for the field; it folds away again once it is empty and loses the caret.
+    @State private var searchShown = false
+    /// The search field is drawn only while in use: asked for, holding the caret, or holding words.
+    private var searchOpen: Bool { isSnapshot ? !model.listQuery.isEmpty : (searchShown || searchFocused || !model.listQuery.isEmpty) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -36,11 +40,13 @@ struct ListColumn: View {
                             DispatchQueue.main.async { proxy.scrollTo(key, anchor: .center) }
                         }
                 }
-                // Pinned under the rows: what was sorted and when mail was last checked, one quiet line.
+                // Pinned under the rows, only when it has something to say.
                 footer
             }
         }
-        .onChange(of: model.searchFocusTick) { _, _ in searchFocused = true }
+        .onChange(of: model.searchFocusTick) { _, _ in openSearch() }
+        // Empty and left, the field folds back behind the magnifier.
+        .onChange(of: searchFocused) { _, focused in if !focused && model.listQuery.isEmpty { searchShown = false } }
         // The snooze menu for a row picked with the keys, under that row.
         .overlayPreferenceValue(SnoozeAnchorKey.self) { anchors in
             GeometryReader { proxy in
@@ -71,13 +77,14 @@ struct ListColumn: View {
                 .layoutPriority(-1)
                 .accessibilityAddTraits(.isHeader)
                 Spacer()
+                IconButton(icon: "magnifyingglass", label: searchPrompt, help: "\(searchPrompt), /", on: searchOpen) { openSearch() }
                 // Writing something new is the one way forward from here: its glyph is accent, Refresh stays quiet.
                 IconButton(icon: "square.and.pencil", label: Verb.newEmail,
                            help: model.compose.isEmpty ? Verb.help(Verb.newEmail, key: "⌘N") : "Go on with your unsent email, ⌘N",
                            glyph: ink.accent) {
                     model.startCompose()
                 }
-                IconButton(icon: "arrow.clockwise", label: model.refreshing ? "Checking for new mail" : "Refresh", help: "Check for new mail, ⌘R",
+                IconButton(icon: "arrow.clockwise", label: model.refreshing ? "Checking for new mail" : "Refresh", help: refreshHelp,
                            busy: model.refreshing && !isSnapshot) { Task { await model.refresh() } }
             }
             .padding(.leading, Edge.text)
@@ -105,18 +112,21 @@ struct ListColumn: View {
                 .padding(.leading, Edge.text)
                 .padding(.trailing, Edge.box + Space.xs)
                 .padding(.vertical, -Space.xs)
-            VStack(alignment: .leading, spacing: Space.xs) {
-                search.padding(.horizontal, Edge.box)
-                // Gmail's own search words work in a search of all mail; said only while the field has the caret.
-                if searchFocused {
-                    Text("from:  has:attachment  after:2026/10/01 work too")
-                        .type(.note).foregroundStyle(ink.secondary).lineLimit(1)
-                        .padding(.leading, Edge.text)
-                        .padding(.trailing, Edge.box + Space.xs)
-                        .transition(.opacity)
+            if searchOpen {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    search.padding(.horizontal, Edge.box)
+                    // Gmail's own search words work in a search of all mail; said only while the field has the caret.
+                    if searchFocused {
+                        Text("from:  has:attachment  after:2026/10/01 work too")
+                            .type(.note).foregroundStyle(ink.secondary).lineLimit(1)
+                            .padding(.leading, Edge.text)
+                            .padding(.trailing, Edge.box + Space.xs)
+                            .transition(.opacity)
+                    }
                 }
+                .transition(.opacity)
             }
-            // Trouble is said once, here at the top of the column it belongs to; "all is well" sits in the footer.
+            // Trouble is said once, here at the top of the column it belongs to; "all is well" sits in Refresh's tooltip.
             let trouble = model.status.filter { $0.tone != .live }
             let listTrouble = model.filter.list.flatMap { list in model.labelBanner(list).map { (list, $0) } }
             if !trouble.isEmpty || listTrouble != nil || model.refreshTimedOut {
@@ -144,6 +154,7 @@ struct ListColumn: View {
         .animation(Moves.spring(reduce: reduceMotion), value: model.status.filter { $0.tone != .live })
         .animation(Moves.spring(reduce: reduceMotion), value: model.filter.list.flatMap(model.labelBanner))
         .animation(Moves.spring(reduce: reduceMotion), value: model.refreshTimedOut)
+        .animation(Moves.spring(reduce: reduceMotion), value: searchOpen)
         // Solid behind the header, up through the title bar: the hard edge alone still let blurred rows show through.
         .background(ink.sidebar.ignoresSafeArea(edges: .top))
     }
@@ -176,19 +187,32 @@ struct ListColumn: View {
         }
     }
 
-    /// The one line under the list: "Sample data, sorted up to 2:02 pm, checked just now". The checked part turns amber when
-    /// mail has not been checked for a while; offline, the banner says it instead.
-    private var footer: some View {
+    /// The one line under the list, drawn only when it has something to say: sample data, sorting or fetching, a late check
+    /// ("checked 40 min ago", in amber), or older mail not shown. 'Checked just now, sorted up to 2:02 pm' is fine, so it lives
+    /// in Refresh's tooltip. Offline, the banner says it instead.
+    @ViewBuilder private var footer: some View {
+        if let words = footerWords { footerLine(words) }
+    }
+
+    /// The footer's words, or nil when everything is fine and there is nothing to say.
+    private var footerWords: (lead: String, checked: String?, late: Bool)? {
+        let sample = model.service is SampleMailService
         // Read through the calendar's clock, which ticks each minute, so "4 min ago" keeps up.
-        var live = model.status.filter { $0.tone == .live }.map(\.text)
+        var live = model.status.filter { $0.tone == .live && !$0.routine }.map(\.text)
+        let busy = !live.isEmpty
         // Mail older than the fetch reaches is said, so the list is not taken for the whole inbox.
         let older = model.snapshot.olderNotFetched
         if older > 0 { live.append("\(older) older in the mailbox not shown") }
-        let words = Words.listFooter(sample: model.service is SampleMailService, live: live,
+        let words = Words.listFooter(sample: sample, live: live,
                                      checked: model.isOffline ? nil : model.snapshot.lastSync, now: model.calendar.now)
+        return sample || busy || words.late || older > 0 ? words : nil
+    }
+
+    private func footerLine(_ words: (lead: String, checked: String?, late: Bool)) -> some View {
         var line = Text(words.lead)
-        if let checked = words.checked {
-            line = line + Text(words.lead.isEmpty ? checked : ", \(checked)").foregroundStyle(words.late ? ink.amber : ink.secondary)
+        // A check on time is fine and goes unsaid; a late one is said in amber.
+        if words.late, let checked = words.checked {
+            line = line + Text(words.lead.isEmpty ? checked : ", \(checked)").foregroundStyle(ink.amber)
         }
         return line
             .type(.note)
@@ -233,11 +257,27 @@ struct ListColumn: View {
                 IconButton(icon: "xmark.circle.fill", label: "Clear search", help: "Clear search, Esc") { model.clearSearch() }
                     .padding(.vertical, -Space.xs)
                     .padding(.trailing, -6)
-            } else {
-                KeyCap(text: "/").accessibilityHidden(true)
             }
         }
         .boxField(focused: searchFocused)
+    }
+
+    /// Draws the field, then puts the caret in it on the next turn, once the field is there to take it.
+    private func openSearch() {
+        searchShown = true
+        DispatchQueue.main.async { searchFocused = true }
+    }
+
+    /// "Check for new mail, ⌘R. Checked just now, sorted up to 2:02 pm": the fine news the footer no longer says.
+    private var refreshHelp: String {
+        var parts: [String] = []
+        if !model.isOffline, let last = model.snapshot.lastSync {
+            let checked = Words.lastChecked(last, now: model.calendar.now).text
+            parts.append(checked.hasPrefix("Last ") ? String(checked.dropFirst(5)) : checked)
+        }
+        parts += model.status.filter(\.routine).map(\.text)
+        let words = parts.enumerated().map { index, part in index == 0 ? part.prefix(1).uppercased() + part.dropFirst() : part.prefix(1).lowercased() + part.dropFirst() }
+        return words.isEmpty ? Verb.help("Check for new mail", key: "⌘R") : "Check for new mail, ⌘R. \(words.joined(separator: ", "))"
     }
 
     private var searchPrompt: String {

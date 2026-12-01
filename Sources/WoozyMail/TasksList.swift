@@ -13,6 +13,8 @@ struct TasksList: View {
     var style: TypeStyle = .body
     /// Off where a heading above already says what this is.
     var showsHeading = true
+    /// Off in the day strip, where a time would cut the title: the due words go to the row's tooltip instead.
+    var showsTime = true
     @Environment(\.ink) private var ink
     @FocusState private var focus: Field?
 
@@ -71,7 +73,7 @@ struct TasksList: View {
                 .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, lineInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if !done, let due = dueWords(item) {
+            if showsTime, !done, let due = dueWords(item) {
                 Text(due.words).type(.note).foregroundStyle(due.late ? ink.red : ink.secondary).monospacedDigit().lineLimit(1).fixedSize()
                     .padding(.vertical, Space.xs)
                     .padding(.leading, Space.s)
@@ -79,6 +81,7 @@ struct TasksList: View {
         }
         .padding(.trailing, Space.m)
         .frame(minHeight: Height.compact)
+        .modifier(OptionalHelp(help: showsTime || done ? nil : dueWords(item).map { $0.late ? "Late" : "Due \($0.words)" }))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(item.title)\(dueWords(item).map { ", \($0.words)" } ?? "")\(done ? ", done" : "")")
     }

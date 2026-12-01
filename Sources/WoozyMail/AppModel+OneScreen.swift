@@ -35,7 +35,15 @@ extension AppModel {
         return (start, end)
     }
 
+    /// The hour at the top of the strip's grid on today: a little before now.
+    var stripOpeningHourToday: Double { max(0, CalendarModel.wallHours(of: now, on: Sydney.calendar.startOfDay(for: now)) - 1.5) }
+
+    /// Hours of the strip's grid that are surely in view at the default window, with today's tasks under it. An event that starts
+    /// within them is already drawn, so the line over the grid does not name it again.
+    static let stripSureHours: Double = 5
+
     /// One line for the top of the strip: whether the stated event fits, else what is next today, else that the day is clear.
+    /// Empty when it would only name what the grid right under it already shows ('Now:', or 'Next:' within the hours in view).
     var stripLine: String {
         if let stated = openSuggestion {
             if let fits = calendar.availability(for: stated) { return fits }
@@ -49,8 +57,11 @@ extension AppModel {
         let today = Sydney.calendar.startOfDay(for: now)
         let timed = calendar.timed(on: day).map(\.event).filter { $0.myResponse != "declined" }
         if day == today {
-            if let current = timed.first(where: { $0.start <= now && $0.end > now }) { return "Now: \(current.title)" }
-            if let next = timed.first(where: { $0.start > now }) { return "Next: \(next.title), \(clockTime(next.start))" }
+            if timed.contains(where: { $0.start <= now && $0.end > now }) { return "" }
+            if let next = timed.first(where: { $0.start > now }) {
+                let shown = CalendarModel.wallHours(of: next.start, on: day) < stripOpeningHourToday + Self.stripSureHours
+                return shown ? "" : "Next: \(next.title), \(clockTime(next.start))"
+            }
             return timed.isEmpty && calendar.allDay(on: day).isEmpty ? "Nothing on today" : "Nothing more today"
         }
         let count = timed.count + calendar.allDay(on: day).count

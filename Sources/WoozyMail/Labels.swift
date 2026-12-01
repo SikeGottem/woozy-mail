@@ -366,6 +366,8 @@ struct StatusItem: Equatable, Sendable {
     var text: String
     var tone: StatusTone
     var action: StatusAction?
+    /// All is as it should be ("Sorted up to 2:02 pm"): said in Refresh's tooltip, not on the footer line.
+    var routine = false
 }
 
 /// Who reads the mail: the Claude command-line tool, or the model on this Mac. Only the first is ever called Claude.
@@ -431,11 +433,11 @@ func statusItems(_ snapshot: InboxSnapshot, now: Date, reader: Reader = .onDevic
         if unread > 0 {
             items.append(StatusItem(text: unread == 1 ? "Sorting 1 new email" : "Sorting \(unread) new emails", tone: .live))
         } else if let upTo = snapshot.readUpTo {
-            items.append(StatusItem(text: "Sorted up to \(readUpToWords(upTo, now: now))", tone: .live))
+            items.append(StatusItem(text: "Sorted up to \(readUpToWords(upTo, now: now))", tone: .live, routine: true))
         } else if snapshot.lastSync == nil {
             items.append(StatusItem(text: "Fetching mail", tone: .live))
         } else {
-            items.append(StatusItem(text: "Nothing to sort yet", tone: .live))
+            items.append(StatusItem(text: "Nothing to sort yet", tone: .live, routine: true))
         }
     case .signedOut(let fix):
         // Only the command-line reader signs in; for the one on this Mac, the line says what is needed without naming a reader.

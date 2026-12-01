@@ -29,7 +29,9 @@ private let jonah = "\(SampleMailService.personal.id)/jonah"
         let model = await makeBoth()
         #expect(Sydney.dayString(model.stripDay) == "2026-11-26")
         #expect(model.openSuggestion == nil)
-        #expect(model.stripLine == "Now: Draft Juniper posts", "what is on at 2:10 pm on the sample day")
+        // Draft Juniper posts is on at 2:10 pm on the sample day, and its block is on the grid right under the line, so the
+        // line says nothing rather than name it a second time.
+        #expect(model.stripLine == "", "the event on now is already drawn on the grid")
         model.open(jonah)
         #expect(Sydney.dayString(model.stripDay) == "2026-11-26", "an email with no event leaves it on today")
         model.open(maren)

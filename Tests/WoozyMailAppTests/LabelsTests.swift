@@ -115,7 +115,8 @@ private func row(_ id: String, kind: BriefKind? = nil, bulk: Bool = false, repli
 @Test func statusLineWhenReady() {
     let snapshot = InboxSnapshot(rows: [row("a", kind: .needsYou)], engine: .ready, lastSync: sydney(), readUpTo: sydney(26, 14, 2))
     let items = statusItems(snapshot, now: sydney())
-    #expect(items == [StatusItem(text: "Sorted up to 2:02 pm", tone: .live)])
+    // Routine: all is well, so it is said in Refresh's tooltip and not on the footer line.
+    #expect(items == [StatusItem(text: "Sorted up to 2:02 pm", tone: .live, routine: true)])
 }
 
 @Test func statusLineWhileReading() {
