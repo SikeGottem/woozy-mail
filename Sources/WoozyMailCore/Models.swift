@@ -251,7 +251,7 @@ public struct Brief: Codable, Hashable, Sendable {
     /// The message this brief was written for. A newer incoming message makes the brief stale.
     public var messageID: String
     public var kind: BriefKind
-    /// One sentence naming the sender and what they want, e.g. "Nadia wants the 4 December posts drafted by Friday".
+    /// What is asked, verb first and without the sender's name or the due day (both shown beside it), e.g. "Draft the 4 December posts".
     public var ask: String
     /// One or two sentences on what is being asked, or "Nothing to reply to." detail for an fyi.
     public var want: String

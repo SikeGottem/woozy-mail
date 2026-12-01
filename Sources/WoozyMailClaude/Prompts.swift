@@ -95,7 +95,7 @@ package enum Prompts {
 
     FIELDS
     - kind: "needsYou" when someone is waiting on {me} to reply, decide or do something. "fyi" when there is nothing for {me} to do.
-    - ask: one plain sentence of at most 12 words that names the sender by first name and says what they want, for example "Nadia wants the 4 December posts drafted by Friday". For fyi, what the email tells {me}. No quotes, no markdown, no line breaks.
+    - ask: at most 8 words. For needsYou, what {me} is asked to do, starting with the verb, for example "Draft the 4 December posts". Never the sender's name or the due day, which are shown beside it. For fyi, what the email tells {me}, for example "Board photos are in the Drive", with no "Nothing asked". No quotes, no markdown, no line breaks.
     - want: one or two plain sentences on what exactly is asked and any detail that matters. For fyi with nothing to reply to, write "Nothing to reply to."
     - deadline: null unless the thread itself states when something is due. Otherwise {"date": "YYYY-MM-DD", "time": "HH:MM" in 24-hour time or null, "quote": the exact words from the thread that state the date, copied character for character, under 12 words}. The quote must itself name the day or date. Resolve words like "Friday" or "tomorrow" from the date of the message that says them, in Australia/Sydney. Never estimate or invent a deadline: "soon", "ASAP" or "when you can" is null.
     - directions: 0 to 3 short labels for ways {me} could reply, each 2 to 6 words, for example "Yes, Friday works", "Ask for the brief", "Decline politely". Labels only: never reply text, never a greeting, never a full sentence to send. Empty when kind is fyi or nobody should answer (bulk mail, automated alerts, suspicious mail).

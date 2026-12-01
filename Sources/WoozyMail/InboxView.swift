@@ -1,4 +1,4 @@
-// The list column, on the window's ground: the day as title with New email and Refresh, a quiet line of filters, a rounded search field that can search all mail, the honest status note, and rows shaped like the app's icon (a blue dot in the margin when unread, who, then what they want) under quiet group headings, with receipts folded behind a chevron.
+// The list column, on the window's ground: the day as title with Search, New email and Refresh, a quiet line of filters, a search field drawn only while in use that can search all mail, a status note only when it has something to say, and rows shaped like the app's icon (a blue dot in the margin when unread, who, then what they want) under quiet group headings, with receipts folded behind a chevron.
 import AppKit
 import SwiftUI
 import WoozyMailCalendar
@@ -440,9 +440,14 @@ struct InboxRowView: View {
     /// Answered mail and receipts step back; everything else is full strength.
     private var dim: Bool { replied || style == .bulk }
 
-    /// The fixed slot at the end of the second line: star and archive on hover, or Wake now in Snoozed. Reserved whether or not
-    /// they show, so the words never move under the pointer.
-    private var slotWidth: CGFloat { wakes ? 72 : 2 * Height.compact }
+    /// The slot kept at the end of the second line for Wake now, in Snoozed only. Star and archive need none: on hover they
+    /// take the place of the marks and time on the first line.
+    private static let wakeSlot: CGFloat = 72
+    /// How far the hover buttons reach in from the end of the marks: 28 each, the last one hung by its glyph's inset.
+    private var hoverWidth: CGFloat {
+        let count = 1 + (!model.isArchived(row.id) || model.movesToInbox(row.id) ? 1 : 0)
+        return CGFloat(count) * Height.compact - (Height.compact - IconSize.control) / 2
+    }
     /// A snoozed row in Snoozed, which offers Wake now at all times.
     private var wakes: Bool { model.filter == .snoozed && snooze?.woke == false }
 
@@ -462,6 +467,18 @@ struct InboxRowView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         // Marks in the colour of what they say, never in heavier type: heavy black means unread alone.
                         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                            // States as small marks beside the time, so the second line keeps its width for the ask.
+                            if model.hasKeptDraft(row.id) {
+                                mark("square.and.pencil", help: "Your draft is kept")
+                            } else if model.predraft(for: row) != nil {
+                                mark("square.and.pencil", help: "Reply drafted")
+                            }
+                            if replied {
+                                mark("arrowshape.turn.up.left", help: "Replied")
+                            }
+                            if let link = row.link {
+                                mark(link.done ? "checkmark.circle.fill" : "checkmark.circle", help: link.done ? "Done in Woozy Todo" : "In Woozy Todo")
+                            }
                             if row.thread.hasAttachments {
                                 Image(systemName: "paperclip").icon(IconSize.inline).foregroundStyle(ink.secondary)
                                     .accessibilityHidden(true)
@@ -477,6 +494,11 @@ struct InboxRowView: View {
                                 .monospacedDigit()
                         }
                         .fixedSize()
+                        // Star and archive come in here on hover, over the marks and the time. A long name gives way to them
+                        // then; a short one does not move.
+                        .frame(minWidth: hovering && !wakes ? hoverWidth : 0, alignment: .trailing)
+                        .opacity(hovering && !wakes ? 0 : 1)
+                        .animation(Moves.hover, value: hovering)
                     }
                     HStack(alignment: .top, spacing: Space.s) {
                         // Unread is the dot and the name; the second line is the same quiet ink for every row.
@@ -485,7 +507,7 @@ struct InboxRowView: View {
                             .lineLimit(style == .bulk ? 1 : 2)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Color.clear.frame(width: slotWidth, height: 1)
+                        if wakes { Color.clear.frame(width: Self.wakeSlot, height: 1) }
                     }
                 }
             }
@@ -503,12 +525,15 @@ struct InboxRowView: View {
             .contentShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
         }
         .buttonStyle(RowPressStyle())
-        // The slot's buttons sit over the row, not inside its button, level with the second line's first words.
+        // The hover buttons sit over the row, not inside its button: Wake now level with the second line's first words, star
+        // and archive centred on the first line where the time was.
         .overlay(alignment: .topTrailing) {
-            Group {
-                if wakes {
-                    TextButton(title: Verb.wakeNow, tone: .accent, help: "Back in your inbox now") { Task { await model.wakeNow(row.id) } }
-                } else if hovering {
+            if wakes {
+                TextButton(title: Verb.wakeNow, tone: .accent, help: "Back in your inbox now") { Task { await model.wakeNow(row.id) } }
+                    // The second line starts 12 + 21 + 2 down; a 28 control centred on its first line of 18.
+                    .padding(.top, Space.m + 21 + Space.hair - (Height.compact - 18) / 2)
+                    .padding(.trailing, Space.m)
+            } else if hovering {
                     // Star on every row. Archive where archiving applies; on mail already out of the inbox, Move to inbox. A
                     // Sent-only thread has neither.
                     HStack(spacing: 0) {
@@ -521,12 +546,11 @@ struct InboxRowView: View {
                             IconButton(icon: "tray.and.arrow.down", label: Verb.moveToInbox, help: Verb.moveToInbox) { Task { await model.unarchive(row.id) } }
                         }
                     }
+                    // The first line is 21 tall from 12 down; the 28 buttons centred on it.
+                    .padding(.top, Space.m + (21 - Height.compact) / 2)
+                    .padding(.trailing, Space.m - (Height.compact - IconSize.control) / 2)
                     .transition(.opacity)
-                }
             }
-            // The second line starts 12 + 21 + 2 down; a 28 control centred on its first line of 18.
-            .padding(.top, Space.m + 21 + Space.hair - (Height.compact - 18) / 2)
-            .padding(.trailing, Space.m - (wakes ? 0 : (Height.compact - IconSize.control) / 2))
         }
         .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { model.snoozeMenuKey == row.id ? [row.id: $0] : [:] }
         .zIndex(model.snoozeMenuKey == row.id ? 1 : 0)
@@ -595,7 +619,15 @@ struct InboxRowView: View {
     /// Claude's one-sentence ask when there is one, else the subject.
     private var title: String { brief?.ask ?? row.thread.subject }
 
-    /// The second line: what is known about it ("Replied.", "Due Fri."), then Claude's ask or the subject.
+    /// One state mark beside the time: a small quiet glyph with its words in the tooltip. VoiceOver reads them in `spoken`.
+    private func mark(_ icon: String, help: String) -> some View {
+        Image(systemName: icon).icon(IconSize.inline).foregroundStyle(ink.secondary)
+            .help(help)
+            .accessibilityHidden(true)
+    }
+
+    /// The second line: the snooze or due words when there are any, then Claude's ask or the subject. Drafted, replied and
+    /// task states are marks on the first line.
     private var note: Text {
         var text = Text("")
         if let snooze {
@@ -603,13 +635,9 @@ struct InboxRowView: View {
             text = text + Text(snooze.woke ? "Back from snooze. " : "Wakes \(SnoozeTimes.words(snooze.until, now: model.now)). ")
                 .fontWeight(.semibold)
         }
-        if model.hasKeptDraft(row.id) { text = text + Text("Draft kept. ").fontWeight(.semibold) }
-        else if model.predraft(for: row) != nil { text = text + Text("Reply drafted. ").fontWeight(.semibold) }
         if model.filter == .sent || row.thread.messages.allSatisfy(\.isFromMe) {
             return text + Text("You wrote. ") + Text(row.thread.subject)
         }
-        if replied { text = text + Text("Replied. ") }
-        if let link = row.link { text = text + Text(link.done ? "Task done. " : "In Woozy Todo. ") }
         if style == .need, let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) {
             text = text + Text("Due \(label.short). ").foregroundStyle(ink.tone(label.tone)).fontWeight(label.tone == .plain ? .regular : .semibold)
         }

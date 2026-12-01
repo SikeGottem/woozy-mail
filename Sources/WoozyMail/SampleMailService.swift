@@ -463,7 +463,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
             "I would love one of them to feature the new cleanser, the other three are up to you.",
             "Thanks so much,\nNadia",
         ])
-        brief(nadia, .needsYou, ask: "Nadia wants the 4 December posts drafted by \(dueWeekday)",
+        brief(nadia, .needsYou, ask: "Draft the 4 December posts",
               want: "Draft captions and visuals for the four December posts, and send them over for sign-off.",
               deadline: BriefDeadline(date: Sydney.dayString(tomorrow), quote: "Could I get the drafts by \(dueWeekday)?"),
               directions: [
@@ -484,7 +484,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
             "Maren",
         ], files: [("Fernhill signage proof v2.pdf", 2_400_000, "application/pdf"), ("Front elevation.jpg", 640_000, "image/jpeg")],
            cc: [MailAddress(name: "Priya", email: "priya@fernhillearlylearning.example")])
-        brief(maren, .needsYou, ask: "Fernhill needs a yes or changes on the signage proof",
+        brief(maren, .needsYou, ask: "Approve or change the signage proof",
               want: "Check the printer's proof for the front signage and either approve it or list changes.",
               directions: [
                 ("Approve it", "Hi Maren,\n\nI've checked the proof and it's good to approve. The green prints slightly darker than it shows on screen, which is expected and will match the rest of the brand.\n\nKind Regards,\nAlex"),
@@ -499,7 +499,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
             "two options for the shop icon attached. A is the crate, B is the paw coin. need one in the build, which do you want",
             "H",
         ])
-        brief(kofi, .needsYou, ask: "Kofi wants your pick between two shop icons",
+        brief(kofi, .needsYou, ask: "Pick one of two shop icons",
               want: "Choose shop icon A or B so he can put it in the build.",
               directions: [
                 ("Go with A", "Hi Kofi,\n\nA, the crate. It reads better small.\n\nCheers,\nAlex C"),
@@ -531,7 +531,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
             threads[index].messages.insert(contentsOf: older, at: 0)
         }
         let jonahThread = threads.first { $0.id == jonah.id } ?? jonah
-        brief(jonahThread, .fyi, ask: "Jonah put the board photos in the Drive. Nothing asked.",
+        brief(jonahThread, .fyi, ask: "Board photos are in the Drive",
               want: "Nothing to reply to. The surfboard photos for the Saltline site are in the shared Drive folder.",
               directions: [("Say thanks", "Hi Jonah,\n\nGot them, thanks. I'll pick the best ones for the homepage.\n\nCheers,\nAlex C")],
               task: SuggestedTask(title: "Pick Saltline board photos for the homepage", project: "Saltline", priority: .low))
@@ -543,7 +543,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
             "New commerce students are also invited to a welcome session: [Register for the welcome session](\(Self.welcomePage.absoluteString)).",
             "Northfield Student Services",
         ], unread: false)
-        brief(northfield, .fyi, ask: "Northfield: the Term 1 timetable is out. Nothing asked.",
+        brief(northfield, .fyi, ask: "Term 1 timetable is out",
               want: "Nothing to reply to. Your Term 1 class timetable can now be viewed in myNorthfield.",
               directions: [], task: SuggestedTask(title: "Check Term 1 timetable", project: "Northfield", priority: .low))
 

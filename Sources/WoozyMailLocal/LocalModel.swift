@@ -35,7 +35,7 @@ struct SummaryFields {
     var want: String
     @Guide(description: "needsYou when the sender is waiting on the user to reply, decide or do something. fyi when there is nothing for the user to do.", .anyOf(["needsYou", "fyi"]))
     var kind: String
-    @Guide(description: "One sentence of at most 12 words that starts with the sender's first name and says what they want from the user, or for fyi what they are telling the user.")
+    @Guide(description: "At most 8 words. For needsYou, what the user is asked to do, starting with the verb, never the sender's name or the due day. For fyi, what the email tells the user.")
     var ask: String
     @Guide(description: "Different definite answers the user might give to what was asked, each 2 to 6 words, written as the user would say it. None for fyi.", .maximumCount(3))
     var directions: [String]
