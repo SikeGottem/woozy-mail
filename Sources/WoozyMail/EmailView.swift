@@ -91,7 +91,7 @@ struct ReadingPane: View {
         return GlassEffectContainer(spacing: Space.m) {
             HStack(spacing: Space.m) {
                 if compact {
-                    GlassIconButton(icon: "chevron.left", label: busy ? closeLabel : "Back to inbox", help: busy ? closeHelp : "Back, Esc") { model.escape() }
+                    GlassIconButton(icon: "chevron.left", label: busy ? closeLabel : "Back to inbox", help: busy ? closeHelp : "Back, Esc") { close() }
                         .disabled(locked)
                 }
                 if model.pane == .none {
@@ -99,12 +99,17 @@ struct ReadingPane: View {
                 }
                 Spacer(minLength: 0)
                 if !compact {
-                    GlassIconButton(icon: "xmark", label: busy ? closeLabel : "Close email", help: busy ? closeHelp : "Close, Esc") { model.escape() }
+                    GlassIconButton(icon: "xmark", label: busy ? closeLabel : "Close email", help: busy ? closeHelp : "Close, Esc") { close() }
                         .disabled(locked)
                 }
             }
             .frame(height: Height.regular)
         }
+    }
+
+    /// With a pane open the circle closes the pane at once, even while Esc would first dismiss a line inside it.
+    private func close() {
+        if model.pane != .none { model.closePane() } else { model.escape() }
     }
 
     /// What the close circle closes while a pane is open.

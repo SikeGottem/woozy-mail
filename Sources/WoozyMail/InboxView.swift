@@ -45,6 +45,7 @@ struct ListColumn: View {
             }
         }
         .onChange(of: model.searchFocusTick) { _, _ in openSearch() }
+        .onChange(of: model.searchLeaveTick) { _, _ in searchFocused = false; searchShown = false }
         // Empty and left, the field folds back behind the magnifier.
         .onChange(of: searchFocused) { _, focused in if !focused && model.listQuery.isEmpty { searchShown = false } }
         // The snooze menu for a row picked with the keys, under that row.

@@ -403,6 +403,8 @@ final class AppModel {
     var searchedFilter: ListFilter = .all
     /// Bumped by the / key; the search field takes focus when it changes.
     private(set) var searchFocusTick = 0
+    /// Bumped by Esc while the search field may hold the caret with nothing typed: the field lets go of it and folds away.
+    private(set) var searchLeaveTick = 0
     private(set) var refreshing = false
     /// Rows being archived or snoozed: gone from the list at once, back if that fails.
     var hiddenKeys: Set<String> = []
@@ -2231,7 +2233,12 @@ final class AppModel {
             }
             return true
         }
-        if key == .escape { escape(); return true }
+        if key == .escape {
+            // An empty search field folds away on Esc, so J, K and E go back to the list.
+            if typing, pane == .none, !searching { searchLeaveTick += 1 }
+            escape()
+            return true
+        }
         if key == .commandReturn {
             guard pane == .draft else { return false }
             Task { if draft.missingAttachment { await sendReplyAnyway() } else { await sendReply() } }
