@@ -46,7 +46,8 @@ struct SetupCard: View {
                     .disabled(!(model.setup?.canSave ?? false))
                     .keyboardShortcut(.return, modifiers: .command)
                 if model.setup?.canCancel == true {
-                    MailButton(title: Verb.cancel, help: Verb.help(Verb.cancel, key: "Esc")) { model.cancelSetup() }
+                    TextButton(title: Verb.cancel, tone: .quiet, size: .regular, help: Verb.help(Verb.cancel, key: "Esc")) { model.cancelSetup() }
+                        .padding(.leading, Space.l - Space.s)
                         .keyboardShortcut(.cancelAction)
                 }
                 Spacer(minLength: 0)
@@ -93,8 +94,9 @@ struct ConnectCard: View {
                     .type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Space.s) {
                     MailButton(title: "Open the setup guide", role: .primary, size: .compact) { model.openSetupGuide() }
-                    MailButton(title: "Look around with sample mail", size: .compact,
+                    TextButton(title: "Look around with sample mail", tone: .accent,
                                help: "Opens Woozy Mail on made-up mail, with nothing connected") { model.lookAroundWithSampleMail() }
+                        .padding(.leading, Space.l - Space.s)
                     Spacer(minLength: 0)
                 }
                 .padding(.top, Space.xs)

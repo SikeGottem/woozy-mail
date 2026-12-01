@@ -276,7 +276,7 @@ struct DraftPane: View {
                     .padding(.trailing, -(Height.compact - IconSize.control) / 2)
             }
             if !directions.isEmpty {
-                Flow(spacing: Space.s, lineSpacing: Space.s) {
+                Flow(spacing: Space.xl, lineSpacing: Space.s) {
                     ForEach(directions, id: \.self) { direction in
                         Chip(kind: .choice, title: direction, on: picked == direction, busy: draft.writing && picked == direction) {
                             Task { await model.pickDirection(direction) }

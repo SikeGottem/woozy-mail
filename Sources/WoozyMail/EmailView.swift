@@ -157,7 +157,7 @@ struct ReadingPane: View {
                 Text(model.paneSubline).type(.body).foregroundStyle(ink.secondary)
             }
             if !model.isFirstSync, let next = model.nextNeedingName {
-                MailButton(title: "Next: \(next)", help: "Next: \(next), N") { model.openNextNeeding() }
+                TextButton(title: "Next: \(next)", tone: .accent, size: .regular, help: "Next: \(next), N") { model.openNextNeeding() }
                     .padding(.top, Space.m)
             }
             if model.needsAccount {
@@ -309,15 +309,15 @@ struct EmailView: View {
                     Text(free).type(.note, free.hasPrefix("Clashes") ? .semibold : .regular)
                         .foregroundStyle(free.hasPrefix("Clashes") ? ink.amber : ink.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                MailButton(title: model.addingEvent.contains(row.id) ? Verb.adding : Verb.addToCalendar, size: .compact,
-                           busy: model.addingEvent.contains(row.id)) { Task { await model.addToCalendarClick() } }
+                let adding = model.addingEvent.contains(row.id)
+                TextButton(title: adding ? Verb.adding : Verb.addToCalendar, tone: .accent, busy: adding) { Task { await model.addToCalendarClick() } }
                     .padding(.top, Space.s)
             }
         } else if let page {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("This email links to a page on \(page.site) that may give the date.").type(.body).foregroundStyle(ink.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                MailButton(title: model.readingPage.contains(row.id) ? "Reading the page…" : "Read the page", size: .compact,
+                TextButton(title: model.readingPage.contains(row.id) ? "Reading the page…" : "Read the page", tone: .accent,
                            busy: model.readingPage.contains(row.id),
                            help: "Fetches \(page.site) once and looks for a date. The site can tell the link was opened.") { Task { await model.readEventPage() } }
                     .padding(.top, Space.s)
@@ -376,9 +376,11 @@ struct DonePrompt: View {
                 MailButton(title: model.completing ? "Marking…" : "Mark done", role: .primary, size: .compact, busy: model.completing) {
                     Task { await model.markTaskDone() }
                 }
-                MailButton(title: "Not yet", size: .compact) { model.notYet() }
+                TextButton(title: "Not yet", tone: .quiet) { model.notYet() }
+                    .padding(.leading, Space.l - Space.s)
                 if let next = model.nextNeedingName {
                     TextButton(title: "Next: \(next)", tone: .quiet, help: "Next: \(next), N") { model.openNextNeeding() }
+                        .padding(.leading, Space.l - Space.s)
                 }
             }
         }
@@ -395,7 +397,7 @@ struct NextLine: View {
         InfoCard {
             HStack(spacing: Space.s) {
                 Text("Sent.").type(.body).foregroundStyle(ink.secondary)
-                MailButton(title: "Next: \(name)", size: .compact, help: "Next: \(name), N") { model.openNextNeeding() }
+                TextButton(title: "Next: \(name)", tone: .accent, help: "Next: \(name), N") { model.openNextNeeding() }
                 Spacer(minLength: 0)
             }
         }

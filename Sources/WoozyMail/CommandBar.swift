@@ -122,8 +122,7 @@ private struct CommandRow: View {
                     .frame(width: IconSize.control + 4).accessibilityHidden(true)
                 Text(item.label).type(.body).foregroundStyle(ink.primary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 if let caps = CommandHint.caps(item.hint) {
-                    HStack(spacing: Space.hair) { ForEach(Array(caps.enumerated()), id: \.offset) { _, cap in KeyCap(text: cap) } }
-                        .accessibilityHidden(true)
+                    KeyCap(text: caps.joined()).accessibilityHidden(true)
                 } else if !item.hint.isEmpty {
                     Text(item.hint).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
                 }

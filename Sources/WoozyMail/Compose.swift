@@ -505,7 +505,7 @@ struct ComposeView: View {
                     }
                 }
                 row("To") {
-                    HStack(alignment: .bottom, spacing: Space.s) {
+                    HStack(alignment: .bottom, spacing: Space.xl) {
                         field("To", prompt: "Name or address", text: $compose.to, focus: .to) {
                             if !compose.pickFirst(for: .to) { focus = compose.showsCc ? .cc : (compose.showsBcc ? .bcc : .subject) }
                         }

@@ -96,13 +96,13 @@ extension View {
 
 // MARK: - Buttons
 
-/// Every filled button: `.primary` is the accent fill with `onAccent` words ("do the thing", at most one per surface); `.plain`
-/// is `buttonFill` with `primary` words. Regular is 36 tall at the control radius with body words; compact is 28 at the compact
+/// The one filled button of a surface: the accent fill with `onAccent` words ("do the thing", at most one per surface). Every
+/// other action is a `TextButton`. Regular is 36 tall at the control radius with body words; compact is 28 at the compact
 /// radius with note words.
 struct MailButtonStyle: ButtonStyle {
-    enum Role { case primary, plain }
+    enum Role { case primary }
     enum Size { case regular, compact }
-    var role: Role = .plain
+    var role: Role = .primary
     var size: Size = .regular
 
     func makeBody(configuration: Configuration) -> some View {
@@ -127,19 +127,10 @@ private struct MailButtonBody: View {
             .type(size == .regular ? .body : .note, .semibold)
             .lineLimit(1)
             .fixedSize()
-            .foregroundStyle(role == .primary ? ink.onAccent : ink.primary)
+            .foregroundStyle(ink.onAccent)
             .padding(.horizontal, 14)
             .frame(minHeight: size == .regular ? Height.regular : Height.compact)
-            .background {
-                switch role {
-                case .primary:
-                    shape.fill(ink.accent.opacity(pressed ? 0.84 : (hot ? 0.92 : 1)))
-                case .plain:
-                    shape.fill(ink.buttonFill)
-                        .overlay(shape.fill(ink.primary.opacity(pressed ? 0.08 : (hot ? 0.04 : 0))))
-                        .overlay { if ink.increaseContrast { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
-                }
-            }
+            .background(shape.fill(ink.accent.opacity(pressed ? 0.84 : (hot ? 0.92 : 1))))
             .contentShape(shape)
             .focusRing(radius: radius)
             .scaleEffect(pressed ? Press.scale : 1)
@@ -155,7 +146,7 @@ private struct MailButtonBody: View {
 struct MailButton: View {
     var title: String
     var icon: String?
-    var role: MailButtonStyle.Role = .plain
+    var role: MailButtonStyle.Role = .primary
     var size: MailButtonStyle.Size = .regular
     var busy = false
     /// The icon alone, in a narrow toolbar. The words stay its accessibility label.
@@ -169,9 +160,9 @@ struct MailButton: View {
         Button { if !busy { action() } } label: {
             HStack(spacing: 6) {
                 if busy {
-                    ProgressDot(color: role == .primary ? ink.onAccent : nil)
+                    ProgressDot(color: ink.onAccent)
                 } else if let icon {
-                    Image(systemName: icon).icon(IconSize.control, role == .primary ? .semibold : .medium).accessibilityHidden(true)
+                    Image(systemName: icon).icon(IconSize.control, .semibold).accessibilityHidden(true)
                 }
                 if !(iconOnly && icon != nil) { Text(title) }
             }
@@ -187,8 +178,9 @@ struct MailButton: View {
 }
 
 /// A button that is only words: `.quiet` (secondary, the way out of a card), `.accent` (a doing word beside a status or in a
-/// row: Try again, Undo, Archive all), `.destructive` (red: Delete). `leaves` marks a link out of the app with an arrow. Its
-/// hover fill hangs `Edge.word` past the words, so the words sit on the text edge.
+/// row: Try again, Undo, Archive all), `.destructive` (red: Delete). `leaves` marks a link out of the app with an arrow. Busy
+/// shows a `ProgressDot` before the -ing words the caller passes ("Adding…") and takes no clicks, without fading. Its hover
+/// fill hangs `Edge.word` past the words, so the words sit on the text edge.
 struct TextButton: View {
     enum Tone { case quiet, accent, destructive }
     var title: String
@@ -198,6 +190,8 @@ struct TextButton: View {
     var icon: String?
     /// Words that come from outside (a search query) may be cut in the middle; a label of the app's own never is.
     var cuts = false
+    /// Something is on its way: a slow dot before the words, and no clicks.
+    var busy = false
     /// "Verb, key". Nil shows no tooltip.
     var help: String?
     var action: () -> Void
@@ -208,10 +202,12 @@ struct TextButton: View {
     var body: some View {
         let radius = size == .compact ? Radius.compact : Radius.control
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let hot = hovering && enabled
-        Button(action: action) {
+        let hot = hovering && enabled && !busy
+        Button { if !busy { action() } } label: {
             HStack(spacing: Space.xs) {
-                if let icon { Image(systemName: icon).icon(IconSize.inline).accessibilityHidden(true) }
+                if busy {
+                    ProgressDot(color: colour)
+                } else if let icon { Image(systemName: icon).icon(IconSize.inline).accessibilityHidden(true) }
                 Text(title)
                     .type(size == .compact ? .note : .body, tone == .accent && !leaves ? .semibold : .regular)
                     .underline(leaves && hot)
@@ -228,6 +224,7 @@ struct TextButton: View {
             .animation(Moves.hover, value: hot)
         }
         .buttonStyle(FaceStyle(radius: radius))
+        .allowsHitTesting(!busy)
         .onHover { hovering = $0 }
         .modifier(OptionalHelp(help: help))
         .padding(.horizontal, -Edge.word)
@@ -883,7 +880,9 @@ struct SlotButton: View {
     }
 
     private var add: some View {
-        MailButton(title: busy ? Verb.adding : Verb.add, size: .compact, busy: busy, help: "Add this to your calendar. Option-click to change it first", action: action)
+        TextButton(title: busy ? Verb.adding : Verb.add, tone: .accent, busy: busy, help: "Add this to your calendar. Option-click to change it first", action: action)
+            // The hover fill hangs past the words; this keeps it inside the block's edge.
+            .padding(.trailing, Edge.word)
     }
 }
 
@@ -951,7 +950,7 @@ extension SidebarRow where Trailing == EmptyView {
     }
 }
 
-/// One key, drawn as a small rounded cap: "⌘", "K", "Esc".
+/// A key hint as plain note words in secondary ink, keys written together: "⌘K", "Esc", "Return". No fill, no edge.
 struct KeyCap: View {
     var text: String
     @Environment(\.ink) private var ink
@@ -959,11 +958,10 @@ struct KeyCap: View {
     var body: some View {
         Text(text)
             .type(.note)
-            .foregroundStyle(ink.primary)
-            .padding(.horizontal, 6)
-            .frame(minWidth: 22, minHeight: 22)
-            .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(ink.wash))
-            .overlay(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).strokeBorder(ink.rule, lineWidth: Stroke.outline))
+            .foregroundStyle(ink.secondary)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -1321,8 +1319,9 @@ struct MissingAttachmentLine: View {
                 Text("You mention an attachment but none is attached.").type(.body).foregroundStyle(ink.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.trailing, Space.xs)
-                MailButton(title: "Attach", size: .compact, action: attach)
+                TextButton(title: "Attach", tone: .accent, action: attach)
                 TextButton(title: "Send anyway", tone: .quiet, action: sendAnyway)
+                    .padding(.leading, Space.l - Space.s)
             }
         }
     }

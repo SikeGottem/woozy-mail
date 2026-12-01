@@ -235,12 +235,8 @@ struct ToastView: View {
             if let action {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                     if let extra { TextButton(title: extra, tone: .accent, help: "Change it first", action: runExtra) }
+                    // No key hint beside it: the tooltip says it.
                     TextButton(title: action, tone: .accent, help: Verb.help(action, key: "⌘Z"), action: run)
-                    if action == Verb.undo {
-                        HStack(spacing: Space.hair) { KeyCap(text: "⌘"); KeyCap(text: "Z") }
-                            .alignmentGuide(.firstTextBaseline) { $0[.firstTextBaseline] }
-                            .accessibilityHidden(true)
-                    }
                 }
                 .fixedSize()
                 .padding(.vertical, -Space.s)

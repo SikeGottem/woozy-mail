@@ -413,7 +413,7 @@ struct CommandHint: View {
 
     var body: some View {
         Button { model.openCommandBar() } label: {
-            HStack(spacing: Space.hair) { KeyCap(text: "⌘"); KeyCap(text: "K") }
+            KeyCap(text: "⌘K")
         }
         .buttonStyle(RowPressStyle(radius: Radius.compact))
         .accessibilityLabel("Command bar")

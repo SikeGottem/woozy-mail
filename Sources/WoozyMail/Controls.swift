@@ -139,9 +139,10 @@ struct InlineWord: View {
 /// What a chip is for: one choice among a few, a detail turned on or off, an optional detail to add, or a file.
 enum ChipKind { case choice, toggle, add, file }
 
-/// A chip's face, 28 tall with 10 at the sides. Choice and toggle: an outline at rest, the selection fill when picked (a toggle
-/// also gets a checkmark). Add: a dashed outline, a plus and grey words. File: a wash fill, the kind's icon, the name cut in the
-/// middle and its size.
+/// A chip's face, 28 tall. Choice, toggle and add are words at rest, with `Edge.word` at the sides that the chip hangs past the
+/// text edge like a text button: no outline (a `rule` edge under Increase Contrast only), the hover fill under the pointer and the
+/// selection fill when picked (a toggle also gets a checkmark). Add leads with a plus in grey words. File: 10 at the sides, a
+/// wash fill, the kind's icon, the name cut in the middle and its size.
 struct ChipFace<Trailing: View>: View {
     var kind: ChipKind
     var title: String
@@ -184,18 +185,12 @@ struct ChipFace<Trailing: View>: View {
             trailing
         }
         .foregroundStyle(kind == .add && !hot ? ink.secondary : ink.primary)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, kind == .file ? 10 : Edge.word)
         .frame(minHeight: Height.compact)
         .background(shape.fill(fill(hot)))
         .overlay {
-            switch kind {
-            case .add:
-                shape.strokeBorder(ink.rule, style: StrokeStyle(lineWidth: Stroke.outline, dash: [3, 3]))
-            case .choice, .toggle:
-                shape.strokeBorder(on ? Color.clear : ink.rule, lineWidth: Stroke.outline)
-            case .file:
-                if ink.increaseContrast { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) }
-            }
+            // At rest only a file chip is a shape; the others show an edge only under Increase Contrast.
+            if ink.increaseContrast && (kind == .file || !on) { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) }
         }
         .contentShape(shape)
         .animation(Moves.hover, value: hot)
@@ -233,6 +228,8 @@ struct Chip: View {
             .buttonStyle(FaceStyle(radius: Radius.compact))
             .fixedSize()
             .onHover { hovering = $0 }
+            // Like a text button, the face hangs past the words so the words sit on the text edge.
+            .padding(.horizontal, kind == .file ? 0 : -Edge.word)
             .accessibilityLabel(label ?? (kind == .add ? "Add \(title.lowercased())" : title))
             .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
@@ -247,7 +244,7 @@ struct ChipMenu<Items: View>: View {
 
     var body: some View {
         if isSnapshot {
-            ChipFace(kind: .add, title: title)
+            ChipFace(kind: .add, title: title).padding(.horizontal, -Edge.word)
         } else {
             Menu { items } label: { ChipFace(kind: .add, title: title, hovering: hovering) }
                 .menuStyle(.button)
@@ -255,6 +252,7 @@ struct ChipMenu<Items: View>: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .onHover { hovering = $0 }
+                .padding(.horizontal, -Edge.word)
                 .accessibilityLabel("Add \(title.lowercased())")
         }
     }

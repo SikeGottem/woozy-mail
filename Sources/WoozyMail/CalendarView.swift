@@ -133,7 +133,7 @@ struct CalendarColumn: View {
                                    subtitleLines: 2, help: "Open the email") {
                             EmptyView()
                         } trailing: {
-                            MailButton(title: adding ? Verb.adding : Verb.add, size: .compact, busy: adding,
+                            TextButton(title: adding ? Verb.adding : Verb.add, tone: .accent, busy: adding,
                                        help: "Add this to your calendar. Option-click to change it first") {
                                 Task { await model.addToCalendarClick(item.row.id) }
                             }
@@ -346,7 +346,7 @@ struct WeekSheet: View {
                 }
             }
             Spacer(minLength: 0)
-            MailButton(title: Verb.today, help: Verb.help(calendar.span == .day ? Verb.today : "This \(calendar.span.noun)", key: "T")) { calendar.showToday() }
+            TextButton(title: Verb.today, tone: .quiet, size: .regular, help: Verb.help(calendar.span == .day ? Verb.today : "This \(calendar.span.noun)", key: "T")) { calendar.showToday() }
                 .disabled(calendar.showsToday && calendar.isAligned)
             HStack(spacing: 0) {
                 IconButton(icon: "chevron.left", label: "Previous \(calendar.span.noun)", help: "Previous \(calendar.span.noun), K", size: arrows) { calendar.step(-1) }
@@ -1532,7 +1532,7 @@ struct EventFormCard: View {
     /// come and go with All day.
     private func lengths(_ current: CalendarModel.Form) -> some View {
         let length = current.end.timeIntervalSince(current.start)
-        return HStack(spacing: Space.s) {
+        return HStack(spacing: Space.xl) {
             ForEach(Self.chipLengths, id: \.0) { seconds, words in
                 Chip(kind: .choice, title: words, on: !current.isAllDay && abs(length - seconds) < 1) {
                     if calendar.form?.isAllDay == true { calendar.setFormAllDay(false) }
@@ -1661,11 +1661,11 @@ struct EventFormCard: View {
         added.remove(detail)
     }
 
-    /// One run of chips: a dashed add chip for each detail not shown yet (Place, Notes, Repeat, Alert), then the two details
+    /// One run of chips: an add chip for each detail not shown yet (Place, Notes, Repeat, Alert), then the two details
     /// that are only on or off (Meet link, Show as free) as toggles.
     private func addLine(_ current: CalendarModel.Form) -> some View {
         let shown = Set(shownDetails(current))
-        return Flow(spacing: Space.s, lineSpacing: Space.s) {
+        return Flow(spacing: Space.xl, lineSpacing: Space.s) {
             if !shown.contains(.place) {
                 Chip(kind: .add, title: "Place") { add(.place, focusing: .place) }
             }

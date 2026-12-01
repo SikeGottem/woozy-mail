@@ -173,10 +173,10 @@ struct KeySheet: View {
                 }
                 ForEach(section.rows) { row in
                     GridRow {
-                        // Keys pressed together touch; keys that are alternatives ("J", "K") sit a little apart.
-                        HStack(spacing: Space.xs) {
+                        // Keys pressed together are written together ("⌘K"); alternatives ("J", "K") sit a little apart.
+                        HStack(spacing: Space.s) {
                             ForEach(Array(KeyHelp.caps(row.caps).enumerated()), id: \.offset) { _, keys in
-                                HStack(spacing: Space.hair) { ForEach(Array(keys.enumerated()), id: \.offset) { _, cap in KeyCap(text: cap) } }
+                                KeyCap(text: keys.joined())
                             }
                         }
                         Text(row.words).type(.note).foregroundStyle(ink.primary)

@@ -32,7 +32,8 @@ struct WaitingReplyCard: View {
                             MailButton(title: Verb.send, role: .primary, size: .compact, busy: model.sendingKey == row.id,
                                        help: "Send this reply to \(model.replyWords(row).sendTo)") { Task { await model.sendWaitingReply() } }
                         }
-                        MailButton(title: Verb.edit, size: .compact, help: Verb.help(Verb.edit, key: "R")) { model.startDraft() }
+                        TextButton(title: Verb.edit, tone: .accent, help: Verb.help(Verb.edit, key: "R")) { model.startDraft() }
+                            .padding(.leading, waiting.canSendFromCard ? Space.l - Space.s : 0)
                         Spacer(minLength: Space.s)
                         TextButton(title: Verb.discardDraft, tone: .destructive) { model.discardWaitingReply(row) }
                     }
@@ -80,12 +81,12 @@ struct AdjustLine<F: Hashable>: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: Space.s) {
+            HStack(alignment: .center, spacing: Space.xl) {
                 chips
                 blank.frame(minWidth: 280, idealWidth: 280, maxWidth: .infinity)
             }
             VStack(alignment: .leading, spacing: Space.s) {
-                HStack(spacing: Space.s) { chips }
+                HStack(spacing: Space.xl) { chips }
                 blank.frame(maxWidth: .infinity)
             }
         }
