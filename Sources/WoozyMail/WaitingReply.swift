@@ -66,7 +66,8 @@ extension WaitingReplyCard {
     }
 }
 
-/// Under a reply in the pane: change it by asking. Three one-click changes, then a blank for anything else. The reply stays on
+/// Under a reply in the pane: change it by asking. Three accent doing words, then a blank for anything else, on one line
+/// while there is room. The reply stays on
 /// show while the change is made.
 struct AdjustLine<F: Hashable>: View {
     @Bindable var model: AppModel
@@ -83,12 +84,12 @@ struct AdjustLine<F: Hashable>: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: Space.xl) {
+            HStack(alignment: .center, spacing: Space.l) {
                 chips
-                blank.frame(minWidth: 280, idealWidth: 280, maxWidth: .infinity)
+                blank.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity)
             }
             VStack(alignment: .leading, spacing: Space.s) {
-                HStack(spacing: Space.xl) { chips }
+                HStack(spacing: Space.l) { chips }
                 blank.frame(maxWidth: .infinity)
             }
         }
@@ -96,9 +97,12 @@ struct AdjustLine<F: Hashable>: View {
 
     @ViewBuilder private var chips: some View {
         ForEach(AppModel.quickChanges, id: \.self) { change in
-            Chip(kind: .choice, title: change, busy: adjusting == change) { Task { await model.adjustDraft(change) } }
-                .disabled(!model.canAdjust)
-                .accessibilityHint("Changes the reply in the box")
+            TextButton(title: change, tone: .accent, busy: adjusting == change, help: "Make the reply \(change.lowercased())") {
+                Task { await model.adjustDraft(change) }
+            }
+            // The one on its way keeps full strength; busy already takes no clicks.
+            .disabled(!model.canAdjust && adjusting != change)
+            .accessibilityHint("Changes the reply in the box")
         }
     }
 

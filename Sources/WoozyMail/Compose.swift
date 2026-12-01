@@ -489,7 +489,9 @@ struct ComposeView: View {
                 if compose.accounts.count > 1 {
                     row("From") {
                         let current = compose.accounts.first { $0.id == compose.accountID }
-                        Dropdown(title: current.map { "\($0.label), \($0.email)" } ?? "Pick an account", dot: current.map(ink.accountDot), label: "From") {
+                        // Words on the field's hairline, like the other rows: the account is picked, not typed.
+                        MenuWord(title: current.map { "\($0.label), \($0.email)" } ?? "Pick an account", style: .body, dot: current.map(ink.accountDot),
+                                 label: "From") {
                             ForEach(compose.accounts) { account in
                                 Button { compose.accountID = account.id } label: {
                                     if account.id == compose.accountID {
@@ -500,7 +502,6 @@ struct ComposeView: View {
                                 }
                             }
                         }
-                        .frame(maxWidth: 360, alignment: .leading)
                         .disabled(compose.sending)
                     }
                 }
@@ -509,12 +510,14 @@ struct ComposeView: View {
                         field("To", prompt: "Name or address", text: $compose.to, focus: .to) {
                             if !compose.pickFirst(for: .to) { focus = compose.showsCc ? .cc : (compose.showsBcc ? .bcc : .subject) }
                         }
-                        if !compose.showsCc {
-                            Chip(kind: .add, title: "Cc", label: "Cc") { compose.showsCc = true; focus = .cc }
-                        }
-                        if !compose.showsBcc {
-                            Chip(kind: .add, title: "Bcc", label: "Bcc") { compose.showsBcc = true; focus = .bcc }
-                                .help("People who get it without the others seeing")
+                        // Quiet words: optional, so they never compete with the address.
+                        HStack(spacing: Space.l) {
+                            if !compose.showsCc {
+                                TextButton(title: "Cc", tone: .quiet, help: "Add Cc") { compose.showsCc = true; focus = .cc }
+                            }
+                            if !compose.showsBcc {
+                                TextButton(title: "Bcc", tone: .quiet, help: "People who get it without the others seeing") { compose.showsBcc = true; focus = .bcc }
+                            }
                         }
                     }
                 }

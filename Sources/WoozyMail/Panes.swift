@@ -262,19 +262,14 @@ struct DraftPane: View {
     var body: some View {
         let names = model.replyNames(row)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                DraftSentence(label: "Say what the reply should say", line: $model.draft.line, placeholder: "what you want to say",
-                              focus: $focus, field: .line, ready: writeReady, writing: draft.writing, disabled: draft.sending,
-                              submit: {
-                                  // The blank still says what the reply was written from: Return goes on to the reply instead of writing it again.
-                                  if model.lineIsWritten { focus = .text } else { Task { await model.writeFromLine() } }
-                              },
-                              draft: { Task { await model.writeFromLine() } }) { prefix(names) }
-                IconButton(icon: "xmark", label: "Close reply", help: "Close, Esc. Your reply is kept.") { model.closePane() }
-                    .disabled(draft.sending)
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
-                    .padding(.trailing, -(Height.compact - IconSize.control) / 2)
-            }
+            // No close button of its own: the toolbar's close circle closes the reply, so the blank gets the width.
+            DraftSentence(label: "Say what the reply should say", line: $model.draft.line, placeholder: "what you want to say",
+                          focus: $focus, field: .line, ready: writeReady, writing: draft.writing, disabled: draft.sending,
+                          submit: {
+                              // The blank still says what the reply was written from: Return goes on to the reply instead of writing it again.
+                              if model.lineIsWritten { focus = .text } else { Task { await model.writeFromLine() } }
+                          },
+                          draft: { Task { await model.writeFromLine() } }) { prefix(names) }
             if !directions.isEmpty {
                 Flow(spacing: Space.xl, lineSpacing: Space.s) {
                     ForEach(directions, id: \.self) { direction in
