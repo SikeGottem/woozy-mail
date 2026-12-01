@@ -1,0 +1,358 @@
+<!-- Clickable mockup of the Tasks screen for Woozy Mail: project trees with a now line, plus table and board views over the same tasks. Sample data only. -->
+<meta charset="utf-8">
+<title>Woozy Tasks Prototype</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* Tokens copied from mail-prototype.html and Ink.swift (Woozy Todo Classic), value for value. */
+:root {
+  --surface: rgb(250,250,252); --sidebar: rgb(240,240,244); --paper: #fff;
+  --ink: rgb(22,22,26); --ink2: rgb(98,98,108);
+  --accent: rgb(0,88,208); --amber: rgb(156,84,0); --red: rgb(190,30,30); --green: rgb(20,140,70);
+  --wash: rgba(20,20,40,.055); --hover: rgba(20,20,40,.06); --selection: rgba(0,88,208,.12);
+  --rule: rgba(20,20,40,.14); --button: rgba(20,20,40,.09); --on-accent: #fff; --raised: #fff;
+  --rim: rgba(20,20,40,.10); --shadow: rgba(20,20,40,.16);
+  --dot-robot: rgb(196,92,20); --dot-game: rgb(20,140,70); --dot-brand: rgb(120,70,190); --dot-errands: rgb(0,120,140); --dot-study: rgb(0,88,208);
+  --t-title: 22px; --t-body: 16px; --t-note: 14px; --t-small: 12px;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --surface: rgb(28,28,30); --sidebar: rgb(21,21,23); --paper: rgb(34,34,37);
+  --ink: rgb(240,240,244); --ink2: rgb(160,160,170);
+  --accent: rgb(120,180,255); --amber: rgb(255,190,90); --red: rgb(255,130,120); --green: rgb(70,215,120);
+  --wash: rgba(255,255,255,.07); --hover: rgba(255,255,255,.07); --selection: rgba(120,180,255,.18);
+  --rule: rgba(255,255,255,.16); --button: rgba(255,255,255,.12); --on-accent: rgb(10,20,40); --raised: rgb(40,40,43);
+  --rim: rgba(255,255,255,.10); --shadow: rgba(0,0,0,.5);
+  --dot-robot: rgb(255,160,90); --dot-game: rgb(70,215,120); --dot-brand: rgb(185,150,255); --dot-errands: rgb(90,200,215); --dot-study: rgb(120,180,255);
+  color-scheme: dark } }
+:root[data-theme="dark"] {
+  --surface: rgb(28,28,30); --sidebar: rgb(21,21,23); --paper: rgb(34,34,37);
+  --ink: rgb(240,240,244); --ink2: rgb(160,160,170);
+  --accent: rgb(120,180,255); --amber: rgb(255,190,90); --red: rgb(255,130,120); --green: rgb(70,215,120);
+  --wash: rgba(255,255,255,.07); --hover: rgba(255,255,255,.07); --selection: rgba(120,180,255,.18);
+  --rule: rgba(255,255,255,.16); --button: rgba(255,255,255,.12); --on-accent: rgb(10,20,40); --raised: rgb(40,40,43);
+  --rim: rgba(255,255,255,.10); --shadow: rgba(0,0,0,.5);
+  --dot-robot: rgb(255,160,90); --dot-game: rgb(70,215,120); --dot-brand: rgb(185,150,255); --dot-errands: rgb(90,200,215); --dot-study: rgb(120,180,255);
+  color-scheme: dark }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--sidebar); color: var(--ink); font: var(--t-body)/1.35 var(--font); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+.note { font-size: var(--t-note); } .sec { color: var(--ink2); }
+
+/* Mockup-only strip, not part of the app. */
+.proto { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 50; display: flex; gap: 8px; align-items: center;
+  background: var(--raised); border: .75px solid var(--rule); border-radius: 14px; padding: 6px 8px 6px 14px; font-size: var(--t-note);
+  box-shadow: 0 6px 18px var(--shadow), 0 1px 2px var(--shadow); }
+
+.win { display: grid; grid-template-columns: 300px 1fr; height: 100vh; min-width: 0; }
+.side { padding: 12px 0 64px; overflow: auto; }
+.titlebar { display: flex; align-items: center; gap: 12px; padding: 0 16px 0 18px; height: 28px; }
+.lights { display: flex; gap: 8px; } .lights i { width: 12px; height: 12px; border-radius: 50%; background: var(--rule); display: block; }
+.seg { display: inline-flex; background: var(--wash); border-radius: 999px; padding: 2px; }
+.seg button { height: 24px; padding: 0 12px; border-radius: 999px; font-size: var(--t-note); color: var(--ink2); }
+.seg button.on { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 .5px var(--rim); }
+.seg.big button { height: 32px; }
+.sideHead { padding: 28px 32px 0; font: 700 var(--t-title)/1.2 var(--font); }
+.sh { padding: 24px 32px 8px; font-size: var(--t-note); font-weight: 600; color: var(--ink2); display: flex; justify-content: space-between; }
+.sh span { font-weight: 400; }
+.prow { display: grid; grid-template-columns: 1fr auto; align-items: baseline; margin: 0 10px 2px; padding: 8px 22px; border-radius: 10px; cursor: pointer; }
+.prow:hover { background: var(--hover); }
+.prow.on { background: var(--paper); box-shadow: 0 0 0 .5px var(--rim); }
+.prow .name { display: flex; align-items: baseline; gap: 8px; margin-left: -16px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; transform: translateY(-1px); }
+.prow .where { grid-column: 1 / -1; font-size: var(--t-note); color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prow .count { font-size: var(--t-note); color: var(--ink2); }
+.addline { margin: 6px 32px 0; display: flex; gap: 8px; align-items: center; color: var(--ink2); border-bottom: .5px solid var(--rule); height: 28px; font-size: var(--t-note); margin-left: 14px; padding-left: 0; }
+.addline b { width: 18px; text-align: center; font-weight: 500; }
+
+.sheet { background: var(--paper); border-radius: 16px; margin: 12px 12px 12px 0; overflow: auto; position: relative; }
+.toolbar { display: flex; align-items: center; gap: 12px; padding: 16px 24px 0 40px; height: 60px; position: sticky; top: 0; background: var(--paper); z-index: 5; }
+.toolbar h1 { font: 700 var(--t-title)/1 var(--font); margin: 0; display: flex; align-items: center; gap: 10px; }
+.sp { flex: 1; }
+.primary { height: 36px; padding: 0 14px 0 12px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.primary:hover { opacity: .92; } .primary:active { transform: scale(.96); }
+.primary.compact { height: 28px; border-radius: 7px; font-size: var(--t-note); padding: 0 12px; }
+.tbtn { height: 28px; padding: 0 8px; margin: 0 -8px; border-radius: 7px; font-size: var(--t-note); font-weight: 600; color: var(--accent); }
+.tbtn:hover { background: var(--hover); } .tbtn.quiet { color: var(--ink2); font-weight: 400; }
+.sub { padding: 4px 40px 0; font-size: var(--t-note); color: var(--ink2); }
+.sub b { color: var(--ink); font-weight: 600; }
+
+/* Trunk view */
+.tree { position: relative; margin: 40px 40px 160px 40px; }
+.tree svg { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.node { position: absolute; width: 236px; transform: translate(-12px, -6px); padding: 6px 12px 8px; border-radius: 10px; cursor: pointer; transition: background .12s; }
+.node:hover { background: var(--hover); }
+.node .t { display: flex; gap: 10px; align-items: flex-start; }
+.node .tt { text-wrap: pretty; }
+.node .c { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--ink2); flex: none; margin-top: 2px; background: var(--paper); position: relative; z-index: 1; }
+.node.done { padding-top: 4px; padding-bottom: 4px; }
+.node.done .tt { color: var(--ink2); font-size: var(--t-note); line-height: 20px; }
+.node.done .c { background: var(--green); border-color: var(--green); }
+.node.done .c::after { content: ""; display: block; width: 4px; height: 7px; border: solid var(--paper); border-width: 0 1.5px 1.5px 0; transform: translate(4.5px, 2px) rotate(45deg); }
+.node.now { background: var(--paper); box-shadow: 0 0 0 .75px var(--rule), 0 6px 18px var(--shadow), 0 1px 2px var(--shadow); }
+.node.now .c { border-color: var(--accent); border-width: 2px; }
+.node.now .c::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--accent); }
+.node.open .c { border-color: var(--accent); }
+.node.wait .c { border-style: dashed; }
+.node.goal .tt { font-weight: 600; }
+.node.goal .c { border-radius: 5px; }
+.node .m { font-size: var(--t-note); color: var(--ink2); margin: 4px 0 0 26px; }
+.node .m.a { color: var(--accent); font-weight: 600; }
+.node.sel { background: var(--selection); }
+.nowline { position: absolute; left: -40px; right: -40px; height: 0; border-top: 1.5px solid var(--red); z-index: 2; pointer-events: none; }
+.nowline::before { content: ""; position: absolute; left: 44px; top: -4.75px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+.nowline span { position: absolute; right: 40px; top: -9px; font-size: var(--t-small); font-weight: 600; color: var(--red); background: var(--paper); padding: 0 0 0 8px; line-height: 16px; }
+.lane-label { position: absolute; font-size: var(--t-note); color: var(--ink2); font-weight: 600; margin-left: 26px; }
+.goal-label { margin-left: 0; }
+.ideas { position: absolute; left: 0; right: 0; }
+.ideas-h { font-size: var(--t-note); font-weight: 600; color: var(--ink2); display: flex; gap: 6px; align-items: baseline; padding-top: 24px; border-top: .5px solid var(--rule); margin-bottom: 8px; }
+.ideas-h span { font-weight: 400; } .ideas-h .hint { margin-left: auto; }
+.bud-row { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.bud { display: flex; align-items: center; gap: 8px; height: 28px; cursor: grab; padding: 0 8px; margin: 0 -8px; border-radius: 7px; font-size: var(--t-note); }
+.bud:hover { background: var(--hover); }
+.bud.add { color: var(--ink2); cursor: pointer; }
+.bud i { width: 10px; height: 10px; border-radius: 50%; border: 1.25px dashed var(--ink2); display: inline-block; }
+.sub .sep { display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--ink2); margin: 0 10px; vertical-align: middle; }
+
+/* Floating card */
+.card { position: absolute; width: 320px; background: var(--raised); border: .75px solid var(--rule); border-radius: 14px; padding: 16px; z-index: 20;
+  box-shadow: 0 6px 18px var(--shadow), 0 1px 2px var(--shadow); display: none; }
+.card.on { display: block; }
+.card h3 { font: 600 var(--t-title)/1.2 var(--font); margin: 0 0 12px; }
+.frow { display: grid; grid-template-columns: 76px 1fr; align-items: baseline; min-height: 28px; font-size: var(--t-note); gap: 0 8px; margin-bottom: 6px; }
+.frow .l { color: var(--ink2); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.chip { height: 24px; display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
+.chip.add { color: var(--ink2); }
+.foot { display: flex; align-items: center; gap: 16px; margin-top: 16px; white-space: nowrap; }
+
+/* Frontier view */
+.frontier { margin: 24px 32px 120px; max-width: 640px; }
+.fr { display: grid; grid-template-columns: 28px 1fr; padding: 10px 0; border-bottom: .5px solid var(--rule); }
+.fr .c { width: 16px; height: 16px; border: 1.5px solid var(--accent); border-radius: 50%; margin-top: 4px; }
+.fr .u { font-size: var(--t-note); color: var(--ink2); margin-top: 2px; }
+.fr .u b { color: var(--ink); font-weight: 500; }
+.donepile { margin-top: 24px; font-size: var(--t-note); color: var(--ink2); }
+
+/* Table and board */
+.table { margin: 16px 20px 120px; font-size: var(--t-note); border-collapse: collapse; width: calc(100% - 40px); }
+.table th { text-align: left; font-weight: 600; color: var(--ink2); padding: 8px 12px; border-bottom: .5px solid var(--rule); white-space: nowrap; }
+.table td { padding: 8px 12px; border-bottom: .5px solid var(--rule); vertical-align: baseline; }
+.table tr:hover td { background: var(--hover); }
+.table .grp td { color: var(--ink2); font-weight: 600; padding-top: 20px; background: none !important; }
+.table td:first-child { font-size: var(--t-body); }
+.status { display: inline-flex; align-items: center; gap: 6px; }
+.filters { display: flex; gap: 24px; padding: 12px 32px 0; font-size: var(--t-note); color: var(--ink2); }
+.filters b { color: var(--ink); font-weight: 600; }
+.board { display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 16px; margin: 16px 20px 120px; }
+.col h4 { margin: 0 0 8px 12px; font-size: var(--t-note); color: var(--ink2); font-weight: 600; }
+.bc { background: var(--wash); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+.bc .m { font-size: var(--t-note); color: var(--ink2); margin-top: 2px; display: flex; gap: 6px; align-items: baseline; }
+.hidden { display: none !important; }
+@media (max-width: 760px) { .win { grid-template-columns: 1fr; } .side { display: none; } .sheet { margin: 0; border-radius: 0; } .proto { flex-wrap: wrap; width: calc(100% - 32px); } }
+</style>
+
+<div class="win">
+  <aside class="side">
+    <div class="titlebar">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <div class="seg"><button>Mail</button><button>Calendar</button><button class="on">Tasks</button></div>
+    </div>
+    <div class="sideHead">Projects</div>
+    <div id="plist"></div>
+    <div class="addline"><b>+</b>New project</div>
+    <div class="sh">Not in a project <span>5</span></div>
+    <div id="loose"></div>
+    <div class="sh" style="padding-top:40px;font-weight:400">Sample data</div>
+  </aside>
+
+  <main class="sheet" id="sheet">
+    <div class="toolbar">
+      <h1 id="ptitle"><span class="dot" style="background:var(--dot-robot);width:10px;height:10px"></span>Robot arm</h1>
+      <div class="sp"></div>
+      <div class="seg big" id="views"><button data-v="tree" class="on">Tree</button><button data-v="table">Table</button><button data-v="board">Board</button></div>
+      <button class="primary"><span style="font-weight:500">+</span> Add step</button>
+    </div>
+    <div class="sub" id="psub"></div>
+
+    <section id="v-tree">
+      <div class="tree" id="tree"><svg id="wires"></svg></div>
+      <div class="frontier hidden" id="frontier"></div>
+    </section>
+
+    <section id="v-table" class="hidden">
+      <div class="filters"><span>Show <b>All projects</b></span><span>Group by <b>Project</b></span><span>Sort by <b>Order in tree</b></span><span>Hide <b>Done</b></span></div>
+      <table class="table" id="table"></table>
+    </section>
+
+    <section id="v-board" class="hidden">
+      <div class="filters"><span>Columns by <b>Where it is</b></span><span>Show <b>All projects</b></span></div>
+      <div class="board" id="board"></div>
+    </section>
+
+    <div class="card" id="card"></div>
+  </main>
+</div>
+
+<div class="proto" id="proto">
+  <span class="sec">Mockup. Tree style:</span>
+  <div class="seg"><button data-s="trunk" class="on">Trunk</button><button data-s="frontier">Frontier</button></div>
+  <button class="tbtn quiet" id="theme">Dark</button>
+</div>
+
+<script>
+// Sample project. "deps" are task_dependencies rows; lane and row are where the tree puts each step, worked out from the deps.
+const P = {
+  robot: { name: "Robot arm", dot: "--dot-robot", steps: [
+    { id: 1, t: "Pick the servos", s: "done", lane: 0, row: 0, deps: [] },
+    { id: 2, t: "Order parts", s: "done", lane: 0, row: 1, deps: [1] },
+    { id: 3, t: "Print the base and shoulder", s: "done", lane: 0, row: 2, deps: [2] },
+    { id: 4, t: "Wire the servo driver to the Pi", short: "the wiring", s: "now", lane: 0, row: 3, deps: [3], note: "started Sunday" },
+    { id: 6, t: "Calibrate each servo's range", short: "calibration", s: "wait", lane: 0, row: 4, deps: [4] },
+    { id: 7, t: "First reach test", short: "the reach test", s: "wait", lane: 0, row: 5, deps: [6, 5] },
+    { id: 10, t: "Pick up a cup and put it down", s: "wait", lane: 0, row: 6, deps: [7, 8], goal: true },
+    { id: 5, t: "Write the inverse kinematics", short: "the kinematics", s: "open", lane: 1, row: 3, deps: [1] },
+    { id: 9, t: "Measure what it should lift", short: "measuring", s: "open", lane: 2, row: 3, deps: [] },
+    { id: 8, t: "Design the gripper", short: "the gripper", s: "wait", lane: 2, row: 4, deps: [9] },
+  ], buds: ["Mount a camera", "Voice control?", "Second arm"] },
+  game: { name: "Tidepool game", dot: "--dot-game", where: "Playtest build, 2 can start" },
+  brand: { name: "Fernhill rebrand", dot: "--dot-brand", where: "Signage proof, waiting on Maren" },
+  study: { name: "Site studio", dot: "--dot-study", where: "Site analysis, due Fri" },
+};
+const LOOSE = [["Pick up dry cleaning", "Errands", "--dot-errands"], ["Renew the library card", "Errands", "--dot-errands"], ["Reply to Jonah about the Saltline photos", "Off-hand", "--dot-errands"], ["Water the plants", "Errands", "--dot-errands"], ["Return the desk lamp", "Errands", "--dot-errands"]];
+const steps = P.robot.steps, byId = Object.fromEntries(steps.map(s => [s.id, s]));
+const name = id => byId[id].t;
+const unlocks = id => steps.filter(s => s.deps.includes(id));
+const canStart = s => s.s !== "done" && s.deps.every(d => byId[d].s === "done");
+const $ = q => document.querySelector(q);
+
+// Sidebar: each project says where it is, never a percentage.
+$("#plist").innerHTML = Object.entries(P).map(([k, p]) => `
+  <div class="prow ${k === "robot" ? "on" : ""}"><div class="name"><span class="dot" style="background:var(${p.dot})"></span>${p.name}</div>
+  <div class="where">${k === "robot" ? "Wiring the servo driver, 2 more can start" : p.where}</div></div>`).join("");
+$("#loose").innerHTML = LOOSE.map(([t]) => `<div class="prow"><div>${t}</div></div>`).join("");
+
+const done = steps.filter(s => s.s === "done").length;
+const open = steps.filter(s => s.s === "open").length;
+$("#psub").innerHTML = `Goal: <b>${steps.find(s => s.goal).t}</b><span class="sep"></span>${done} of ${steps.length} done<span class="sep"></span>${open} more can start`;
+
+// Trunk: the line to the goal runs down the left; side lines run beside it and join where they're needed.
+// What's done packs tight above the red now line, so the screen is mostly about what's next.
+const COLX = [0, 288, 552], TOP = 8, DONE_ROW = 40, ROW = 92, NOW_GAP = 44;
+const doneRows = 3;
+const rowY = r => r < doneRows ? TOP + r * DONE_ROW : TOP + doneRows * DONE_ROW + NOW_GAP + (r - doneRows) * ROW;
+const LANES = { 1: "Software", 2: "Gripper" };
+function drawTree() {
+  const tree = $("#tree");
+  tree.querySelectorAll(".node,.nowline,.lane-label,.ideas,.goal-label").forEach(e => e.remove());
+  const lastRow = Math.max(...steps.map(s => s.row));
+  const treeH = rowY(lastRow) + 64;
+  tree.style.height = treeH + "px";
+  for (const s of steps) {
+    const el = document.createElement("div");
+    const cls = s.s === "now" ? "now" : s.s === "done" ? "done" : canStart(s) ? "open" : "wait";
+    el.className = `node ${cls} ${s.goal ? "goal" : ""}`;
+    el.style.left = COLX[s.lane] + "px"; el.style.top = rowY(s.row) + "px"; el.dataset.id = s.id;
+    const waiting = s.deps.filter(d => byId[d].s !== "done");
+    const meta = s.s === "now" ? `<div class="m a">Doing now · ${s.note}</div>`
+      : s.s === "done" ? ""
+      : canStart(s) ? `<div class="m a">Can start</div>`
+      : `<div class="m">After ${waiting.map(d => byId[d].short || name(d)).join(" and ")}</div>`;
+    el.innerHTML = `<div class="t"><span class="c"></span><span class="tt">${s.t}</span></div>${meta}`;
+    el.onclick = e => { e.stopPropagation(); openCard(s, el); };
+    tree.appendChild(el);
+  }
+  const nl = document.createElement("div"); nl.className = "nowline"; nl.style.top = (rowY(doneRows) - NOW_GAP / 2 + 2) + "px";
+  nl.innerHTML = "<span>You are here</span>"; tree.appendChild(nl);
+  for (const [lane, label] of Object.entries(LANES)) {
+    const first = Math.min(...steps.filter(s => s.lane == lane).map(s => s.row));
+    const e = document.createElement("div"); e.className = "lane-label"; e.textContent = label;
+    e.style.left = COLX[lane] + "px"; e.style.top = (rowY(first) - NOW_GAP / 2 - 22) + "px"; tree.appendChild(e);
+  }
+
+  // Wires run on right angles with soft corners. Branching out turns just under its source; joining back turns just above its target,
+  // so no wire ever crosses a step's words. Finished wires are solid green, the rest dashed.
+  const cx = s => COLX[s.lane] + 8, top = s => rowY(s.row) + 9, bot = s => rowY(s.row) + 25, R = 10;
+  const W = [];
+  for (const s of steps) for (const d of s.deps) {
+    const a = byId[d], x1 = cx(a), y1 = bot(a), x2 = cx(s), y2 = top(s);
+    let path;
+    if (x1 === x2) path = `M${x1},${y1} V${y2}`;
+    else {
+      const turn = s.lane > a.lane ? y1 + 7 : y2 - 22, dir = Math.sign(x2 - x1);
+      path = `M${x1},${y1} V${turn - R} Q${x1},${turn} ${x1 + dir * R},${turn} H${x2 - dir * R} Q${x2},${turn} ${x2},${turn + R} V${y2}`;
+    }
+    const doneWire = a.s === "done";
+    W.push(`<path d="${path}" fill="none" stroke="${doneWire ? "var(--green)" : "var(--rule)"}" stroke-width="1.5" ${doneWire ? "" : 'stroke-dasharray="2 4" stroke-linecap="round"'}/>`);
+  }
+  $("#wires").innerHTML = W.join("");
+  $("#wires").setAttribute("width", 900); $("#wires").setAttribute("height", treeH);
+
+  const ideas = document.createElement("div"); ideas.className = "ideas"; ideas.style.top = (treeH + 40) + "px";
+  ideas.innerHTML = `<div class="ideas-h">Ideas <span>${P.robot.buds.length}</span><span class="hint">Drag one onto a step to put it on the tree</span></div>
+    <div class="bud-row">${P.robot.buds.map(x => `<div class="bud"><i></i>${x}</div>`).join("")}<div class="bud add">+ Idea</div></div>`;
+  tree.appendChild(ideas);
+  tree.style.marginBottom = "160px";
+}
+
+function openCard(s, el) {
+  document.querySelectorAll(".node.sel").forEach(n => n.classList.remove("sel"));
+  el.classList.add("sel");
+  const card = $("#card");
+  const st = s.s === "done" ? "Done" : s.s === "now" ? "Doing now" : canStart(s) ? "Can start" : "Waiting";
+  card.innerHTML = `<h3>${s.t}</h3>
+    <div class="frow"><span class="l">Where</span><span>${st}</span></div>
+    <div class="frow"><span class="l">After</span><span class="chips">${s.deps.map(d => `<span class="chip">${byId[d].s === "done" ? "✓ " : ""}${name(d)}</span>`).join("") || '<span class="sec">Nothing, it can start any time</span>'}<span class="chip add">+ Add</span></span></div>
+    <div class="frow"><span class="l">Unlocks</span><span class="chips">${unlocks(s.id).map(u => `<span class="chip">${u.t}</span>`).join("") || '<span class="sec">Nothing yet</span>'}</span></div>
+    <div class="frow"><span class="l">Due</span><span class="chips"><span class="chip add">+ Date</span></span></div>
+    <div class="foot">${s.s === "done" ? '<button class="tbtn">Undo done</button>' : '<button class="primary compact">Done</button>'}
+      <button class="tbtn">Add after</button><button class="tbtn">Add beside</button><div class="sp"></div><button class="tbtn quiet" style="color:var(--red)">Delete</button></div>`;
+  const r = el.getBoundingClientRect(), sh = $("#sheet").getBoundingClientRect();
+  card.style.left = Math.min(r.right - sh.left + 16, sh.width - 340) + "px";
+  card.style.top = (r.top - sh.top + $("#sheet").scrollTop - 8) + "px";
+  card.classList.add("on");
+}
+document.addEventListener("click", e => { if (!e.target.closest(".card")) { $("#card").classList.remove("on"); document.querySelectorAll(".node.sel").forEach(n => n.classList.remove("sel")); } });
+
+// Frontier: only what can be done now, each with what it opens up. The rest of the tree is one line.
+function drawFrontier() {
+  const f = steps.filter(s => s.s === "now" || canStart(s));
+  $("#frontier").innerHTML = `<div class="sec note" style="margin-bottom:8px">What you can do now</div>` + f.map(s => {
+    const u = unlocks(s.id);
+    return `<div class="fr"><span class="c" style="${s.s === "now" ? "border-width:2px" : ""}"></span><div>${s.t}${s.s === "now" ? ' <span class="note" style="color:var(--accent);font-weight:600">Doing now</span>' : ""}
+      <div class="u">${u.length ? "Opens up <b>" + u.map(x => x.t).join("</b> and <b>") + "</b>" : ""}</div></div></div>`;
+  }).join("") + `<div class="donepile">${done} done behind you. ${steps.filter(s => s.s === "wait").length} waiting further on. <button class="tbtn">Show the whole tree</button></div>`;
+}
+
+// Table: every task in every project, one row each, with dependencies as a column like Notion's relation.
+function drawTable() {
+  const row = (t, st, due, after, dot) => `<tr><td>${t}</td><td><span class="status"><span class="dot" style="background:${st[1]}"></span>${st[0]}</span></td><td class="sec">${due}</td><td class="sec">${after}</td></tr>`;
+  const S = s => s.s === "done" ? ["Done", "var(--green)"] : s.s === "now" ? ["Doing now", "var(--accent)"] : canStart(s) ? ["Can start", "var(--accent)"] : ["Waiting", "var(--rule)"];
+  $("#table").innerHTML = `<tr><th>Task</th><th>Where</th><th>Due</th><th>After</th></tr>
+    <tr class="grp"><td colspan="4"><span class="dot" style="background:var(--dot-robot)"></span> Robot arm</td></tr>` +
+    steps.filter(s => s.s !== "done").map(s => row(s.t, S(s), "", s.deps.map(name).join(", "))).join("") +
+    `<tr class="grp"><td colspan="4"><span class="dot" style="background:var(--dot-errands)"></span> Errands and off-hand</td></tr>` +
+    LOOSE.map(([t, a]) => row(t, ["Can start", "var(--accent)"], t === "Water the plants" ? "Wed 9 Dec" : "", "")).join("");
+}
+function drawBoard() {
+  const cols = [["Doing now", s => s.s === "now"], ["Can start", s => canStart(s) && s.s !== "now"], ["Waiting", s => s.s === "wait" && !canStart(s)], ["Done", s => s.s === "done"]];
+  $("#board").innerHTML = cols.map(([h, f]) => `<div class="col"><h4>${h}</h4>${steps.filter(f).map(s => `<div class="bc">${s.t}<div class="m"><span class="dot" style="background:var(--dot-robot)"></span>Robot arm</div></div>`).join("")}${h === "Can start" ? LOOSE.slice(0, 3).map(([t, a]) => `<div class="bc">${t}<div class="m"><span class="dot" style="background:var(--dot-errands)"></span>${a}</div></div>`).join("") : ""}</div>`).join("");
+}
+
+drawTree(); drawFrontier(); drawTable(); drawBoard();
+document.querySelectorAll("#views button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#views button").forEach(x => x.classList.toggle("on", x === b));
+  ["tree", "table", "board"].forEach(v => $("#v-" + v).classList.toggle("hidden", v !== b.dataset.v));
+  $("#proto").style.visibility = b.dataset.v === "tree" ? "visible" : "hidden";
+});
+document.querySelectorAll("#proto [data-s]").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#proto [data-s]").forEach(x => x.classList.toggle("on", x === b));
+  $("#tree").classList.toggle("hidden", b.dataset.s !== "trunk"); $("#frontier").classList.toggle("hidden", b.dataset.s !== "frontier");
+});
+// #table, #board, #frontier open that view directly (used by the overview page).
+const pick = location.hash.slice(1);
+if (pick === "frontier") document.querySelector('#proto [data-s="frontier"]').click();
+else if (pick) document.querySelector(`#views [data-v="${pick}"]`)?.click();
+if (pick) document.getElementById("proto").style.display = "none";
+$("#theme").onclick = () => { const d = document.documentElement; const dark = d.dataset.theme !== "dark"; d.dataset.theme = dark ? "dark" : "light"; $("#theme").textContent = dark ? "Light" : "Dark"; };
+</script>
