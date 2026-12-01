@@ -872,7 +872,7 @@ struct SlotButton: View {
     }
 
     private func name(_ lines: Int) -> some View {
-        Text(title).type(.small, .semibold).foregroundStyle(ink.primary).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
+        Text(title).type(.small, .medium).foregroundStyle(ink.primary).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var when: some View {

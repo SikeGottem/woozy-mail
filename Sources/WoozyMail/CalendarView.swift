@@ -26,7 +26,8 @@ struct ModeSwitch: View {
 // MARK: - Left column
 
 /// The calendar's left column, on the window's ground: the month, a small month grid to jump with, the calendars to switch on
-/// and off, and the events your mail mentions that are not in the calendar yet. It keeps the mail list's one text edge.
+/// and off as one run of words under it, then today's tasks, who needs you and the events your mail mentions that are not in
+/// the calendar yet. It keeps the mail list's one text edge.
 struct CalendarColumn: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
@@ -58,6 +59,11 @@ struct CalendarColumn: View {
                 // Hidden in a narrow window: a swipe there must not step the month.
                 .onDisappear { calendar.miniMonthArea = .zero }
 
+            calendarWords
+                .padding(.leading, Edge.text)
+                .padding(.trailing, Edge.box + Space.xs)
+                .padding(.top, Space.s)
+
             if isSnapshot {
                 lists.frame(maxHeight: .infinity, alignment: .top).clipped()
             } else {
@@ -71,6 +77,21 @@ struct CalendarColumn: View {
         .overlay { if calendar.formDirty { FormCatcher(calendar: calendar) } }
     }
 
+    /// The calendars as one run of words, each its dot and name: a click hides or shows it. A hidden one's dot is hollow and
+    /// its name grey; a view-only one says so in its tooltip.
+    private var calendarWords: some View {
+        Flow(spacing: Space.m, lineSpacing: Space.xs) {
+            ForEach(calendar.calendars) { info in
+                let off = calendar.isHidden(info)
+                CalendarWord(title: info.title, color: Color(hex: info.colorHex), off: off,
+                             help: "\(off ? "Show this calendar" : "Hide this calendar")\(info.canEdit ? "" : ". View only")") {
+                    calendar.toggle(info)
+                }
+                .accessibilityLabel("\(info.title), \(off ? "hidden" : "shown")\(info.canEdit ? "" : ", view only")")
+            }
+        }
+    }
+
     /// Who is waiting on you in mail, while the calendar is in use: a click opens that email beside the week.
     @ViewBuilder private var needsYou: some View {
         let waiting = model.oneScreen ? model.needsYouBeside : []
@@ -80,7 +101,8 @@ struct CalendarColumn: View {
                 ForEach(waiting.prefix(4)) { row in
                     let open = model.emailBesideShown && model.openKey == row.id
                     let ask = freshBrief(row)?.ask ?? row.thread.subject
-                    SidebarRow(title: row.senderName, subtitle: ask, unread: row.thread.isUnread, selected: open, help: "Open this email beside your calendar") {
+                    // The name alone: the ask would be cut in this column, so it is the tooltip.
+                    SidebarRow(title: row.senderName, subtitle: nil, unread: row.thread.isUnread, selected: open, help: ask) {
                         if row.thread.isUnread { Dot(color: ink.accent, size: 8).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 } }
                     } action: {
                         model.showEmail(row.id)
@@ -100,27 +122,8 @@ struct CalendarColumn: View {
     private var lists: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Today's tasks from Woozy Todo, first: they are what the time on the grid is for.
-            if model.tasks.isOn { TasksList(model: model) }
+            if model.tasks.isOn { TasksList(model: model, style: .note) }
             needsYou
-            heading("Calendars")
-            VStack(alignment: .leading, spacing: Space.hair) {
-                ForEach(calendar.calendars) { info in
-                    let off = calendar.isHidden(info)
-                    SidebarRow(title: info.title, muted: off, help: off ? "Show this calendar" : "Hide this calendar") {
-                        Circle()
-                            .fill(off ? .clear : Color(hex: info.colorHex))
-                            .overlay(Circle().strokeBorder(Color(hex: info.colorHex), lineWidth: Stroke.focus))
-                            .frame(width: 10, height: 10)
-                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
-                    } trailing: {
-                        if !info.canEdit { Text("View only").type(.note).foregroundStyle(ink.secondary) }
-                    } action: {
-                        calendar.toggle(info)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(info.title), \(off ? "hidden" : "shown")\(info.canEdit ? "" : ", view only")")
-                }
-            }
 
             let waiting = model.calendarSuggestions
             if !waiting.isEmpty {
@@ -176,14 +179,50 @@ struct CalendarColumn: View {
     }
 }
 
+/// A calendar in the left column's run of words: its 10 pt dot (hollow when hidden) and its name, grey when hidden. Words at
+/// rest; the hover fill hangs past them, as a text button's does.
+private struct CalendarWord: View {
+    var title: String
+    var color: Color
+    var off: Bool
+    var help: String
+    var action: () -> Void
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(off ? .clear : color)
+                    .overlay(Circle().strokeBorder(color, lineWidth: Stroke.focus))
+                    .frame(width: 10, height: 10)
+                Text(title).type(.note).foregroundStyle(off ? ink.secondary : ink.primary).lineLimit(1)
+            }
+            .padding(.horizontal, Edge.word)
+            .frame(minHeight: Height.compact)
+            .background(shape.fill(hovering ? ink.hover : .clear))
+            .contentShape(shape)
+            .animation(Moves.hover, value: hovering)
+        }
+        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        .onHover { hovering = $0 }
+        .help(help)
+        .padding(.horizontal, -Edge.word)
+    }
+}
+
 /// A day's number in a 26 pt circle: the one look for it in the mini month, the week's day names and the month sheet. Today is
 /// the accent fill with its number in `onAccent`; the day the keys act on (or a day on show) is a wash circle; a day outside
-/// the month has a secondary number. Never a ring.
+/// the month has a secondary number, fainter still in the mini month. Never a ring.
 struct DayNumber: View {
     var day: Date
     var isToday: Bool
     var washed = false
     var outside = false
+    /// The mini month: a day outside the month fades further, so the month reads as the month.
+    var faded = false
     var hovering = false
     var style: TypeStyle = .note
     @Environment(\.ink) private var ink
@@ -194,7 +233,7 @@ struct DayNumber: View {
         Text("\(Sydney.calendar.component(.day, from: day))")
             .type(style, isToday ? .semibold : .regular)
             .monospacedDigit()
-            .foregroundStyle(isToday ? ink.onAccent : (outside ? ink.secondary : ink.primary))
+            .foregroundStyle(isToday ? ink.onAccent : (outside ? (faded ? ink.secondary.opacity(0.55) : ink.secondary) : ink.primary))
             .frame(width: Self.size, height: Self.size)
             .background(Circle().fill(isToday ? ink.accent : (washed ? ink.wash : (hovering ? ink.hover : .clear))))
             .animation(Moves.hover, value: hovering)
@@ -211,7 +250,7 @@ private struct MiniMonth: View {
         let grid = calendar.monthGrid
         let month = Sydney.calendar.component(.month, from: calendar.monthAnchor)
         let today = Sydney.calendar.startOfDay(for: calendar.now)
-        VStack(spacing: Space.hair) {
+        VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(Array(["M", "T", "W", "T", "F", "S", "S"].enumerated()), id: \.offset) { _, letter in
                     Text(letter).type(.tiny, .medium).foregroundStyle(ink.secondary).frame(maxWidth: .infinity)
@@ -227,7 +266,7 @@ private struct MiniMonth: View {
                         let onShow = calendar.span != .month && !(calendar.span == .week && calendar.isAligned) && calendar.contains(day)
                         Button { calendar.show(day) } label: {
                             DayNumber(day: day, isToday: day == today, washed: onShow,
-                                      outside: Sydney.calendar.component(.month, from: day) != month, style: .small)
+                                      outside: Sydney.calendar.component(.month, from: day) != month, faded: true, style: .small)
                                 .frame(maxWidth: .infinity)
                                 .contentShape(Rectangle())
                         }
@@ -235,7 +274,6 @@ private struct MiniMonth: View {
                         .accessibilityLabel("\(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: calendar.now))")
                     }
                 }
-                .padding(.vertical, 1)
                 .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(shown ? ink.wash : .clear))
             }
         }
@@ -317,8 +355,11 @@ struct WeekSheet: View {
 
     // MARK: Toolbar
 
-    /// The toolbar in one row, every control 36 tall. Short of room New event keeps its word longest; the title goes first
-    /// (the day names and the month beside it say the same), then New event's word, then the view switch (D, W and M still work).
+    /// The toolbar in one row, every control 36 tall. The period is a short label ('23 – 29 Nov'); in Month it is left out,
+    /// since the left column's title already names the month, except in a narrow window, where that column is hidden and the
+    /// label is the screen's title. Today is a quiet word drawn only while another period is on show; its room is kept, so the
+    /// arrows never move. Short of room New event keeps its word longest; the title goes first (the day names and the month
+    /// beside it say the same), then New event's word, then the view switch (D, W and M still work).
     private var toolbar: some View {
         ViewThatFits(in: .horizontal) {
             toolbarRow(title: true, picker: true, word: true)
@@ -336,9 +377,11 @@ struct WeekSheet: View {
         let tight = compact || shared
         return HStack(spacing: gap) {
             HStack(spacing: Space.s) {
-                if title {
-                    Text(tight ? CalendarPeriod.title(start: calendar.periodStart, span: calendar.span, now: model.now, short: true) : calendar.title)
-                        .type(.title, .bold).foregroundStyle(ink.primary).lineLimit(1).fixedSize()
+                if title && (compact || calendar.span != .month) {
+                    Text(CalendarPeriod.title(start: calendar.periodStart, span: calendar.span, now: model.now, short: true))
+                        // In a narrow window the left column is hidden, so this is the screen's one title.
+                        .type(compact ? .title : .body, compact ? .bold : .semibold)
+                        .foregroundStyle(ink.primary).lineLimit(1).fixedSize()
                         .accessibilityAddTraits(.isHeader)
                 }
                 if calendar.statusLine == .fetching {
@@ -346,8 +389,13 @@ struct WeekSheet: View {
                 }
             }
             Spacer(minLength: 0)
+            let atToday = calendar.showsToday && calendar.isAligned
             TextButton(title: Verb.today, tone: .quiet, size: .regular, help: Verb.help(calendar.span == .day ? Verb.today : "This \(calendar.span.noun)", key: "T")) { calendar.showToday() }
-                .disabled(calendar.showsToday && calendar.isAligned)
+                // Drawn only while another period is on show; its room is kept, so the arrows never move.
+                .opacity(atToday ? 0 : 1)
+                .allowsHitTesting(!atToday)
+                .accessibilityHidden(atToday)
+                .disabled(atToday)
             HStack(spacing: 0) {
                 IconButton(icon: "chevron.left", label: "Previous \(calendar.span.noun)", help: "Previous \(calendar.span.noun), K", size: arrows) { calendar.step(-1) }
                 IconButton(icon: "chevron.right", label: "Next \(calendar.span.noun)", help: "Next \(calendar.span.noun), J", size: arrows) { calendar.step(1) }
@@ -661,16 +709,25 @@ private struct DayColumn: View {
             ZStack(alignment: .topLeading) {
                 EmptyTime(calendar: calendar, day: day, isToday: isToday, columnWidth: geometry.size.width)
                 // Laid out with room kept for a new event the form is filling in; its ghost is drawn in that room.
-                ForEach(calendar.laidOut(on: day).filter { $0.id != CalendarModel.formSlotID }) { placed in
-                    let lane = Lanes.frame(column: placed.column, of: placed.columns, in: geometry.size.width)
-                    let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
-                    let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 18)
-                    // Faded while it is being dragged, or while the form changes it (its ghost shows the new times on top).
-                    let faded = calendar.moving?.event.id == placed.event.id || calendar.editingID == placed.event.id
-                    EventBlock(model: model, event: placed.event, height: height, wide: wide, columnWidth: geometry.size.width)
-                        .frame(width: lane.width, height: height, alignment: .topLeading)
-                        .opacity(faded ? 0.35 : 1)
-                        .offset(x: lane.x, y: top)
+                let laidOut = calendar.laidOut(on: day)
+                // A stack of their own, so a later event lies over the one it overlaps but never over the ghosts or the now line.
+                ZStack(alignment: .topLeading) {
+                    ForEach(laidOut.filter { $0.id != CalendarModel.formSlotID }) { placed in
+                        let cascade = Lanes.cascades(placed, among: laidOut)
+                        let lane = Lanes.frame(column: placed.column, of: placed.columns, in: geometry.size.width, cascade: cascade)
+                        let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
+                        let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 18)
+                        // Faded while it is being dragged, or while the form changes it (its ghost shows the new times on top).
+                        let faded = calendar.moving?.event.id == placed.event.id || calendar.editingID == placed.event.id
+                        EventBlock(model: model, event: placed.event, height: height, wide: wide,
+                                   cascaded: Lanes.liesOver(column: placed.column, of: placed.columns, in: geometry.size.width, cascade: cascade),
+                                   columnWidth: geometry.size.width)
+                            .frame(width: lane.width, height: height, alignment: .topLeading)
+                            .opacity(faded ? 0.35 : 1)
+                            .offset(x: lane.x, y: top)
+                            // A later event in a cascade lies over the one it overlaps.
+                            .zIndex(Double(placed.column))
+                    }
                 }
                 SketchGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
                 FormGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
@@ -792,8 +849,9 @@ private struct FormGhost: View {
 
     /// The room the day column keeps for the new event, so the ghost sits exactly where the block will.
     private func keptSlot(on day: Date) -> (x: CGFloat, width: CGFloat) {
-        guard let placed = calendar.laidOut(on: day).first(where: { $0.id == CalendarModel.formSlotID }) else { return (2, columnWidth - 4) }
-        return Lanes.frame(column: placed.column, of: placed.columns, in: columnWidth)
+        let laidOut = calendar.laidOut(on: day)
+        guard let placed = laidOut.first(where: { $0.id == CalendarModel.formSlotID }) else { return (2, columnWidth - 4) }
+        return Lanes.frame(column: placed.column, of: placed.columns, in: columnWidth, cascade: Lanes.cascades(placed, among: laidOut))
     }
 }
 
@@ -804,27 +862,57 @@ private struct FormGhost: View {
     let others = calendar.timed(on: day).map(\.event).filter { $0.id != id }
     let me = CalendarEvent(id: "new-slot", eventID: "new-slot", calendarID: "", accountEmail: "", title: "", start: start,
                            end: max(end, start.addingTimeInterval(15 * 60)), isAllDay: false)
-    guard let placed = CalendarModel.place(others + [me], from: day, to: next).first(where: { $0.event.id == me.id }) else {
+    let all = CalendarModel.place(others + [me], from: day, to: next)
+    guard let placed = all.first(where: { $0.event.id == me.id }) else {
         return (2, columnWidth - 4)
     }
-    return Lanes.frame(column: placed.column, of: placed.columns, in: columnWidth)
+    return Lanes.frame(column: placed.column, of: placed.columns, in: columnWidth, cascade: Lanes.cascades(placed, among: all))
 }
 
-/// Where side-by-side events sit in a day column: an even share of the column while each gets at least 56 points; past that,
-/// each is 56 wide and they are spread over the room, the later ones over the earlier ones' trailing side. The block, the drawn
-/// slot, the form's ghost and the day strip all use it, so each lands where the last one was.
+/// Where side-by-side events sit in a day column: an even share of the column while each gets at least 56 points. Past that,
+/// events that start well apart cascade: the first keeps the whole column and each later one lies over it, 16 points further
+/// in, so no title is squeezed into a sliver. Events that start close together are each 56 wide, spread over the room, the
+/// later ones over the earlier ones' trailing side. The block, the drawn slot, the form's ghost and the day strip all use it,
+/// so each lands where the last one was.
 enum Lanes {
     static let minimum: CGFloat = 56
+    /// How far in each later event of a cascade lies.
+    static let step: CGFloat = 16
+    /// How far apart two overlapping events must start to cascade rather than sit side by side.
+    static let cascadeGap: TimeInterval = 30 * 60
 
-    static func frame(column: Int, of columns: Int, in width: CGFloat, inset: CGFloat = 2) -> (x: CGFloat, width: CGFloat) {
+    static func frame(column: Int, of columns: Int, in width: CGFloat, inset: CGFloat = 2, cascade: Bool = false) -> (x: CGFloat, width: CGFloat) {
         let room = max(width - 2 * inset, 0)
         let share = room / CGFloat(max(columns, 1))
-        if columns <= 1 || share - 2 >= minimum {
+        if !squeezed(columns, in: width, inset: inset) {
             return (inset + CGFloat(column) * share, max(share - 2, 12))
         }
+        if cascade {
+            return (inset + CGFloat(column) * step, max(room - CGFloat(column) * step - 2, 12))
+        }
         let each = min(minimum + 2, room)
-        let step = (room - each) / CGFloat(columns - 1)
-        return (inset + CGFloat(column) * step, max(each - 2, 12))
+        let spread = (room - each) / CGFloat(columns - 1)
+        return (inset + CGFloat(column) * spread, max(each - 2, 12))
+    }
+
+    /// Whether a later event lies over an earlier one here, so its block takes a paper edge to read as lying on top.
+    static func liesOver(column: Int, of columns: Int, in width: CGFloat, inset: CGFloat = 2, cascade: Bool) -> Bool {
+        cascade && column > 0 && squeezed(columns, in: width, inset: inset)
+    }
+
+    /// Whether an even share of the column would leave each event under 56 points.
+    private static func squeezed(_ columns: Int, in width: CGFloat, inset: CGFloat) -> Bool {
+        let room = max(width - 2 * inset, 0)
+        return columns > 1 && room / CGFloat(columns) - 2 < minimum
+    }
+
+    /// Whether `placed` cascades: every other event it overlaps in another column starts at least 30 minutes from it.
+    static func cascades(_ placed: CalendarModel.Placed, among all: [CalendarModel.Placed]) -> Bool {
+        all.allSatisfy { other in
+            guard other.id != placed.id, other.column != placed.column,
+                  other.start < placed.end, placed.start < other.end else { return true }
+            return abs(other.start.timeIntervalSince(placed.start)) >= cascadeGap
+        }
     }
 }
 
@@ -919,7 +1007,7 @@ private struct FormAllDayGhost: View {
                 let title = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let ends = runEnds(start: first, end: after, day: day, firstShown: calendar.days.first)
                 Text(title.isEmpty ? "New event" : form.title)
-                    .type(.small, .semibold)
+                    .type(.small, .medium)
                     .foregroundStyle(title.isEmpty ? ink.secondary : ink.primary)
                     .lineLimit(1)
                     .opacity(ends.titled ? 1 : 0)
@@ -973,7 +1061,7 @@ private struct Ghost: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            if let title { Text(title).type(.small, .semibold).foregroundStyle(ink.primary).lineLimit(1) }
+            if let title { Text(title).type(.small, .medium).foregroundStyle(ink.primary).lineLimit(1) }
             Text(range).type(.tiny, title == nil ? .semibold : .regular).foregroundStyle(title == nil ? ink.primary : ink.secondary)
                 .monospacedDigit().lineLimit(1)
         }
@@ -1021,8 +1109,8 @@ struct EventLook {
 }
 
 /// The one face of a timed event in a time grid, the week's and the day strip's: its calendar's tint over paper at the compact
-/// radius, the title in small semibold, the time and place in tiny. The title's lines get the room first; then the time goes
-/// (where the block sits already says it), then the place.
+/// radius, the title in small medium, the time in tiny under it. The title's lines get the room first; then the time goes (where
+/// the block sits already says it). The place shows only in Day, after the time; elsewhere it is in the card and the tooltip.
 struct EventBlockFace: View {
     var event: CalendarEvent
     var color: Color
@@ -1032,6 +1120,8 @@ struct EventBlockFace: View {
     var hovering = false
     /// Day view: the time and place share one line.
     var wide = false
+    /// A later event lying over an earlier one in a cascade: a paper edge sets it apart from the block under it.
+    var cascaded = false
     @Environment(\.ink) private var ink
 
     var body: some View {
@@ -1042,9 +1132,8 @@ struct EventBlockFace: View {
             if wide {
                 words(look, lines: 3, details: [[range, event.location].compactMap { $0 }.joined(separator: ", ")])
             } else {
-                words(look, lines: 3, details: [range, event.location].compactMap { $0 })
+                words(look, lines: 3, details: [range])
             }
-            words(look, lines: 3, details: [event.location].compactMap { $0 })
             words(look, lines: 3, details: [])
             words(look, lines: 1, details: [])
         }
@@ -1059,6 +1148,7 @@ struct EventBlockFace: View {
                 shape.strokeBorder(open ? color : color.opacity(ink.increaseContrast && !event.isFree ? 0.9 : 0), lineWidth: open ? Stroke.ring : Stroke.outline)
             }
         }
+        .overlay { if cascaded { shape.strokeBorder(ink.paper, lineWidth: 1) } }
         .clipShape(shape)
     }
 
@@ -1068,7 +1158,7 @@ struct EventBlockFace: View {
                 if event.meetingURL != nil {
                     Image(systemName: "video.fill").icon(IconSize.inline - 2).foregroundStyle(ink.secondary).accessibilityHidden(true)
                 }
-                Text(event.title).type(.small, .semibold).foregroundStyle(ink.primary).strikethrough(look.struck)
+                Text(event.title).type(.small, .medium).foregroundStyle(ink.primary).strikethrough(look.struck)
                     .lineLimit(lines).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(details, id: \.self) { line in
@@ -1085,6 +1175,7 @@ private struct EventBlock: View {
     var event: CalendarEvent
     var height: CGFloat
     var wide = false
+    var cascaded = false
     var columnWidth: CGFloat
     @State private var hovering = false
 
@@ -1093,7 +1184,7 @@ private struct EventBlock: View {
         let look = EventLook.of(event, dark: false)
         let changeable = calendar.canChange(event)
         EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < calendar.now,
-                       open: calendar.selected?.id == event.id, hovering: hovering, wide: wide)
+                       open: calendar.selected?.id == event.id, hovering: hovering, wide: wide, cascaded: cascaded)
             .overlay(alignment: .bottom) {
                 if changeable {
                     // The bottom edge: drag it to change the length.
@@ -1109,7 +1200,7 @@ private struct EventBlock: View {
             .onHover { hovering = $0 }
             .onTapGesture { calendar.open(event) }
             .gesture(drag(.move), isEnabled: changeable)
-            .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")
+            .help("\(event.title), \(eventTimeWords(event, now: calendar.now))\(event.location.map { ", \($0)" } ?? "")")
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(event.title), \(clockTime(event.start)) to \(clockTime(event.end))\(event.location.map { ", \($0)" } ?? "")\(event.meetingURL == nil ? "" : ", video call")\(look.spoken.map { ", \($0)" } ?? "")")
@@ -1144,7 +1235,7 @@ private struct EventChip: View {
         let shape = RunShape(openLeading: ends.leading, openTrailing: ends.trailing)
         Button { calendar.open(event) } label: {
             Text(event.title)
-                .type(.small, .semibold)
+                .type(.small, .medium)
                 .foregroundStyle(ink.primary)
                 .strikethrough(look.struck)
                 .lineLimit(1)
@@ -1276,6 +1367,10 @@ private struct EventLinks: View {
     var event: CalendarEvent
     /// False when the card's footer has Join as its primary: one control per job.
     var join = true
+    /// The Google Calendar link's words, when they say why it is the way to change the event. Nil reads 'Open in Google Calendar'.
+    var title: String?
+    /// The Google Calendar link's tooltip: why it can't be changed here.
+    var help: String?
 
     var body: some View {
         let meeting = join ? event.meetingURL : nil
@@ -1289,7 +1384,7 @@ private struct EventLinks: View {
                             TextButton(title: Verb.joinCall, tone: .accent, leaves: true, help: "Join the call: \(meeting.host ?? "video call")") { model.openURL(meeting) }
                         }
                         if let url = event.webURL {
-                            TextButton(title: Verb.openInGoogleCalendar, tone: .accent, leaves: true) { model.openURL(url) }
+                            TextButton(title: title ?? Verb.openInGoogleCalendar, tone: .accent, leaves: true, help: help) { model.openURL(url) }
                         }
                     }
                 }
@@ -1303,8 +1398,9 @@ private struct EventLinks: View {
 }
 
 /// An event that cannot be changed here (it has guests, or its calendar is view only), in the form's own frame: the same
-/// title with a close button on its line, the rows as plain text, why it cannot be changed, its links, and Join as the one
-/// primary when it has a call. One that can be changed opens as its form instead.
+/// title with a close button on its line, the rows as plain text, its links, and Join as the one primary when it has a call.
+/// Why it cannot be changed is the Google Calendar link's own words and tooltip. One that can be changed opens as its form
+/// instead.
 private struct EventCard: View {
     @Bindable var model: AppModel
     var event: CalendarEvent
@@ -1341,12 +1437,12 @@ private struct EventCard: View {
                     }
                 }
             }
-            if !calendar.canChange(event) {
-                Text(event.guestCount > 0 ? "It has guests, so change it in Google Calendar: they may be emailed about a change."
-                    : "This calendar is view only, so it can't be changed here.")
-                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            EventLinks(model: model, event: event, join: false)
+            let fixed = !calendar.canChange(event)
+            let guests = fixed && event.guestCount > 0
+            EventLinks(model: model, event: event, join: false,
+                       title: guests ? Verb.changeInGoogleCalendar : nil,
+                       help: guests ? "It has guests, so change it there: they may be emailed about a change."
+                           : fixed ? "This calendar is view only" : nil)
             if let meeting = event.meetingURL {
                 HStack(spacing: Space.s) {
                     // Opens the call in the default browser, only on this click.
@@ -1402,7 +1498,8 @@ struct EventFormCard: View {
             VStack(alignment: .leading, spacing: Space.m) {
                 titleField(current)
                 CardRow { when(current) }
-                CardRow { lengths(current) }
+                // An opened event's times already say its length; All day joins its details instead.
+                if current.editing == nil { CardRow { lengths(current) } }
                 CardRow { calendarLine(current) }
                 ForEach(shownDetails(current), id: \.self) { detail in detailLine(detail, current) }
                 addLine(current)
@@ -1527,9 +1624,10 @@ struct EventFormCard: View {
 
     private static let chipLengths: [(TimeInterval, String)] = [(1800, "30 min"), (3600, "1 h"), (7200, "2 h")]
 
-    /// Length chips and All day, the same row in both modes, so the card keeps its height when All day flips. A length no chip
-    /// says (a slot drawn from 5 to 6:30) lights no chip: the times above already say it, and a line of words for it would
-    /// come and go with All day.
+    /// A new event's length chips and All day, the same row in both modes, so the card keeps its height when All day flips. A
+    /// length no chip says (a slot drawn from 5 to 6:30) lights no chip: the times above already say it, and a line of words
+    /// for it would come and go with All day. An opened event has no such row: its typed times say its length, and All day
+    /// leads its run of details.
     private func lengths(_ current: CalendarModel.Form) -> some View {
         let length = current.end.timeIntervalSince(current.start)
         return HStack(spacing: Space.xl) {
@@ -1661,11 +1759,15 @@ struct EventFormCard: View {
         added.remove(detail)
     }
 
-    /// One run of chips: an add chip for each detail not shown yet (Place, Notes, Repeat, Alert), then the two details
-    /// that are only on or off (Meet link, Show as free) as toggles.
+    /// One run of chips: All day first for an opened event (a new one has it in its length row), an add chip for each detail
+    /// not shown yet (Place, Notes, Repeat, Alert), then the two details that are only on or off (Meet link, Show as free) as
+    /// toggles.
     private func addLine(_ current: CalendarModel.Form) -> some View {
         let shown = Set(shownDetails(current))
         return Flow(spacing: Space.xl, lineSpacing: Space.s) {
+            if current.editing != nil {
+                Chip(kind: .toggle, title: "All day", on: current.isAllDay) { calendar.setFormAllDay(!current.isAllDay) }
+            }
             if !shown.contains(.place) {
                 Chip(kind: .add, title: "Place") { add(.place, focusing: .place) }
             }

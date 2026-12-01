@@ -532,6 +532,8 @@ enum Verb {
     /// The link out to a call, in a card's link row.
     static let joinCall = "Join call"
     static let openInGoogleCalendar = "Open in Google Calendar"
+    /// The Google Calendar link on an event with guests, which is changed there.
+    static let changeInGoogleCalendar = "Change in Google Calendar"
     static let today = "Today"
 
     /// A tooltip: verb, comma, key. "Archive, E".

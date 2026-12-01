@@ -4,8 +4,8 @@ import WoozyMailCalendar
 import WoozyMailCore
 
 /// Six rows of seven days, its lines drawn once over the whole grid. All-day events lead as small filled bars, then timed ones
-/// as a dot, a time and a title. A click on a day's number or its "+2 more" shows that day on its own; a click on an event
-/// opens its card.
+/// as a dot and a title, with the time in the tooltip. A click on a day's number or its "+2 more" shows that day on its own; a
+/// click on an event opens its card.
 struct MonthSheet: View {
     @Bindable var model: AppModel
     var slide: AnyTransition
@@ -139,7 +139,8 @@ private struct MonthCell: View {
     }
 }
 
-/// An event's line in a month cell: a small filled bar for an all-day one; a dot, the time and the title for a timed one.
+/// An event's line in a month cell: a small filled bar for an all-day one; a dot and the title for a timed one, with its time
+/// in the tooltip.
 private struct MonthLine: View {
     @Bindable var model: AppModel
     var event: CalendarEvent
@@ -158,9 +159,8 @@ private struct MonthLine: View {
                 if !event.isAllDay {
                     Circle().fill(look.dashed ? .clear : color).overlay(Circle().strokeBorder(color, lineWidth: Stroke.outline)).frame(width: 7, height: 7)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
-                    Text(Words.clock(max(event.start, day))).type(.tiny).monospacedDigit().foregroundStyle(ink.secondary).fixedSize()
                 }
-                Text(event.title).type(.small, .semibold).foregroundStyle(ink.primary)
+                Text(event.title).type(.small, .medium).foregroundStyle(ink.primary)
                     .strikethrough(look.struck).lineLimit(1)
                 Spacer(minLength: 0)
             }
