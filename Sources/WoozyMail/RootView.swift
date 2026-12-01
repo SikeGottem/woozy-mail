@@ -1,0 +1,273 @@
+// The one window's content: the mail list (or the calendar's column) on the window's ground at the left, then the open email and the calendar on white sheets, the one not in use narrowed to a strip, with the command bar over a veil and the toast under the sheet in use. The event form lives on the calendar's sheet, beside its slot.
+import SwiftUI
+import WoozyMailCore
+
+struct RootView: View {
+    @Bindable var model: AppModel
+    /// Set by the snapshot renderer: lays out at this width with no scroll view, which ImageRenderer can't draw.
+    var snapshotWidth: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        RootBody(model: model, snapshotWidth: snapshotWidth, reduceMotion: reduceMotion)
+            .overlay { SetupCard(model: model) }
+            .inked()
+            .focusEffectDisabled()
+    }
+}
+
+private struct RootBody: View {
+    @Bindable var model: AppModel
+    var snapshotWidth: CGFloat?
+    var reduceMotion: Bool
+    @Environment(\.ink) private var ink
+    /// Under 760 points: one pane at a time, and no calendar column.
+    @State private var narrow = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 760
+            // Wide enough for both: mail and calendar share the screen, and the one not in use waits as a strip.
+            let both = geometry.size.width >= Self.bothWidth
+            Group {
+                if both {
+                    oneScreen(width: geometry.size.width)
+                } else if model.mode == .calendar {
+                    // The same two surfaces as mail: the month and calendars on the ground, the week on the sheet.
+                    if compact {
+                        WeekSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .background(ink.paper.ignoresSafeArea())
+                            .overlay(alignment: .bottom) { toastLayer }
+                    } else {
+                        HStack(alignment: .top, spacing: 0) {
+                            CalendarColumn(model: model)
+                                .frame(width: min(360, max(300, geometry.size.width * 0.27)))
+                                .frame(maxHeight: .infinity, alignment: .top)
+                            onSheet(WeekSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+                        }
+                    }
+                } else if compact {
+                    // One pane at a time: the list, or the open email with a way back.
+                    if model.screen == .inbox && !model.compose.isOpen {
+                        ListColumn(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .overlay(alignment: .bottom) { toastLayer }
+                    } else {
+                        ReadingPane(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .background(ink.paper.ignoresSafeArea())
+                            .overlay(alignment: .bottom) { toastLayer }
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 0) {
+                        ListColumn(model: model)
+                            .frame(width: min(440, max(340, geometry.size.width * 0.34)))
+                            .frame(maxHeight: .infinity, alignment: .top)
+                        // No rule between the panes: the list sits on the window's ground and the email on a white sheet
+                        // laid on it, so the edge of the sheet is the divide.
+                        onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+                    }
+                }
+            }
+            .onChange(of: compact, initial: true) { _, now in model.advanceAfterArchive = !now }
+            .onChange(of: both, initial: true) { _, now in model.oneScreen = now }
+            .onChange(of: compact, initial: true) { _, now in narrow = now }
+            // Three days when the week has little room: a narrow window, or an email open beside it.
+            .onChange(of: compact || (both && model.emailBesideShown), initial: true) { _, now in model.calendar.setNarrow(now) }
+        }
+        // Mail or Calendar, in the title bar beside the window buttons, where it is in reach from both.
+        .overlay(alignment: .topLeading) {
+            HStack(spacing: Space.s) {
+                ModeSwitch(model: model)
+                // In a window too narrow for the list to sit beside mail or in the calendar's column, it is behind one word.
+                if model.tasks.isOn, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
+            }
+                .padding(.leading, snapshotWidth == nil ? 82 : 20)
+                .padding(.top, snapshotWidth == nil ? 4 : 8)
+                .ignoresSafeArea(edges: .top)
+        }
+        .frame(width: snapshotWidth)
+        // Stills are cut to their width. The live window is not: the sheet runs up past the safe area into the title bar.
+        .clipped(snapshotWidth != nil)
+        .overlay { overlays }
+        .background(ink.sidebar.ignoresSafeArea())
+        // Start the web view a designed email needs before one is opened. Stills never show one.
+        .task { if snapshotWidth == nil { WebViews.warm() } }
+    }
+
+    /// From this width on, mail and calendar are on one screen.
+    static let bothWidth: CGFloat = 1100
+    /// The strip of a day beside the open email, a little wider when it shows where an event would go.
+    private static let stripWidth: CGFloat = 212
+    private static let stripWidthWithEvent: CGFloat = 252
+    /// The open email when it is kept beside the week.
+    private static let besideWidth: CGFloat = 448
+
+    /// Both on one screen. On the ground at the left, the mail list or the calendar's own column. Then two sheets: the open
+    /// email, and the calendar, which is a strip of one day while mail is in use and the whole period once it is clicked.
+    /// The widths move with what is in use; nothing is swapped out from under the pointer except the left column.
+    private func oneScreen(width: CGFloat) -> some View {
+        let mail = model.mode == .mail
+        // The calendar's column gives a little room up while an email shares the screen with the week.
+        let left = mail ? min(420, max(330, width * 0.30)) : (model.emailBesideShown ? 300 : min(360, max(300, width * 0.27)))
+        let strip = model.openSuggestion == nil ? Self.stripWidth : Self.stripWidthWithEvent
+        let email: CGFloat = mail ? width - left - strip : (model.emailBesideShown ? Self.besideWidth : 0)
+        let calendar = width - left - email
+        return HStack(alignment: .top, spacing: 0) {
+            ZStack(alignment: .topLeading) {
+                if mail {
+                    ListColumn(model: model).transition(.opacity)
+                } else {
+                    CalendarColumn(model: model).transition(.opacity)
+                }
+            }
+            .frame(width: left)
+            .frame(maxHeight: .infinity, alignment: .top)
+            if email > 0 {
+                onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top), toasts: mail)
+                    .frame(width: email)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .leading)))
+            }
+            onSheet(ZStack(alignment: .top) {
+                if mail {
+                    TodayStrip(model: model).transition(.opacity)
+                } else {
+                    WeekSheet(model: model, shared: model.emailBesideShown).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .transition(.opacity)
+                }
+            }, toasts: !mail)
+            .frame(width: calendar)
+        }
+        .animation(Moves.spring(reduce: reduceMotion, 0.34), value: model.mode)
+        .animation(Moves.spring(reduce: reduceMotion, 0.34), value: model.emailBesideShown)
+        .animation(Moves.spring(reduce: reduceMotion, 0.3), value: model.openSuggestion == nil)
+    }
+
+    /// The room left around the sheet, and its corner: the window's own corner less that room, so the two curves stay parallel.
+    private static let sheetGap: CGFloat = 8
+    private var sheet: RoundedRectangle { RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous) }
+
+    /// Lays a pane on the white sheet: rounded, a hair of shadow, running up into the title bar, with the toast under it.
+    private func onSheet(_ pane: some View, toasts: Bool = true) -> some View {
+        pane
+            // The toast belongs to what the sheet shows, so it centres under the sheet in use.
+            .overlay(alignment: .bottom) { if toasts { toastLayer } }
+            .mask { sheet.fill(.black).padding(.top, Self.sheetGap).ignoresSafeArea(edges: .top) }
+            .background {
+                sheet.fill(ink.paper)
+                    .overlay(sheet.strokeBorder(ink.rim, lineWidth: ink.hairline))
+                    .shadow(color: ink.shadow.opacity(ink.isDark ? 0.35 : 0.07), radius: 5, y: 1)
+                    .padding(.top, Self.sheetGap)
+                    .ignoresSafeArea(edges: .top)
+            }
+            .padding([.trailing, .bottom], Self.sheetGap)
+    }
+
+    @ViewBuilder private var overlays: some View {
+        ZStack {
+            if model.commandOpen {
+                CommandBar(model: model)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            }
+            if model.keysOpen {
+                KeySheet(model: model)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+            }
+        }
+        .animation(Moves.spring(reduce: reduceMotion), value: model.commandOpen)
+        .animation(Moves.spring(reduce: reduceMotion), value: model.keysOpen)
+    }
+
+    /// The toasts, lifted in from just below: an Undo still waiting above, the newest nearest the bottom, both as wide as
+    /// the wider one. Only a toast with a button (Undo) takes clicks.
+    private var toastLayer: some View {
+        VStack(spacing: Space.s) {
+            ForEach(model.shownToasts.reversed()) { toast in
+                ToastView(text: toast.text, action: toast.action, extra: toast.extra, countdown: toast.countdown ? toast.duration : nil,
+                          runExtra: { model.runToastExtra(toast.id) }) { model.runToastAction(toast.id) }
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                    .allowsHitTesting(toast.action != nil)
+            }
+        }
+        // Each card fills the stack's width, which is the widest card's own: the two read as one pile.
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.bottom, Space.xl)
+        .padding(.horizontal, Space.l)
+        .animation(Moves.spring(reduce: reduceMotion, 0.3), value: model.shownToasts)
+    }
+}
+
+/// What a toast's leading dot says: done (green), failed (red), or nothing for a note that only explains.
+enum ToastTone: Equatable {
+    case done, failed, note
+
+    /// Read from the words, which always say what happened: failures start "Couldn't" or "Not …:"; notes say how to go on.
+    static func of(_ text: String) -> ToastTone {
+        if text.hasPrefix("Couldn't") || text.hasPrefix("Can't") || text.hasPrefix("Not ") { return .failed }
+        let notes = ["Send or discard", "Still sending", "None of", "This one can only", "Reply kept", "Writing a new reply", "Sending to"]
+        if notes.contains(where: text.hasPrefix) { return .note }
+        return .done
+    }
+}
+
+/// One toast: a solid floating card with a dot for how it went (or the countdown ring of a held send), up to two lines of
+/// words, and its doing word with the key that runs it, level with the first line.
+struct ToastView: View {
+    var text: String
+    var action: String?
+    /// A second doing word before the first (Change).
+    var extra: String?
+    /// For a held send: how long until it goes, drawn as a ring that empties.
+    var countdown: Duration?
+    var runExtra: () -> Void = {}
+    var run: () -> Void = {}
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+            if let countdown {
+                CountdownRing(duration: countdown).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+            } else if let dot = dot {
+                Dot(color: dot, size: 8).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
+            }
+            // A long note (a failure with its reason) wraps to a second line inside the sheet, never off its edges.
+            Text(text).type(.note).foregroundStyle(ink.primary).lineLimit(2).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let action {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                    if let extra { TextButton(title: extra, tone: .accent, help: "Change it first", action: runExtra) }
+                    TextButton(title: action, tone: .accent, help: Verb.help(action, key: "⌘Z"), action: run)
+                    if action == Verb.undo {
+                        HStack(spacing: Space.hair) { KeyCap(text: "⌘"); KeyCap(text: "Z") }
+                            .alignmentGuide(.firstTextBaseline) { $0[.firstTextBaseline] }
+                            .accessibilityHidden(true)
+                    }
+                }
+                .fixedSize()
+                .padding(.vertical, -Space.s)
+            }
+        }
+        .frame(maxWidth: 400, alignment: .leading)
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.m)
+        // Solid and floating: toasts are not glass.
+        .elevation(.floating, radius: Radius.box)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.updatesFrequently)
+        .onAppear { AccessibilityNotification.Announcement(text).post() }
+    }
+
+    private var dot: Color? {
+        switch ToastTone.of(text) {
+        case .done: ink.green
+        case .failed: ink.red
+        case .note: nil
+        }
+    }
+}
+
+private extension View {
+    /// `clipped()` only when asked.
+    @ViewBuilder func clipped(_ on: Bool) -> some View {
+        if on { clipped() } else { self }
+    }
+}

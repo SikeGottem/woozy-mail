@@ -1,0 +1,289 @@
+// The SwiftUI app: one window holding RootView, the Mail, Message, View, Calendar and Help menus, the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+import AppKit
+import SwiftUI
+import WoozyMailCore
+
+struct WoozyMailApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var model: AppModel
+    @State private var clock: Task<Void, Never>?
+    /// When the app last went to the back, so coming back after a while fetches the calendar again.
+    @State private var awaySince: Date?
+    @State private var tasksWatch: Task<Void, Never>?
+
+    init() {
+        let arguments = CommandLine.arguments
+        let demo = arguments.contains("--demo")
+        // Remembered state and kept drafts belong to the real app; the demo keeps nothing.
+        let model = AppModel(service: makeService(arguments: arguments), calendar: makeCalendar(arguments: arguments),
+                             tasks: makeTasks(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()))
+        model.sendHold = .seconds(8)
+        // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
+        model.releaseFocus = { NSApp.keyWindow?.makeFirstResponder(nil) }
+        model.setsDockBadge = !demo
+        model.preloadsLabels = true
+        model.searchesAsYouType = true
+        // Replies to mail that needs him are written ahead, so they are there to read. Nothing is sent without a click on Send.
+        model.predrafting = true
+        // Whose mail this is. The first launch asks; the demo is always the sample person.
+        if !demo {
+            model.profileURL = MailHome.url().appendingPathComponent("profile.json")
+            model.loadProfile()
+        }
+        _model = State(initialValue: model)
+        AppDelegate.model = model
+        KeyMonitor.shared.install(model: model)
+        SwipeMonitor.shared.install(model: model)
+    }
+
+    var body: some Scene {
+        Window("Woozy Mail", id: "main") {
+            RootView(model: model)
+                .frame(minWidth: 460, minHeight: 480)
+                // Size and place are kept between launches by name. This only names the window.
+                .background(WindowFrameName(name: "WoozyMailMain"))
+                .background(ReopenHook())
+                .onAppear {
+                    model.restoreState()
+                    model.start()
+                    model.watchNetwork()
+                    // Fetched from the start, so mail can say what an event clashes with before the calendar is opened.
+                    model.calendar.start()
+                    clock = clock ?? Task { await model.runCalendarClock() }
+                    // Woozy Todo's list is read again every few seconds, so a change made in the pill or a chat shows here.
+                    tasksWatch = tasksWatch ?? Task { await model.tasks.run() }
+                    if CommandLine.arguments.contains("--calendar") { model.show(.calendar) }
+                    // For checking the look by hand or by screenshot: `--demo --open-first` starts with the first email open.
+                    if CommandLine.arguments.contains("--open-first") {
+                        Task { try? await Task.sleep(for: .milliseconds(600)); model.openSelected() }
+                    }
+                }
+                // Only listens: nothing here brings the app or a window forward.
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    awaySince = Date()
+                    model.appActive = false
+                    model.rememberState()
+                    model.saveDraftsNow()
+                }
+                // A reply held for Undo send goes before the Mac sleeps, so it isn't stuck until it wakes.
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+                    Task { await model.flushSends() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    model.appActive = true
+                    model.calendar.returned(awaySince: awaySince)
+                    awaySince = nil
+                }
+        }
+        .defaultSize(width: 1180, height: 800)
+        .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Your Name and Sign-off…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
+            }
+            CommandGroup(replacing: .newItem) {
+                // Command-N makes whatever the side on show makes; Command-Shift-N the other one.
+                if model.mode == .calendar {
+                    Button("New Event") { model.newEvent() }
+                        .keyboardShortcut("n", modifiers: .command)
+                    Button("New Email") { model.startCompose() }
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                } else {
+                    Button("New Email") { model.startCompose() }
+                        .keyboardShortcut("n", modifiers: .command)
+                    Button("New Event") { model.newEvent() }
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                }
+            }
+            CommandMenu("Mail") {
+                // The key monitor answers these keys first; the menu shows them and works by click.
+                Button("Command Bar") { model.toggleCommandBar() }
+                    .keyboardShortcut("k", modifiers: .command)
+                Button(model.mode == .calendar ? "Find an Event" : "Find") { model.find() }
+                    .keyboardShortcut("f", modifiers: .command)
+                Button("Refresh") { Task { if model.mode == .calendar { await model.calendar.refresh() } else { await model.refresh() } } }
+                    .keyboardShortcut("r", modifiers: .command)
+                Divider()
+                Button("Show Mail") { model.show(.mail) }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("Show Calendar") { model.show(.calendar) }
+                    .keyboardShortcut("2", modifiers: .command)
+            }
+            // Only Command shortcuts go on menu items: a plain letter there would fire while typing in a field. The letter keys
+            // are in the key sheet and the command bar.
+            CommandMenu("Message") {
+                Button("Reply") { model.startDraft() }.disabled(!model.canReply)
+                Button("Forward") { model.forward() }.disabled(!model.canForward)
+                Button("Make Task") { Task { await model.startTask() } }.disabled(!model.canMakeTaskNow)
+                Button("Add to Calendar") { Task { await model.addToCalendar() } }.disabled(!model.canAddToCalendar)
+                Divider()
+                Button("Archive") { Task { await model.archive(model.actionKey) } }.disabled(!model.canArchive)
+                Button("Snooze…") { model.snoozeFromMenu() }.disabled(!model.canSnooze)
+                Button(model.actionKey.flatMap(model.row)?.thread.isStarred == true ? "Remove Star" : "Star") { Task { await model.toggleStar() } }
+                    .disabled(!model.canStar)
+                Button("Mark as Unread") { Task { await model.toggleUnread() } }.disabled(!model.canMarkUnread)
+                Button("Move to Inbox") { Task { await model.unarchive() } }.disabled(!model.canMoveToInbox)
+                Divider()
+                Button(model.webLabel ?? "Open in Gmail") { model.openInWeb() }.disabled(!model.canOpenInWeb)
+            }
+            CommandGroup(before: .toolbar) {
+                ForEach(AppModel.ListFilter.allCases, id: \.self) { filter in
+                    Toggle(filter.rawValue, isOn: Binding(get: { model.mode == .mail && model.filter == filter },
+                                                          set: { _ in model.show(.mail); model.filter = filter }))
+                }
+                Divider()
+                Button(model.bulkOpen ? "Hide Receipts and Newsletters" : "Show Receipts and Newsletters") { model.show(.mail); model.toggleBulk() }
+                Button("Next Email") { model.stepEmail(1) }.disabled(!model.canStepEmail)
+                Button("Previous Email") { model.stepEmail(-1) }.disabled(!model.canStepEmail)
+                Divider()
+                ForEach([CalendarSpan.day, .week, .month], id: \.self) { span in
+                    Toggle(span.label, isOn: Binding(get: { model.mode == .calendar && model.calendar.span == span },
+                                                     set: { _ in model.show(.calendar); model.calendar.setSpan(span) }))
+                }
+                Divider()
+            }
+            CommandMenu("Calendar") {
+                Button("New Event") { model.newEvent() }
+                Button("Today") { model.show(.calendar); model.calendar.showToday() }
+                Button("Previous") { model.show(.calendar); model.calendar.step(-1) }
+                    .keyboardShortcut("[", modifiers: .command)
+                Button("Next") { model.show(.calendar); model.calendar.step(1) }
+                    .keyboardShortcut("]", modifiers: .command)
+                Divider()
+                Menu("Calendars") {
+                    ForEach(model.calendar.calendars) { info in
+                        Toggle(info.title, isOn: Binding(get: { !model.calendar.isHidden(info) }, set: { _ in model.calendar.toggle(info) }))
+                    }
+                }
+                .disabled(model.calendar.calendars.isEmpty)
+            }
+            CommandGroup(replacing: .help) {
+                Button("Keyboard Shortcuts") { if !model.keysOpen { model.toggleKeys() } }
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// The app's model, so quitting can send what is waiting first.
+    @MainActor static weak var model: AppModel?
+    /// The longest quitting waits for what is pending before it goes anyway.
+    static let flushCap: Duration = .seconds(10)
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Run straight from the build folder it isn't a bundle, so it has to ask to be a regular app with a Dock icon.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+    }
+
+    /// Closing the window keeps the app running, so a held send, an archive's Undo time and the drafts all carry on. A click on
+    /// the Dock icon opens the window again.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Opens the window again, set by the window itself once it has shown.
+    @MainActor static var reopen: (() -> Void)?
+
+    /// A click on the Dock icon with the window closed opens it again, here rather than leaving it to the system.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated {
+            guard !flag, let reopen = Self.reopen else { return true }
+            reopen()
+            return false
+        }
+    }
+
+    /// Quit waits for what is pending (held sends first, then archives, then calendar deletes and writes), for at most ten
+    /// seconds. A send that fails is kept in the drafts file.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard let model = Self.model else { return .terminateNow }
+            model.rememberState()
+            guard model.hasPending else {
+                model.saveDraftsNow()
+                return .terminateNow
+            }
+            Task { @MainActor in
+                await AppModel.run(within: Self.flushCap) { await model.flushPending() }
+                model.saveDraftsNow()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+    }
+}
+
+/// Reads key presses before the window does. Letters and arrows go to a text field when one has focus; Esc, Command-K, Command-R and
+/// Command-Return always reach the model; Command-Z only while an archive can be undone.
+@MainActor
+final class KeyMonitor {
+    static let shared = KeyMonitor()
+    private var token: Any?
+    private weak var model: AppModel?
+
+    func install(model: AppModel) {
+        self.model = model
+        guard token == nil else { return }
+        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let model = self.model, let key = Self.key(for: event) else { return event }
+            let typing = (event.window?.firstResponder ?? NSApp.keyWindow?.firstResponder) is NSText
+            return model.handle(key, typing: typing) ? nil : event
+        }
+    }
+
+    static func key(for event: NSEvent) -> AppModel.Key? {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if flags == .command {
+            if isReturn { return .commandReturn }
+            switch chars {
+            case "k": return .commandK
+            case "r": return .commandR
+            case "z": return .commandZ
+            case "f": return .commandF
+            case "[": return .commandLeftBracket
+            case "]": return .commandRightBracket
+            default: return nil
+            }
+        }
+        // ? is Shift-/: the one shifted key the app answers.
+        if flags == .shift, event.keyCode == 44 || event.charactersIgnoringModifiers == "?" { return .question }
+        guard flags.isEmpty else { return nil }
+        switch event.keyCode {
+        case 126: return .up
+        case 125: return .down
+        case 53: return .escape
+        case 123: return .left
+        case 124: return .right
+        case 51, 117: return .delete
+        default: break
+        }
+        if isReturn { return .returnKey }
+        switch chars {
+        case "j": return .j
+        case "k": return .k
+        case "t": return .t
+        case "r": return .r
+        case "e": return .e
+        case "n": return .n
+        case "d": return .d
+        case "w": return .w
+        case "m": return .m
+        case "s": return .s
+        case "u": return .u
+        case "f": return .f
+        case "b": return .b
+        case "/": return .slash
+        default: return nil
+        }
+    }
+}
+
+/// Hands the app delegate a way to open the main window, so a Dock click can bring it back after it was closed.
+private struct ReopenHook: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Color.clear.onAppear { AppDelegate.reopen = { [openWindow] in openWindow(id: "main") } }
+    }
+}

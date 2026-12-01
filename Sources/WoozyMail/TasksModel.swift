@@ -1,0 +1,153 @@
+// Today's tasks from Woozy Todo inside the mail app: the list as the pill has it, a tick and an add that show at once and are written through Woozy Todo's engine.
+import Foundation
+import Observation
+import WoozyMailCore
+
+/// The Today lane, kept in step with Woozy Todo. A tick or an add is drawn the moment it is made and written behind it; when
+/// the write fails the row comes back and a note says why. Nothing here runs except from a click or Return.
+@MainActor
+@Observable
+final class TasksModel {
+    enum Status: Equatable {
+        /// Not read yet.
+        case idle
+        case ready
+        /// Woozy Todo is not installed, or its list cannot be read.
+        case unavailable(String)
+    }
+
+    /// A task typed here that the engine has not answered for yet.
+    struct Pending: Identifiable, Equatable {
+        var id: Int
+        var title: String
+    }
+
+    private(set) var items: [TodoItem] = []
+    private(set) var status: Status = .idle
+    /// When Woozy Todo last wrote the list.
+    private(set) var asOf: Date?
+    /// Ticked here and on their way out: drawn struck through until the list comes back without them.
+    private(set) var ticked: Set<Int> = []
+    private(set) var pending: [Pending] = []
+    /// What is typed in the add field.
+    var draft = ""
+
+    /// Set by the app model: a note at the foot of the window, with an optional action.
+    @ObservationIgnored var toast: (String, String?, Duration, (() -> Void)?) -> Void = { _, _, _, _ in }
+    /// How long a list can go unwritten before it is shown as old. The engine's helper rewrites it every few minutes.
+    static let staleAfter: TimeInterval = 20 * 60
+
+    @ObservationIgnored private let source: TaskListSource?
+    @ObservationIgnored private let clock: () -> Date
+    @ObservationIgnored private var pendingCounter = 0
+
+    init(source: TaskListSource? = nil, clock: @escaping () -> Date = { Date() }) {
+        self.source = source
+        self.clock = clock
+    }
+
+    /// False when there is no Woozy Todo to show: the mail app then draws no task list at all.
+    var isOn: Bool { source != nil }
+
+    /// Tasks still to do, not counting the ones just ticked.
+    var openCount: Int { items.filter { !ticked.contains($0.id) }.count + pending.count }
+
+    /// The first task still to do, for the one-line pill.
+    var next: TodoItem? { items.first { !ticked.contains($0.id) } }
+
+    /// Set when the list is older than it should be, so it never passes for current: "as of 3:10 pm".
+    var staleSince: Date? {
+        guard let asOf, clock().timeIntervalSince(asOf) > Self.staleAfter else { return nil }
+        return asOf
+    }
+
+    func isTicked(_ item: TodoItem) -> Bool { ticked.contains(item.id) }
+
+    /// Reads the list again. A failed read keeps the rows on show and says why above them.
+    func refresh() async {
+        guard let source else { return }
+        do {
+            let day = try await source.today()
+            if items != day.tasks { items = day.tasks }
+            if asOf != day.asOf { asOf = day.asOf }
+            // A ticked task the list no longer has is done with.
+            let still = ticked.filter { id in day.tasks.contains { $0.id == id } }
+            if still != ticked { ticked = still }
+            if status != .ready { status = .ready }
+        } catch {
+            let why = Self.reason(error)
+            if status != .unavailable(why) { status = .unavailable(why) }
+        }
+    }
+
+    /// A click on a task's circle. It is struck through at once; Undo is offered once Woozy Todo has it.
+    func tick(_ item: TodoItem) {
+        guard let source, !ticked.contains(item.id) else { return }
+        ticked.insert(item.id)
+        Task { [weak self] in
+            do {
+                let change = try await source.complete(id: item.id)
+                guard let self else { return }
+                await self.refresh()
+                // The engine rewrites the list as it saves; if this read came first, the row stays struck until the next one.
+                self.toast("Done: \(item.title)", change == nil ? nil : "Undo", .seconds(6)) { [weak self] in
+                    guard let self, let change else { return }
+                    Task { await self.untick(item, change: change) }
+                }
+            } catch {
+                guard let self else { return }
+                self.ticked.remove(item.id)
+                self.toast("Couldn't tick it off. \(Self.reason(error))", nil, .seconds(6), nil)
+            }
+        }
+    }
+
+    private func untick(_ item: TodoItem, change: String) async {
+        guard let source else { return }
+        do {
+            try await source.undo(changeID: change)
+            ticked.remove(item.id)
+            await refresh()
+        } catch {
+            toast("Couldn't undo. \(Self.reason(error))", nil, .seconds(6), nil)
+        }
+    }
+
+    /// Return in the add field: the task shows at the foot of the list at once and goes into Today as typed.
+    func add() {
+        let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let source, !title.isEmpty else { return }
+        draft = ""
+        pendingCounter += 1
+        let stand = Pending(id: -pendingCounter, title: title)
+        pending.append(stand)
+        Task { [weak self] in
+            do {
+                _ = try await source.add(title: title)
+                guard let self else { return }
+                await self.refresh()
+                self.pending.removeAll { $0.id == stand.id }
+            } catch {
+                guard let self else { return }
+                self.pending.removeAll { $0.id == stand.id }
+                // What was typed comes back, unless something new has been typed since.
+                if self.draft.isEmpty { self.draft = title }
+                self.toast("Couldn't add it. \(Self.reason(error))", nil, .seconds(6), nil)
+            }
+        }
+    }
+
+    /// While the app runs: the list is read again every few seconds, so a change made in the pill or a chat shows here. Reading
+    /// is one small local file. Only the live app starts this; tests and pictures never do.
+    func run(every interval: Duration = .seconds(4)) async {
+        guard source != nil else { return }
+        while !Task.isCancelled {
+            await refresh()
+            try? await Task.sleep(for: interval)
+        }
+    }
+
+    private static func reason(_ error: Error) -> String {
+        (error as? MailError)?.message ?? error.localizedDescription
+    }
+}

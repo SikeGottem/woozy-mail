@@ -1,0 +1,371 @@
+// Reads and changes the user's Google calendars and events by running the gog command-line tool with argument arrays, never a shell.
+import Foundation
+import WoozyMailCore
+
+/// Google Calendar through `gog`, for one account. Reads only run when the calendar view asks. It never passes attendees, and the
+/// create command always asks for no notifications, so nobody is invited or emailed by anything here.
+public struct GogCalendarSource: CalendarSource {
+    let accountEmail: String
+    let runner: CommandRunning
+    let gog: String?
+
+    /// The most pages read for one calendar.
+    static let pageLimit = 20
+    static let pageSize = 250
+
+    public init(accountEmail: String, runner: CommandRunning = ProcessRunner(), gogPath: String? = Tool.find("gog")) {
+        self.accountEmail = accountEmail
+        self.runner = runner
+        self.gog = gogPath
+    }
+
+    // MARK: - CalendarSource
+
+    public func calendars() async throws -> [CalendarInfo] {
+        var found: [CalendarInfo] = []
+        var token: String?
+        for _ in 0..<Self.pageLimit {
+            let result = try await run(try Self.calendarsArguments(account: account(), page: token), failure: "Couldn't read your list of calendars")
+            guard let object = Self.jsonObject(result.stdout) else { throw MailError("Google Calendar's list of calendars couldn't be read.") }
+            let list = object["calendars"] as? [[String: Any]] ?? []
+            found += list.compactMap { Self.parseCalendar($0, account: accountEmail) }
+            token = Self.nextToken(object)
+            if token == nil { break }
+        }
+        return found
+    }
+
+    public func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent] {
+        let account = try account()
+        var perCalendar: [[CalendarEvent]] = Array(repeating: [], count: calendars.count)
+        try await withThrowingTaskGroup(of: (Int, [CalendarEvent]).self) { group in
+            for (index, calendar) in calendars.enumerated() {
+                group.addTask { (index, try await self.events(in: calendar, account: account, from: from, to: to)) }
+            }
+            for try await (index, found) in group { perCalendar[index] = found }
+        }
+        return perCalendar.flatMap { $0 }.sorted(by: Self.inOrder)
+    }
+
+    public func create(_ draft: EventDraft, in calendar: CalendarInfo) async throws -> CalendarEvent {
+        let arguments = try Self.createArguments(draft, calendarID: calendar.id, account: account())
+        let result = try await run(arguments, failure: "Couldn't add the event")
+        guard let created = Self.parseReply(result.stdout, calendar: calendar.id, account: accountEmail) else { throw Self.mayHaveChanged("added") }
+        return created
+    }
+
+    public func update(_ event: CalendarEvent, to draft: EventDraft) async throws -> CalendarEvent {
+        let arguments = try Self.updateArguments(event, draft: draft, account: account())
+        let result = try await run(arguments, failure: "Couldn't change the event")
+        guard let changed = Self.parseReply(result.stdout, calendar: event.calendarID, account: accountEmail) else { throw Self.mayHaveChanged("changed") }
+        return changed
+    }
+
+    public func retime(_ event: CalendarEvent, start: Date, end: Date) async throws -> CalendarEvent {
+        let arguments = try Self.retimeArguments(event, start: start, end: end, account: account())
+        let result = try await run(arguments, failure: "Couldn't move the event")
+        guard let changed = Self.parseReply(result.stdout, calendar: event.calendarID, account: accountEmail) else { throw Self.mayHaveChanged("moved") }
+        return changed
+    }
+
+    public func delete(_ event: CalendarEvent) async throws {
+        do {
+            _ = try await run(try Self.deleteArguments(event, account: account()), failure: "Couldn't delete the event")
+        } catch where Self.isAlreadyGone(error) {
+            // Google no longer has it (deleted on another device, or a moment ago): that is what was asked for.
+        }
+    }
+
+    /// True when Google refused a delete because the event is not there any more: 410 "Resource has been deleted", or 404.
+    static func isAlreadyGone(_ error: Error) -> Bool {
+        let text = error.localizedDescription.lowercased()
+        return text.contains("(410") || text.contains("resource has been deleted") || text.contains("(404") || text.contains("404 not found")
+    }
+
+    // MARK: - Reading events
+
+    private func events(in calendar: CalendarInfo, account: String, from: Date, to: Date) async throws -> [CalendarEvent] {
+        var found: [CalendarEvent] = []
+        var token: String?
+        for _ in 0..<Self.pageLimit {
+            let arguments = Self.eventsArguments(calendarID: calendar.id, account: account, from: from, to: to, page: token)
+            let result = try await run(arguments, failure: "Couldn't read the events on \"\(calendar.title)\"")
+            guard let object = Self.jsonObject(result.stdout) else { throw MailError("The events on \"\(calendar.title)\" couldn't be read.") }
+            let list = object["events"] as? [[String: Any]] ?? []
+            found += list.compactMap { Self.parseEvent($0, calendar: calendar.id, account: self.accountEmail) }
+            token = Self.nextToken(object)
+            if token == nil { break }
+        }
+        return found.filter { $0.start < to && ($0.end > from || $0.start >= from) }
+    }
+
+    static func inOrder(_ a: CalendarEvent, _ b: CalendarEvent) -> Bool {
+        if a.start != b.start { return a.start < b.start }
+        let order = a.title.localizedCaseInsensitiveCompare(b.title)
+        if order != .orderedSame { return order == .orderedAscending }
+        return a.id < b.id
+    }
+
+    // MARK: - Arguments
+
+    static func calendarsArguments(account: String, page: String?) -> [String] {
+        var arguments = ["calendar", "calendars", "--account=\(account)", "--json", "--max=\(pageSize)"]
+        if let page { arguments.append("--page=\(page)") }
+        return arguments
+    }
+
+    /// Flags first, then `--` so the calendar id can never be read as a flag.
+    static func eventsArguments(calendarID: String, account: String, from: Date, to: Date, page: String?) -> [String] {
+        var arguments = ["calendar", "events", "--account=\(account)", "--json", "--from=\(GogCalendarBridge.rfc3339(from))", "--to=\(GogCalendarBridge.rfc3339(to))", "--max=\(pageSize)"]
+        if let page { arguments.append("--page=\(page)") }
+        return arguments + ["--", calendarID]
+    }
+
+    /// No attendees, and `--send-updates=none` (gog's choices are all, externalOnly, none; its default is all).
+    static func createArguments(_ draft: EventDraft, calendarID: String, account: String) throws -> [String] {
+        let fields = try Fields(draft)
+        var arguments = ["calendar", "create", calendarID, "--account=\(account)", "--json", "--no-input", "--send-updates=none", "--summary=\(fields.title)"]
+        arguments += fields.timeArguments
+        if !fields.location.isEmpty { arguments.append("--location=\(fields.location)") }
+        if !fields.notes.isEmpty { arguments.append("--description=\(fields.notes)") }
+        // gog splits these flags on commas unless they are escaped with a backslash, so the weekday list stays one rule.
+        if let rule = draft.repeatRule { arguments.append("--rrule=\(rule.rrule.replacingOccurrences(of: ",", with: "\\,"))") }
+        if let reminder = draft.reminder { arguments.append("--reminder=\(reminder.flag)") }
+        if draft.withMeet { arguments.append("--with-meet") }
+        if draft.showAsFree { arguments.append("--transparency=free") }
+        return arguments
+    }
+
+    /// Every field is sent, an empty place or notes clearing the old one, so the draft is exactly what the event becomes. gog's update
+    /// has no notification flag, and no attendees are ever passed. For one occurrence of a repeating event, `--scope=single` with the
+    /// occurrence's original start.
+    static func updateArguments(_ event: CalendarEvent, draft: EventDraft, account: String) throws -> [String] {
+        let fields = try Fields(draft)
+        var arguments = ["calendar", "update", "--account=\(account)", "--json", "--no-input", "--summary=\(fields.title)"]
+        arguments += fields.timeArguments
+        arguments += ["--location=\(fields.location)", "--description=\(fields.notes)"]
+        // Never a repeat rule or a Meet link: a change goes to one occurrence. An alert only when one is picked, and busy or free
+        // only when it differs from the event.
+        if let reminder = draft.reminder { arguments.append("--reminder=\(reminder.flag)") }
+        if draft.showAsFree != event.isFree { arguments.append(draft.showAsFree ? "--transparency=free" : "--transparency=busy") }
+        arguments += try scopeArguments(event, doing: "changed")
+        return arguments + ["--", event.calendarID, event.eventID]
+    }
+
+    /// Only the times, and the scope for one occurrence of a repeating event. gog changes just the fields it is given, so the
+    /// title, place and notes stay exactly as Google holds them.
+    static func retimeArguments(_ event: CalendarEvent, start: Date, end: Date, account: String) throws -> [String] {
+        guard end > start else { throw MailError("The event has to end after it starts.") }
+        var arguments = ["calendar", "update", "--account=\(account)", "--json", "--no-input"]
+        arguments += timeArguments(start: start, end: end, isAllDay: event.isAllDay)
+        arguments += try scopeArguments(event, doing: "moved")
+        return arguments + ["--", event.calendarID, event.eventID]
+    }
+
+    /// `--force` skips the confirmation and `--no-input` makes gog fail instead of waiting on a prompt.
+    static func deleteArguments(_ event: CalendarEvent, account: String) throws -> [String] {
+        ["calendar", "delete", "--account=\(account)", "--force", "--no-input", "--json"] + (try scopeArguments(event, doing: "deleted")) + ["--", event.calendarID, event.eventID]
+    }
+
+    private static func scopeArguments(_ event: CalendarEvent, doing verb: String) throws -> [String] {
+        guard event.isRecurring else { return [] }
+        guard let original = event.originalStart?.trimmingCharacters(in: .whitespacesAndNewlines), !original.isEmpty else {
+            throw MailError("This repeating event's own date isn't known, so it wasn't \(verb). Changing it could affect every repeat.")
+        }
+        return ["--scope=single", "--original-start=\(original)"]
+    }
+
+    /// A draft checked and cleaned, with its time flags worked out.
+    private struct Fields {
+        let title: String, location: String, notes: String
+        let timeArguments: [String]
+
+        init(_ draft: EventDraft) throws {
+            title = GogCalendarBridge.oneLine(draft.title, limit: 200)
+            guard !title.isEmpty else { throw MailError("The event needs a title.") }
+            guard draft.end > draft.start else { throw MailError("The event has to end after it starts.") }
+            location = GogCalendarBridge.oneLine(draft.location, limit: 300)
+            notes = String(draft.notes.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
+            timeArguments = GogCalendarSource.timeArguments(start: draft.start, end: draft.end, isAllDay: draft.isAllDay)
+        }
+    }
+
+    static func timeArguments(start: Date, end: Date, isAllDay: Bool) -> [String] {
+        guard isAllDay else { return ["--from=\(GogCalendarBridge.rfc3339(start))", "--to=\(GogCalendarBridge.rfc3339(end))"] }
+        // gog says only "use date-only in --from/--to". Google's own all-day end is the day after the last day.
+        let first = Sydney.dayString(start)
+        var last = Sydney.dayString(end)
+        if last <= first, let day = GogCalendarBridge.Day(first) { last = day.next().text }
+        return ["--all-day", "--from=\(first)", "--to=\(last)"]
+    }
+
+    // MARK: - Reading replies
+
+    static func jsonObject(_ text: String) -> [String: Any]? {
+        guard let data = text.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    static func nextToken(_ object: [String: Any]) -> String? {
+        let token = (object["nextPageToken"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token?.isEmpty == false ? token : nil
+    }
+
+    static func parseCalendar(_ object: [String: Any], account: String) -> CalendarInfo? {
+        guard let id = (object["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        func text(_ key: String) -> String? {
+            let value = (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value?.isEmpty == false ? value : nil
+        }
+        let color = text("backgroundColor").flatMap { isHexColor($0) ? $0 : nil } ?? "#888888"
+        let role = text("accessRole")
+        return CalendarInfo(
+            id: id, accountEmail: account, title: text("summaryOverride") ?? text("summary") ?? id, colorHex: color,
+            canEdit: role == "owner" || role == "writer",
+            isPrimary: (object["primary"] as? Bool) == true || id.caseInsensitiveCompare(account) == .orderedSame,
+            isSelected: (object["selected"] as? Bool) ?? false)
+    }
+
+    private static func isHexColor(_ text: String) -> Bool {
+        text.count == 7 && text.first == "#" && text.dropFirst().allSatisfy { $0.isHexDigit && $0.isASCII }
+    }
+
+    /// The event under `{"event":…}` or at the top level.
+    static func parseReply(_ stdout: String, calendar: String, account: String) -> CalendarEvent? {
+        guard let top = jsonObject(stdout) else { return nil }
+        for object in [top["event"] as? [String: Any], top].compactMap({ $0 }) {
+            if let event = parseEvent(object, calendar: calendar, account: account) { return event }
+        }
+        return nil
+    }
+
+    /// Nil for an event without an id or a usable start and end. Cancelled events are parsed here and left out by the caller's filter.
+    static func parseEvent(_ object: [String: Any], calendar: String, account: String) -> CalendarEvent? {
+        guard (object["status"] as? String)?.lowercased() != "cancelled" else { return nil }
+        guard let eventID = (object["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !eventID.isEmpty,
+              let startObject = object["start"] as? [String: Any], let endObject = object["end"] as? [String: Any],
+              let start = moment(startObject), let end = moment(endObject), start.allDay == end.allDay, end.date >= start.date else { return nil }
+        var endDate = end.date
+        if start.allDay && endDate == start.date, let next = Sydney.calendar.date(byAdding: .day, value: 1, to: start.date) { endDate = next }
+
+        let title = (object["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let place = (object["location"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = (object["description"] as? String).map(plainText)
+        let link = (object["htmlLink"] as? String).flatMap { URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
+        let original = (object["originalStartTime"] as? [String: Any]).flatMap { ($0["dateTime"] as? String) ?? ($0["date"] as? String) }
+        let guests = (object["attendees"] as? [[String: Any]]) ?? []
+        let me = guests.first { ($0["self"] as? Bool) == true }
+        let recurring = ((object["recurringEventId"] as? String)?.isEmpty == false)
+
+        return CalendarEvent(
+            id: "\(calendar)/\(eventID)", eventID: eventID, calendarID: calendar, accountEmail: account,
+            title: title.isEmpty ? "(No title)" : title, start: start.date, end: endDate, isAllDay: start.allDay,
+            location: place?.isEmpty == false ? place : nil, notes: notes?.isEmpty == false ? notes : nil, webURL: link,
+            isRecurring: recurring, originalStart: recurring ? original : nil,
+            isFree: (object["transparency"] as? String) == "transparent",
+            guestCount: guests.filter { ($0["self"] as? Bool) != true }.count,
+            myResponse: me?["responseStatus"] as? String,
+            meetingURL: meetingURL(object, place: place, notes: notes))
+    }
+
+    /// The call to join: Google's own Meet link, else a video entry in its conference data, else a Meet, Zoom or Teams link
+    /// written in the place or the notes. Only https links count.
+    static func meetingURL(_ object: [String: Any], place: String?, notes: String?) -> URL? {
+        func secure(_ text: String?) -> URL? {
+            guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), let url = URL(string: text), url.scheme?.lowercased() == "https",
+                  url.host != nil else { return nil }
+            return url
+        }
+        if let link = secure(object["hangoutLink"] as? String) { return link }
+        let points = ((object["conferenceData"] as? [String: Any])?["entryPoints"] as? [[String: Any]]) ?? []
+        if let video = points.first(where: { ($0["entryPointType"] as? String) == "video" }), let link = secure(video["uri"] as? String) { return link }
+        let pattern = #"https://(?:[a-z0-9-]+\.)?(?:meet\.google\.com/[a-z0-9-]+|zoom\.us/j/[0-9]+(?:\?[^\s<>"]*)?|teams\.microsoft\.com/l/meetup-join/[^\s<>"]+)"#
+        for text in [place, notes].compactMap({ $0 }) {
+            if let range = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]), let link = secure(String(text[range])) { return link }
+        }
+        return nil
+    }
+
+    /// A `{"dateTime":…}` or `{"date":…}` value as an instant, and whether it is an all-day date.
+    private static func moment(_ object: [String: Any]) -> (date: Date, allDay: Bool)? {
+        if let text = object["dateTime"] as? String {
+            return parseInstant(text).map { ($0, false) }
+        }
+        if let text = object["date"] as? String, let day = GogCalendarBridge.Day(text), let date = Sydney.date(fromDay: day.text) {
+            return (date, true)
+        }
+        return nil
+    }
+
+    /// RFC 3339 with an offset or `Z`, with or without fractional seconds.
+    static func parseInstant(_ text: String) -> Date? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let date = plain.date(from: trimmed) { return date }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: trimmed)
+    }
+
+    /// Google's description as plain text: line-breaking tags become newlines, other tags go, common entities are decoded, 4000 characters at most.
+    static func plainText(_ html: String) -> String {
+        var text = html
+        let breaks = ["<br\\s*/?>", "</p\\s*>", "</div\\s*>", "</li\\s*>", "</h[1-6]\\s*>", "</tr\\s*>"]
+        for pattern in breaks { text = text.replacingOccurrences(of: pattern, with: "\n", options: [.regularExpression, .caseInsensitive]) }
+        text = text.replacingOccurrences(of: "<li[^>]*>", with: "- ", options: [.regularExpression, .caseInsensitive])
+        text = text.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+        text = decodeEntities(text)
+        text = text.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        var result = text
+        let named = ["&nbsp;": " ", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&apos;": "'"]
+        for (entity, value) in named { result = result.replacingOccurrences(of: entity, with: value) }
+        // Numeric entities such as &#8217; or &#x2019;.
+        if let pattern = try? NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);") {
+            let whole = NSRange(result.startIndex..., in: result)
+            for match in pattern.matches(in: result, range: whole).reversed() {
+                guard let range = Range(match.range, in: result), let body = Range(match.range(at: 1), in: result) else { continue }
+                let digits = result[body]
+                let code = digits.hasPrefix("x") ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
+                if let code, let scalar = Unicode.Scalar(code) { result.replaceSubrange(range, with: String(Character(scalar))) }
+            }
+        }
+        // &amp; last, so "&amp;lt;" ends up as the text "&lt;" and not "<".
+        return result.replacingOccurrences(of: "&amp;", with: "&")
+    }
+
+    // MARK: - Running
+
+    private func account() throws -> String {
+        let trimmed = accountEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw MailError("There's no Google account set up for the calendar.") }
+        return trimmed
+    }
+
+    private static func mayHaveChanged(_ verb: String) -> MailError {
+        MailError("Google Calendar didn't say whether the event was \(verb). It may have been, so check your calendar before trying again.")
+    }
+
+    private func run(_ arguments: [String], failure: String) async throws -> ShellResult {
+        guard let gog else { throw MailError("The gog tool isn't installed, so Woozy Mail can't reach Google Calendar.") }
+        let result: ShellResult
+        do {
+            result = try await runner.run(gog, arguments, stdin: nil, timeout: 60)
+        } catch {
+            Log.failure("calendar", "\(Log.verb(arguments)) did not finish", error)
+            throw error
+        }
+        guard result.succeeded else {
+            Log.failure("calendar", "\(Log.verb(arguments)) exited \(result.status)", MailError(GogCalendarBridge.lastLine(result.stderr) ?? "gog gave no reason"))
+            let last = GogCalendarBridge.lastLine(result.stderr) ?? GogCalendarBridge.lastLine(result.stdout)
+            throw MailError(last.map { "\(failure): \($0)" } ?? "\(failure). gog gave no reason.")
+        }
+        return result
+    }
+}

@@ -1,0 +1,128 @@
+<!-- What Woozy Mail is, how to download and set it up, how to make it yours, where its data lives, how to build it, and what it does not do yet. -->
+# Woozy Mail
+
+A calm Mac mail app for one person. One list across your accounts, one email at a time. The model built into your Mac
+reads each new email and has a short brief ready before you open it: who wants what, any deadline the email states,
+and a reply written ahead for mail that needs an answer. A week calendar sits beside it.
+
+Nothing is ever sent, archived or deleted except by your own click.
+
+![An email open with its brief and a reply written ahead](docs/pictures/reply-waiting.png)
+
+![The week calendar](docs/pictures/calendar-week.png)
+
+## Download
+
+1. Get `Woozy-Mail-<version>.dmg` from the [latest release](https://github.com/SikeGottem/woozy-mail/releases/latest).
+2. Open it and drag **Woozy Mail** onto **Applications**.
+3. Open Woozy Mail from Applications. macOS will refuse the first time, because the app is not signed with a paid Apple
+   developer account. Open **System Settings > Privacy & Security**, scroll down to the line about Woozy Mail, and click
+   **Open Anyway**. You only do this once.
+
+You need a Mac with Apple silicon on **macOS 26**, with **Apple Intelligence turned on** (System Settings > Apple
+Intelligence & Siri). That is the model that reads your mail, and it does so on your Mac: no email leaves it.
+
+To see it before connecting anything, click **Look around with sample mail** on the first screen. That opens the app
+on made-up mail. Quit and reopen it to come back.
+
+## First launch
+
+The app asks **whose mail this is**: your name, how you sign off to people you know and to formal contacts, and a few
+lines on how you write. Drafts are written to sound like that and signed that way. Change it any time from
+**Woozy Mail > Your Name and Sign-off…** (Command-comma). It is kept in `~/.woozy-mail/profile.json`.
+
+## Connect your Gmail
+
+Woozy Mail reads and sends Gmail through [gog](https://github.com/openclaw/gogcli), a free command-line tool. This is
+the one part that takes a few minutes, and it is done in Terminal.
+
+1. Install [Homebrew](https://brew.sh) if you don't have it, then gog:
+
+   ```sh
+   brew install openclaw/tap/gogcli
+   ```
+
+2. gog signs in with a Google sign-in key of your own. In a
+   [Google Cloud project](https://console.cloud.google.com/auth/clients), create an OAuth client of the type
+   **Desktop app**, turn on the Gmail API and the Google Calendar API for the project, and download the client's JSON
+   file. gog's own [README](https://github.com/openclaw/gogcli#readme) walks through this. Then hand the file to gog:
+
+   ```sh
+   gog auth credentials set ~/Downloads/client_secret_*.json
+   ```
+
+3. Sign in to your Gmail. A browser window opens for Google's own sign-in:
+
+   ```sh
+   gog auth add you@gmail.com --services gmail,calendar
+   ```
+
+4. Quit and reopen Woozy Mail. Your inbox appears, and your Google Calendar with it.
+
+A second address is another `gog auth add`. Your Google password and tokens stay with gog and Google; Woozy Mail never
+sees them.
+
+## Optional extras
+
+- **Better-written drafts with Claude.** If the `claude` command-line tool is installed and signed in
+  (`claude auth login`), reply drafts are written by Claude instead of the on-device model. Claude is given the email
+  text and nothing else: no tools, no files. If it fails, the on-device model writes the draft.
+- **Outlook / Microsoft 365.** Needs a one-time app registration; see [docs/OUTLOOK-SETUP.md](docs/OUTLOOK-SETUP.md).
+  It has not been tried against a real mailbox, and a work or university account may block it.
+- **Tasks.** The task list and the Make task button belong to a separate app, Woozy Todo, which is not part of this
+  download. Without it they stay off.
+
+## Where your data lives
+
+Everything is in `~/.woozy-mail/` on your Mac (set `WOOZY_MAIL_HOME` to use another folder):
+
+| File | What it is |
+|---|---|
+| `profile.json` | Your name, sign-offs and writing style. |
+| `mail.db` | A cache of your inbox and the briefs. Safe to delete; mail is fetched again. |
+| `drafts.json` | Replies and emails you have typed and not sent. |
+| `calendar.json` | The last calendar seen, so it opens at once. |
+| `accounts.json` | Optional. Account labels and colours, and the Outlook client id. |
+| `woozy-mail.log` | A log of things that failed. Addresses are taken out and no subject or body is ever written. |
+
+`profile.json` has two settings the card does not show, for anyone who wants to tune drafts by hand: `likeness` (a few
+words after "sounds like", used by the small on-device model) and the full `style` text.
+
+## Things to know
+
+- **Times are shown in Sydney time.** The app was built in Sydney and the time zone is fixed for now. Outside it, the
+  calendar and due dates will be off by your difference from Sydney.
+- **The app is not signed by Apple**, which is why the first open needs the step above.
+- **Only the newest 50 inbox threads** per account are fetched. Older ones are still in Gmail, and the footer says how many.
+- **Reply drafts are a starting point.** The on-device model is small. Read a draft before you send it; the card says
+  what it was written to say.
+- **A send that ends unclear says so.** If Gmail gives no clear answer, the app says the email may have gone and asks you
+  to check Sent before sending again.
+- **Accounts are found once, at launch.** After adding one with gog, reopen the app.
+- **Claude's drafts and Outlook have not been tried on real mail.** Everything else has only been used on one person's Gmail.
+
+## Build it yourself
+
+Needs macOS 26 and Swift 6.2 (Xcode 26 command-line tools). No third-party packages.
+
+```sh
+swift build
+swift test
+swift run WoozyMail --demo     # made-up mail, nothing connected
+swift run WoozyMail            # the live app: your real accounts
+Scripts/package-app.sh         # dist/Woozy Mail.app
+Scripts/make-dmg.sh            # dist/Woozy-Mail-<version>.dmg
+```
+
+Tests never touch real mail, a real `claude` login or a real task list. The people and companies in the sample mail
+and the tests are made up.
+
+| Mode | What it does |
+|---|---|
+| `--demo` | Opens the window with sample mail. Nothing is connected. |
+| `--smoke` | Read-only check, then exits: how many inbox threads each account returned, and whether Claude and Woozy Todo answer. |
+| `--snapshot <dir>` | Renders pictures of the key screens from sample mail at a fixed time, then exits. |
+| `--outlook-signin [email]` | Microsoft device-code sign-in for an Outlook mailbox. |
+
+The design system is in [docs/DESIGN.md](docs/DESIGN.md), and the rules the app keeps (nothing sent without a click,
+email text treated as untrusted) in [CONTRACT.md](CONTRACT.md).

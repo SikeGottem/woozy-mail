@@ -1,0 +1,79 @@
+// Where the user was, remembered between launches: Mail or Calendar, the list's filter, the receipts fold, and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
+import AppKit
+import Foundation
+import SwiftUI
+
+/// What the app puts back on launch. Kept in the UserDefaults the live app passes in; tests and pictures pass none.
+struct AppState: Codable, Equatable {
+    var mode: String
+    var filter: String
+    var bulkOpen: Bool
+    var span: String
+    var periodStart: Date
+    var savedAt: Date
+
+    static let key = "app.state"
+    /// After this long the calendar opens on today rather than where it was left.
+    static let periodKeptFor: TimeInterval = 12 * 3600
+
+    static func load(from defaults: UserDefaults) -> AppState? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(AppState.self, from: data)
+    }
+
+    func save(to defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+    }
+
+    /// The period to open on: the saved one if it was saved in the last 12 hours, else nil for today.
+    func period(now: Date) -> Date? {
+        let age = now.timeIntervalSince(savedAt)
+        return age >= 0 && age < Self.periodKeptFor ? periodStart : nil
+    }
+}
+
+extension AppModel {
+    /// The state as it is now, to be saved.
+    var currentState: AppState {
+        AppState(mode: mode == .calendar ? "calendar" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
+                 span: calendar.chosenSpan.rawValue, periodStart: calendar.periodStart, savedAt: now)
+    }
+
+    /// Saves where the user is. Called on each change of side, filter or fold, and when the app goes to the back or quits.
+    func rememberState() {
+        guard let defaults = stateDefaults, !restoring else { return }
+        currentState.save(to: defaults)
+    }
+
+    /// Puts back what was saved: the side, the filter, the fold, and the calendar's span and (if recent) its period.
+    func restoreState() {
+        guard let defaults = stateDefaults, let saved = AppState.load(from: defaults) else { return }
+        restoring = true
+        defer { restoring = false }
+        if let kept = ListFilter(rawValue: saved.filter) { filter = kept }
+        bulkOpen = saved.bulkOpen
+        if let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
+        if let period = saved.period(now: now) { calendar.show(period) }
+        show(saved.mode == "calendar" ? .calendar : .mail)
+    }
+}
+
+/// Gives the window a frame name, so macOS keeps its size and place between launches. It only names the window: it never
+/// orders it forward or makes it key.
+struct WindowFrameName: NSViewRepresentable {
+    var name: String
+
+    func makeNSView(context: Context) -> NSView { Namer(name: name) }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class Namer: NSView {
+        let name: String
+        init(name: String) { self.name = name; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, window.frameAutosaveName != name else { return }
+            window.setFrameAutosaveName(name)
+        }
+    }
+}

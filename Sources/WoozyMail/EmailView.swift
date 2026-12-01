@@ -1,0 +1,696 @@
+// The reading pane, a white sheet: a toolbar (Reply, Forward, Add task, Archive, Snooze, Star, Open in Gmail/Outlook), then the open email in one centred column with its subject, sender, Claude's brief, the done prompt, the linked Woozy Todo row, the open pane and the messages oldest first, each with its files.
+import QuickLook
+import SwiftUI
+import WoozyMailCore
+
+/// The right side: a toolbar of visible actions, then the open email, or a calm summary when nothing is open.
+struct ReadingPane: View {
+    @Bindable var model: AppModel
+    /// True when the window shows one pane at a time: the toolbar then leads with a way back to the list.
+    var compact = false
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+    /// The sheet's own width: its gutter narrows under 560, whatever the window does.
+    @State private var width: CGFloat = 800
+
+    private var gutter: CGFloat { Self.gutter(width) }
+
+    /// `Edge.gutter`, or `Edge.gutterCompact` on a sheet under 560 wide.
+    static func gutter(_ width: CGFloat) -> CGFloat { width < 560 ? Edge.gutterCompact : Edge.gutter }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if model.compose.isOpen {
+                ComposeView(model: model, compact: compact, gutter: gutter)
+            } else if let row = model.openRow {
+                // The toolbar is the glass layer: it floats, and the email scrolls underneath it. The group keeps its words
+                // when the whole row fits, else every cell is an icon; Reply keeps its word either way.
+                let bar = ViewThatFits(in: .horizontal) {
+                    toolbar(row, words: true)
+                    toolbar(row, words: false)
+                }
+                // The same column as the email below, so Reply lines up with the subject and Close with the right edge of the text.
+                .frame(maxWidth: Self.column)
+                .padding(.horizontal, gutter)
+                .padding(.top, Space.l)
+                .padding(.bottom, Space.m)
+                .frame(maxWidth: .infinity)
+                .background(ink.paper.ignoresSafeArea(edges: .top))
+                if isSnapshot {
+                    bar.zIndex(1)
+                    content(row).frame(maxHeight: .infinity, alignment: .top).clipped()
+                } else {
+                    ThreadScroll(newest: row.thread.messages.count >= 3 ? row.thread.messages.last?.id : nil) { content(row) }
+                        .id(row.id)
+                        .safeAreaBar(edge: .top, spacing: 0) { bar }
+                        .transition(.opacity)
+                }
+            } else {
+                empty
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .animation(.easeOut(duration: 0.12), value: model.openRow?.id)
+        // The snooze menu for the open email, under the toolbar's Snooze button.
+        .overlayPreferenceValue(SnoozeAnchorKey.self) { anchors in
+            GeometryReader { proxy in
+                if let key = model.snoozeMenuKey, key == model.openKey {
+                    let rect = anchors["toolbar"].map { proxy[$0] } ?? CGRect(x: proxy.size.width - SnoozeMenu.width - Edge.gutter, y: Space.m, width: 0, height: Height.regular)
+                    SnoozeMenu(model: model, key: key)
+                        .offset(x: max(Space.m, min(rect.minX - Space.m, proxy.size.width - SnoozeMenu.width - Space.m)), y: rect.maxY + Space.s)
+                }
+            }
+        }
+        // Quick Look, opened only by a click on a file.
+        .quickLookPreview($model.previewURL)
+    }
+
+    /// Everything on the sheet keeps to one column this wide, centred: the toolbar, the subject, the brief and the letter share
+    /// their left and right edges. About 85 characters a line at body size, and room for a 600-wide designed email.
+    static let column: CGFloat = 720
+
+    private func content(_ row: InboxRow) -> some View {
+        EmailView(model: model, row: row)
+            .frame(maxWidth: Self.column, alignment: .leading)
+            .padding(.horizontal, gutter)
+            .padding(.top, Space.s)
+            .padding(.bottom, 60)
+            .frame(maxWidth: .infinity)
+    }
+
+    /// Reply, the glass group, More, and the close circle, all 36 tall. `words` gives every cell of the group its word.
+    private func toolbar(_ row: InboxRow, words: Bool) -> some View {
+        let busy = model.pane != .none
+        return GlassEffectContainer(spacing: Space.m) {
+            HStack(spacing: Space.m) {
+                if compact {
+                    GlassIconButton(icon: "chevron.left", label: "Back to inbox", help: "Back, Esc") { model.escape() }
+                }
+                // The one primary: never greyed. With the reply open it puts the caret back in it.
+                MailButton(title: row.thread.isReplied ? Verb.replyAgain : Verb.reply, icon: "arrowshape.turn.up.left", role: .primary,
+                           help: Verb.help(Verb.reply, key: "R")) { model.replyFromToolbar() }
+                ToolGroup {
+                    if model.movesToInbox(row.id) {
+                        ToolButton(title: Verb.moveToInbox, icon: "tray.and.arrow.down", key: nil, compact: !words) { Task { await model.unarchive() } }
+                            .disabled(busy)
+                    } else if !model.isArchived(row.id) {
+                        ToolButton(title: Verb.archive, icon: "archivebox", key: "E", compact: !words) { Task { await model.archive() } }
+                            .disabled(busy)
+                        ToolButton(title: Verb.snooze, icon: "clock", key: "B", compact: !words) {
+                            if model.snoozeMenuKey == row.id { model.snoozeMenuKey = nil } else { model.openSnoozeMenu(row.id) }
+                        }
+                        .disabled(busy)
+                        .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { ["toolbar": $0] }
+                    }
+                    if row.link == nil {
+                        // One click makes the task from the brief. Holding Option opens the form to change it first.
+                        ToolButton(title: model.addingTask ? Verb.adding : Verb.addTask, icon: "checkmark.circle", key: "T", compact: !words,
+                                   busy: model.addingTask, help: "Add task, T. Option-click to change it first") {
+                            let edit = NSEvent.modifierFlags.contains(.option)
+                            Task { await model.startTask(edit: edit) }
+                        }
+                        .disabled(busy)
+                    }
+                    if row.event == nil {
+                        // Works on any email: uses the event already found, else looks for one.
+                        let adding = model.addingEvent.contains(row.id)
+                        ToolButton(title: adding ? "Looking…" : Verb.addToCalendar, icon: "calendar.badge.plus", key: nil, compact: !words,
+                                   help: "Add to calendar. Option-click to change it first") {
+                            Task { await model.addToCalendarClick() }
+                        }
+                        .disabled(busy || adding)
+                        .help("Adds this email's event to your calendar. If the email gives no date, the event page it links to is opened to find one.")
+                    }
+                }
+                IconMenu(icon: "ellipsis", label: "More", help: model.webLabel.map { "Forward, mark as unread, \($0.prefix(1).lowercased() + $0.dropFirst())" } ?? "Forward, mark as unread") {
+                    Button(Verb.forward) { model.forward() }.disabled(busy)
+                    Button(Verb.markUnread) { Task { await model.toggleUnread() } }.disabled(busy)
+                    if let web = model.webLabel {
+                        Divider()
+                        Button(web) { model.openInWeb() }
+                    }
+                }
+                Spacer(minLength: 0)
+                if !compact {
+                    GlassIconButton(icon: "xmark", label: "Close email", help: "Close, Esc") { model.escape() }
+                }
+            }
+            .frame(height: Height.regular)
+        }
+    }
+
+    private var empty: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            // The same 22 pt title, on the same line, as the list's date.
+            if model.isFirstSync {
+                // Before the first fetch there is nothing to count: say what is happening, not an empty headline.
+                HStack(spacing: Space.s) {
+                    Text("Getting your mail").type(.title, .bold).foregroundStyle(ink.primary)
+                    ProgressDot()
+                }
+                .frame(minHeight: Height.compact)
+                .accessibilityAddTraits(.isHeader)
+            } else {
+                Text(model.paneHeadline).type(.title, .bold).foregroundStyle(ink.primary)
+                    .frame(minHeight: Height.compact)
+                    .accessibilityAddTraits(.isHeader)
+                Text(model.paneSubline).type(.body).foregroundStyle(ink.secondary)
+            }
+            if !model.isFirstSync, let next = model.nextNeedingName {
+                MailButton(title: "Next: \(next)", help: "Next: \(next), N") { model.openNextNeeding() }
+                    .padding(.top, Space.m)
+            }
+            if model.needsAccount {
+                // No account yet: this is the first thing a new person sees, so it says what to do next.
+                ConnectCard(model: model).padding(.top, Space.m)
+            }
+            Text("Press ? for keys")
+                .type(.note).foregroundStyle(ink.secondary).padding(.top, Space.s)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: Self.column, alignment: .leading)
+        .padding(.horizontal, gutter)
+        .padding(.top, Space.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+struct EmailView: View {
+    @Bindable var model: AppModel
+    var row: InboxRow
+    @Environment(\.ink) private var ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var brief: Brief? { freshBrief(row) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // The subject wraps, never cut; Star sits at the end of its first line, amber when set.
+            HStack(alignment: .top, spacing: Space.s) {
+                Text(row.thread.subject)
+                    .type(.title, .bold)
+                    .foregroundStyle(ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+                IconButton(icon: row.thread.isStarred ? "star.fill" : "star", label: row.thread.isStarred ? Verb.removeStar : Verb.star,
+                           help: Verb.help(row.thread.isStarred ? Verb.removeStar : Verb.star, key: "S"),
+                           on: row.thread.isStarred, onColour: ink.amber) { Task { await model.toggleStar() } }
+                    .padding(.trailing, -(Height.compact - IconSize.control) / 2)
+            }
+
+            fromLines.padding(.top, Space.s)
+
+            briefBlock
+
+            // A reply already waiting is read here, without opening the pane.
+            if model.pane == .none, model.waitingReply(for: row) != nil || model.predraftingKey == row.id {
+                WaitingReplyCard(model: model, row: row).padding(.top, Space.l)
+            }
+
+            if model.donePromptKey == row.id, let link = row.link, !link.done {
+                DonePrompt(model: model, title: link.title).padding(.top, Space.l)
+            } else if model.nextPromptKey == row.id, let next = model.nextNeedingName {
+                NextLine(model: model, name: next).padding(.top, Space.l)
+            }
+            if let link = row.link {
+                WoozyRow(link: link, deadline: brief?.deadline, now: model.now).padding(.top, Space.l)
+            }
+            if let error = model.actionError {
+                Text(error).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true).padding(.top, Space.l)
+            }
+
+            Group {
+                switch model.pane {
+                case .none: EmptyView()
+                case .task: TaskStrip(model: model, row: row).padding(.top, Space.xl)
+                case .draft: DraftPane(model: model, row: row).padding(.top, Space.xl)
+                }
+            }
+            .transition(Moves.view(reduce: reduceMotion))
+
+            MessagesView(model: model, row: row, now: model.now).padding(.top, Space.xl)
+        }
+        // On the whole column, so the thread slides down with the pane instead of snapping.
+        .animation(Moves.spring(reduce: reduceMotion), value: model.pane)
+    }
+
+    /// Who and when on one line; then, quieter, their address (the only part that may be cut, in its middle) and which of
+    /// your accounts it came to.
+    private var fromLines: some View {
+        let from = row.thread.lastIncoming?.from ?? row.thread.messages.first?.from ?? MailAddress(email: row.account.email)
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                Text(from.displayName).type(.body, .semibold).foregroundStyle(ink.primary).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(fullTime(row.thread.lastIncoming?.date ?? row.thread.lastDate, now: model.now))
+                    .type(.note).foregroundStyle(ink.secondary).monospacedDigit().fixedSize()
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(from.email).lineLimit(1).truncationMode(.middle).help(from.email).textSelection(.enabled)
+                Text(", to your \(row.account.accountWords)").lineLimit(1).fixedSize()
+            }
+            .type(.note)
+            .foregroundStyle(ink.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The brief as a flat wash block, like Woozy Todo's capture field, so what was read out of the email sits apart from the
+    /// sender's words. The ask isn't repeated: the row the user just clicked shows it. A receipt or newsletter gets the block
+    /// only for what can be acted on (a due day, an event, a link to an event page). With nothing to show there is no box, and
+    /// anything but a receipt says why in one quiet line.
+    @ViewBuilder private var briefBlock: some View {
+        let bulk = row.thread.isBulk
+        let event = model.event(for: row)
+        let page = model.eventPage(for: row)
+        let full = brief != nil && !bulk
+        if full || event != nil || row.event != nil || page != nil || (bulk && brief?.deadline != nil) {
+            briefBox(full: full, event: event, page: page).padding(.top, Space.l)
+        } else if !bulk {
+            Text(noBriefWords).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Space.l)
+                .accessibilityLabel("Brief: \(noBriefWords)")
+        }
+    }
+
+    /// "Wednesday 2 Dec, 10:30 am to 12 pm, Marrickville centre".
+    private func eventWords(_ event: BriefEvent) -> String {
+        var words = deadlineLabel(day: event.date, time: event.time, now: model.now)?.full ?? event.date
+        if event.time != nil, let end = event.endTime.flatMap(readableTime) { words += " to \(end)" }
+        if let place = event.place, !place.isEmpty { words += ", \(place)" }
+        return words
+    }
+
+    @ViewBuilder private func eventRow(event: BriefEvent?, page: EventLinks.Candidate?) -> some View {
+        if let made = row.event {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("\(Text(made.event.title).fontWeight(.semibold))  \(eventWords(made.event))").type(.body).foregroundStyle(ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill").icon(IconSize.control).foregroundStyle(ink.green).accessibilityHidden(true)
+                    Text("In your calendar").type(.note).foregroundStyle(ink.secondary)
+                    TextButton(title: "Show", tone: .accent, help: "Show it in the calendar, ⌘2") { model.showInCalendar(made) }
+                        .padding(.leading, Space.xs)
+                }
+                .frame(height: Height.compact)
+            }
+        } else if let event {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("\(Text(event.title).fontWeight(.semibold))  \(eventWords(event))").type(.body).foregroundStyle(ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(event.source?.host.map { "From the page on \($0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0): \(event.quote)" } ?? "“\(event.quote)”")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                // What the calendar already holds at that time, so a clash is seen before the event is added.
+                if let free = model.calendar.availability(for: event) {
+                    Text(free).type(.note, free.hasPrefix("Clashes") ? .semibold : .regular)
+                        .foregroundStyle(free.hasPrefix("Clashes") ? ink.amber : ink.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                MailButton(title: model.addingEvent.contains(row.id) ? Verb.adding : Verb.addToCalendar, size: .compact,
+                           busy: model.addingEvent.contains(row.id)) { Task { await model.addToCalendarClick() } }
+                    .padding(.top, Space.s)
+            }
+        } else if let page {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("This email links to a page on \(page.site) that may give the date.").type(.body).foregroundStyle(ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                MailButton(title: model.readingPage.contains(row.id) ? "Reading the page…" : "Read the page", size: .compact,
+                           busy: model.readingPage.contains(row.id),
+                           help: "Fetches \(page.site) once and looks for a date. The site can tell the link was opened.") { Task { await model.readEventPage() } }
+                    .padding(.top, Space.s)
+            }
+        }
+    }
+
+    private func briefBox(full: Bool, event: BriefEvent?, page: EventLinks.Candidate?) -> some View {
+        // The words hang on the same edge as the subject and the message; the wash reaches past it.
+        InfoCard {
+            VStack(alignment: .leading, spacing: Space.s) {
+            if full, let brief {
+                Text(brief.want).type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) {
+                Flow(spacing: Space.s, lineSpacing: Space.hair) {
+                    Text("Due \(label.full)").type(.note, label.tone == .plain ? .regular : .semibold).foregroundStyle(ink.tone(label.tone))
+                    Text("“\(deadline.quote)”").type(.note).foregroundStyle(ink.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(label.spoken). From the email: \(deadline.quote)")
+            }
+            eventRow(event: event, page: page)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Brief")
+    }
+
+    private var noBriefWords: String { WoozyMail.noBriefWords(row, engine: model.snapshot.engine, reader: model.reader) }
+}
+
+/// "Today 2:02 pm", "Yesterday 4:10 pm", "Mon 24 Nov, 4:10 pm".
+func fullTime(_ date: Date, now: Date) -> String {
+    switch Words.dayOffset(date, from: now) {
+    case 0: return clockTime(date)
+    case -1: return "Yesterday, \(clockTime(date))"
+    default: return "\(Words.weekday(date)) \(Words.dayMonth(date, now: now)), \(clockTime(date))"
+    }
+}
+
+/// "You replied. Is <title> done?" with Mark done and Not yet.
+struct DonePrompt: View {
+    @Bindable var model: AppModel
+    var title: String
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        InfoCard {
+            Flow(spacing: Space.s, lineSpacing: Space.s) {
+                Text("You replied. Is \(Text(title).fontWeight(.semibold)) done?")
+                    .type(.body)
+                    .foregroundStyle(ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.trailing, Space.xs)
+                MailButton(title: model.completing ? "Marking…" : "Mark done", role: .primary, size: .compact, busy: model.completing) {
+                    Task { await model.markTaskDone() }
+                }
+                MailButton(title: "Not yet", size: .compact) { model.notYet() }
+                if let next = model.nextNeedingName {
+                    TextButton(title: "Next: \(next)", tone: .quiet, help: "Next: \(next), N") { model.openNextNeeding() }
+                }
+            }
+        }
+    }
+}
+
+/// "Sent. Next: Kofi" after a reply, so the next email that needs you is one key away.
+struct NextLine: View {
+    @Bindable var model: AppModel
+    var name: String
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        InfoCard {
+            HStack(spacing: Space.s) {
+                Text("Sent.").type(.body).foregroundStyle(ink.secondary)
+                MailButton(title: "Next: \(name)", size: .compact, help: "Next: \(name), N") { model.openNextNeeding() }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}
+
+/// Where the newest message of the open thread starts, in the scroll's content.
+struct NewestTopKey: PreferenceKey {
+    /// The name of the scroll's content space.
+    static let space = "threadScroll"
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
+}
+
+/// The open email's scroll. A long thread opens on its newest message (the folded lines and the brief are a scroll up);
+/// one that nearly fits opens at the top. Decided once, on the first layout.
+struct ThreadScroll<Content: View>: View {
+    var newest: String?
+    @ViewBuilder var content: () -> Content
+    @State private var settled = false
+    @State private var height: CGFloat = 0
+    @State private var newestTop: CGFloat?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            // Either measure can arrive first, so both ask for the decision; it is made once both are known.
+            ScrollView(.vertical) { content().coordinateSpace(.named(NewestTopKey.space)) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0; decide(proxy) }
+                .onPreferenceChange(NewestTopKey.self) { top in newestTop = top; decide(proxy) }
+        }
+    }
+
+    private func decide(_ proxy: ScrollViewProxy) {
+        guard !settled, let top = newestTop, let newest, height > 0 else { return }
+        settled = true
+        if ThreadFold.opensOnNewest(newestTop: top, visibleHeight: height) {
+            DispatchQueue.main.async { proxy.scrollTo(newest, anchor: .top) }
+        }
+    }
+}
+
+/// Which messages of a thread show whole and which fold to one line: with three or more, all but the last two fold, unless the
+/// user opened them.
+enum ThreadFold {
+    static func folded(_ messages: [MailMessage], unfolded: Set<String>) -> [(message: MailMessage, folded: Bool)] {
+        let foldable = messages.count >= 3 ? messages.count - 2 : 0
+        return messages.enumerated().map { index, message in (message, index < foldable && !unfolded.contains(message.id)) }
+    }
+
+    /// Whether a thread should open scrolled to its newest message rather than at its subject and brief: only when the newest
+    /// message starts so low that less than `glimpse` points of it would show. A thread that nearly fits opens at the top, so
+    /// the brief is never cut in half.
+    static func opensOnNewest(newestTop: CGFloat, visibleHeight: CGFloat, glimpse: CGFloat = 160) -> Bool {
+        visibleHeight > 0 && newestTop > visibleHeight - glimpse
+    }
+
+    /// The first sentence of a message, for its folded line.
+    static func firstSentence(_ text: String) -> String {
+        let flat = BodyText.plain(String(text.prefix(600))).replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "  +", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        // Skip a greeting line such as "Hi the user," so the line says something.
+        let body = flat.replacingOccurrences(of: #"^(hi|hey|hello|dear|yo)\b[^,.!?]{0,30}[,.!]?\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+        if let end = body.range(of: #"[.!?](\s|$)"#, options: .regularExpression) { return String(body[..<end.upperBound]).trimmingCharacters(in: .whitespaces) }
+        return body
+    }
+}
+
+/// The task as Woozy Todo shows it: tick, title, project dot, date; and the line under it.
+struct WoozyRow: View {
+    var link: TaskLink
+    var deadline: BriefDeadline?
+    var now: Date
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            // The in-flow card at object depth, hung like the brief so the title sits on the text edge.
+            InfoCard(elevation: .object) {
+                HStack(spacing: Space.s) {
+                    Tick(done: link.done)
+                    Text(link.title)
+                        .type(.body)
+                        .strikethrough(link.done, color: ink.secondary)
+                        .foregroundStyle(link.done ? ink.secondary : ink.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let dot = ink.projectDot(link.project) {
+                        Dot(color: dot).help(link.project ?? "")
+                    }
+                    if let label = dueLabel {
+                        Text(label.short).type(.note, label.tone == .plain ? .regular : .semibold).foregroundStyle(ink.tone(label.tone))
+                    } else {
+                        Text("No date").type(.note).foregroundStyle(ink.secondary)
+                    }
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spoken)
+
+            Text(link.done ? "Done in Woozy Todo." : "In Woozy Todo, linked to this email.")
+                .type(.note)
+                .foregroundStyle(ink.secondary)
+        }
+    }
+
+    private var dueLabel: DeadlineLabel? {
+        if let day = link.dueDate { return deadlineLabel(day: day, now: now) }
+        return nil
+    }
+
+    private var spoken: String {
+        var parts = [link.done ? "Done task" : "Task", link.title]
+        if let project = link.project { parts.append("project \(project)") }
+        parts.append(dueLabel?.spoken ?? "no date")
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// One message's heading in a thread: a rule, who wrote it, and when at the trailing end. Folded, its first sentence sits
+/// between the two in quiet ink. Muted, the name steps back too (a single message, already introduced by the sender line).
+struct MessageHeader: View {
+    var name: String
+    var date: String
+    var folded: String? = nil
+    var muted = false
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            Rectangle().fill(ink.rule).frame(height: ink.hairline)
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                Text(name).type(.body, .semibold).foregroundStyle(muted || folded != nil ? ink.secondary : ink.primary).lineLimit(1)
+                    .layoutPriority(1)
+                if let folded {
+                    Text(folded).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
+                }
+                Spacer(minLength: Space.s)
+                Text(date).type(.note).foregroundStyle(ink.secondary).monospacedDigit().fixedSize()
+            }
+        }
+    }
+}
+
+/// The thread, oldest first, each message under one `MessageHeader`. Older messages of a long thread fold to one line.
+struct MessagesView: View {
+    @Bindable var model: AppModel
+    var row: InboxRow
+    var now: Date
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if row.thread.messages.count == 1, let message = row.thread.messages.first {
+                // The sender line above already introduced it, so its heading is muted.
+                VStack(alignment: .leading, spacing: Space.m) {
+                    MessageHeader(name: message.isFromMe ? "You" : message.from.displayName, date: fullTime(message.date, now: now), muted: true)
+                    bodyText(message)
+                    files(message)
+                }
+                .padding(.bottom, Space.xl)
+            } else {
+                let lines = ThreadFold.folded(row.thread.messages, unfolded: model.unfoldedMessages)
+                let hidden = lines.filter(\.folded).count
+                if hidden > 0 {
+                    // On the folded lines' text edge, where the names start.
+                    TextButton(title: "Show all \(row.thread.messages.count) messages", tone: .accent, icon: "chevron.down") { model.unfoldAll(row) }
+                        .padding(.bottom, Space.s)
+                }
+                ForEach(lines, id: \.message.id) { line in
+                    if line.folded { foldedLine(line.message) } else { whole(line.message) }
+                }
+            }
+        }
+    }
+
+    /// One folded message: who, its first sentence and when, in quiet ink. A click opens it.
+    private func foldedLine(_ message: MailMessage) -> some View {
+        Button { model.unfoldedMessages.insert(message.id) } label: {
+            MessageHeader(name: message.isFromMe ? "You" : message.from.displayName, date: fullTime(message.date, now: now),
+                          folded: ThreadFold.firstSentence(message.bodyText))
+                .padding(.bottom, Space.m)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPressStyle(radius: 0))
+        .id(message.id)
+        .accessibilityLabel("Folded message from \(message.isFromMe ? "you" : message.from.displayName), \(fullTime(message.date, now: now))")
+        .accessibilityHint("Opens it")
+    }
+
+    /// One message whole: who, when, its words and files.
+    private func whole(_ message: MailMessage) -> some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            MessageHeader(name: message.isFromMe ? "You replied" : message.from.displayName, date: fullTime(message.date, now: now))
+            bodyText(message)
+            files(message)
+        }
+        .padding(.bottom, Space.xl)
+        .id(message.id)
+        // The newest message tells the scroll where it starts, so a long thread can open on it.
+        .background {
+            if message.id == row.thread.messages.last?.id {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: NewestTopKey.self, value: proxy.frame(in: .named(NewestTopKey.space)).minY)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// The files sent with a message, as chips under its words. Nothing is fetched until one is clicked.
+    @ViewBuilder private func files(_ message: MailMessage) -> some View {
+        if !message.attachments.isEmpty {
+            Flow(spacing: Space.s, lineSpacing: Space.s) {
+                ForEach(message.attachments) { attachment in AttachmentChip(model: model, attachment: attachment, threadKey: row.id) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(message.attachments.count == 1 ? "1 file" : "\(message.attachments.count) files")
+        }
+    }
+
+    /// A designed email shows in its sender's layout, with a way to read it as plain text; everything else is plain text.
+    /// Stills always get text: the still renderer cannot draw a web view.
+    @ViewBuilder private func bodyText(_ message: MailMessage) -> some View {
+        let page = isSnapshot ? nil : model.htmlPages[message.id]
+        let plain = model.showsPlainText(row.id)
+        VStack(alignment: .leading, spacing: Space.s) {
+            if page != nil {
+                // Above the email, so it is in reach however long the email is.
+                TextButton(title: plain ? "Show the sender's layout" : "Show as plain text", tone: .quiet) { model.setPlainText(!plain, for: row.id) }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if let page, !plain {
+                HTMLBody(page: page, key: message.id).id(message.id)
+            } else {
+                plainBody(message)
+            }
+        }
+    }
+
+    private func plainBody(_ message: MailMessage) -> some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            Text(linked(message.bodyText, accent: ink.accent))
+                .type(.body)
+                .lineSpacing(5)
+                .foregroundStyle(ink.primary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if BodyText.wasCut(message.bodyText) {
+                Text("This email is longer than Woozy Mail shows. \(row.account.kind == .gmail ? "Open in Gmail" : "Open in Outlook") to read the rest.")
+                    .type(.note)
+                    .foregroundStyle(ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The message text for reading: a link shows as its words, or as its site name when it was a bare address, in the accent colour.
+/// Only http, https and mailto links are made clickable.
+func linked(_ text: String, accent: Color) -> AttributedString {
+    var out = AttributedString()
+    for piece in BodyText.pieces(text) {
+        switch piece {
+        case .text(let words):
+            out += AttributedString(words)
+        case .link(let label, let url):
+            var run = AttributedString(label)
+            if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+                run.link = url
+                run.foregroundColor = accent
+            }
+            out += run
+        }
+    }
+    return out
+}
+
+/// The dashed rule above a reply the user wrote.
+struct Dashed: View {
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        Line()
+            .stroke(ink.rule, style: StrokeStyle(lineWidth: Stroke.outline, dash: [4, 3]))
+            .frame(height: 1)
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            return path
+        }
+    }
+}

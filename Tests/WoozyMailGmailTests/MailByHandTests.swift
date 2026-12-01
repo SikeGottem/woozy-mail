@@ -1,0 +1,158 @@
+// Tests the exact gog arguments for star, mark unread, search, attachments, reply to the sender only, Bcc and files, and reading stars and attachments out of Gmail's JSON.
+import Foundation
+import Testing
+import WoozyMailCore
+@testable import WoozyMailGmail
+
+struct MailByHandProviderTests {
+    static let tail = ProviderTests.tail
+    static let gogPath = ProviderTests.gogPath
+
+    func provider(_ runner: FakeRunner, files: URL? = nil) -> GmailGogProvider {
+        GmailGogProvider(account: testAccount, runner: runner, gogPath: Self.gogPath, files: files ?? GmailGogProvider.launchFiles)
+    }
+
+    @Test func starAndUnreadBuildExactArguments() async throws {
+        let runner = FakeRunner { _ in ok("{}") }
+        let gmail = provider(runner)
+        try await gmail.markUnread(threadID: "t7")
+        try await gmail.setStarred(threadID: "t7", true)
+        try await gmail.setStarred(threadID: "t7", false)
+        #expect(runner.calls.map(\.arguments) == [
+            ["gmail", "thread", "modify", "t7", "--add", "UNREAD"] + Self.tail,
+            ["gmail", "thread", "modify", "t7", "--add", "STARRED"] + Self.tail,
+            ["gmail", "thread", "modify", "t7", "--remove", "STARRED"] + Self.tail,
+        ])
+    }
+
+    @Test func searchPutsTheQueryLastAfterTwoDashesSoItCanNeverBeAFlag() async throws {
+        let runner = FakeRunner { args in
+            if args.starts(with: ["gmail", "search"]) { return ok(Fixture.search(["t1"])) }
+            return ok(Fixture.thread(id: "t1", messages: [Fixture.message(id: "m1", thread: "t1", from: "sam@example.test", ms: 1_795_000_000_000, plain: "hi")]))
+        }
+        let found = try await provider(runner).search("-in:inbox --account=evil@x.example invoice", limit: 30)
+        #expect(found.map(\.id) == ["t1"])
+        #expect(runner.calls[0].arguments == ["gmail", "search", "--max=30"] + Self.tail + ["--", "-in:inbox --account=evil@x.example invoice"])
+        #expect(runner.calls[1].arguments == ["gmail", "thread", "get", "t1"] + Self.tail)
+    }
+
+    @Test func emptySearchRunsNothing() async throws {
+        let runner = FakeRunner { _ in ok("{}") }
+        #expect(try await provider(runner).search("   ", limit: 30).isEmpty)
+        #expect(runner.calls.isEmpty)
+    }
+
+    @Test func attachmentIsFetchedOnceIntoASafeFileName() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-gmail-tests-\(UUID().uuidString)", isDirectory: true)
+        let runner = FakeRunner { args in
+            // gog writes the file where --out says.
+            if let out = args.first(where: { $0.hasPrefix("--out=") }) {
+                FileManager.default.createFile(atPath: String(out.dropFirst("--out=".count)), contents: Data("pdf".utf8))
+            }
+            return ok("{}")
+        }
+        let gmail = provider(runner, files: folder)
+        let url = try await gmail.attachment(messageID: "m1", attachmentID: "ANGjdJ8long", name: "../../proof v2.pdf")
+        #expect(url.lastPathComponent == "proof v2.pdf")
+        #expect(url.path.hasPrefix(folder.path))
+        #expect(runner.calls.count == 1)
+        // The ids come last, after "--": an attachment id can start with a dash.
+        #expect(runner.calls[0].arguments == ["gmail", "attachment", "--out=\(url.path)"] + Self.tail + ["--", "m1", "ANGjdJ8long"])
+        let again = try await gmail.attachment(messageID: "m1", attachmentID: "ANGjdJ8long", name: "../../proof v2.pdf")
+        #expect(again == url)
+        #expect(runner.calls.count == 1, "a file already fetched this launch is reused")
+    }
+
+    static func replyRunner() -> FakeRunner {
+        FakeRunner { args in
+            if args.starts(with: ["gmail", "thread", "get"]) {
+                return ok(Fixture.thread(id: "t5", messages: [
+                    Fixture.message(id: "m1", thread: "t5", from: "Sam <sam@example.test>", to: "owner@example.test, kim@example.test",
+                                    subject: "Lunch plans", ms: 1_795_000_000_000, plain: "Friday?"),
+                ]))
+            }
+            return ok("{\"id\": \"sent1\"}")
+        }
+    }
+
+    @Test func replyToTheSenderOnlyNamesThemAndDropsReplyAll() async throws {
+        let runner = Self.replyRunner()
+        _ = try await provider(runner).sendReply(threadID: "t5", body: "Hi", replyAll: false, attachments: [])
+        #expect(runner.calls.last?.arguments == ["gmail", "send", "--reply-to-message-id=m1", "--to=sam@example.test", "--subject=Re: Lunch plans",
+                                                 "--body-file=-"] + Self.tail)
+    }
+
+    /// Reply all names its people outright, worked out by the rule the pane shows them with. gog's own --reply-all is not used.
+    @Test func replyAllNamesEveryoneItself() async throws {
+        let runner = Self.replyRunner()
+        _ = try await provider(runner).sendReply(threadID: "t5", body: "Hi", replyAll: true, attachments: [])
+        let sent = try #require(runner.calls.last?.arguments)
+        #expect(sent.starts(with: ["gmail", "send", "--reply-to-message-id=m1"]))
+        #expect(!sent.contains("--reply-all"))
+        #expect(sent.contains { $0.hasPrefix("--to=sam@example.test") })
+        #expect(sent.contains("--subject=Re: Lunch plans") && sent.contains("--body-file=-"))
+    }
+
+    @Test func filesGoAsOneAttachFlagEachOnBothSendPaths() async throws {
+        let files = [URL(fileURLWithPath: "/tmp/a b.pdf"), URL(fileURLWithPath: "/tmp/--to=x.png")]
+        let runner = Self.replyRunner()
+        _ = try await provider(runner).sendReply(threadID: "t5", body: "Hi", replyAll: true, attachments: files)
+        #expect(runner.calls.last?.arguments.suffix(2 + Self.tail.count) == ["--attach=/tmp/a b.pdf", "--attach=/tmp/--to=x.png"] + Self.tail)
+
+        let fresh = FakeRunner { _ in ok("{\"id\": \"m9\"}") }
+        _ = try await provider(fresh).sendNew(to: ["a@x.example"], cc: [], bcc: ["b@y.example", "c@z.example"], subject: "Files", body: "Hello", attachments: files)
+        #expect(fresh.calls.last?.arguments == ["gmail", "send", "--to=a@x.example", "--bcc=b@y.example,c@z.example", "--subject=Files", "--body-file=-",
+                                                "--attach=/tmp/a b.pdf", "--attach=/tmp/--to=x.png"] + Self.tail)
+    }
+}
+
+struct MailByHandParsingTests {
+    @Test func gmailsImportantMarkOnAnyMessageIsKeptOnTheThread() throws {
+        let raw = Fixture.thread(id: "t1", messages: [
+            Fixture.message(id: "m1", thread: "t1", from: "sam@example.test", ms: 1_795_000_000_000, labels: ["INBOX"], plain: "a"),
+            Fixture.message(id: "m2", thread: "t1", from: "sam@example.test", ms: 1_795_000_100_000, labels: ["INBOX", "IMPORTANT"], plain: "b"),
+        ])
+        #expect(try GmailParsing.build(thread: GmailParsing.decodeThread(raw), fallbackID: "t1", account: testAccount).isImportant)
+        let plain = Fixture.thread(id: "t2", messages: [Fixture.message(id: "m1", thread: "t2", from: "sam@example.test", ms: 1_795_000_000_000, labels: ["INBOX"], plain: "a")])
+        #expect(!(try GmailParsing.build(thread: GmailParsing.decodeThread(plain), fallbackID: "t2", account: testAccount)).isImportant)
+    }
+
+    @Test func starredLabelOnAnyMessageStarsTheThread() throws {
+        let raw = Fixture.thread(id: "t1", messages: [
+            Fixture.message(id: "m1", thread: "t1", from: "sam@example.test", ms: 1_795_000_000_000, labels: ["INBOX", "STARRED"], plain: "a"),
+            Fixture.message(id: "m2", thread: "t1", from: "sam@example.test", ms: 1_795_000_100_000, labels: ["INBOX"], plain: "b"),
+        ])
+        let thread = try GmailParsing.build(thread: GmailParsing.decodeThread(raw), fallbackID: "t1", account: testAccount)
+        #expect(thread.isStarred)
+        let plain = Fixture.thread(id: "t2", messages: [Fixture.message(id: "m1", thread: "t2", from: "sam@example.test", ms: 1_795_000_000_000, plain: "a")])
+        #expect(!(try GmailParsing.build(thread: GmailParsing.decodeThread(plain), fallbackID: "t2", account: testAccount)).isStarred)
+    }
+
+    @Test func attachmentsAreReadAndInlineImagesLeftOut() throws {
+        var message = Fixture.message(id: "m1", thread: "t1", from: "maren@example.test", ms: 1_795_000_000_000, plain: "See attached")
+        message["payload"] = [
+            "mimeType": "multipart/mixed",
+            "headers": (message["payload"] as! [String: Any])["headers"]!,
+            "body": ["size": 0],
+            "parts": [
+                ["mimeType": "multipart/related", "body": ["size": 0], "parts": [
+                    ["mimeType": "text/plain", "body": ["size": 12, "data": Fixture.b64("See attached")]],
+                    ["mimeType": "image/png", "filename": "logo.png", "body": ["size": 2048, "attachmentId": "inline1"],
+                     "headers": [Fixture.header("Content-ID", "<logo@x>"), Fixture.header("Content-Disposition", "inline; filename=logo.png")]],
+                ]],
+                ["mimeType": "application/pdf", "filename": "Signage proof v2.pdf", "body": ["size": 2_400_000, "attachmentId": "att1"],
+                 "headers": [Fixture.header("Content-Disposition", "attachment; filename=\"Signage proof v2.pdf\"")]],
+                ["mimeType": "image/jpeg", "filename": "Front.jpg", "body": ["size": 640_000, "attachmentId": "att2"],
+                 "headers": [Fixture.header("Content-ID", "<front@x>"), Fixture.header("Content-Disposition", "attachment; filename=Front.jpg")]],
+            ],
+        ] as [String: Any]
+        let thread = try GmailParsing.build(thread: GmailParsing.decodeThread(Fixture.thread(id: "t1", messages: [message])), fallbackID: "t1", account: testAccount)
+        let files = thread.messages[0].attachments
+        #expect(files == [
+            MailAttachment(id: "att1", messageID: "m1", name: "Signage proof v2.pdf", size: 2_400_000, mimeType: "application/pdf"),
+            MailAttachment(id: "att2", messageID: "m1", name: "Front.jpg", size: 640_000, mimeType: "image/jpeg"),
+        ])
+        #expect(thread.hasAttachments)
+        #expect(thread.messages[0].bodyText == "See attached")
+    }
+}

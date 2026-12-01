@@ -1,0 +1,68 @@
+// The --liveshot <directory> mode: stages each screen on sample mail in a real window and captures that window with screencapture, so Liquid Glass, scroll views and text fields show as they really draw. For review only.
+import AppKit
+import SwiftUI
+import WoozyMailCore
+
+/// Unlike `--snapshot`, this needs a logged-in screen and Screen Recording permission for whatever launched it. Windows open one
+/// at a time behind every other window and never take focus, so they don't interrupt whoever is using the Mac. `WOOZY_MAIL_SNAPSHOT_ONLY=<name>` stages just one.
+@MainActor
+func runLiveShots(to directory: URL) async -> Int32 {
+    do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    } catch {
+        FileHandle.standardError.write(Data("could not make \(directory.path): \(error.localizedDescription)\n".utf8))
+        return 1
+    }
+    NSApp.setActivationPolicy(.accessory)
+    let only = ProcessInfo.processInfo.environment["WOOZY_MAIL_SNAPSHOT_ONLY"]
+    var written = 0
+    for test in stageCases() where only == nil || only == test.name {
+        let service = SampleMailService(scenario: test.scenario, now: snapshotNow, draftDelay: .zero, accountErrors: test.errors)
+        let model = AppModel(service: service, calendar: CalendarModel(source: SampleCalendarSource(now: snapshotNow), clock: { snapshotNow }),
+                             tasks: TasksModel(source: SampleTaskList(now: snapshotNow), clock: { snapshotNow }), clock: { snapshotNow })
+        await model.calendar.refresh()
+        await model.tasks.refresh()
+        // Each case says when a draft is written, so the empty reply pane can still be shown.
+        model.autoDraft = false
+        model.apply(service.current)
+
+        let size = NSSize(width: test.width, height: test.height ?? 800)
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: 80, y: 80), size: size),
+                              styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: test.dark ? .darkAqua : .aqua)
+        window.contentView = NSHostingView(rootView: RootView(model: model).environment(\.forceIncreaseContrast, test.contrast))
+        window.setContentSize(size)
+        // Stay out of the way: sit under every normal window, at the back, and never take the mouse or the keyboard.
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.normalWindow)) - 1)
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+
+        // Drive after the window is up, so scroll-to and focus changes have a view to act on.
+        try? await Task.sleep(for: .milliseconds(250))
+        await test.drive(model, service)
+        if !test.keepsSnapshot { model.apply(service.current) }
+        try? await Task.sleep(for: .milliseconds(900))
+
+        let url = directory.appendingPathComponent("\(test.name).png")
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", url.path]
+        do {
+            try capture.run()
+            capture.waitUntilExit()
+        } catch {
+            FileHandle.standardError.write(Data("screencapture failed for \(test.name): \(error.localizedDescription)\n".utf8))
+        }
+        window.close()
+        if FileManager.default.fileExists(atPath: url.path) {
+            written += 1
+        } else {
+            FileHandle.standardError.write(Data("no capture for \(test.name)\n".utf8))
+        }
+    }
+    print("captured \(written) live windows to \(directory.path)")
+    return written > 0 ? 0 : 1
+}

@@ -1,0 +1,397 @@
+<!-- Clickable prototype of the user's Mac mail client: inbox of asks, email with Claude's brief, Make task, Draft reply and the command bar. Example mail only. -->
+<title>Woozy Mail Prototype</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one left-set column. The inbox is a list of what people want, not of envelopes; type size says whether a row needs him. Colours and the 22/16/14 scale are Woozy Todo's Classic theme, so the two apps read as siblings. */
+:root {
+  --surface: rgb(250,250,252);
+  --ink: rgb(22,22,26);
+  --ink2: rgb(98,98,108);
+  --accent: rgb(0,88,208);
+  --amber: rgb(156,84,0);
+  --red: rgb(190,30,30);
+  --green: rgb(20,140,70);
+  --wash: rgba(20,20,40,.055);
+  --rule: rgba(20,20,40,.14);
+  --button: rgba(20,20,40,.09);
+  --on-accent: #fff;
+  --raised: #fff;
+  --shadow: rgba(20,20,40,.18);
+  --dot-freelance: rgb(196,92,20);
+  --dot-personal: rgb(0,120,140);
+  --dot-northfield: rgb(120,70,190);
+  --dot-tidepool: rgb(20,140,70);
+  --t-title: 22px; --t-body: 16px; --t-note: 14px;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --surface: rgb(28,28,30); --ink: rgb(240,240,244); --ink2: rgb(160,160,170);
+  --accent: rgb(120,180,255); --amber: rgb(255,190,90); --red: rgb(255,130,120); --green: rgb(70,215,120);
+  --wash: rgba(255,255,255,.07); --rule: rgba(255,255,255,.16); --button: rgba(255,255,255,.12);
+  --on-accent: rgb(10,20,40); --raised: rgb(40,40,43); --shadow: rgba(0,0,0,.5);
+  --dot-freelance: rgb(255,160,90); --dot-personal: rgb(90,200,215); --dot-northfield: rgb(185,150,255); --dot-tidepool: rgb(70,215,120);
+  color-scheme: dark } }
+:root[data-theme="dark"] {
+  --surface: rgb(28,28,30); --ink: rgb(240,240,244); --ink2: rgb(160,160,170);
+  --accent: rgb(120,180,255); --amber: rgb(255,190,90); --red: rgb(255,130,120); --green: rgb(70,215,120);
+  --wash: rgba(255,255,255,.07); --rule: rgba(255,255,255,.16); --button: rgba(255,255,255,.12);
+  --on-accent: rgb(10,20,40); --raised: rgb(40,40,43); --shadow: rgba(0,0,0,.5);
+  --dot-freelance: rgb(255,160,90); --dot-personal: rgb(90,200,215); --dot-northfield: rgb(185,150,255); --dot-tidepool: rgb(70,215,120);
+  color-scheme: dark }
+
+* { box-sizing: border-box; }
+body { background: var(--surface); color: var(--ink); font-family: var(--font); font-size: var(--t-body); line-height: 1.4; -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.app { max-width: 760px; margin-left: clamp(0px, 9vw, 170px); padding-block: 28px 80px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+/* top line */
+.top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--ink2); font-size: var(--t-note); }
+.top .status { display: inline-flex; align-items: center; gap: 7px; }
+.live { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
+.kbd { border: 1px solid var(--rule); border-radius: 5px; padding: 1px 6px; font-size: var(--t-note); color: var(--ink2); background: none; }
+button.kbd:hover { background: var(--wash); }
+
+.count { font-size: clamp(40px, 9vw, 64px); font-weight: 700; letter-spacing: -.03em; line-height: 1; margin: 22px 0 26px; }
+.count small { display: block; font-size: var(--t-body); font-weight: 400; letter-spacing: 0; color: var(--ink2); margin-top: 10px; }
+
+/* rows */
+.group { display: flex; align-items: center; gap: 10px; color: var(--ink2); font-size: var(--t-note); margin: 22px 0 4px; }
+.group::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+.rows { display: flex; flex-direction: column; }
+.row { display: grid; grid-template-columns: minmax(0,1fr) auto; column-gap: 16px; align-items: center; width: 100%; text-align: left; background: none; border: 0; border-radius: 10px; padding: 12px; margin-inline: -12px; width: calc(100% + 24px); }
+.row:hover, .row.sel { background: var(--wash); }
+.row .ask { font-size: var(--t-title); font-weight: 600; letter-spacing: -.01em; line-height: 1.25; text-wrap: balance; }
+.row .meta { display: flex; align-items: center; gap: 7px; color: var(--ink2); font-size: var(--t-note); margin-top: 5px; min-width: 0; }
+.row .meta span.sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.row .side { display: flex; align-items: center; gap: 10px; font-size: var(--t-note); color: var(--ink2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.row.fyi { padding-block: 8px; }
+.row.fyi .ask { font-size: var(--t-body); font-weight: 400; color: var(--ink2); }
+.row.fyi .meta { display: none; }
+.row.replied .ask { color: var(--ink2); font-weight: 400; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; }
+.due-amber { color: var(--amber); font-weight: 600; }
+.due-red { color: var(--red); font-weight: 600; }
+.tick { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--ink2); flex: none; display: inline-block; }
+.tick.done { background: var(--green); border-color: var(--green); }
+
+/* email */
+.back { background: none; border: 0; padding: 6px 10px; margin-left: -10px; border-radius: 8px; color: var(--ink2); font-size: var(--t-note); }
+.back:hover { background: var(--wash); }
+.e-ask { font-size: clamp(28px, 6vw, 40px); font-weight: 700; letter-spacing: -.025em; line-height: 1.1; margin: 16px 0 10px; text-wrap: balance; }
+.e-from { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; color: var(--ink2); font-size: var(--t-note); }
+.brief { margin: 22px 0 0; display: grid; grid-template-columns: 96px minmax(0,1fr); row-gap: 10px; column-gap: 14px; }
+.brief dt { color: var(--ink2); font-size: var(--t-note); padding-top: 2px; }
+.brief dd { margin: 0; }
+.brief q { color: var(--ink2); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 0; }
+.btn { border: 0; border-radius: 10px; padding: 11px 16px; background: var(--button); font-weight: 600; display: inline-flex; align-items: center; gap: 10px; }
+.btn:hover { filter: brightness(.96); }
+.btn.primary { background: var(--accent); color: var(--on-accent); }
+.btn.quiet { background: none; font-weight: 400; color: var(--ink2); }
+.btn .k { font-weight: 400; font-size: var(--t-note); opacity: .7; }
+.btn:disabled { opacity: .5; cursor: default; }
+
+.panel { margin-top: 22px; border-top: 1px solid var(--rule); padding-top: 18px; display: flex; flex-direction: column; gap: 14px; }
+.panel h2 { font-size: var(--t-note); font-weight: 400; color: var(--ink2); margin: 0; }
+.field { display: grid; grid-template-columns: 96px minmax(0,1fr); column-gap: 14px; align-items: center; }
+.field label { color: var(--ink2); font-size: var(--t-note); }
+.field input[type=text], .field select, textarea, .line { width: 100%; background: var(--wash); border: 1px solid transparent; border-radius: 8px; padding: 9px 11px; }
+.field .fact { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.note { color: var(--ink2); font-size: var(--t-note); }
+.dirs { display: flex; flex-wrap: wrap; gap: 8px; }
+.dir { border: 1px solid var(--rule); background: none; border-radius: 999px; padding: 8px 14px; }
+.dir:hover, .dir.on { background: var(--wash); border-color: var(--ink2); }
+textarea { min-height: 190px; resize: vertical; line-height: 1.5; }
+
+.wrow { display: grid; grid-template-columns: auto minmax(0,1fr) auto auto; align-items: center; gap: 10px; background: var(--raised); border: 1px solid var(--rule); border-radius: 10px; padding: 9px 12px; margin-top: 22px; }
+.wrow .wt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wrow .wt.struck { text-decoration: line-through; color: var(--ink2); }
+.wfoot { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 8px; }
+.link { background: none; border: 0; padding: 0; color: var(--accent); font-size: var(--t-note); }
+.link:hover { text-decoration: underline; }
+.prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: var(--wash); }
+.prompt span { flex: 1 1 220px; min-width: 0; }
+
+.msg { margin-top: 28px; border-top: 1px solid var(--rule); padding-top: 20px; max-width: 62ch; }
+.msg p { margin: 0 0 14px; }
+.msg .sent { color: var(--ink2); font-size: var(--t-note); margin-bottom: 14px; }
+.mine { margin-top: 20px; padding-top: 16px; border-top: 1px dashed var(--rule); white-space: pre-wrap; max-width: 62ch; }
+
+/* command bar + toast */
+.veil { position: fixed; inset: 0; background: rgba(0,0,0,.28); display: flex; justify-content: center; align-items: flex-start; padding: 14vh 16px 0; z-index: 20; }
+.cmd { width: min(560px, 100%); background: var(--raised); border: 1px solid var(--rule); border-radius: 14px; box-shadow: 0 18px 50px var(--shadow); overflow: hidden; }
+.cmd input { width: 100%; border: 0; background: none; padding: 16px 18px; font-size: 18px; outline: none; border-bottom: 1px solid var(--rule); }
+.cmd ul { list-style: none; margin: 0; padding: 6px; max-height: 46vh; overflow: auto; }
+.cmd li button { width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 10px 12px; display: flex; justify-content: space-between; gap: 12px; }
+.cmd li button.sel, .cmd li button:hover { background: var(--wash); }
+.cmd li .h { color: var(--ink2); font-size: var(--t-note); white-space: nowrap; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(22px + env(safe-area-inset-bottom, 0px)); background: var(--ink); color: var(--surface); padding: 10px 16px; border-radius: 10px; font-size: var(--t-note); z-index: 30; max-width: calc(100% - 32px); }
+.proto { margin-top: 46px; color: var(--ink2); font-size: var(--t-note); max-width: 62ch; }
+@media (max-width: 520px) {
+  .brief, .field { grid-template-columns: 1fr; row-gap: 2px; }
+  .brief dd { margin-bottom: 8px; }
+  .row .ask { font-size: 19px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .view { animation: in .16s ease-out; }
+  @keyframes in { from { opacity: .4; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+}
+</style>
+
+<div class="app" id="app"></div>
+<div id="overlay"></div>
+
+<script>
+// ---------- example mail (made up for the prototype) ----------
+const ACCT = { freelance: 'Freelance', personal: 'Personal', northfield: 'Northfield' };
+const MAIL = [
+  { id: 'nadia', from: 'Nadia', org: 'Juniper Skincare', acct: 'freelance', subject: 'December posts', time: '2:02 pm', kind: 'need',
+    ask: 'Nadia wants the 4 December posts drafted by Friday',
+    want: 'Draft captions and visuals for the four December posts, and send them over for sign-off.',
+    deadline: { label: 'Fri', full: 'Friday 27 Nov', quote: 'could I get the drafts by Friday?', tone: 'amber' },
+    body: ['Hi the user,', 'Hope uni is winding down for you. I am planning the December calendar and want to get ahead of the Christmas rush. Could I get the drafts by Friday? Same four-post rhythm as November is fine.', 'I would love one of them to feature the new cleanser, the other three are up to you.', 'Thanks so much,', 'Nadia'],
+    dirs: [
+      { label: 'Yes, Friday works', draft: 'Hi Nadia,\n\nFriday works. I\'ll send all four drafts through by end of day, with the new cleanser as the lead post.\n\nCheers,\nAlex C' },
+      { label: 'Need until Monday', draft: 'Hi Nadia,\n\nI\'m flat out with uni this week. Would Monday be okay for the four drafts? I\'d rather send them properly finished than rushed.\n\nCheers,\nAlex C' },
+      { label: 'Ask about the cleanser', draft: 'Hi Nadia,\n\nHappy to. Before I start, do you have product shots of the new cleanser, or should I shoot it from the sample you sent?\n\nCheers,\nAlex C' } ],
+    task: { title: 'Send Nadia the 4 December post drafts', project: 'Juniper Skincare', priority: 'high' } },
+  { id: 'fernhill', from: 'Maren', org: 'Fernhill Early Learning', acct: 'freelance', subject: 'Signage proof v2', time: '12:40 pm', kind: 'need',
+    ask: 'Fernhill needs a yes or changes on the signage proof',
+    want: 'Check the printer\'s proof for the front signage and either approve it or list changes.',
+    deadline: null,
+    body: ['Hi the user,', 'The printer has sent back the proof for the front signage (attached). The green looks a little darker than on screen to me, but you would know better.', 'Can you let me know if we are good to approve, or what to change?', 'Maren'],
+    dirs: [
+      { label: 'Approve it', draft: 'Hi Maren,\n\nI\'ve checked the proof and it\'s good to approve. The green prints slightly darker than it shows on screen, which is expected and will match the rest of the brand.\n\nKind Regards,\nAlex' },
+      { label: 'Ask for a lighter green', draft: 'Hi Maren,\n\nGood catch. Can you ask the printer to lift the green to match the brand swatch, then send one more proof? Everything else is right.\n\nKind Regards,\nAlex' },
+      { label: 'I\'ll check tonight', draft: 'Hi Maren,\n\nThanks for sending this. I\'ll compare it against the brand colours tonight and get back to you tomorrow morning.\n\nKind Regards,\nAlex' } ],
+    task: { title: 'Check Fernhill signage proof and reply to Maren', project: 'Fernhill', priority: 'medium' } },
+  { id: 'kofi', from: 'Kofi', org: 'Tidepool', acct: 'personal', subject: 'shop icon, A or B', time: '11:15 am', kind: 'need',
+    ask: 'Kofi wants your pick between two shop icons',
+    want: 'Choose shop icon A or B so he can put it in the build.',
+    deadline: null,
+    body: ['yo', 'two options for the shop icon attached. A is the crate, B is the paw coin. need one in the build, which do you want', 'H'],
+    dirs: [
+      { label: 'Go with A', draft: 'Hi Kofi,\n\nA, the crate. It reads better small.\n\nCheers,\nAlex C' },
+      { label: 'Go with B', draft: 'Hi Kofi,\n\nB, the paw coin. It ties in with the currency.\n\nCheers,\nAlex C' },
+      { label: 'Ask to see both in the HUD', draft: 'Hi Kofi,\n\nCan you screenshot both in the HUD at phone size? Hard to call from the raw files.\n\nCheers,\nAlex C' } ],
+    task: { title: 'Pick the shop icon for Kofi', project: 'Tidepool', priority: 'medium' } },
+  { id: 'jonah', from: 'Jonah', org: 'Saltline', acct: 'personal', subject: 'board photos', time: '9:30 am', kind: 'fyi',
+    ask: 'Jonah put the board photos in the Drive. Nothing asked.',
+    want: 'Nothing to reply to. The surfboard photos for the Saltline site are in the shared Drive folder.',
+    deadline: null,
+    body: ['Hey man,', 'All the board photos are in the Drive now, 40 or so. Use whatever works.', 'T'],
+    dirs: [ { label: 'Say thanks', draft: 'Hi Jonah,\n\nGot them, thanks. I\'ll pick the best ones for the homepage.\n\nCheers,\nAlex C' } ],
+    task: { title: 'Pick Saltline board photos for the homepage', project: 'Saltline', priority: 'low' } },
+  { id: 'northfield', from: 'Northfield', org: 'Student Services', acct: 'northfield', subject: 'Your Term 1 timetable is available', time: '8:05 am', kind: 'fyi',
+    ask: 'Northfield: the Term 1 timetable is out. Nothing asked.',
+    want: 'Nothing to reply to. Your Term 1 class timetable can now be viewed in myNorthfield.',
+    deadline: null,
+    body: ['Dear student,', 'Your class timetable for Term 1 is now available in myNorthfield.', 'Northfield Student Services'],
+    dirs: [], task: { title: 'Check Term 1 timetable', project: 'Northfield', priority: 'low' } },
+];
+const BULK = ['Canva: your receipt', 'Figma: what\'s new this month', 'Roblox DevForum weekly digest', 'Adobe: your plan renews soon'];
+const BULK_TOTAL = 14;
+const DOT = { 'Juniper Skincare': 'freelance', 'Fernhill': 'freelance', 'Saltline': 'personal', 'Tidepool': 'tidepool', 'Northfield': 'northfield' };
+
+// ---------- state ----------
+const S = { view: 'inbox', id: null, sel: 0, bulkOpen: false, mode: null, tasks: {}, sent: {}, draft: '', dirOn: -1, writing: false, askDone: null };
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const mail = id => MAIL.find(m => m.id === id);
+const needing = () => MAIL.filter(m => m.kind === 'need' && !S.sent[m.id]);
+
+function toast(text) {
+  document.querySelectorAll('.toast').forEach(t => t.remove());
+  const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = text;
+  document.body.appendChild(t); setTimeout(() => t.remove(), 2600);
+}
+
+// ---------- inbox ----------
+function rowHTML(m, i) {
+  const t = S.tasks[m.id], sent = S.sent[m.id];
+  const cls = ['row', m.kind === 'fyi' ? 'fyi' : '', sent ? 'replied' : '', i === S.sel ? 'sel' : ''].join(' ');
+  const due = m.deadline ? `<span class="due-${m.deadline.tone}">${m.deadline.label}</span>` : '';
+  const tick = t ? `<span class="tick ${t.done ? 'done' : ''}" title="In Woozy Todo"></span>` : '';
+  return `<button class="${cls}" data-open="${m.id}" aria-label="${esc(m.ask)}">
+    <span><span class="ask">${esc(m.ask)}${sent ? ' · replied' : ''}</span>
+      <span class="meta"><span class="dot" style="background:var(--dot-${m.acct})"></span><span>${esc(m.org)}</span><span>·</span><span class="sub">${esc(m.subject)}</span></span></span>
+    <span class="side">${tick}${due}<span>${m.time}</span></span></button>`;
+}
+function inboxHTML() {
+  const n = needing().length;
+  const need = MAIL.filter(m => m.kind === 'need'), fyi = MAIL.filter(m => m.kind === 'fyi');
+  let i = 0;
+  return `<div class="view">
+    <div class="top"><span class="status"><span class="live"></span>Claude has read everything up to 2:02 pm</span>
+      <span>Thu 26 Nov &nbsp; <button class="kbd" data-cmd>⌘K</button></span></div>
+    <h1 class="count">${n === 0 ? 'Nobody is waiting on you.' : n + (n === 1 ? ' person needs you.' : ' people need you.')}
+      <small>${fyi.length} just for reading, ${BULK_TOTAL} you can ignore.</small></h1>
+    <div class="rows">${need.map(m => rowHTML(m, i++)).join('')}</div>
+    <div class="group">Just for reading</div>
+    <div class="rows">${fyi.map(m => rowHTML(m, i++)).join('')}</div>
+    <div class="group">Everything else</div>
+    <div class="rows"><button class="row fyi" data-bulk aria-expanded="${S.bulkOpen}"><span class="ask">${S.bulkOpen ? 'Hide' : 'Show'} ${BULK_TOTAL} receipts and newsletters</span><span class="side">${S.bulkOpen ? '▾' : '▸'}</span></button>
+      ${S.bulkOpen ? BULK.map(b => `<div class="row fyi"><span class="ask">${esc(b)}</span></div>`).join('') + `<div class="row fyi"><span class="ask">and ${BULK_TOTAL - BULK.length} more</span></div>` : ''}</div>
+    <p class="proto">Prototype with made-up example mail. Nothing here is connected to Gmail, Claude or Woozy Todo yet. Keys: ↑ ↓ to move, Return to open, Esc to go back, T to make a task, R to draft a reply.</p>
+  </div>`;
+}
+
+// ---------- email ----------
+function woozyRow(m) {
+  const t = S.tasks[m.id]; if (!t) return '';
+  const due = t.due ? `<span class="due-${m.deadline.tone}">${m.deadline.label}</span>` : '<span class="note">No date</span>';
+  return `<div class="wrow"><span class="tick ${t.done ? 'done' : ''}"></span><span class="wt ${t.done ? 'struck' : ''}">${esc(t.title)}</span>
+      <span class="dot" style="background:var(--dot-${DOT[t.project] || 'personal'})" title="${esc(t.project)}"></span>${due}</div>
+    <div class="wfoot"><span class="note">${t.done ? 'Done in Woozy Todo.' : 'In Woozy Todo, linked to this email.'}</span>${t.done ? '' : '<button class="link" data-undo-task>Undo</button>'}</div>`;
+}
+function taskPanel(m) {
+  const d = m.deadline;
+  return `<div class="panel" id="taskPanel"><h2>New task for Woozy Todo. Claude filled this in; change anything.</h2>
+    <div class="field"><label for="t-title">Task</label><input type="text" id="t-title" value="${esc(m.task.title)}"></div>
+    <div class="field"><label>Due</label><div class="fact">${d ? `<span class="due-${d.tone}">${d.full}</span><span class="note">from the email: <q>${esc(d.quote)}</q></span>` : '<span class="note">No date. The email doesn\'t give one, so none is set.</span>'}</div></div>
+    <div class="field"><label for="t-proj">Project</label><select id="t-proj">${['Juniper Skincare', 'Fernhill', 'Saltline', 'Tidepool', 'Northfield', 'None'].map(p => `<option ${p === m.task.project ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
+    <div class="field"><label for="t-pri">Priority</label><select id="t-pri">${['critical', 'high', 'medium', 'low'].map(p => `<option ${p === m.task.priority ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
+    <div class="actions" style="margin-top:4px"><button class="btn primary" data-save-task>Add to Woozy Todo <span class="k">Return</span></button><button class="btn quiet" data-cancel>Cancel</button></div></div>`;
+}
+function draftPanel(m) {
+  return `<div class="panel" id="draftPanel"><h2>Reply to ${esc(m.from)}. Pick a direction, or tell Claude what to say.</h2>
+    <div class="dirs">${m.dirs.map((d, i) => `<button class="dir ${S.dirOn === i ? 'on' : ''}" data-dir="${i}">${esc(d.label)}</button>`).join('')}</div>
+    <input type="text" class="line" id="d-line" placeholder="or type a line, e.g. tell her yes but after exams" aria-label="Tell Claude what to say">
+    <textarea id="d-text" aria-label="Your reply" placeholder="${S.writing ? 'Claude is writing…' : 'Nothing is written until you pick a direction. You can also just type here.'}">${esc(S.draft)}</textarea>
+    <div class="actions" style="margin-top:0"><button class="btn primary" data-send>Send <span class="k">⌘Return</span></button><button class="btn quiet" data-cancel>Close</button>
+      <span class="note" style="align-self:center">Nothing sends until you press Send.</span></div></div>`;
+}
+function emailHTML() {
+  const m = mail(S.id), t = S.tasks[m.id], sent = S.sent[m.id];
+  const d = m.deadline;
+  return `<div class="view">
+    <div class="top"><button class="back" data-back>← Inbox <span class="kbd">Esc</span></button><span><button class="kbd" data-cmd>⌘K</button></span></div>
+    <h1 class="e-ask">${esc(m.ask)}</h1>
+    <div class="e-from"><span class="dot" style="background:var(--dot-${m.acct})"></span><span>${esc(m.from)}, ${esc(m.org)}</span><span>·</span><span>${ACCT[m.acct]} account</span><span>·</span><span>${m.time}</span></div>
+    <dl class="brief">
+      <dt>They want</dt><dd>${esc(m.want)}</dd>
+      <dt>Deadline</dt><dd>${d ? `<span class="due-${d.tone}">${d.full}</span> <q>${esc(d.quote)}</q>` : '<span class="note">None given</span>'}</dd>
+    </dl>
+    ${S.askDone === m.id && t && !t.done ? `<div class="prompt"><span>You replied. Is <b>${esc(t.title)}</b> done?</span><button class="btn primary" data-task-done>Mark done</button><button class="btn" data-task-notyet>Not yet</button></div>` : ''}
+    ${woozyRow(m)}
+    ${S.mode ? '' : `<div class="actions">
+      ${t ? '' : '<button class="btn" data-task>Make task <span class="k">T</span></button>'}
+      ${m.dirs.length ? `<button class="btn ${t ? 'primary' : ''}" data-draft>${sent ? 'Reply again' : 'Draft reply'} <span class="k">R</span></button>` : ''}</div>`}
+    ${S.mode === 'task' ? taskPanel(m) : ''}${S.mode === 'draft' ? draftPanel(m) : ''}
+    <div class="msg"><div class="sent">${esc(m.subject)} · from ${esc(m.from)}</div>${m.body.map(p => `<p>${esc(p)}</p>`).join('')}
+      ${sent ? `<div class="mine"><span class="note">You replied just now</span>\n${esc(sent)}</div>` : ''}</div>
+  </div>`;
+}
+
+function render(focusSel) {
+  $('#app').innerHTML = S.view === 'inbox' ? inboxHTML() : emailHTML();
+  if (focusSel) { const el = $(focusSel); if (el) el.focus(); }
+}
+
+// ---------- actions ----------
+function open(id) { S.view = 'email'; S.id = id; S.mode = null; S.draft = ''; S.dirOn = -1; S.sel = MAIL.findIndex(m => m.id === id); render(); window.scrollTo(0, 0); }
+function back() { if (S.mode) { S.mode = null; render(); return; } S.view = 'inbox'; S.id = null; S.askDone = null; render(); }
+function startTask() { if (S.view !== 'email' || S.tasks[S.id]) return; S.mode = 'task'; render('#t-title'); }
+function startDraft() { const m = mail(S.id); if (S.view !== 'email' || !m.dirs.length) return; S.mode = 'draft'; S.draft = ''; S.dirOn = -1; render(); }
+function saveTask() {
+  const m = mail(S.id);
+  S.tasks[m.id] = { title: $('#t-title').value.trim() || m.task.title, project: $('#t-proj').value, priority: $('#t-pri').value, due: !!m.deadline, done: false };
+  S.mode = null; render(); toast('Added to Woozy Todo');
+}
+function writeDraft(text, i) {
+  S.dirOn = i; S.writing = true; S.draft = ''; render();
+  setTimeout(() => { S.writing = false; S.draft = text; if (S.mode === 'draft') render('#d-text'); }, 650);
+}
+function send() {
+  const text = ($('#d-text') || {}).value || ''; const m = mail(S.id);
+  if (!text.trim()) { toast('There is nothing to send yet'); return; }
+  S.sent[m.id] = text.trim(); S.mode = null;
+  if (S.tasks[m.id] && !S.tasks[m.id].done) S.askDone = m.id;
+  render(); toast('Sent to ' + m.from + ' (prototype: nothing was really sent)');
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const d = b.dataset;
+  if ('open' in d) open(d.open);
+  else if ('bulk' in d) { S.bulkOpen = !S.bulkOpen; render(); }
+  else if ('back' in d) { S.mode = null; back(); }
+  else if ('cmd' in d) openCmd();
+  else if ('task' in d) startTask();
+  else if ('draft' in d) startDraft();
+  else if ('saveTask' in d) saveTask();
+  else if ('cancel' in d) { S.mode = null; render(); }
+  else if ('undoTask' in d) { delete S.tasks[S.id]; S.askDone = null; render(); toast('Task removed from Woozy Todo'); }
+  else if ('dir' in d) { const m = mail(S.id); writeDraft(m.dirs[+d.dir].draft, +d.dir); }
+  else if ('send' in d) send();
+  else if ('taskDone' in d) { S.tasks[S.id].done = true; S.askDone = null; render(); toast('Marked done in Woozy Todo'); }
+  else if ('taskNotyet' in d) { S.askDone = null; render(); }
+});
+
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#overlay').innerHTML ? closeCmd() : openCmd(); return; }
+  if ($('#overlay').innerHTML) return;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if (typing) {
+    if (e.key === 'Escape') { e.target.blur(); S.mode = null; render(); }
+    else if (e.key === 'Enter' && e.target.id === 't-title') { e.preventDefault(); saveTask(); }
+    else if (e.key === 'Enter' && e.target.id === 'd-line' && e.target.value.trim()) {
+      e.preventDefault(); const m = mail(S.id), line = e.target.value.trim();
+      writeDraft('Hi ' + m.from + ',\n\n[In the real app Claude writes this up from your line: "' + line + '"]\n\nCheers,\nAlex C', -1);
+    }
+    else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'd-text') { e.preventDefault(); send(); }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (S.view === 'inbox') {
+    if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); S.sel = Math.min(MAIL.length - 1, S.sel + 1); render(); }
+    else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); S.sel = Math.max(0, S.sel - 1); render(); }
+    else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); open(MAIL[S.sel].id); }
+  } else {
+    if (e.key === 'Escape') back();
+    else if (e.key.toLowerCase() === 't' && !S.mode) { e.preventDefault(); startTask(); }
+    else if (e.key.toLowerCase() === 'r' && !S.mode) { e.preventDefault(); startDraft(); }
+  }
+});
+
+// ---------- command bar ----------
+let cmdSel = 0;
+function cmdItems(q) {
+  const items = [];
+  if (S.view === 'email') {
+    if (!S.tasks[S.id]) items.push({ label: 'Make task from this email', hint: 'T', run: startTask });
+    if (mail(S.id).dirs.length) items.push({ label: 'Draft reply', hint: 'R', run: startDraft });
+    items.push({ label: 'Back to inbox', hint: 'Esc', run: () => { S.mode = null; back(); } });
+  }
+  MAIL.forEach(m => items.push({ label: m.ask, hint: m.org, run: () => open(m.id) }));
+  q = q.trim().toLowerCase();
+  return q ? items.filter(i => (i.label + ' ' + i.hint).toLowerCase().includes(q)) : items;
+}
+function drawCmd() {
+  const q = $('#cmd-q').value, items = cmdItems(q); cmdSel = Math.min(cmdSel, Math.max(0, items.length - 1));
+  $('#cmd-list').innerHTML = items.length ? items.map((it, i) => `<li><button class="${i === cmdSel ? 'sel' : ''}" data-ci="${i}"><span>${esc(it.label)}</span><span class="h">${esc(it.hint)}</span></button></li>`).join('') : '<li><button disabled><span class="note">No match</span></button></li>';
+}
+function openCmd() {
+  cmdSel = 0;
+  $('#overlay').innerHTML = `<div class="veil" id="veil"><div class="cmd" role="dialog" aria-label="Command bar"><input id="cmd-q" type="text" placeholder="Search mail or do something" autocomplete="off"><ul id="cmd-list"></ul></div></div>`;
+  const q = $('#cmd-q'); drawCmd(); q.focus();
+  q.addEventListener('input', () => { cmdSel = 0; drawCmd(); });
+  q.addEventListener('keydown', e => {
+    const items = cmdItems(q.value);
+    if (e.key === 'Escape') { e.preventDefault(); closeCmd(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); cmdSel = Math.min(items.length - 1, cmdSel + 1); drawCmd(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); cmdSel = Math.max(0, cmdSel - 1); drawCmd(); }
+    else if (e.key === 'Enter' && items[cmdSel]) { e.preventDefault(); closeCmd(); items[cmdSel].run(); }
+  });
+  $('#veil').addEventListener('click', e => {
+    if (e.target.id === 'veil') return closeCmd();
+    const b = e.target.closest('[data-ci]'); if (b) { e.stopPropagation(); const it = cmdItems(q.value)[+b.dataset.ci]; closeCmd(); it.run(); }
+  });
+}
+function closeCmd() { $('#overlay').innerHTML = ''; }
+
+render();
+</script>

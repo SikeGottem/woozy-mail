@@ -1,0 +1,137 @@
+// Writes Make task results to Woozy Todo by running its engine (woozyctl add-task / complete-task) with an argument array, and reads its project names.
+import Foundation
+import WoozyMailCore
+
+/// Woozy Todo through `woozyctl`, the same engine its panel and every Claude session use. Never touches its database directly.
+public struct WoozyTodoBridge: TodoBridge {
+    /// Recorded by the engine in its change log as "via woozy-todo engine (woozy-mail)". Deliberately not "panel": that name lifts the
+    /// engine's parking of cancel and deadline changes, which this app never asks for.
+    public static let actor = "woozy-mail"
+
+    let runner: CommandRunning
+    let python: String
+    let woozyctl: String
+    /// Added to every call. Tests point WOOZY_TODO_DB and WOOZY_TODO_HOME at a temp copy here.
+    let environment: [String: String]
+    let now: @Sendable () -> Date
+
+    public init(runner: CommandRunning = ProcessRunner(), environment: [String: String] = [:], woozyctlPath: String? = nil,
+                python: String = "/usr/bin/python3", now: @escaping @Sendable () -> Date = { Date() }) {
+        self.runner = runner
+        self.environment = environment
+        self.woozyctl = woozyctlPath ?? Self.defaultWoozyctl()
+        self.python = python
+        self.now = now
+    }
+
+    /// WOOZY_TODO_ENGINE names the engine folder; otherwise the checkout Woozy Todo's own panel and launch agent use.
+    public static func defaultWoozyctl(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        if let folder = environment["WOOZY_TODO_ENGINE"], !folder.isEmpty {
+            return ((folder as NSString).expandingTildeInPath as NSString).appendingPathComponent("woozyctl")
+        }
+        return NSHomeDirectory() + "/Developer/woozy-todo/engine/woozyctl"
+    }
+
+    /// Read-only: the engine is there and `list-tasks` answers.
+    public func isAvailable() async -> Bool {
+        guard FileManager.default.fileExists(atPath: woozyctl), FileManager.default.isExecutableFile(atPath: python) else { return false }
+        return (try? await call(["list-tasks"], timeout: 20)) != nil
+    }
+
+    public func addTask(_ task: NewTask) async throws -> CreatedTask {
+        let result = try await call(Self.addTaskArguments(task, today: Sydney.dayString(now())), timeout: 60)
+        guard let row = result["task"] as? [String: Any], let id = (row["id"] as? NSNumber)?.intValue else {
+            throw MailError("Woozy Todo saved nothing it could report back. Check the panel before trying again.")
+        }
+        return CreatedTask(id: id, title: row["title"] as? String ?? task.title, changeID: result["change_id"] as? String)
+    }
+
+    /// Runs only from the user's Undo click straight after Make task. The engine refuses if the task has changed since.
+    public func undoChange(id: String) async throws {
+        _ = try await call(["undo-change", "--", id], timeout: 60)
+    }
+
+    /// Runs only from the user's "Mark done" click after a reply, which is the explicit confirmation the engine asks for, the same way
+    /// Woozy Todo's panel passes it for a click. Nothing else in Woozy Mail calls this.
+    public func completeTask(id: Int) async throws {
+        _ = try await call(Self.completeTaskArguments(id: id), timeout: 60)
+    }
+
+    /// Active and on-hold project names. `get-state --no-network` reads the cache only; the engine rewrites its derived state.json as
+    /// it does after every write.
+    public func projects() async -> [String] {
+        guard let state = try? await call(["get-state", "--no-network"], timeout: 30) else { return [] }
+        return (state["projects"] as? [String] ?? []).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    // MARK: - Arguments
+
+    /// Values go as `--flag=value` and the title after `--`, so text starting with a dash can never become a flag.
+    static func addTaskArguments(_ task: NewTask, today: String) -> [String] {
+        var arguments = ["add-task", "--section=\(section(for: task.deadline, today: today))", "--priority=\(task.priority.rawValue)"]
+        if let deadline = task.deadline {
+            arguments.append("--due-date=\(deadline.date)")
+            if let time = deadline.time, !time.isEmpty { arguments.append("--due-time=\(time)") }
+            arguments.append("--due-source=\(dueSource(deadline, senderLine: task.senderLine))")
+        }
+        let description = description(for: task)
+        if !description.isEmpty { arguments.append("--description=\(description)") }
+        if let project = task.project?.trimmingCharacters(in: .whitespaces), !project.isEmpty { arguments.append("--project=\(project)") }
+        arguments.append("--note=Made from an email in Woozy Mail.")
+        arguments += ["--", oneLine(task.title, limit: 200)]
+        return arguments
+    }
+
+    static func completeTaskArguments(id: Int) -> [String] {
+        ["complete-task", String(id), "--confirmed-by-ethan", "--note=Clicked Mark done in Woozy Mail after replying to the email."]
+    }
+
+    /// Due today or earlier goes in Today; anything else in This week, Woozy Todo's own default.
+    static func section(for deadline: BriefDeadline?, today: String) -> String {
+        guard let deadline else { return "this_week" }
+        return deadline.date <= today ? "today" : "this_week"
+    }
+
+    static func dueSource(_ deadline: BriefDeadline, senderLine: String) -> String {
+        let quote = oneLine(deadline.quote, limit: 160)
+        let who = oneLine(senderLine, limit: 60)
+        return who.isEmpty ? "Email: \"\(quote)\"" : "Email from \(who): \"\(quote)\""
+    }
+
+    static func description(for task: NewTask) -> String {
+        var lines: [String] = []
+        let who = oneLine(task.senderLine, limit: 120)
+        if !who.isEmpty { lines.append("Source: email from \(who)") }
+        if let url = task.threadURL { lines.append("Email: \(url.absoluteString)") }
+        return lines.joined(separator: "\n")
+    }
+
+    static func oneLine(_ text: String, limit: Int) -> String {
+        let flat = text.split(whereSeparator: { $0.isNewline || $0 == "\t" }).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return flat.count > limit ? String(flat.prefix(limit)) : flat
+    }
+
+    // MARK: - Running
+
+    func call(_ arguments: [String], timeout: TimeInterval) async throws -> [String: Any] {
+        guard FileManager.default.fileExists(atPath: woozyctl) else { throw MailError("Woozy Todo wasn't found at \(woozyctl).") }
+        var env = environment
+        env["WOOZY_TODO_ACTOR"] = Self.actor
+        let result = try await runner.run(python, [woozyctl, "--json"] + arguments, stdin: nil, environment: env, timeout: timeout)
+        return try Self.read(result)
+    }
+
+    static func read(_ result: ShellResult) throws -> [String: Any] {
+        let text = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let object = text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        if let object, object["needs_ethan"] != nil || object["confirmation_id"] != nil {
+            throw MailError("Woozy Todo parked this for your approval in its panel. Nothing changed yet.")
+        }
+        if result.succeeded, let object, object["ok"] as? Bool != false { return object }
+        if let reason = (object?["refused"] as? String) ?? (object?["error"] as? String), !reason.isEmpty {
+            throw MailError("Woozy Todo said: \(oneLine(reason, limit: 240))")
+        }
+        let line = result.stderr.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        throw MailError(line.isEmpty ? "Woozy Todo failed with no reason given." : "Woozy Todo failed: \(oneLine(line, limit: 200))")
+    }
+}

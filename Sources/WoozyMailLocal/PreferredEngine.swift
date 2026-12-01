@@ -1,0 +1,94 @@
+// Chooses between the two engines: the on-device model reads and sorts mail, Claude writes reply drafts when it is signed in, and each stands in for the other when one is unavailable.
+import Foundation
+import WoozyMailCore
+
+/// The engine the app runs. Reading mail (briefs, events) is the on-device model's job: it is always there, needs no sign-in
+/// and keeps mail on the Mac. Writing a reply is Claude's, because it writes better, and falls to the on-device model when
+/// Claude is not signed in or when Claude's try fails (a login that lapsed a minute ago still reads as ready).
+public struct PreferredEngine: BriefEngine {
+    let local: BriefEngine
+    let claude: BriefEngine
+
+    public init(local: BriefEngine, claude: BriefEngine) {
+        self.local = local
+        self.claude = claude
+    }
+
+    /// Ready when either can read mail. Otherwise the on-device model's reason, since it is the one expected to be there.
+    public func status() async -> EngineStatus {
+        let own = await local.status()
+        if own == .ready { return .ready }
+        return await claude.status() == .ready ? .ready : own
+    }
+
+    public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        guard await local.status() == .ready else { return try await claude.brief(for: thread, account: account, today: today) }
+        do {
+            return try await local.brief(for: thread, account: account, today: today)
+        } catch {
+            // The small model gave up on this one (too long, another language, declined). Claude reads it if it can.
+            guard await claude.status() == .ready else { throw error }
+            return try await claude.brief(for: thread, account: account, today: today)
+        }
+    }
+
+    public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile) async throws -> String {
+        try await draft(for: thread, brief: brief, direction: direction, voice: voice, context: .none)
+    }
+
+    public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
+        if await claude.status() == .ready {
+            do {
+                return try await claude.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
+            } catch {
+                try await fallBack(after: error, doing: "a reply draft")
+            }
+        }
+        guard await local.status() == .ready else {
+            throw MailError("Nothing on this Mac can draft a reply right now. Write it yourself, or sign in to Claude.")
+        }
+        return try await local.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
+    }
+
+    public func adjust(draft: String, instruction: String, for thread: MailThread, voice: VoiceProfile) async throws -> String {
+        if await claude.status() == .ready {
+            do {
+                return try await claude.adjust(draft: draft, instruction: instruction, for: thread, voice: voice)
+            } catch {
+                try await fallBack(after: error, doing: "a change to a reply")
+            }
+        }
+        guard await local.status() == .ready else {
+            throw MailError("Nothing on this Mac can change the reply right now. You can still edit it yourself.")
+        }
+        return try await local.adjust(draft: draft, instruction: instruction, for: thread, voice: voice)
+    }
+
+    public func compose(to name: String, subject: String, direction: String, known: Bool, voice: VoiceProfile) async throws -> String {
+        if await claude.status() == .ready {
+            do {
+                return try await claude.compose(to: name, subject: subject, direction: direction, known: known, voice: voice)
+            } catch {
+                try await fallBack(after: error, doing: "a new email")
+            }
+        }
+        return try await local.compose(to: name, subject: subject, direction: direction, known: known, voice: voice)
+    }
+
+    /// Claude's try failed. Returns when the on-device model can take the job, so the caller goes on to it; otherwise throws
+    /// Claude's own error, which says more than "nothing can write". A cancelled job is never handed on.
+    private func fallBack(after error: Error, doing what: String) async throws {
+        if error is CancellationError || Task.isCancelled { throw error }
+        guard await local.status() == .ready else { throw error }
+        Log.failure("claude", "\(what) failed, so the on-device model wrote it", error)
+    }
+
+    public func event(in page: EventPage, today: Date) async throws -> BriefEvent? {
+        try await local.event(in: page, today: today)
+    }
+
+    public func event(for thread: MailThread, account: MailAccount, today: Date) async throws -> BriefEvent? {
+        guard await local.status() == .ready else { return try await claude.event(for: thread, account: account, today: today) }
+        return try await local.event(for: thread, account: account, today: today)
+    }
+}

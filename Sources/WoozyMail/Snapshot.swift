@@ -1,0 +1,776 @@
+// The --snapshot <directory> mode: drives AppModel against SampleMailService into each key screen and renders it to PNG at 2x with ImageRenderer, then exits. For review; it can't prove interaction.
+import AppKit
+import SwiftUI
+import WoozyMailCore
+
+/// Thursday 26 November 2026, 2:10 pm in Sydney: the prototype's day, so every render is the same.
+let snapshotNow: Date = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 14, minute: 10))!
+
+/// One staged screen: how to set the sample inbox up, and how to drive the model into the state to picture.
+struct StageCase {
+    var name: String
+    var dark = false
+    var contrast = false
+    var height: CGFloat?
+    var width: CGFloat = 1180
+    var scenario: SampleMailService.Scenario = .standard
+    var errors: [String: String] = [:]
+    /// Live captures only: a shorter window, so the list overflows and rows sit under the floating header.
+    var liveOnly = false
+    /// Keeps the snapshot the drive left, instead of laying the sample inbox over it again (the state before the first fetch).
+    var keepsSnapshot = false
+    var drive: @MainActor (AppModel, SampleMailService) async -> Void = { _, _ in }
+}
+
+
+/// Every screen both picture modes stage. `--snapshot` skips the live-only ones.
+@MainActor
+func stageCases() -> [StageCase] {
+    let nadia = "\(SampleMailService.freelance.id)/nadia"
+    let maren = "\(SampleMailService.freelance.id)/fernhill"
+    return [
+        StageCase(name: "inbox-light"),
+        StageCase(name: "inbox-dark", dark: true),
+        StageCase(name: "inbox-light-contrast", contrast: true) { model, _ in model.open(nadia) },
+        StageCase(name: "inbox-bulk-open") { model, _ in model.toggleBulk() },
+        StageCase(name: "email-brief") { model, _ in model.open(nadia) },
+        StageCase(name: "email-brief-dark", dark: true) { model, _ in model.open(nadia) },
+        StageCase(name: "make-task") { model, _ in
+            model.open(nadia)
+            await model.startTask()
+        },
+        StageCase(name: "make-task-no-date") { model, _ in
+            model.open(maren)
+            await model.startTask()
+        },
+        StageCase(name: "draft-pane") { model, service in
+            model.open(nadia)
+            model.startDraft()
+            if let first = service.current.rows.first(where: { $0.id == nadia })?.brief?.directions.first {
+                await model.pickDirection(first)
+            }
+        },
+        StageCase(name: "draft-pane-dark", dark: true) { model, service in
+            model.open(nadia)
+            model.startDraft()
+            if let first = service.current.rows.first(where: { $0.id == nadia })?.brief?.directions.first {
+                await model.pickDirection(first)
+            }
+        },
+        StageCase(name: "draft-pane-empty") { model, _ in
+            model.open(maren)
+            model.startDraft()
+        },
+        // The owner's case: an email the reader gave no directions for, so the pane is the sentence, the box and Send.
+        StageCase(name: "draft-pane-no-directions") { model, _ in
+            model.open("\(SampleMailService.northfield.id)/northfield-timetable")
+            model.startDraft()
+        },
+        StageCase(name: "draft-pane-writing") { model, _ in
+            model.open(nadia)
+            model.startDraft()
+            model.draft.line = "say yes but after exams"
+            model.draft.writing = true
+        },
+        StageCase(name: "draft-pane-writing-dark", dark: true) { model, _ in
+            model.open(nadia)
+            model.startDraft()
+            model.draft.line = "say yes but after exams"
+            model.draft.writing = true
+        },
+        StageCase(name: "draft-pane-error") { model, _ in
+            model.open(nadia)
+            model.startDraft()
+            model.draft.line = "say yes but after exams"
+            model.draft.error = "Couldn't write this: Claude is signed out. Run claude auth login. You can still type the reply yourself."
+        },
+        StageCase(name: "draft-pane-kept") { model, _ in
+            model.open(maren)
+            model.startDraft()
+            model.draft.text = "Hi Maren,\n\nApproved. Go ahead with the print run.\n\nKind Regards,\nAlex"
+            model.closePane()
+            model.startDraft()
+        },
+        StageCase(name: "draft-pane-narrow", height: 1100, width: 520) { model, service in
+            model.open(nadia)
+            model.startDraft()
+            if let first = service.current.rows.first(where: { $0.id == nadia })?.brief?.directions.first {
+                await model.pickDirection(first)
+            }
+        },
+        StageCase(name: "draft-pane-contrast", contrast: true) { model, _ in
+            model.open(nadia)
+            model.startDraft()
+        },
+        // Live only: the group's longer sentence at the narrow width, where the blank drops to its own line.
+        StageCase(name: "draft-pane-group-narrow", height: 1100, width: 520, liveOnly: true) { model, _ in
+            model.open(maren)
+            model.startDraft()
+        },
+        // Live only: a long line in the blank must not fold the sentence onto two lines at full width.
+        StageCase(name: "draft-pane-long-line", liveOnly: true) { model, _ in
+            model.open(nadia)
+            model.startDraft()
+            model.draft.line = "say yes to Friday but ask whether the cleanser shoot can move to the week after exams"
+        },
+        StageCase(name: "sent-done-prompt") { model, service in
+            model.open(nadia)
+            await model.startTask()
+            await model.addTask()
+            model.apply(service.current)
+            model.startDraft()
+            if let first = service.current.rows.first(where: { $0.id == nadia })?.brief?.directions.first {
+                await model.pickDirection(first)
+            }
+            await model.sendReply()
+        },
+        StageCase(name: "inbox-linked-replied") { model, service in
+            model.open(nadia)
+            await model.startTask()
+            await model.addTask()
+            model.apply(service.current)
+            model.startDraft()
+            if let first = service.current.rows.first(where: { $0.id == nadia })?.brief?.directions.first {
+                await model.pickDirection(first)
+            }
+            await model.sendReply()
+            model.notYet()
+            model.apply(service.current)
+            model.back()
+        },
+        StageCase(name: "email-thread") { model, service in
+            // Nadia's thread after a reply: two messages, so each gets its own header.
+            model.open(nadia)
+            model.startDraft()
+            if let first = service.current.rows.first(where: { $0.id == nadia })?.brief?.directions.first {
+                await model.pickDirection(first)
+            }
+            await model.sendReply()
+            model.notYet()
+            model.apply(service.current)
+        },
+        StageCase(name: "inbox-before-first-sync", keepsSnapshot: true) { model, _ in model.apply(InboxSnapshot()) },
+        // The first launch: whose mail this is, with the Mac's own name filled in.
+        StageCase(name: "setup-first-launch") { model, _ in model.setup = SetupState(.sample, canCancel: false) },
+        StageCase(name: "setup-first-launch-dark", dark: true) { model, _ in model.setup = SetupState(.sample, canCancel: true) },
+        // No mail account connected yet: the reading pane says what to do next.
+        StageCase(name: "no-account", keepsSnapshot: true) { model, _ in model.apply(LaunchingMailService.markNoAccounts(InboxSnapshot())) },
+        StageCase(name: "command-bar", height: 820) { model, _ in model.openCommandBar() },
+        StageCase(name: "command-bar-search", height: 820) { model, _ in
+            model.openCommandBar()
+            model.commandQuery = "nadia"
+        },
+        StageCase(name: "inbox-signed-out", scenario: .signedOut),
+        StageCase(name: "search") { model, _ in model.listQuery = "proof" },
+        StageCase(name: "narrow-list", width: 520),
+        StageCase(name: "narrow-email", width: 520) { model, _ in model.open(nadia) },
+        StageCase(name: "inbox-sync-failed", errors: [SampleMailService.northfield.id: "Outlook sign-in expired"]),
+        StageCase(name: "inbox-refresh-timed-out") { model, _ in model.refreshTimedOut = true },
+        StageCase(name: "inbox-filter-starred-pane") { model, _ in
+            model.filter = .starred
+            await model.loadStarred()
+        },
+        StageCase(name: "inbox-sync-failed-dark", dark: true, errors: [SampleMailService.northfield.id: "Outlook sign-in expired"]),
+        StageCase(name: "live-list-scrolled", height: 560, liveOnly: true) { model, _ in
+            model.toggleBulk()
+            model.selectedKey = model.navigable.last?.id
+        },
+        StageCase(name: "live-list-scrolled-dark", dark: true, height: 560, liveOnly: true) { model, _ in
+            model.toggleBulk()
+            model.selectedKey = model.navigable.last?.id
+        },
+        StageCase(name: "email-links") { model, _ in model.open("\(SampleMailService.personal.id)/jonah") },
+        StageCase(name: "email-event") { model, _ in model.open(maren) },
+        StageCase(name: "email-event-contrast", contrast: true) { model, _ in model.open(maren) },
+        StageCase(name: "email-event-added") { model, service in
+            model.open(maren)
+            await model.addToCalendar()
+            model.apply(service.current)
+        },
+        StageCase(name: "email-event-page") { model, _ in model.open("\(SampleMailService.northfield.id)/northfield-timetable") },
+        StageCase(name: "email-event-page-read", dark: true) { model, _ in
+            model.open("\(SampleMailService.northfield.id)/northfield-timetable")
+            await model.readEventPage()
+        },
+        StageCase(name: "calendar-week", liveOnly: true) { model, _ in model.show(.calendar) },
+        StageCase(name: "calendar-week-dark", dark: true, liveOnly: true) { model, _ in model.show(.calendar) },
+        StageCase(name: "calendar-event", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let event = model.calendar.events.first(where: { $0.title == "Juniper December shoot" }) { model.calendar.open(event, toggle: false) }
+        },
+        StageCase(name: "calendar-form", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+        },
+        StageCase(name: "calendar-day", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.setSpan(.day)
+        },
+        StageCase(name: "calendar-month", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.setSpan(.month)
+        },
+        StageCase(name: "calendar-month-dark", dark: true, liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.setSpan(.month)
+            if let event = model.calendar.events.first(where: { $0.title == "Cookout" }) { model.calendar.open(event, toggle: false) }
+        },
+        StageCase(name: "calendar-narrow", width: 620, liveOnly: true) { model, _ in model.show(.calendar) },
+        // A sideways scroll left part-way through a day: Wednesday half off the leading edge, next week coming in.
+        StageCase(name: "calendar-scrolled", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.scroll(days: 2.4)
+        },
+        StageCase(name: "calendar-event-sunday", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let event = model.calendar.events.first(where: { $0.title == "Family lunch" }) { model.calendar.open(event, toggle: false) }
+        },
+        StageCase(name: "calendar-sketch", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            let tuesday = Sydney.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
+            let start = CalendarModel.wallTime(minutes: 17 * 60, on: tuesday)
+            model.calendar.stageSketchForStills(.init(day: tuesday, start: start, end: start.addingTimeInterval(5400)))
+        },
+        StageCase(name: "calendar-moving", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let cookout = model.calendar.events.first(where: { $0.title == "Cookout" }) {
+                let start = cookout.start.addingTimeInterval(-86_400 + 3600)
+                model.calendar.stageMoveForStills(.init(event: cookout, start: start, end: start.addingTimeInterval(cookout.end.timeIntervalSince(cookout.start)), kind: .move))
+            }
+        },
+        StageCase(name: "calendar-moving-dark", dark: true, liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let cookout = model.calendar.events.first(where: { $0.title == "Cookout" }) {
+                let start = cookout.start.addingTimeInterval(-86_400 + 3600)
+                model.calendar.stageMoveForStills(.init(event: cookout, start: start, end: start.addingTimeInterval(cookout.end.timeIntervalSince(cookout.start)), kind: .move))
+            }
+            let tuesday = Sydney.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
+            let start = CalendarModel.wallTime(minutes: 17 * 60, on: tuesday)
+            model.calendar.stageSketchForStills(.init(day: tuesday, start: start, end: start.addingTimeInterval(5400)))
+        },
+        StageCase(name: "calendar-failed", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.sampleSource?.failFetches("The network connection was lost.")
+            await model.calendar.refresh()
+        },
+        StageCase(name: "calendar-empty-week", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.step(3)
+        },
+        StageCase(name: "calendar-from-mail", liveOnly: true) { model, service in
+            await model.addToCalendar(maren)
+            model.apply(service.current)
+            if let link = model.row(maren)?.event { model.showInCalendar(link) }
+        },
+        StageCase(name: "archived") { model, service in
+            await service.setArchiveForStills([maren, "\(SampleMailService.personal.id)/jonah", "\(SampleMailService.personal.id)/bulk-0"])
+            model.apply(service.current)
+            model.filter = .archived
+            await model.loadArchived()
+            model.open(maren)
+        },
+        StageCase(name: "compose") { model, _ in
+            model.startCompose()
+            try? await Task.sleep(for: .milliseconds(120))
+            model.compose.to = "maren@fernhillearlylearning.example, "
+            model.compose.subject = "Signage install date"
+            model.compose.line = "ask which day the signage goes up and say I can be on site"
+            await model.compose.write()
+        },
+        StageCase(name: "compose-contrast", contrast: true) { model, _ in
+            model.startCompose()
+            try? await Task.sleep(for: .milliseconds(120))
+            model.compose.to = "maren@fernhillearlylearning.example, "
+            model.compose.subject = "Signage install date"
+            model.compose.line = "ask which day the signage goes up and say I can be on site"
+            await model.compose.write()
+        },
+        StageCase(name: "compose-suggest", liveOnly: true) { model, _ in
+            model.startCompose()
+            try? await Task.sleep(for: .milliseconds(200))
+            model.compose.to = "na"
+            model.compose.suggesting = .to
+        },
+        StageCase(name: "reply-waiting") { model, _ in
+            model.predrafting = true
+            model.schedulePredrafts()
+            try? await Task.sleep(for: .milliseconds(300))
+            model.open(maren)
+        },
+        StageCase(name: "reply-waiting-dark", dark: true) { model, _ in
+            model.predrafting = true
+            model.schedulePredrafts()
+            try? await Task.sleep(for: .milliseconds(300))
+            model.open(nadia)
+        },
+        StageCase(name: "reply-waiting-inbox") { model, _ in
+            model.predrafting = true
+            model.schedulePredrafts()
+            try? await Task.sleep(for: .milliseconds(300))
+        },
+        // His own reply, left earlier, after the sender wrote again: the card says so and offers no Send.
+        StageCase(name: "reply-waiting-newer") { model, service in
+            model.open(nadia)
+            model.startDraft()
+            model.draft.text = "Hi Nadia,\n\nFriday works. I'll send all four drafts through by end of day.\n\nCheers,\nAlex C"
+            model.closePane()
+            service.receive(on: nadia, body: "Change of plan: could I get them by Wednesday instead?")
+            model.apply(service.current)
+        },
+        // A send that ended with no clear answer: the pane says it may have gone, and Send is off until Send anyway.
+        StageCase(name: "draft-pane-may-have-sent") { model, service in
+            service.sendOutcome = .unknown("gog took longer than 90 seconds.")
+            model.sendHold = .zero
+            model.open(nadia)
+            model.startDraft()
+            model.draft.text = "Hi Nadia,\n\nFriday works. I'll send all four drafts through by end of day.\n\nCheers,\nAlex C"
+            await model.sendReply()
+        },
+        StageCase(name: "draft-pane-adjust") { model, _ in
+            model.predrafting = true
+            model.schedulePredrafts()
+            try? await Task.sleep(for: .milliseconds(300))
+            model.open(nadia)
+            model.startDraft()
+            model.draft.adjustLine = "add that the serum shots are done"
+        },
+        StageCase(name: "draft-pane-adjust-narrow", height: 1100, width: 520) { model, _ in
+            model.predrafting = true
+            model.schedulePredrafts()
+            try? await Task.sleep(for: .milliseconds(300))
+            model.open(nadia)
+            model.startDraft()
+        },
+        StageCase(name: "draft-auto") { model, _ in
+            model.autoDraft = true
+            model.open(nadia)
+            model.startDraft()
+            try? await Task.sleep(for: .milliseconds(300))
+        },
+        StageCase(name: "calendar-from-due-day") { model, service in
+            model.open(nadia)
+            await model.addToCalendar()
+            model.apply(service.current)
+        },
+        StageCase(name: "task-one-click") { model, service in
+            model.open(nadia)
+            await model.startTask()
+            model.apply(service.current)
+        },
+        StageCase(name: "live-newsletter", liveOnly: true) { model, _ in
+            model.open("\(SampleMailService.freelance.id)/bulk-1")
+            try? await Task.sleep(for: .milliseconds(1200))
+        },
+        StageCase(name: "live-newsletter-dark", dark: true, liveOnly: true) { model, _ in
+            model.open("\(SampleMailService.freelance.id)/bulk-1")
+            try? await Task.sleep(for: .milliseconds(1200))
+        },
+        StageCase(name: "live-toast", liveOnly: true) { model, _ in await model.archive(maren) },
+        StageCase(name: "inbox-filter-starred") { model, _ in
+            model.starOverrides[nadia] = true
+            model.filter = .starred
+            await model.loadArchived()
+            await model.loadStarred()
+        },
+        StageCase(name: "inbox-filter-starred-dark", dark: true) { model, _ in
+            model.starOverrides[nadia] = true
+            model.filter = .starred
+            await model.loadArchived()
+            await model.loadStarred()
+        },
+        // Nothing here yet and Gmail not answered: a line at the top of the list, not a centred spinner.
+        StageCase(name: "inbox-filter-sent-loading") { model, _ in
+            model.filter = .sent
+            await model.loadSent()
+            model.sentRows = []
+            model.sentState = .looking
+            model.labelAppending = [.sent]
+        },
+        // The first batches have landed and the rest are on their way below them.
+        StageCase(name: "inbox-filter-starred-loading-more") { model, _ in
+            model.starOverrides[nadia] = true
+            await model.loadArchived()
+            await model.loadStarred()
+            model.starredState = .looking
+            model.labelAppending = [.starred]
+            model.filter = .starred
+        },
+        StageCase(name: "inbox-filter-sent-failed") { model, _ in
+            model.filter = .sent
+            await model.loadSent()
+            model.sentState = .failed("Couldn't load Sent. Could not reach Gmail.")
+        },
+        StageCase(name: "inbox-filter-sent-failed-dark", dark: true) { model, _ in
+            model.filter = .sent
+            await model.loadSent()
+            model.sentState = .failed("Couldn't load Sent. Could not reach Gmail.")
+        },
+        StageCase(name: "inbox-filter-sent-refreshing") { model, _ in
+            model.filter = .sent
+            await model.loadSent()
+            model.sentState = .looking
+        },
+        StageCase(name: "inbox-filter-important") { model, _ in
+            model.filter = .important
+            await model.loadImportant()
+        },
+        StageCase(name: "inbox-filter-sent") { model, _ in
+            model.filter = .sent
+            await model.loadSent()
+        },
+        StageCase(name: "inbox-filter-sent-dark", dark: true) { model, _ in
+            model.filter = .sent
+            await model.loadSent()
+        },
+        StageCase(name: "inbox-filter-snoozed") { model, service in
+            let options = SnoozeTimes.options(now: snapshotNow)
+            await model.snooze(until: options[1].date, maren)
+            await model.snooze(until: options[options.count - 1].date, "\(SampleMailService.personal.id)/kofi")
+            model.apply(service.current)
+            model.filter = .snoozed
+        },
+        StageCase(name: "search-all-mail") { model, _ in
+            model.listQuery = "invoice"
+            model.searchAllMail()
+            await model.searchTask?.value
+        },
+        StageCase(name: "search-all-mail-dark", dark: true) { model, _ in
+            model.listQuery = "invoice"
+            model.searchAllMail()
+            await model.searchTask?.value
+        },
+        // Inside a filter the search stays inside it: "From all starred mail".
+        StageCase(name: "search-all-mail-starred") { model, _ in
+            model.filter = .starred
+            model.listQuery = "report"
+            model.searchAllMail()
+            await model.searchTask?.value
+        },
+        // The first hits are in and the rest are on their way.
+        StageCase(name: "search-all-mail-looking") { model, _ in
+            model.listQuery = "invoice"
+            model.searchAllMail()
+            await model.searchTask?.value
+            model.searchState = .looking
+        },
+        StageCase(name: "snooze-menu") { model, _ in
+            model.open(nadia)
+            model.openSnoozeMenu(nadia)
+        },
+        StageCase(name: "snooze-menu-dark", dark: true) { model, _ in
+            model.open(nadia)
+            model.openSnoozeMenu(nadia)
+            model.snoozeSelection = 1
+        },
+        StageCase(name: "email-attachments") { model, _ in model.open(maren) },
+        StageCase(name: "draft-pane-group") { model, _ in
+            model.open(maren)
+            model.startDraft()
+            if let first = model.row(maren)?.brief?.directions.first { await model.pickDirection(first) }
+        },
+        StageCase(name: "draft-pane-group-dark", dark: true) { model, _ in
+            model.open(maren)
+            model.startDraft()
+            model.draft.replyAll = false
+            if let first = model.row(maren)?.brief?.directions.first { await model.pickDirection(first) }
+        },
+        StageCase(name: "compose-forward") { model, _ in
+            model.open(maren)
+            model.forward()
+            model.compose.body = "Hi Kofi, can you check the green on this against the build?" + model.compose.body
+        },
+        StageCase(name: "compose-attachments") { model, _ in
+            model.startCompose()
+            try? await Task.sleep(for: .milliseconds(120))
+            model.compose.to = "maren@fernhillearlylearning.example, "
+            model.compose.showsBcc = true
+            model.compose.bcc = "studio@woozy.example"
+            model.compose.subject = "Invoice 0152 and the print files"
+            model.compose.body = "Hi Maren,\n\nThe invoice and the print-ready files are attached.\n\nKind Regards,\nAlex"
+            model.compose.addFiles(stillFiles())
+        },
+        StageCase(name: "list-filters-more", width: 780) { model, _ in model.filter = .sent; await model.loadSent() },
+        StageCase(name: "snooze-menu-row") { model, _ in
+            model.moveSelection(by: 1)
+            if let key = model.selectedKey { model.openSnoozeMenu(key) }
+        },
+        StageCase(name: "inbox-woken") { model, service in
+            await model.snooze(until: snapshotNow.addingTimeInterval(-60), "\(SampleMailService.northfield.id)/northfield-timetable")
+            model.apply(service.current)
+        },
+        StageCase(name: "compose-attachments-dark", dark: true) { model, _ in
+            model.startCompose()
+            try? await Task.sleep(for: .milliseconds(120))
+            model.compose.to = "maren@fernhillearlylearning.example, "
+            model.compose.subject = "Invoice 0152 and the print files"
+            model.compose.body = "Hi Maren,\n\nThe invoice and the print-ready files are attached.\n\nKind Regards,\nAlex"
+            model.compose.addFiles(stillFiles())
+        },
+        StageCase(name: "command-bar-calendar", height: 820, liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.openCommandBar()
+            model.commandQuery = "dec"
+        },
+        StageCase(name: "key-help-mail") { model, _ in
+            model.open(nadia)
+            model.toggleKeys()
+        },
+        StageCase(name: "key-help-calendar", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.toggleKeys()
+        },
+        StageCase(name: "toast-stack") { model, _ in
+            model.archiveGrace = .seconds(30)
+            await model.archive(maren)
+            await model.toggleUnread("\(SampleMailService.personal.id)/jonah")
+        },
+        StageCase(name: "inbox-draft-kept") { model, _ in
+            model.open(maren)
+            model.startDraft()
+            model.draft.text = "Hi Maren, approved. Kind Regards, Alex"
+            model.back()
+            model.back()
+            // A new event left half done on the calendar side shows as a pill by the switch.
+            model.show(.calendar)
+            model.calendar.openNew()
+            model.calendar.form?.title = "Fernhill call"
+            model.show(.mail)
+        },
+        StageCase(name: "toast-sending") { model, _ in
+            model.sendHold = .seconds(30)
+            model.open(nadia)
+            model.startDraft()
+            model.draft.text = "Hi Nadia,\n\nFriday works.\n\nCheers,\nAlex C"
+            await model.sendReply()
+        },
+        StageCase(name: "inbox-offline") { model, _ in model.isOffline = true },
+        StageCase(name: "inbox-offline-dark", dark: true) { model, _ in model.isOffline = true },
+        StageCase(name: "calendar-event-join", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let event = model.calendar.events.first(where: { $0.title == "Tidepool playtest with Kofi and Marek" }) { model.calendar.open(event, toggle: false) }
+        },
+        StageCase(name: "calendar-form-dark", dark: true, liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+            model.calendar.form?.title = "Fernhill colours call"
+            model.calendar.form?.repeatRule = .fortnightly
+            model.calendar.form?.reminder = .tenMinutes
+            model.calendar.form?.withMeet = true
+        },
+        // An event left half made, then back to mail: an accent dot on Calendar says it is waiting.
+        StageCase(name: "mode-switch-event-kept", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+            model.calendar.form?.title = "Fernhill colours call"
+            model.show(.mail)
+        },
+        // A repeating event changed: Save, Discard and Delete this one, the widest footer, still on one line.
+        StageCase(name: "calendar-form-repeating", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let gym = model.calendar.events.first(where: { $0.title == "Gym" && $0.isRecurring && $0.end > model.now }) {
+                model.calendar.show(gym.start)
+                model.calendar.openEdit(gym)
+                model.calendar.form?.title = "Gym with Marek"
+            }
+        },
+        // Increase Contrast: every fill without an edge gets one, and the chips, fields and card keep their edges.
+        StageCase(name: "calendar-form-contrast", contrast: true, liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+            model.calendar.form?.title = "Fernhill colours call"
+            model.calendar.form?.location = "Marrickville centre"
+            model.calendar.form?.reminder = .tenMinutes
+        },
+        StageCase(name: "calendar-form-narrow", width: 620, liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+        },
+        StageCase(name: "calendar-form-all-day-narrow", width: 620, liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+            model.calendar.setFormAllDay(true)
+            if let form = model.calendar.form { model.calendar.setFormEnd(Sydney.calendar.date(byAdding: .day, value: 2, to: form.start) ?? form.end) }
+        },
+        // A slot drawn on Tuesday from 5 to 6:30 pm, titled: no chip says 1 h 30 min, so it follows in words.
+        StageCase(name: "calendar-form-drawn", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            let tuesday = Sydney.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
+            let start = CalendarModel.wallTime(minutes: 17 * 60, on: tuesday)
+            model.calendar.openNew(at: start, until: start.addingTimeInterval(5400))
+            model.calendar.form?.title = "Fernhill call"
+        },
+        // One with guests cannot be changed here, so a click shows its card rather than its form.
+        StageCase(name: "calendar-event-guests", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let event = model.calendar.events.first(where: { $0.title == "Fernhill rebrand check-in" }) { model.calendar.open(event, toggle: false) }
+        },
+        // A change with something typed: Done gives way to Save and Discard.
+        StageCase(name: "calendar-form-changed", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let event = model.calendar.events.first(where: { $0.title == "Juniper December shoot" }) { model.calendar.open(event, toggle: false) }
+            model.calendar.form?.title = "Juniper January shoot"
+        },
+        StageCase(name: "calendar-form-change", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let shoot = model.calendar.events.first(where: { $0.title == "Juniper December shoot" }) { model.calendar.openEdit(shoot) }
+        },
+        // Another year: the day word carries the year, the widest it gets, and the times must still fit beside it.
+        StageCase(name: "calendar-form-next-year", width: 620, liveOnly: true) { model, _ in
+            model.show(.calendar)
+            let day = Sydney.calendar.date(from: DateComponents(year: 2027, month: 12, day: 28, hour: 14, minute: 30))!
+            model.calendar.show(day)
+            model.calendar.openNew(at: day, until: day.addingTimeInterval(3600))
+        },
+        StageCase(name: "calendar-form-error", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+            await model.calendar.save()
+        },
+        StageCase(name: "calendar-form-day", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.setSpan(.day)
+            model.calendar.openNew()
+        },
+        StageCase(name: "calendar-form-details", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+            model.calendar.form?.location = "Bronte"
+            model.calendar.form?.notes = "Bring the proofs.\nAsk about the signage date."
+            model.calendar.form?.showAsFree = true
+        },
+        // Added: the card is gone, the block is solid where its ghost was, no card opens on it, and the note offers Undo.
+        StageCase(name: "calendar-added", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.calendar.openNew()
+            // A moment to type in, as a person would: the card is drawn before it is saved.
+            try? await Task.sleep(for: .milliseconds(300))
+            model.calendar.form?.title = "Fernhill call"
+            await model.calendar.save()
+        },
+        StageCase(name: "email-thread-folded", liveOnly: true) { model, _ in model.open("\(SampleMailService.personal.id)/jonah") },
+        // A short window: the newest message would barely show, so the thread opens on it.
+        StageCase(name: "email-thread-folded-short", height: 560, liveOnly: true) { model, _ in model.open("\(SampleMailService.personal.id)/jonah") },
+        StageCase(name: "email-thread-folded-dark", dark: true, liveOnly: true) { model, _ in model.open("\(SampleMailService.personal.id)/jonah") },
+        StageCase(name: "compose-missing-attachment") { model, _ in
+            model.startCompose()
+            try? await Task.sleep(for: .milliseconds(120))
+            model.compose.to = "maren@fernhillearlylearning.example, "
+            model.compose.subject = "Invoice 0152"
+            model.compose.body = "Hi Maren,\n\nI've attached the invoice for stage 3.\n\nKind Regards,\nAlex"
+            await model.compose.send()
+        },
+        // Mail and calendar on one screen. An email that names a time, taken to the calendar: it stays beside the week.
+        StageCase(name: "one-screen-beside", liveOnly: true) { model, _ in
+            model.open(maren)
+            model.show(.calendar)
+        },
+        StageCase(name: "one-screen-beside-dark", dark: true, liveOnly: true) { model, _ in
+            model.open(maren)
+            model.show(.calendar)
+        },
+        // The calendar in use, and someone who needs you opened from its left column.
+        StageCase(name: "one-screen-needs-you", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.showEmail(nadia)
+        },
+        StageCase(name: "one-screen-strip-dark", dark: true, liveOnly: true) { model, _ in model.open(maren) },
+        // Option-click on Add: the real form, filled in from the email, with the email still beside the week.
+        StageCase(name: "calendar-form-from-email", liveOnly: true) { model, _ in
+            model.open(maren)
+            await model.changeBeforeAdding()
+        },
+        StageCase(name: "calendar-form-from-email-dark", dark: true, liveOnly: true) { model, _ in
+            model.open(maren)
+            await model.changeBeforeAdding()
+        },
+        // The strip while the calendar failed to load: it says so, with Try again, never "Nothing on".
+        StageCase(name: "one-screen-strip-failed", liveOnly: true) { model, _ in
+            model.calendar.sampleSource?.failFetches("The network connection was lost.")
+            await model.calendar.refresh()
+            model.open("\(SampleMailService.personal.id)/jonah")
+        },
+        // An empty week whose events are all in calendars switched off.
+        StageCase(name: "calendar-empty-week-hidden", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            for info in model.calendar.calendars { model.calendar.toggle(info) }
+        },
+        StageCase(name: "one-screen-wide", width: 1440, liveOnly: true) { model, _ in model.open(maren) },
+        // A failure with its reason: the note wraps inside the sheet.
+        StageCase(name: "toast-long", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            model.showToast("Couldn't move the event: Google Calendar said this calendar can only be changed by its owner.", duration: .seconds(30))
+        },
+        // Just under the width for both: one side at a time, as before.
+        StageCase(name: "one-screen-not-yet", width: 1040, liveOnly: true) { model, _ in model.open(maren) },
+    ]
+}
+
+/// Two made-up files for the compose stills: a small invoice and a print file big enough to bring up the size warning. The big
+/// one is sparse, so it takes no room on disk.
+@MainActor
+func stillFiles() -> [URL] {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-stills", isDirectory: true)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let small = folder.appendingPathComponent("Invoice 0152.pdf")
+    let big = folder.appendingPathComponent("Fernhill print files.zip")
+    if !FileManager.default.fileExists(atPath: small.path) { try? Data(SampleMailService.samplePDF.utf8).write(to: small) }
+    if !FileManager.default.fileExists(atPath: big.path) {
+        FileManager.default.createFile(atPath: big.path, contents: nil)
+        if let handle = try? FileHandle(forWritingTo: big) { try? handle.truncate(atOffset: 21_400_000); try? handle.close() }
+    }
+    return [small, big]
+}
+
+@MainActor
+func runSnapshots(to directory: URL) async -> Int32 {
+    do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    } catch {
+        FileHandle.standardError.write(Data("could not make \(directory.path): \(error.localizedDescription)\n".utf8))
+        return 1
+    }
+    let cases = stageCases().filter { !$0.liveOnly }
+
+    let only = ProcessInfo.processInfo.environment["WOOZY_MAIL_SNAPSHOT_ONLY"]
+    for test in cases where only == nil || only == test.name {
+        let service = SampleMailService(scenario: test.scenario, now: snapshotNow, draftDelay: .zero, accountErrors: test.errors)
+        let model = AppModel(service: service, calendar: CalendarModel(source: SampleCalendarSource(now: snapshotNow), clock: { snapshotNow }),
+                             tasks: TasksModel(source: SampleTaskList(now: snapshotNow), clock: { snapshotNow }), clock: { snapshotNow })
+        await model.calendar.refresh()
+        await model.tasks.refresh()
+        // Each case says when a draft is written, so the empty reply pane can still be shown.
+        model.autoDraft = false
+        model.apply(service.current)
+        await test.drive(model, service)
+        if !test.keepsSnapshot { model.apply(service.current) }
+        let url = directory.appendingPathComponent("\(test.name).png")
+        guard render(model, dark: test.dark, contrast: test.contrast, width: test.width, height: test.height, to: url) else {
+            FileHandle.standardError.write(Data("snapshot failed: \(test.name)\n".utf8))
+            return 1
+        }
+    }
+    print("wrote \(cases.count) snapshots to \(directory.path)")
+    return 0
+}
+
+@MainActor
+private func render(_ model: AppModel, dark: Bool, contrast: Bool, width: CGFloat, height: CGFloat?, to url: URL) -> Bool {
+    let view = RootView(model: model, snapshotWidth: width)
+        .frame(width: width, height: height ?? 860, alignment: .top)
+        .environment(\.isSnapshot, true)
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .environment(\.forceIncreaseContrast, contrast)
+        // A still has no time to animate in: an animation left running keeps ImageRenderer from ever settling.
+        .transaction { $0.disablesAnimations = true; $0.animation = nil }
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = 2
+    guard let image = renderer.cgImage else { return false }
+    let bitmap = NSBitmapImageRep(cgImage: image)
+    guard let data = bitmap.representation(using: .png, properties: [:]) else { return false }
+    do {
+        try data.write(to: url)
+        return true
+    } catch {
+        return false
+    }
+}

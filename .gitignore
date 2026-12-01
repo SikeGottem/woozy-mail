@@ -1,0 +1,7 @@
+# Keeps build output, local caches and private mail data out of git.
+.build/
+.build-*/
+dist/
+.data/
+.DS_Store
+.claude/

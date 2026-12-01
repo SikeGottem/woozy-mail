@@ -1,0 +1,187 @@
+// The Command-K bar: a search field over a veil. On the mail side it finds rows by ask, sender or subject and runs the mail actions; on the calendar side it runs the calendar's actions, goes to a typed day and finds events. Up/Down move, Return runs, Esc closes.
+import SwiftUI
+import WoozyMailCore
+
+struct CommandBar: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .top) {
+                ink.veil
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.closeCommandBar() }
+                    .accessibilityHidden(true)
+                card(maxListHeight: max(160, geometry.size.height * 0.46))
+                    .frame(maxWidth: 560)
+                    .padding(.horizontal, 16)
+                    .padding(.top, geometry.size.height * 0.14)
+            }
+        }
+    }
+
+    private func card(maxListHeight: CGFloat) -> some View {
+        let items = model.commandItems
+        let prompt = model.mode == .calendar ? "Search events or do something" : "Search mail or do something"
+        return VStack(spacing: 0) {
+            HStack(spacing: Space.m) {
+                Image(systemName: "magnifyingglass").icon(IconSize.control, .semibold).foregroundStyle(ink.secondary)
+                    .frame(width: IconSize.control + 4).accessibilityHidden(true)
+                Group {
+                    if isSnapshot {
+                        Text(model.commandQuery.isEmpty ? prompt : model.commandQuery)
+                            .type(.title)
+                            .foregroundStyle(model.commandQuery.isEmpty ? ink.secondary : ink.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        TextField(text: $model.commandQuery, prompt: Text(prompt).foregroundStyle(ink.secondary)) { Text("Search") }
+                            .textFieldStyle(.plain)
+                            .type(.title)
+                            .focused($focused)
+                            .accessibilityLabel(prompt)
+                    }
+                }
+            }
+            // The glyph sits where the rows' icons do, so the typed words start on the rows' text edge.
+            .padding(.horizontal, Space.s + Space.m)
+            .padding(.vertical, Space.l)
+            Rectangle().fill(ink.rule).frame(height: ink.hairline)
+            list(items, maxHeight: maxListHeight)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Radius.modal, style: .continuous))
+        // Solid, at modal depth: the veil is light, so the card lifts itself off the window.
+        .elevation(.modal, radius: Radius.modal)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Command bar")
+        .accessibilityAddTraits(.isModal)
+        .onAppear { if !isSnapshot { focused = true } }
+    }
+
+    @ViewBuilder private func list(_ items: [AppModel.CommandItem], maxHeight: CGFloat) -> some View {
+        let rows = VStack(alignment: .leading, spacing: 0) {
+            if items.isEmpty {
+                EmptyState(title: "No match")
+                    .padding(.horizontal, Space.m)
+                    .padding(.vertical, Space.m)
+            }
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                // A heading wherever the kind changes: Mail, Actions, Days, Events.
+                if index == 0 || items[index - 1].group != item.group {
+                    SectionHeader(title: item.group.rawValue)
+                        .padding(.leading, Space.m + IconSize.control + 4 + Space.m)
+                        .padding(.top, index == 0 ? -Space.l : -Space.s)
+                }
+                CommandRow(item: item, selected: index == model.commandSelection) {
+                    Task { await model.run(item) }
+                } hover: {
+                    model.commandSelection = index
+                }
+                .id(item.id)
+                .transition(.opacity)
+            }
+        }
+        .padding(Space.s)
+        .animation(Moves.spring(reduce: false), value: items.map(\.id))
+        if isSnapshot {
+            ViewThatFits(in: .vertical) {
+                rows
+                rows.frame(height: maxHeight, alignment: .top).clipped()
+            }
+        } else {
+            // Short lists hug their rows; long ones scroll inside the cap.
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollViewReader { proxy in
+                    ScrollView { rows }
+                        .frame(maxHeight: maxHeight)
+                        .onChange(of: model.commandSelection) { _, index in
+                            if items.indices.contains(index) { proxy.scrollTo(items[index].id) }
+                        }
+                }
+            }
+        }
+    }
+}
+
+private struct CommandRow: View {
+    var item: AppModel.CommandItem
+    var selected: Bool
+    var run: () -> Void
+    var hover: () -> Void
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        Button(action: run) {
+            HStack(spacing: Space.m) {
+                Image(systemName: item.icon).icon(IconSize.control).foregroundStyle(ink.secondary)
+                    .frame(width: IconSize.control + 4).accessibilityHidden(true)
+                Text(item.label).type(.body).foregroundStyle(ink.primary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                if let caps = CommandHint.caps(item.hint) {
+                    HStack(spacing: Space.hair) { ForEach(Array(caps.enumerated()), id: \.offset) { _, cap in KeyCap(text: cap) } }
+                        .accessibilityHidden(true)
+                } else if !item.hint.isEmpty {
+                    Text(item.hint).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                }
+            }
+            .padding(.horizontal, Space.m)
+            .frame(minHeight: 40)
+            .background(shape.fill(selected ? ink.selection : .clear))
+            .contentShape(shape)
+        }
+        .buttonStyle(RowPressStyle(radius: Radius.control))
+        .onHover { if $0 { hover() } }
+        .accessibilityLabel(item.label)
+        .accessibilityValue(item.hint)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+extension CommandHint {
+    /// The key caps a command's hint stands for, one per key ("⌘R" is "⌘" and "R"), or nil when the hint is words (a sender,
+    /// "tomorrow 8 am", "All day").
+    static func caps(_ hint: String) -> [String]? {
+        let named = ["Esc", "Return", "Delete", "Tab", "Space"]
+        var rest = Substring(hint)
+        var caps: [String] = []
+        while let first = rest.first, "⌘⌥⇧⌃".contains(first) {
+            caps.append(String(first))
+            rest = rest.dropFirst()
+        }
+        let key = String(rest)
+        let single = key.count == 1 && key.unicodeScalars.allSatisfy { CharacterSet.uppercaseLetters.contains($0) || CharacterSet.decimalDigits.contains($0) || "?/[]←→↑↓".unicodeScalars.contains($0) }
+        guard single || named.contains(key) else { return nil }
+        return caps + [key]
+    }
+}
+
+extension AppModel.CommandItem {
+    /// The glyph before the words: what the item does.
+    var icon: String {
+        switch action {
+        case .makeTask: "checkmark.circle"
+        case .draftReply, .resumeReply: "arrowshape.turn.up.left"
+        case .archive, .archiveBulk: "archivebox"
+        case .back: "chevron.left"
+        case .refresh, .refreshCalendar: "arrow.clockwise"
+        case .filterUnread, .filterAll, .filter: "line.3.horizontal.decrease"
+        case .toggleBulk: "tray"
+        case .newEmail: "square.and.pencil"
+        case .open, .showMail: "envelope"
+        case .star: "star"
+        case .unread: "envelope.badge"
+        case .forward: "arrowshape.turn.up.right"
+        case .snooze: "clock"
+        case .searchAll: "magnifyingglass"
+        case .newEvent: "calendar.badge.plus"
+        case .stepPeriod(let step): step < 0 ? "chevron.left" : "chevron.right"
+        case .toggleCalendar: "eye"
+        case .today, .span, .showCalendar, .goTo, .openEvent: "calendar"
+        case .keys: "keyboard"
+        }
+    }
+}

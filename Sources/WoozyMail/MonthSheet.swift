@@ -1,0 +1,179 @@
+// The month on the white sheet: six weeks of days under their weekday names, its lines drawn once, each day with up to three of its events and a count of the rest; a day's number opens that day.
+import SwiftUI
+import WoozyMailCalendar
+import WoozyMailCore
+
+/// Six rows of seven days, its lines drawn once over the whole grid. All-day events lead as small filled bars, then timed ones
+/// as a dot, a time and a title. A click on a day's number or its "+2 more" shows that day on its own; a click on an event
+/// opens its card.
+struct MonthSheet: View {
+    @Bindable var model: AppModel
+    var slide: AnyTransition
+    @Environment(\.ink) private var ink
+
+    /// How far a day's number, and the weekday name over it, sit in from the day's leading line.
+    static let inset: CGFloat = Space.s
+
+    private var calendar: CalendarModel { model.calendar }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(Array(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].enumerated()), id: \.offset) { _, name in
+                    // Centred over the day numbers under it.
+                    Text(name).type(.note).foregroundStyle(ink.secondary)
+                        .fixedSize()
+                        .frame(width: DayNumber.size)
+                        .padding(.leading, Self.inset)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.bottom, Space.s)
+            .padding(.horizontal, Space.m)
+            .accessibilityHidden(true)
+            // Cards sit below the weekday names.
+            .background { Color.clear.anchorPreference(key: EventAnchorKey.self, value: .bounds) { [CardLayer.headerKey: $0] } }
+            if calendar.statusLine == .empty {
+                EmptyState(title: CalendarModel.emptyWords(.month), detail: calendar.hiddenNote,
+                           action: calendar.hiddenNote == nil ? .init(title: Verb.newEvent) { calendar.openNew() } : .init(title: Verb.show) { calendar.showHiddenOnShow() })
+                    .padding(.leading, Space.m + Self.inset)
+                    .padding(.bottom, Space.s)
+            }
+            GeometryReader { geometry in
+                let days = calendar.days
+                let rowHeight = geometry.size.height / 6
+                VStack(spacing: 0) {
+                    ForEach(0..<6, id: \.self) { row in
+                        HStack(spacing: 0) {
+                            // While the view changes away from Month this is drawn once more with fewer days.
+                            ForEach(days[min(days.count, row * 7)..<min(days.count, row * 7 + 7)], id: \.self) { day in
+                                MonthCell(model: model, day: day, height: rowHeight)
+                                    .frame(width: geometry.size.width / 7, height: rowHeight, alignment: .top)
+                            }
+                        }
+                    }
+                }
+                .id(calendar.periodStart)
+                .transition(slide)
+            }
+            .clipped()
+            .overlay { MonthLines().allowsHitTesting(false) }
+            .padding(.horizontal, Space.m)
+            .padding(.bottom, Space.m)
+        }
+    }
+}
+
+/// The month's lines, each drawn once: one across the top and between the weeks, one between the days. None at the outer
+/// sides or the bottom, so no corner is drawn twice.
+private struct MonthLines: View {
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width, height = geometry.size.height
+            Path { path in
+                for row in 0..<6 {
+                    let y = (CGFloat(row) * height / 6).rounded()
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: width, y: y))
+                }
+                for column in 1..<7 {
+                    let x = (CGFloat(column) * width / 7).rounded()
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: height))
+                }
+            }
+            .stroke(ink.rule, lineWidth: ink.hairline)
+        }
+    }
+}
+
+/// One day of the month grid. A day outside the month has a secondary number, and nothing else changes.
+private struct MonthCell: View {
+    @Bindable var model: AppModel
+    var day: Date
+    var height: CGFloat
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+
+    private var calendar: CalendarModel { model.calendar }
+
+    var body: some View {
+        let today = Sydney.calendar.startOfDay(for: calendar.now)
+        let isToday = day == today
+        let inMonth = calendar.contains(day)
+        let focused = day == calendar.focusDay
+        let items = calendar.agenda(on: day)
+        // Room for the number and a "+N more" line; the rest holds event lines, at most three.
+        let room = max(1, min(3, Int((height - 32 - 18) / 19)))
+        let shown = Array(items.prefix(room))
+        let more = items.count - shown.count
+        VStack(alignment: .leading, spacing: Space.hair) {
+            Button { calendar.showDay(day) } label: {
+                DayNumber(day: day, isToday: isToday, washed: focused && !isToday, outside: !inMonth, hovering: hovering)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(RowPressStyle(radius: DayNumber.size / 2))
+            .onHover { hovering = $0 }
+            .help("Show this day")
+            .accessibilityLabel("\(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: calendar.now))\(isToday ? ", today" : ""), \(items.count == 1 ? "1 event" : "\(items.count) events")")
+            .padding(.top, Space.xs)
+            .padding(.leading, MonthSheet.inset - Space.hair)
+            ForEach(shown) { event in
+                MonthLine(model: model, event: event, day: day)
+            }
+            if more > 0 {
+                Button { calendar.showDay(day) } label: {
+                    Text("+\(more) more").type(.small).foregroundStyle(ink.secondary).padding(.leading, 6).contentShape(Rectangle())
+                }
+                .buttonStyle(RowPressStyle(radius: Radius.compact))
+                .help("Show this day")
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, Space.hair)
+        .contentShape(Rectangle())
+        .onTapGesture { calendar.clickEmpty(day: day, at: nil) }
+    }
+}
+
+/// An event's line in a month cell: a small filled bar for an all-day one; a dot, the time and the title for a timed one.
+private struct MonthLine: View {
+    @Bindable var model: AppModel
+    var event: CalendarEvent
+    var day: Date
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+
+    var body: some View {
+        let calendar = model.calendar
+        let color = calendar.color(of: event)
+        let open = calendar.selected?.id == event.id
+        let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
+        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        Button { calendar.open(event) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if !event.isAllDay {
+                    Circle().fill(look.dashed ? .clear : color).overlay(Circle().strokeBorder(color, lineWidth: Stroke.outline)).frame(width: 7, height: 7)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
+                    Text(Words.clock(max(event.start, day))).type(.tiny).monospacedDigit().foregroundStyle(ink.secondary).fixedSize()
+                }
+                Text(event.title).type(.small, .semibold).foregroundStyle(ink.primary)
+                    .strikethrough(look.struck).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(shape.fill(event.isAllDay ? color.opacity(look.fill * (hovering ? 1.3 : 1)) : (hovering ? ink.hover : .clear)))
+            .overlay(shape.strokeBorder(open ? color : .clear, lineWidth: Stroke.focus))
+            .contentShape(shape)
+        }
+        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        .onHover { hovering = $0 }
+        .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
+        .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")
+        .accessibilityLabel("\(event.title), \(event.isAllDay ? "all day" : clockTime(event.start))\(look.spoken.map { ", \($0)" } ?? "")")
+    }
+}

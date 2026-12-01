@@ -1,0 +1,213 @@
+// The calendar data types the calendar view is built on, and the CalendarSource protocol that supplies them.
+import Foundation
+import WoozyMailCore
+
+/// One of the user's Google calendars.
+public struct CalendarInfo: Codable, Hashable, Identifiable, Sendable {
+    /// Google's calendar id.
+    public var id: String
+    /// The gog account this calendar was listed for.
+    public var accountEmail: String
+    public var title: String
+    /// Like "#aabbcc".
+    public var colorHex: String
+    public var canEdit: Bool
+    public var isPrimary: Bool
+    /// Shown in Google Calendar's own list.
+    public var isSelected: Bool
+
+    public init(id: String, accountEmail: String, title: String, colorHex: String = "#888888", canEdit: Bool = true, isPrimary: Bool = false, isSelected: Bool = true) {
+        self.id = id; self.accountEmail = accountEmail; self.title = title; self.colorHex = colorHex
+        self.canEdit = canEdit; self.isPrimary = isPrimary; self.isSelected = isSelected
+    }
+}
+
+/// One event, or one occurrence of a repeating event.
+public struct CalendarEvent: Codable, Hashable, Identifiable, Sendable {
+    /// Unique across calendars: "calendarID/eventID".
+    public var id: String
+    public var eventID: String
+    public var calendarID: String
+    public var accountEmail: String
+    public var title: String
+    public var start: Date
+    /// For an all-day event this is Sydney midnight of the day after the last day, as Google has it.
+    public var end: Date
+    public var isAllDay: Bool
+    public var location: String?
+    /// Plain text.
+    public var notes: String?
+    public var webURL: URL?
+    public var isRecurring: Bool
+    /// The raw original start of an occurrence of a repeating event, needed to change just that occurrence.
+    public var originalStart: String?
+    public var isFree: Bool
+    /// Attendees other than the user.
+    public var guestCount: Int
+    /// The user's own answer: accepted, declined, tentative or needsAction.
+    public var myResponse: String?
+    /// The video call to join (Google Meet, Zoom or Teams), if the event has one. Missing in caches from before it was read.
+    public var meetingURL: URL?
+
+    public init(id: String, eventID: String, calendarID: String, accountEmail: String, title: String, start: Date, end: Date, isAllDay: Bool,
+                location: String? = nil, notes: String? = nil, webURL: URL? = nil, isRecurring: Bool = false, originalStart: String? = nil,
+                isFree: Bool = false, guestCount: Int = 0, myResponse: String? = nil, meetingURL: URL? = nil) {
+        self.id = id; self.eventID = eventID; self.calendarID = calendarID; self.accountEmail = accountEmail; self.title = title
+        self.start = start; self.end = end; self.isAllDay = isAllDay; self.location = location; self.notes = notes; self.webURL = webURL
+        self.isRecurring = isRecurring; self.originalStart = originalStart; self.isFree = isFree; self.guestCount = guestCount
+        self.myResponse = myResponse; self.meetingURL = meetingURL
+    }
+}
+
+/// How a new event repeats.
+public enum RepeatRule: String, CaseIterable, Hashable, Sendable {
+    case daily, weekdays, weekly, fortnightly, monthly, yearly
+
+    /// "Every day", "Every weekday", for the form.
+    public var words: String {
+        switch self {
+        case .daily: "Every day"
+        case .weekdays: "Every weekday"
+        case .weekly: "Every week"
+        case .fortnightly: "Every 2 weeks"
+        case .monthly: "Every month"
+        case .yearly: "Every year"
+        }
+    }
+
+    /// The rule as Google Calendar reads it.
+    public var rrule: String {
+        switch self {
+        case .daily: "RRULE:FREQ=DAILY"
+        case .weekdays: "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+        case .weekly: "RRULE:FREQ=WEEKLY"
+        case .fortnightly: "RRULE:FREQ=WEEKLY;INTERVAL=2"
+        case .monthly: "RRULE:FREQ=MONTHLY"
+        case .yearly: "RRULE:FREQ=YEARLY"
+        }
+    }
+}
+
+/// When the event's alert shows. Nil is the calendar's own default.
+public enum Reminder: String, CaseIterable, Hashable, Sendable {
+    case tenMinutes, thirtyMinutes, hour, day
+
+    public var words: String {
+        switch self {
+        case .tenMinutes: "10 minutes before"
+        case .thirtyMinutes: "30 minutes before"
+        case .hour: "1 hour before"
+        case .day: "1 day before"
+        }
+    }
+
+    /// gog's method:duration, always a popup.
+    public var flag: String {
+        switch self {
+        case .tenMinutes: "popup:10m"
+        case .thirtyMinutes: "popup:30m"
+        case .hour: "popup:1h"
+        case .day: "popup:1d"
+        }
+    }
+}
+
+/// What the user typed for a new or changed event.
+public struct EventDraft: Hashable, Sendable {
+    public var title: String
+    public var start: Date
+    /// For an all-day event, Sydney midnight of the day after the last day.
+    public var end: Date
+    public var isAllDay: Bool
+    public var location: String
+    public var notes: String
+    /// New events only: a change to a repeating event goes to one occurrence, where a rule would misbehave.
+    public var repeatRule: RepeatRule?
+    /// Nil keeps the calendar's default (or, on a change, the event's own alert).
+    public var reminder: Reminder?
+    /// New events only: Google makes a Meet link.
+    public var withMeet: Bool
+    /// The time shows as free to others. On a change it is sent only when it differs from the event.
+    public var showAsFree: Bool
+
+    public init(title: String, start: Date, end: Date, isAllDay: Bool = false, location: String = "", notes: String = "",
+                repeatRule: RepeatRule? = nil, reminder: Reminder? = nil, withMeet: Bool = false, showAsFree: Bool = false) {
+        self.title = title; self.start = start; self.end = end; self.isAllDay = isAllDay; self.location = location; self.notes = notes
+        self.repeatRule = repeatRule; self.reminder = reminder; self.withMeet = withMeet; self.showAsFree = showAsFree
+    }
+}
+
+public protocol CalendarSource: Sendable {
+    func calendars() async throws -> [CalendarInfo]
+    /// Every event that overlaps [from, to) in the given calendars, sorted by start then title. Cancelled events are left out.
+    func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent]
+    func create(_ draft: EventDraft, in calendar: CalendarInfo) async throws -> CalendarEvent
+    /// Changes title, time, place and notes. For an occurrence of a repeating event, only that occurrence changes.
+    func update(_ event: CalendarEvent, to draft: EventDraft) async throws -> CalendarEvent
+    /// Changes when the event is and nothing else, for a drag, a resize and their Undo. The title, place and notes are not sent,
+    /// so what Google holds for them (links, formatting, text past what this app reads) is never written over.
+    func retime(_ event: CalendarEvent, start: Date, end: Date) async throws -> CalendarEvent
+    /// For an occurrence of a repeating event, only that occurrence is deleted.
+    func delete(_ event: CalendarEvent) async throws
+}
+
+public extension CalendarSource {
+    /// A source with no time-only write of its own (sample data, test stand-ins) changes the event with its other details as read.
+    func retime(_ event: CalendarEvent, start: Date, end: Date) async throws -> CalendarEvent {
+        try await update(event, to: EventDraft(title: event.title, start: start, end: end, isAllDay: event.isAllDay, location: event.location ?? "",
+                                               notes: event.notes ?? "", showAsFree: event.isFree))
+    }
+}
+
+/// The last calendars and events seen, kept in one JSON file so the calendar opens instantly on the next launch.
+public struct CalendarSnapshot: Codable, Hashable, Sendable {
+    public var calendars: [CalendarInfo]
+    public var events: [CalendarEvent]
+    public var from: Date
+    public var to: Date
+    public var fetchedAt: Date
+
+    public init(calendars: [CalendarInfo], events: [CalendarEvent], from: Date, to: Date, fetchedAt: Date) {
+        self.calendars = calendars; self.events = events; self.from = from; self.to = to; self.fetchedAt = fetchedAt
+    }
+}
+
+/// The snapshot's file. Loading never throws; saving writes a private (0600) file in one atomic step.
+public struct CalendarCacheFile: Sendable {
+    let url: URL
+
+    public init(url: URL) { self.url = url }
+
+    /// Nil when the file is missing or can't be read.
+    public func load() -> CalendarSnapshot? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(CalendarSnapshot.self, from: data)
+    }
+
+    public func save(_ snapshot: CalendarSnapshot) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(snapshot)
+        let manager = FileManager.default
+        try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Written privately under a temporary name first, then renamed over the real file, so a reader never sees half a file.
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard manager.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw MailError("Couldn't save the calendar to this Mac.")
+        }
+        do {
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+            if manager.fileExists(atPath: url.path) {
+                _ = try manager.replaceItemAt(url, withItemAt: temporary)
+            } else {
+                try manager.moveItem(at: temporary, to: url)
+            }
+        } catch {
+            try? manager.removeItem(at: temporary)
+            throw error
+        }
+    }
+}

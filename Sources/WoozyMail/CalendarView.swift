@@ -1,0 +1,1789 @@
+// The calendar's two panes in the mail's own language: on the window's ground a month, the calendars and events waiting in your mail; on the white sheet a day, three days or a week as a time grid (or a month, in MonthSheet), with an event's details beside it and the event form beside the slot it makes.
+import AppKit
+import SwiftUI
+import WoozyMailCalendar
+import WoozyMailCore
+
+/// Mail or Calendar: two words in one capsule, in the title bar beside the window buttons. An event left half made on the
+/// calendar side puts an accent dot on Calendar; one click goes back to it.
+struct ModeSwitch: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let failed = model.mode == .mail && model.calendar.writeFailed
+        let kept = model.mode == .mail && model.calendar.formKept
+        let changing = model.calendar.editingID != nil
+        Segmented(selection: model.mode,
+                  options: [.init(value: .mail, title: "Mail", help: "Mail, ⌘1"),
+                            .init(value: .calendar, title: "Calendar",
+                                  help: failed ? "Event not saved, ⌘2" : kept ? (changing ? "Go back to the event you were changing, ⌘2" : "Go back to the event you were adding, ⌘2") : "Calendar, ⌘2",
+                                  dot: failed ? "event not saved" : kept ? (changing ? "event change in progress" : "new event in progress") : nil,
+                                  dotFailed: failed)],
+                  size: .compact, label: "Mail or calendar") { model.show($0) }
+    }
+}
+
+// MARK: - Left column
+
+/// The calendar's left column, on the window's ground: the month, a small month grid to jump with, the calendars to switch on
+/// and off, and the events your mail mentions that are not in the calendar yet. It keeps the mail list's one text edge.
+struct CalendarColumn: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    private var calendar: CalendarModel { model.calendar }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Space.hair) {
+                Text(calendar.monthTitle).type(.title, .bold).foregroundStyle(ink.primary).lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+                Spacer()
+                IconButton(icon: "chevron.left", label: "Previous month", help: "Previous month") { calendar.stepMonth(-1) }
+                IconButton(icon: "chevron.right", label: "Next month", help: "Next month") { calendar.stepMonth(1) }
+                if calendar.status == .loading && !isSnapshot {
+                    ProgressDot().frame(width: Height.compact, height: Height.compact).accessibilityLabel("Fetching your calendar")
+                } else {
+                    IconButton(icon: "arrow.clockwise", label: "Refresh", help: "Fetch your calendar again, ⌘R") { Task { await calendar.refresh() } }
+                }
+            }
+            .padding(.leading, Edge.text)
+            .padding(.trailing, Edge.box + Space.xs)
+            .padding(.top, Space.s)
+
+            MiniMonth(calendar: calendar)
+                .padding(.horizontal, Edge.text - 9)
+                .padding(.top, Space.m)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { calendar.miniMonthArea = $0 }
+                // Hidden in a narrow window: a swipe there must not step the month.
+                .onDisappear { calendar.miniMonthArea = .zero }
+
+            if isSnapshot {
+                lists.frame(maxHeight: .infinity, alignment: .top).clipped()
+            } else {
+                ScrollView(.vertical) { lists }
+            }
+            // Pinned under the column, as the mail list's is: the one line is always in sight.
+            footerLine
+        }
+        // While a form with changes is open, a click here does nothing but shake the form. An untouched form lets the click
+        // through, and whatever it does closes the form.
+        .overlay { if calendar.formDirty { FormCatcher(calendar: calendar) } }
+    }
+
+    /// Who is waiting on you in mail, while the calendar is in use: a click opens that email beside the week.
+    @ViewBuilder private var needsYou: some View {
+        let waiting = model.oneScreen ? model.needsYouBeside : []
+        if !waiting.isEmpty {
+            heading("Needs you")
+            VStack(alignment: .leading, spacing: Space.hair) {
+                ForEach(waiting.prefix(4)) { row in
+                    let open = model.emailBesideShown && model.openKey == row.id
+                    let ask = freshBrief(row)?.ask ?? row.thread.subject
+                    SidebarRow(title: row.senderName, subtitle: ask, unread: row.thread.isUnread, selected: open, help: "Open this email beside your calendar") {
+                        if row.thread.isUnread { Dot(color: ink.accent, size: 8).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 } }
+                    } action: {
+                        model.showEmail(row.id)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(row.senderName)\(row.thread.isUnread ? ", unread" : ""). \(ask)")
+                    .accessibilityAddTraits(open ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+            if waiting.count > 4 {
+                TextButton(title: "\(waiting.count - 4) more in mail", tone: .accent) { model.show(.mail) }
+                    .padding(.leading, Edge.text - Edge.box)
+            }
+        }
+    }
+
+    private var lists: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Today's tasks from Woozy Todo, first: they are what the time on the grid is for.
+            if model.tasks.isOn { TasksList(model: model) }
+            needsYou
+            heading("Calendars")
+            VStack(alignment: .leading, spacing: Space.hair) {
+                ForEach(calendar.calendars) { info in
+                    let off = calendar.isHidden(info)
+                    SidebarRow(title: info.title, muted: off, help: off ? "Show this calendar" : "Hide this calendar") {
+                        Circle()
+                            .fill(off ? .clear : Color(hex: info.colorHex))
+                            .overlay(Circle().strokeBorder(Color(hex: info.colorHex), lineWidth: Stroke.focus))
+                            .frame(width: 10, height: 10)
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                    } trailing: {
+                        if !info.canEdit { Text("View only").type(.note).foregroundStyle(ink.secondary) }
+                    } action: {
+                        calendar.toggle(info)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(info.title), \(off ? "hidden" : "shown")\(info.canEdit ? "" : ", view only")")
+                }
+            }
+
+            let waiting = model.calendarSuggestions
+            if !waiting.isEmpty {
+                heading("In your mail")
+                VStack(alignment: .leading, spacing: Space.hair) {
+                    ForEach(waiting, id: \.row.id) { item in
+                        let adding = model.addingEvent.contains(item.row.id)
+                        SidebarRow(title: item.event.title,
+                                   subtitle: "\(deadlineLabel(day: item.event.date, time: item.event.time, now: model.now)?.full ?? item.event.date), from \(item.row.senderName)",
+                                   subtitleLines: 2, help: "Open the email") {
+                            EmptyView()
+                        } trailing: {
+                            MailButton(title: adding ? Verb.adding : Verb.add, size: .compact, busy: adding,
+                                       help: "Add this to your calendar. Option-click to change it first") {
+                                Task { await model.addToCalendarClick(item.row.id) }
+                            }
+                            .disabled(adding || model.emailFormOpen(item.row.id))
+                            .accessibilityLabel("Add \(item.event.title) to your calendar")
+                            .padding(.leading, Space.s)
+                        } action: {
+                            model.showEmail(item.row.id)
+                        }
+                    }
+                }
+            }
+
+        }
+        .padding(.horizontal, Edge.box)
+        .padding(.bottom, Space.l)
+    }
+
+    /// One line: where the events come from and how fresh they are. A failed fetch is said once, at the top of the sheet.
+    @ViewBuilder private var footerLine: some View {
+        if let footer = footerWords {
+            Text(footer).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
+                .padding(.leading, Edge.text)
+                .padding(.trailing, Edge.box + Space.m)
+                .padding(.top, Space.s)
+                .padding(.bottom, Space.m)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ink.sidebar)
+        }
+    }
+
+    private var footerWords: String? {
+        let source = model.service is SampleMailService ? "Sample data" : "Google Calendar"
+        guard let at = calendar.fetchedAt else { return model.service is SampleMailService ? source : nil }
+        return "\(source), as of \(fullTime(at, now: model.now))"
+    }
+
+    private func heading(_ text: String) -> some View {
+        SectionHeader(title: text).padding(.leading, Edge.text - Edge.box)
+    }
+}
+
+/// A day's number in a 26 pt circle: the one look for it in the mini month, the week's day names and the month sheet. Today is
+/// the accent fill with its number in `onAccent`; the day the keys act on (or a day on show) is a wash circle; a day outside
+/// the month has a secondary number. Never a ring.
+struct DayNumber: View {
+    var day: Date
+    var isToday: Bool
+    var washed = false
+    var outside = false
+    var hovering = false
+    var style: TypeStyle = .note
+    @Environment(\.ink) private var ink
+
+    static let size: CGFloat = 26
+
+    var body: some View {
+        Text("\(Sydney.calendar.component(.day, from: day))")
+            .type(style, isToday ? .semibold : .regular)
+            .monospacedDigit()
+            .foregroundStyle(isToday ? ink.onAccent : (outside ? ink.secondary : ink.primary))
+            .frame(width: Self.size, height: Self.size)
+            .background(Circle().fill(isToday ? ink.accent : (washed ? ink.wash : (hovering ? ink.hover : .clear))))
+            .animation(Moves.hover, value: hovering)
+    }
+}
+
+/// Six weeks of the month. Today is the one filled circle; the week on show is a band (in Day and 3 days, the days on show are
+/// washed); a click jumps there.
+private struct MiniMonth: View {
+    var calendar: CalendarModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let grid = calendar.monthGrid
+        let month = Sydney.calendar.component(.month, from: calendar.monthAnchor)
+        let today = Sydney.calendar.startOfDay(for: calendar.now)
+        VStack(spacing: Space.hair) {
+            HStack(spacing: 0) {
+                ForEach(Array(["M", "T", "W", "T", "F", "S", "S"].enumerated()), id: \.offset) { _, letter in
+                    Text(letter).type(.tiny, .medium).foregroundStyle(ink.secondary).frame(maxWidth: .infinity)
+                }
+            }
+            .accessibilityHidden(true)
+            ForEach(0..<6, id: \.self) { week in
+                let days = Array(grid[(week * 7)..<(week * 7 + 7)])
+                // A week scrolled off its Monday marks its days one by one instead of a whole row.
+                let shown = calendar.span == .week && calendar.isAligned && days.first == calendar.periodStart
+                HStack(spacing: 0) {
+                    ForEach(days, id: \.self) { day in
+                        let onShow = calendar.span != .month && !(calendar.span == .week && calendar.isAligned) && calendar.contains(day)
+                        Button { calendar.show(day) } label: {
+                            DayNumber(day: day, isToday: day == today, washed: onShow,
+                                      outside: Sydney.calendar.component(.month, from: day) != month, style: .small)
+                                .frame(maxWidth: .infinity)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowPressStyle(radius: DayNumber.size / 2))
+                        .accessibilityLabel("\(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: calendar.now))")
+                    }
+                }
+                .padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(shown ? ink.wash : .clear))
+            }
+        }
+    }
+}
+
+// MARK: - The period on the sheet
+
+/// Day, Week or Month (Day, 3 days, Month in a narrow window): three words in one capsule, built like the Mail or Calendar switch.
+struct SpanPicker: View {
+    var calendar: CalendarModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let middle: CalendarSpan = calendar.narrow ? .threeDays : .week
+        Segmented(selection: calendar.span,
+                  options: [.init(value: .day, title: CalendarSpan.day.label, help: "\(CalendarSpan.day.label), D"),
+                            .init(value: middle, title: middle.label, help: "\(middle.label), W"),
+                            .init(value: .month, title: CalendarSpan.month.label, help: "\(CalendarSpan.month.label), M")],
+                  size: .regular, label: "How much to show") { calendar.setSpan($0) }
+    }
+}
+
+/// The period on the white sheet: a toolbar, a line when something is wrong, then a day, three days or a week as a time grid
+/// (days, all-day events, hours that scroll), or a month as a grid of days. The open event's card sits beside it.
+struct WeekSheet: View {
+    @Bindable var model: AppModel
+    var compact = false
+    /// The sheet is sharing the window with an open email: short words, and no Refresh, which the left column still has.
+    var shared = false
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var position = ScrollPosition(edge: .top)
+    /// False until the grid has taken its opening scroll, so the first report (the top, before it) is not kept as where it was.
+    @State private var settled = false
+    /// The width the day columns share, measured from the grid: a column is this over the number of days on show.
+    @State private var stripWidth: CGFloat = 0
+
+    static let hourHeight: CGFloat = 50
+    static let gutter: CGFloat = 54
+    /// The toolbar row and its padding: 36 plus 12 above and below, rounded up to the grid's own space.
+    static let toolbarHeight: CGFloat = 60
+
+    private var calendar: CalendarModel { model.calendar }
+
+    /// The days slide in from the side time moves towards; under Reduce Motion they fade.
+    private var slide: AnyTransition {
+        reduceMotion ? .opacity : .push(from: calendar.slideDirection > 0 ? .trailing : .leading)
+    }
+
+    /// One day column's width. Fixed, not flexible, so a sideways scroll can slide the columns under the sheet's edge.
+    private var dayWidth: CGFloat { stripWidth / CGFloat(max(calendar.days.count, 1)) }
+
+    private func dayStrip<Cell: View>(@ViewBuilder cell: @escaping (Date) -> Cell) -> some View {
+        DayStrip(calendar: calendar, dayWidth: dayWidth, slide: slide, cell: cell)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            failure
+            // Never faded while it fetches: what was loaded stays at full strength, and a dot beside the title says more is coming.
+            Group {
+                if calendar.span == .month {
+                    MonthSheet(model: model, slide: slide)
+                } else {
+                    timeGrid
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { calendar.swipeArea = $0 }
+        }
+        .onDisappear { calendar.swipeArea = .zero }
+        .overlayPreferenceValue(EventAnchorKey.self) { anchors in CardLayer(model: model, anchors: anchors) }
+        .animation(.easeOut(duration: 0.12), value: calendar.selected?.id)
+        .animation(.easeOut(duration: 0.18), value: calendar.jumpSerial)
+        .animation(.easeOut(duration: 0.18), value: calendar.span)
+    }
+
+    // MARK: Toolbar
+
+    /// The toolbar in one row, every control 36 tall. Short of room New event keeps its word longest; the title goes first
+    /// (the day names and the month beside it say the same), then New event's word, then the view switch (D, W and M still work).
+    private var toolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            toolbarRow(title: true, picker: true, word: true)
+            toolbarRow(title: false, picker: true, word: true)
+            toolbarRow(title: false, picker: true, word: false)
+            // Closer together before the view switch is let go: it is the one control here with no other way to see it.
+            toolbarRow(title: false, picker: true, word: false, gap: Space.s)
+            // Last before it goes: the arrows at 28 wide, still in the 36 row.
+            toolbarRow(title: false, picker: true, word: false, gap: Space.s, arrows: .compact)
+            toolbarRow(title: false, picker: false, word: false)
+        }
+    }
+
+    private func toolbarRow(title: Bool, picker: Bool, word: Bool, gap: CGFloat = Space.m, arrows: IconButton.Size = .regular) -> some View {
+        let tight = compact || shared
+        return HStack(spacing: gap) {
+            HStack(spacing: Space.s) {
+                if title {
+                    Text(tight ? CalendarPeriod.title(start: calendar.periodStart, span: calendar.span, now: model.now, short: true) : calendar.title)
+                        .type(.title, .bold).foregroundStyle(ink.primary).lineLimit(1).fixedSize()
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if calendar.statusLine == .fetching {
+                    ProgressDot().accessibilityLabel("Fetching your calendar")
+                }
+            }
+            Spacer(minLength: 0)
+            MailButton(title: Verb.today, help: Verb.help(calendar.span == .day ? Verb.today : "This \(calendar.span.noun)", key: "T")) { calendar.showToday() }
+                .disabled(calendar.showsToday && calendar.isAligned)
+            HStack(spacing: 0) {
+                IconButton(icon: "chevron.left", label: "Previous \(calendar.span.noun)", help: "Previous \(calendar.span.noun), K", size: arrows) { calendar.step(-1) }
+                IconButton(icon: "chevron.right", label: "Next \(calendar.span.noun)", help: "Next \(calendar.span.noun), J", size: arrows) { calendar.step(1) }
+            }
+            if picker { SpanPicker(calendar: calendar) }
+            if compact {
+                // The left column, which has its own, is hidden in a narrow window.
+                IconButton(icon: "arrow.clockwise", label: "Refresh", help: "Fetch your calendar again, ⌘R", size: .regular) { Task { await calendar.refresh() } }
+            }
+            MailButton(title: Verb.newEvent, icon: "plus", role: .primary, iconOnly: !word, help: Verb.help(Verb.newEvent, key: "N")) { calendar.openNew() }
+        }
+        .frame(height: Height.regular)
+        .padding(.leading, tight ? Edge.gutterCompact : Edge.gutter)
+        .padding(.trailing, tight ? Space.m : Space.l)
+        .padding(.vertical, Space.m)
+        // A click on the toolbar's empty space closes the open event.
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture { calendar.clickAway() })
+    }
+
+    /// A failed fetch, said once, at the top of the sheet, with its Try again.
+    @ViewBuilder private var failure: some View {
+        if case .failed(let reason, let savedAt) = calendar.statusLine {
+            Banner(tone: .red, text: CalendarModel.failureWords(reason: reason, savedAt: savedAt, now: model.now), actionTitle: Verb.tryAgain) {
+                Task { await calendar.refresh() }
+            }
+            .padding(.leading, (compact || shared ? Edge.gutterCompact : Edge.gutter) + Edge.hang)
+            .padding(.trailing, Space.l + Edge.hang)
+            .padding(.bottom, Space.s)
+        }
+    }
+
+    /// Nothing in the days on show: said at the top, on the day names' text edge, with the next move.
+    @ViewBuilder private var emptyNote: some View {
+        if calendar.statusLine == .empty {
+            EmptyState(title: CalendarModel.emptyWords(calendar.span), detail: calendar.hiddenNote,
+                       action: calendar.hiddenNote == nil ? .init(title: Verb.newEvent) { calendar.openNew() } : .init(title: Verb.show) { calendar.showHiddenOnShow() })
+                .padding(.leading, Self.gutter + Space.s)
+                .padding(.vertical, Space.s)
+        }
+    }
+
+    // MARK: The time grid
+
+    private var timeGrid: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                dayHeader
+                Rectangle().fill(ink.rule).frame(height: ink.hairline)
+            }
+            // Cards sit below this: they never cover the day names or the all-day row.
+            .background { Color.clear.anchorPreference(key: EventAnchorKey.self, value: .bounds) { [CardLayer.headerKey: $0] } }
+            emptyNote
+            if isSnapshot {
+                grid.frame(height: 9 * Self.hourHeight, alignment: .top).offset(y: -6 * Self.hourHeight).clipped()
+            } else {
+                ScrollView(.vertical) { grid }
+                    .scrollPosition($position)
+                    .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in
+                        guard settled else { return }
+                        calendar.scrollHour = max(0, Double((rect.minY - 8) / Self.hourHeight))
+                        calendar.visibleHours = Double(rect.height / Self.hourHeight)
+                    }
+                    .onAppear {
+                        // Once now and once after the first layout, which a scroll asked for too early can miss.
+                        let hour = calendar.takeOpeningHour()
+                        scroll(to: hour, animated: false)
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(30))
+                            scroll(to: hour, animated: false)
+                            settled = true
+                            calendar.scrollHour = hour
+                        }
+                    }
+                    // A grid built again (back from Month) starts unsettled, so its first report at the top is not kept.
+                    .onDisappear { settled = false }
+                    .onChange(of: calendar.scrollTarget) { _, target in
+                        guard let target else { return }
+                        scroll(to: target.hour, animated: true)
+                        calendar.scrolled()
+                    }
+            }
+        }
+    }
+
+    private func scroll(to hour: Double, animated: Bool) {
+        let y = 8 + CGFloat(hour) * Self.hourHeight
+        if animated && !reduceMotion {
+            withAnimation(.easeOut(duration: 0.25)) { position.scrollTo(y: y) }
+        } else {
+            position.scrollTo(y: y)
+        }
+    }
+
+    /// Weekday names and day numbers, each a button to that day alone, with all-day events under them in each day's own column.
+    /// The words start 8 points into the column, where an event block's words do. The all-day row takes room only when a day
+    /// on show has an all-day event.
+    private var dayHeader: some View {
+        let today = Sydney.calendar.startOfDay(for: calendar.now)
+        // The day after the ones on show is drawn too, off the edge, for a sideways scroll; its all-day events take room only
+        // once a scroll brings it in, or when a day on show has some anyway.
+        let shownHaveAllDay = calendar.days.contains { !calendar.allDay(on: $0).isEmpty } || calendar.form?.isAllDay == true
+        return HStack(alignment: .top, spacing: 0) {
+            Color.clear.frame(width: Self.gutter, height: 1)
+            dayStrip { day in
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    DayName(calendar: calendar, day: day, isToday: day == today, focused: day == calendar.focusDay)
+                    if shownHaveAllDay || calendar.scrollFraction != 0 || calendar.days.contains(day) {
+                        AllDayStack(model: model, day: day).padding(.horizontal, 2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .clipped()
+        .padding(.bottom, Space.s)
+        .padding(.trailing, 6)
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture { calendar.clickAway() })
+    }
+
+    private var grid: some View {
+        HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { hour in
+                    Text(hour == 0 ? "" : readableTime(String(format: "%02d:00", hour)) ?? "")
+                        .type(.small)
+                        .foregroundStyle(ink.secondary)
+                        .monospacedDigit()
+                        .frame(width: Self.gutter - 8, height: Self.hourHeight, alignment: .topTrailing)
+                        .offset(y: -7)
+                        .id("hour-\(hour)")
+                }
+            }
+            .frame(width: Self.gutter, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { calendar.clickAway() }
+            .accessibilityHidden(true)
+            dayStrip { day in
+                DayColumn(model: model, day: day, wide: calendar.span == .day)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                stripWidth = width
+                calendar.dayWidth = width / CGFloat(max(calendar.days.count, 1))
+            }
+            .onChange(of: calendar.days.count) { _, count in calendar.dayWidth = stripWidth / CGFloat(max(count, 1)) }
+        }
+        .padding(.top, 8)
+        .padding(.trailing, 6)
+        .background(alignment: .top) {
+            // One hairline per hour, under every day.
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { _ in
+                    Rectangle().fill(ink.rule.opacity(0.7)).frame(height: ink.hairline).frame(height: Self.hourHeight, alignment: .top)
+                }
+            }
+            .padding(.leading, Self.gutter)
+            .padding(.top, 8)
+        }
+    }
+}
+
+/// What floats over the sheet: the form beside the slot it makes or changes, or the open event's card beside its event. While
+/// the form is open, a clear layer under it takes every click on the sheet. Its own view, so a card that changes size redraws
+/// only this layer.
+struct CardLayer: View {
+    @Bindable var model: AppModel
+    var anchors: [String: Anchor<CGRect>]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var cardSize = CGSize(width: 320, height: 220)
+    @State private var formCardSize = CGSize(width: 320, height: 250)
+
+    /// The anchor on the day names and all-day row (or the month's weekday names): cards sit below it.
+    static let headerKey = "grid-header"
+
+    var body: some View {
+        let calendar = model.calendar
+        GeometryReader { proxy in
+            let top = anchors[Self.headerKey].map { proxy[$0].maxY } ?? WeekSheet.toolbarHeight
+            let container = CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
+            if calendar.formOpen {
+                // Once something in the form was changed, a click outside it only shakes it. Until then the sheet under it
+                // works as usual: a click on another event opens that one, a click on nothing closes the form.
+                if calendar.formDirty {
+                    FormCatcher(calendar: calendar).frame(width: proxy.size.width, height: proxy.size.height)
+                }
+                // The form sits beside its ghost on the grid. Month view draws no ghost, so it goes to the sheet's top right.
+                let rect = formRect(proxy) ?? CGRect(x: container.maxX, y: container.minY, width: 0, height: 0)
+                let point = clear(CardPlacement.place(event: rect, container: container, card: formCardSize), of: container)
+                EventFormCard(model: model)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { formCardSize = $0 }
+                    .offset(x: point.x, y: point.y)
+                    // No fade in or out: it is there on the frame the slot is let go.
+                    .transition(.identity)
+            } else if let event = calendar.selected {
+                let rect = anchors[event.id].map { proxy[$0] } ?? CGRect(x: container.maxX, y: container.minY, width: 0, height: 0)
+                let point = clear(CardPlacement.place(event: rect, container: container, card: cardSize), of: container)
+                let onRight = point.x >= rect.maxX
+                EventCard(model: model, event: event)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { cardSize = $0 }
+                    .offset(x: point.x, y: point.y)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: onRight ? -4 : 4)))
+                    .id(event.id)
+            }
+        }
+    }
+
+    /// An all-day event sits in the header row, so a card placed under or beside it is nudged down below that row.
+    private func clear(_ point: CGPoint, of container: CGRect) -> CGPoint {
+        CGPoint(x: point.x, y: max(point.y, container.minY + 12))
+    }
+
+    /// The form's ghost on the grid, or the run of all-day chips it makes under the day names, as one rectangle.
+    private func formRect(_ proxy: GeometryProxy) -> CGRect? {
+        if let timed = anchors["form"] { return proxy[timed] }
+        let days = anchors.filter { $0.key.hasPrefix("form-day-") }.map { proxy[$0.value] }
+        if let first = days.first { return days.dropFirst().reduce(first) { $0.union($1) } }
+        // Month view draws no ghost: a change sits beside the event's own line.
+        return model.calendar.editingID.flatMap { anchors[$0] }.map { proxy[$0] }
+    }
+}
+
+/// A clear layer that takes clicks while a form with changes is open: the form shakes and stays. Drags are swallowed, so
+/// nothing is drawn or moved behind the form.
+struct FormCatcher: View {
+    var calendar: CalendarModel
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { calendar.closeFormIfUnchanged() }
+            .gesture(DragGesture(minimumDistance: 4).onChanged { _ in }.onEnded { _ in })
+            .accessibilityHidden(true)
+    }
+}
+
+/// The day columns in a row: the days on show and the next one, moved left by however far a sideways scroll has gone. It is
+/// its own view so a scroll redraws only this row, not the whole sheet.
+private struct DayStrip<Cell: View>: View {
+    var calendar: CalendarModel
+    /// Zero until the grid has been measured; the columns share the width evenly until then.
+    var dayWidth: CGFloat
+    var slide: AnyTransition
+    @ViewBuilder var cell: (Date) -> Cell
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            if dayWidth > 0 {
+                ForEach(calendar.stripDays, id: \.self) { day in
+                    cell(day).frame(width: dayWidth)
+                }
+            } else {
+                ForEach(calendar.days, id: \.self) { day in
+                    cell(day).frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .offset(x: -CGFloat(calendar.scrollFraction) * dayWidth)
+        .id(calendar.jumpSerial)
+        .transition(slide)
+        // Takes the width it is given, however wide the columns inside are, and cuts off what runs past it.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+        .clipped()
+    }
+}
+
+/// A day's name and number at the top of its column, the name's words 8 points into the column: a button to that day alone.
+/// Today's number is the accent circle; the day the keys act on is a wash circle.
+private struct DayName: View {
+    var calendar: CalendarModel
+    var day: Date
+    var isToday: Bool
+    var focused: Bool
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+
+    var body: some View {
+        Button { calendar.showDay(day) } label: {
+            HStack(spacing: Space.xs) {
+                Text(Words.weekday(day)).type(.note, isToday ? .semibold : .regular).foregroundStyle(isToday ? ink.primary : ink.secondary)
+                DayNumber(day: day, isToday: isToday, washed: focused && !isToday)
+            }
+            .padding(.leading, Edge.word)
+            .padding(.trailing, Space.hair)
+            .frame(minHeight: Height.compact)
+            .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(hovering ? ink.hover : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous))
+        }
+        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        .onHover { hovering = $0 }
+        .help("Show this day")
+        .accessibilityLabel("\(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: calendar.now))\(isToday ? ", today" : "")")
+        .accessibilityHint("Shows this day on its own")
+    }
+}
+
+/// One day of the grid: the empty time under it, its events placed by time, the ghosts of an event being drawn or filled in,
+/// and the line for now. It reads neither the drawing nor the form, so a drag, a hover or typing in the form does not
+/// rebuild the week's columns.
+private struct DayColumn: View {
+    @Bindable var model: AppModel
+    var day: Date
+    /// Day view: one column the width of the sheet, so every block shows its time and place.
+    var wide = false
+    @Environment(\.ink) private var ink
+
+    private var calendar: CalendarModel { model.calendar }
+
+    var body: some View {
+        let isToday = day == Sydney.calendar.startOfDay(for: calendar.now)
+        let hour = WeekSheet.hourHeight
+        GeometryReader { geometry in
+            ZStack(alignment: .topLeading) {
+                EmptyTime(calendar: calendar, day: day, isToday: isToday, columnWidth: geometry.size.width)
+                // Laid out with room kept for a new event the form is filling in; its ghost is drawn in that room.
+                ForEach(calendar.laidOut(on: day).filter { $0.id != CalendarModel.formSlotID }) { placed in
+                    let lane = Lanes.frame(column: placed.column, of: placed.columns, in: geometry.size.width)
+                    let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
+                    let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 18)
+                    // Faded while it is being dragged, or while the form changes it (its ghost shows the new times on top).
+                    let faded = calendar.moving?.event.id == placed.event.id || calendar.editingID == placed.event.id
+                    EventBlock(model: model, event: placed.event, height: height, wide: wide, columnWidth: geometry.size.width)
+                        .frame(width: lane.width, height: height, alignment: .topLeading)
+                        .opacity(faded ? 0.35 : 1)
+                        .offset(x: lane.x, y: top)
+                }
+                SketchGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
+                FormGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
+                SuggestedSlot(model: model, day: day, columnWidth: geometry.size.width)
+                if let move = calendar.moving, Sydney.calendar.isDate(move.start, inSameDayAs: day) {
+                    Ghost(title: move.event.title, range: shortRange(move.start, move.end), color: calendar.color(of: move.event),
+                          height: ghostHeight(move.start, move.end, on: day))
+                        .frame(width: geometry.size.width - 4)
+                        .offset(x: 2, y: CGFloat(CalendarModel.wallHours(of: move.start, on: day)) * hour)
+                }
+                if isToday {
+                    let y = CGFloat(CalendarModel.wallHours(of: calendar.now, on: day)) * hour
+                    HStack(spacing: 0) {
+                        Circle().fill(ink.red).frame(width: 7, height: 7)
+                        Rectangle().fill(ink.red).frame(height: 1.5)
+                    }
+                    .offset(x: -3, y: y - 3.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 24 * hour)
+        .overlay(alignment: .leading) { Rectangle().fill(ink.rule.opacity(0.7)).frame(width: ink.hairline) }
+    }
+}
+
+/// A ghost's height for the part of `start` to `end` that falls on `day`.
+private func ghostHeight(_ start: Date, _ end: Date, on day: Date) -> CGFloat {
+    let hours = CalendarModel.wallHours(of: end, on: day) - CalendarModel.wallHours(of: start, on: day)
+    return max(CGFloat(hours) * WeekSheet.hourHeight - 2, 18)
+}
+
+/// A day's empty time: today's tint, a hover line for where a click would land, and the clicks and drags that start a new
+/// event. The hover is kept here, so moving the pointer redraws only this.
+private struct EmptyTime: View {
+    var calendar: CalendarModel
+    var day: Date
+    var isToday: Bool
+    var columnWidth: CGFloat
+    @Environment(\.ink) private var ink
+    @State private var hoverMinutes: Int?
+
+    var body: some View {
+        let hour = WeekSheet.hourHeight
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(isToday ? ink.accent.opacity(ink.isDark ? 0.07 : 0.035) : .clear)
+                .contentShape(Rectangle())
+                .onTapGesture(coordinateSpace: .local) { point in
+                    // One click: to the nearest half hour above it. A card or form already open only closes.
+                    let half = Int((Double(point.y) / Double(hour) * 2).rounded(.down)) * 30
+                    calendar.clickEmpty(day: day, at: CalendarModel.wallTime(minutes: min(half, 23 * 60 + 30), on: day))
+                }
+                .gesture(DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        if hoverMinutes != nil { hoverMinutes = nil }
+                        calendar.sketchChanged(day: day, fromY: value.startLocation.y, toY: value.location.y, hourHeight: hour)
+                    }
+                    .onEnded { _ in calendar.sketchEnded() })
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let point):
+                        let minutes = min(24 * 60 - 15, max(0, Int((Double(point.y / hour) * 4).rounded(.down)) * 15))
+                        if hoverMinutes != minutes { hoverMinutes = minutes }
+                    case .ended: hoverMinutes = nil
+                    }
+                }
+                .help("Click or drag to add an event")
+            if let minutes = hoverMinutes, calendar.sketch == nil, calendar.moving == nil {
+                HoverLine(minutes: minutes, day: day).offset(y: CGFloat(minutes) / 60 * hour)
+            }
+        }
+        .frame(width: columnWidth, height: 24 * hour)
+    }
+}
+
+/// The block being drawn by a drag on empty time.
+private struct SketchGhost: View {
+    var calendar: CalendarModel
+    var day: Date
+    var columnWidth: CGFloat
+
+    var body: some View {
+        if let sketch = calendar.sketch, sketch.day == day {
+            let slot = newSlot(calendar, day: day, start: sketch.start, end: sketch.end, replacing: nil, columnWidth: columnWidth)
+            Ghost(title: nil, range: shortRange(sketch.start, sketch.end), color: calendar.homeColor,
+                  height: ghostHeight(sketch.start, sketch.end, on: day))
+                .frame(width: slot.width)
+                .offset(x: slot.x, y: CGFloat(CalendarModel.wallHours(of: sketch.start, on: day)) * WeekSheet.hourHeight)
+        }
+    }
+}
+
+/// The event the form is making or changing, drawn where it will go, in its calendar's colour, with its title as it is typed.
+/// The drawn slot turns into this on the same frame, so it never disappears; the form's card sits beside it.
+private struct FormGhost: View {
+    var calendar: CalendarModel
+    var day: Date
+    var columnWidth: CGFloat
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        if let form = calendar.form, !form.isAllDay, Sydney.calendar.isDate(form.start, inSameDayAs: day) {
+            let title = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let slot = form.editing == nil ? keptSlot(on: day)
+                : newSlot(calendar, day: day, start: form.start, end: form.end, replacing: form.editing?.id, columnWidth: columnWidth)
+            Ghost(title: title.isEmpty ? nil : form.title, range: shortRange(form.start, form.end),
+                  color: Color(hex: calendar.calendars.first { $0.id == form.calendarID }?.colorHex ?? "#888888"),
+                  height: ghostHeight(form.start, form.end, on: day))
+                // A change covers the event it changes, so the old words under it do not show through.
+                .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(form.editing == nil ? .clear : ink.paper))
+                .frame(width: slot.width)
+                .anchorPreference(key: EventAnchorKey.self, value: .bounds) { ["form": $0] }
+                .offset(x: slot.x, y: CGFloat(CalendarModel.wallHours(of: form.start, on: day)) * WeekSheet.hourHeight)
+        }
+    }
+
+    /// The room the day column keeps for the new event, so the ghost sits exactly where the block will.
+    private func keptSlot(on day: Date) -> (x: CGFloat, width: CGFloat) {
+        guard let placed = calendar.laidOut(on: day).first(where: { $0.id == CalendarModel.formSlotID }) else { return (2, columnWidth - 4) }
+        return Lanes.frame(column: placed.column, of: placed.columns, in: columnWidth)
+    }
+}
+
+/// Where an event from `start` to `end` will be drawn on `day` once it is there: beside the events it overlaps, as the grid
+/// lays them out. The drawn slot, the form's ghost and the added block all use it, so each lands where the last one was.
+@MainActor private func newSlot(_ calendar: CalendarModel, day: Date, start: Date, end: Date, replacing id: String?, columnWidth: CGFloat) -> (x: CGFloat, width: CGFloat) {
+    let next = Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+    let others = calendar.timed(on: day).map(\.event).filter { $0.id != id }
+    let me = CalendarEvent(id: "new-slot", eventID: "new-slot", calendarID: "", accountEmail: "", title: "", start: start,
+                           end: max(end, start.addingTimeInterval(15 * 60)), isAllDay: false)
+    guard let placed = CalendarModel.place(others + [me], from: day, to: next).first(where: { $0.event.id == me.id }) else {
+        return (2, columnWidth - 4)
+    }
+    return Lanes.frame(column: placed.column, of: placed.columns, in: columnWidth)
+}
+
+/// Where side-by-side events sit in a day column: an even share of the column while each gets at least 56 points; past that,
+/// each is 56 wide and they are spread over the room, the later ones over the earlier ones' trailing side. The block, the drawn
+/// slot, the form's ghost and the day strip all use it, so each lands where the last one was.
+enum Lanes {
+    static let minimum: CGFloat = 56
+
+    static func frame(column: Int, of columns: Int, in width: CGFloat, inset: CGFloat = 2) -> (x: CGFloat, width: CGFloat) {
+        let room = max(width - 2 * inset, 0)
+        let share = room / CGFloat(max(columns, 1))
+        if columns <= 1 || share - 2 >= minimum {
+            return (inset + CGFloat(column) * share, max(share - 2, 12))
+        }
+        let each = min(minimum + 2, room)
+        let step = (room - each) / CGFloat(columns - 1)
+        return (inset + CGFloat(column) * step, max(each - 2, 12))
+    }
+}
+
+/// A day's all-day events, in the order every day uses, with the one the form is filling in at its place among them. An event
+/// over several days keeps one row, so its pieces join into one bar.
+private struct AllDayStack: View {
+    @Bindable var model: AppModel
+    var day: Date
+
+    var body: some View {
+        let calendar = model.calendar
+        let events = calendar.allDay(on: day)
+        let row = calendar.allDayFormRow(on: day).map { min($0, events.count) }
+        ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
+            if index == row { FormAllDayGhost(calendar: calendar, day: day) }
+            EventChip(model: model, event: event, day: day)
+        }
+        if row == events.count { FormAllDayGhost(calendar: calendar, day: day) }
+    }
+}
+
+/// Which ends of an all-day event's piece on `day` carry on into the next or last day, so the pieces draw as one bar.
+@MainActor private func runEnds(start: Date, end: Date, day: Date, firstShown: Date?) -> (leading: Bool, trailing: Bool, titled: Bool) {
+    let next = Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+    let leading = start < day
+    let trailing = end > next
+    return (leading, trailing, !leading || day == firstShown)
+}
+
+/// An all-day piece: rounded where the event starts or ends, square where it carries on. Each piece hangs 2 points past its
+/// day's inset on the sides that carry on, so the pieces meet.
+private struct RunShape: Shape {
+    var openLeading: Bool
+    var openTrailing: Bool
+    var radius: CGFloat = Radius.compact
+
+    func path(in rect: CGRect) -> Path {
+        Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(topLeading: openLeading ? 0 : radius, bottomLeading: openLeading ? 0 : radius,
+                                                                   bottomTrailing: openTrailing ? 0 : radius, topTrailing: openTrailing ? 0 : radius),
+             style: .continuous)
+    }
+}
+
+/// The outline of a piece, left open on the sides that carry on, so no line is drawn where two days' pieces meet.
+private struct RunOutline: Shape {
+    var openLeading: Bool
+    var openTrailing: Bool
+    var lineWidth: CGFloat
+    var radius: CGFloat = Radius.compact
+
+    func path(in rect: CGRect) -> Path {
+        let inset = lineWidth / 2
+        let top = rect.minY + inset, bottom = rect.maxY - inset
+        let minX = openLeading ? rect.minX : rect.minX + inset
+        let maxX = openTrailing ? rect.maxX : rect.maxX - inset
+        let r = max(0, min(radius - inset, (bottom - top) / 2))
+        var path = Path()
+        path.move(to: CGPoint(x: openLeading ? minX : minX + r, y: top))
+        if openTrailing {
+            path.addLine(to: CGPoint(x: maxX, y: top))
+            path.move(to: CGPoint(x: maxX, y: bottom))
+        } else {
+            path.addLine(to: CGPoint(x: maxX - r, y: top))
+            path.addArc(tangent1End: CGPoint(x: maxX, y: top), tangent2End: CGPoint(x: maxX, y: bottom), radius: r)
+            path.addArc(tangent1End: CGPoint(x: maxX, y: bottom), tangent2End: CGPoint(x: minX, y: bottom), radius: r)
+        }
+        if openLeading {
+            path.addLine(to: CGPoint(x: minX, y: bottom))
+        } else {
+            path.addLine(to: CGPoint(x: minX + r, y: bottom))
+            path.addArc(tangent1End: CGPoint(x: minX, y: bottom), tangent2End: CGPoint(x: minX, y: top), radius: r)
+            path.addArc(tangent1End: CGPoint(x: minX, y: top), tangent2End: CGPoint(x: minX + r, y: top), radius: r)
+        }
+        return path
+    }
+}
+
+/// An all-day event the form is making or changing, as one bar across its days under their names, at the row it will take.
+/// The card sits beside the whole bar.
+private struct FormAllDayGhost: View {
+    var calendar: CalendarModel
+    var day: Date
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        if let form = calendar.form, form.isAllDay {
+            let first = Sydney.calendar.startOfDay(for: form.start)
+            let last = Sydney.calendar.startOfDay(for: max(form.end, form.start))
+            let after = Sydney.calendar.date(byAdding: .day, value: 1, to: last) ?? last
+            if day >= first, day <= last {
+                let color = Color(hex: calendar.calendars.first { $0.id == form.calendarID }?.colorHex ?? "#888888")
+                let title = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let ends = runEnds(start: first, end: after, day: day, firstShown: calendar.days.first)
+                Text(title.isEmpty ? "New event" : form.title)
+                    .type(.small, .semibold)
+                    .foregroundStyle(title.isEmpty ? ink.secondary : ink.primary)
+                    .lineLimit(1)
+                    .opacity(ends.titled ? 1 : 0)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RunShape(openLeading: ends.leading, openTrailing: ends.trailing).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
+                    .overlay(RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.focus).stroke(color, lineWidth: Stroke.focus))
+                    .padding(.leading, ends.leading ? -2 : 0)
+                    .padding(.trailing, ends.trailing ? -2 : 0)
+                    // Every day's piece is named, so the card can sit clear of the whole bar.
+                    .anchorPreference(key: EventAnchorKey.self, value: .bounds) { ["form-day-\(day.timeIntervalSinceReferenceDate)": $0] }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+/// Where a click would land: a thin line across the column with the time at its leading edge.
+private struct HoverLine: View {
+    var minutes: Int
+    var day: Date
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(clockTime(hour: minutes / 60, minute: minutes % 60))
+                .type(.tiny, .medium)
+                .monospacedDigit()
+                .fixedSize()
+                .foregroundStyle(ink.secondary)
+                .padding(.horizontal, 4)
+                .background(Capsule().fill(ink.paper))
+            Rectangle().fill(ink.secondary.opacity(0.45)).frame(height: ink.hairline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .offset(y: -7)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// An event that is not there yet: a block being drawn on empty time, or where a dragged event would land, with its time.
+private struct Ghost: View {
+    var title: String?
+    var range: String
+    var color: Color
+    var height: CGFloat
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if let title { Text(title).type(.small, .semibold).foregroundStyle(ink.primary).lineLimit(1) }
+            Text(range).type(.tiny, title == nil ? .semibold : .regular).foregroundStyle(title == nil ? ink.primary : ink.secondary)
+                .monospacedDigit().lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, height > 26 ? 4 : 1)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(height: height, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
+        .overlay(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).strokeBorder(color, lineWidth: Stroke.focus))
+        // Lifted off the grid: it is not there yet.
+        .elevation(.floating, radius: Radius.compact, fill: ink.paper)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// How an event's answer and busyness are drawn. Every event fill is its calendar's colour at one tint for the appearance,
+/// times a share for its look: not answered or maybe is lighter with a dashed edge, declined is lighter and struck through,
+/// free time is lighter, and a past event keeps half. Only the fill fades; the words never do.
+struct EventLook {
+    var fill: Double
+    var dashed: Bool
+    var struck: Bool
+    /// For VoiceOver: "not answered", "maybe", "declined", "free", or nil.
+    var spoken: String?
+
+    /// The one event tint per appearance: blocks, all-day chips, month bars, the day strip, the ghosts and the suggested slot.
+    static func tint(dark: Bool) -> Double { dark ? 0.36 : 0.2 }
+    /// The dash of an invite not answered yet.
+    static let dash: [CGFloat] = [4, 3]
+    /// How much of its fill a past event keeps.
+    static let pastShare = 0.5
+
+    static func of(_ event: CalendarEvent, dark: Bool, past: Bool = false) -> EventLook {
+        let base = tint(dark: dark) * (past ? pastShare : 1)
+        switch event.myResponse {
+        case "needsAction": return EventLook(fill: base * 0.45, dashed: true, struck: false, spoken: "not answered")
+        case "tentative": return EventLook(fill: base * 0.45, dashed: true, struck: false, spoken: "maybe")
+        case "declined": return EventLook(fill: base * 0.35, dashed: false, struck: true, spoken: "declined")
+        default:
+            if event.isFree { return EventLook(fill: base * 0.5, dashed: false, struck: false, spoken: "free") }
+            return EventLook(fill: base, dashed: false, struck: false, spoken: nil)
+        }
+    }
+}
+
+/// The one face of a timed event in a time grid, the week's and the day strip's: its calendar's tint over paper at the compact
+/// radius, the title in small semibold, the time and place in tiny. The title's lines get the room first; then the time goes
+/// (where the block sits already says it), then the place.
+struct EventBlockFace: View {
+    var event: CalendarEvent
+    var color: Color
+    var height: CGFloat
+    var past = false
+    var open = false
+    var hovering = false
+    /// Day view: the time and place share one line.
+    var wide = false
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let look = EventLook.of(event, dark: ink.isDark, past: past)
+        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let range = shortRange(event.start, event.end)
+        ViewThatFits(in: .vertical) {
+            if wide {
+                words(look, lines: 3, details: [[range, event.location].compactMap { $0 }.joined(separator: ", ")])
+            } else {
+                words(look, lines: 3, details: [range, event.location].compactMap { $0 })
+            }
+            words(look, lines: 3, details: [event.location].compactMap { $0 })
+            words(look, lines: 3, details: [])
+            words(look, lines: 1, details: [])
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, height > 26 ? Space.xs : 1)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1))).background(shape.fill(ink.paper)))
+        .overlay {
+            if look.dashed && !open {
+                shape.strokeBorder(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
+            } else {
+                shape.strokeBorder(open ? color : color.opacity(ink.increaseContrast && !event.isFree ? 0.9 : 0), lineWidth: open ? Stroke.ring : Stroke.outline)
+            }
+        }
+        .clipShape(shape)
+    }
+
+    private func words(_ look: EventLook, lines: Int, details: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                if event.meetingURL != nil {
+                    Image(systemName: "video.fill").icon(IconSize.inline - 2).foregroundStyle(ink.secondary).accessibilityHidden(true)
+                }
+                Text(event.title).type(.small, .semibold).foregroundStyle(ink.primary).strikethrough(look.struck)
+                    .lineLimit(lines).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(details, id: \.self) { line in
+                Text(line).type(.tiny).monospacedDigit().foregroundStyle(ink.secondary).lineLimit(1)
+            }
+        }
+    }
+}
+
+/// A timed event in the grid: its block face, a click opens it. One that can be changed here can be dragged to a new time, or
+/// by its bottom edge to a new length.
+private struct EventBlock: View {
+    @Bindable var model: AppModel
+    var event: CalendarEvent
+    var height: CGFloat
+    var wide = false
+    var columnWidth: CGFloat
+    @State private var hovering = false
+
+    var body: some View {
+        let calendar = model.calendar
+        let look = EventLook.of(event, dark: false)
+        let changeable = calendar.canChange(event)
+        EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < calendar.now,
+                       open: calendar.selected?.id == event.id, hovering: hovering, wide: wide)
+            .overlay(alignment: .bottom) {
+                if changeable {
+                    // The bottom edge: drag it to change the length.
+                    Color.clear
+                        .frame(height: 6)
+                        .contentShape(Rectangle())
+                        .pointerStyle(.frameResize(position: .bottom))
+                        .gesture(drag(.resize))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous))
+            .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
+            .onHover { hovering = $0 }
+            .onTapGesture { calendar.open(event) }
+            .gesture(drag(.move), isEnabled: changeable)
+            .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("\(event.title), \(clockTime(event.start)) to \(clockTime(event.end))\(event.location.map { ", \($0)" } ?? "")\(event.meetingURL == nil ? "" : ", video call")\(look.spoken.map { ", \($0)" } ?? "")")
+            .accessibilityAction { calendar.open(event) }
+    }
+
+    /// The drag is a thin shell: the model works out the time and writes it on release.
+    private func drag(_ kind: CalendarModel.MoveKind) -> some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                model.calendar.moveChanged(event, translation: value.translation, columnWidth: columnWidth, hourHeight: WeekSheet.hourHeight, kind: kind)
+            }
+            .onEnded { _ in Task { await model.calendar.moveEnded() } }
+    }
+}
+
+/// An all-day event under its day's name.
+private struct EventChip: View {
+    @Bindable var model: AppModel
+    var event: CalendarEvent
+    var day: Date
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+
+    var body: some View {
+        let calendar = model.calendar
+        let color = calendar.color(of: event)
+        let open = calendar.selected?.id == event.id
+        let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
+        // An event over several days is one bar: square and unlined where it carries on, titled on its first day on show.
+        let ends = runEnds(start: event.start, end: event.end, day: day, firstShown: calendar.days.first)
+        let shape = RunShape(openLeading: ends.leading, openTrailing: ends.trailing)
+        Button { calendar.open(event) } label: {
+            Text(event.title)
+                .type(.small, .semibold)
+                .foregroundStyle(ink.primary)
+                .strikethrough(look.struck)
+                .lineLimit(1)
+                .opacity(ends.titled ? 1 : 0)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1))))
+                .overlay {
+                    if look.dashed && !open {
+                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.outline)
+                            .stroke(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
+                    } else if open {
+                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.ring).stroke(color, lineWidth: Stroke.ring)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .padding(.leading, ends.leading ? -2 : 0)
+        .padding(.trailing, ends.trailing ? -2 : 0)
+        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        // Faded while the form changes it: the form's ghost chip shows it as it will be.
+        .opacity(calendar.editingID == event.id ? 0.35 : 1)
+        .onHover { hovering = $0 }
+        .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
+        .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")
+        .accessibilityLabel("\(event.title), all day\(look.spoken.map { ", \($0)" } ?? "")")
+    }
+}
+
+/// Each drawn event's bounds by id, so the open event's card can sit beside it.
+struct EventAnchorKey: PreferenceKey {
+    static let defaultValue: [String: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue()) { first, _ in first }
+    }
+}
+
+/// Where an event's card goes: to the event's right when it fits, else to its left, top level with the event. With room on
+/// neither side (Day view, the middle of three days) it goes under the event, centred on it, else above it. Always kept 12
+/// points inside the container, so an event scrolled out of sight leaves its card at the edge rather than hanging off it.
+enum CardPlacement {
+    static func place(event: CGRect, container: CGRect, card: CGSize, gap: CGFloat = 8) -> CGPoint {
+        let margin: CGFloat = 12
+        let minX = container.minX + margin
+        let maxX = container.maxX - margin - card.width
+        let maxY = container.maxY - margin - card.height
+        let right = event.maxX + gap
+        let left = event.minX - gap - card.width
+        var x: CGFloat
+        if right <= maxX {
+            x = right
+        } else if left >= minX {
+            x = left
+        } else {
+            let centred = max(minX, min(event.midX - card.width / 2, maxX))
+            let below = event.maxY + gap
+            if below <= maxY { return CGPoint(x: centred, y: below) }
+            let above = event.minY - gap - card.height
+            if above >= container.minY + margin { return CGPoint(x: centred, y: above) }
+            x = maxX
+        }
+        x = max(minX, min(x, maxX))
+        let y = max(container.minY + margin, min(event.minY, maxY))
+        return CGPoint(x: x, y: y)
+    }
+}
+
+// MARK: - One event
+
+/// A time range short enough for a narrow block: "7 – 8 am", "10 am – 12 pm", "6:30 – 9 pm".
+func shortRange(_ start: Date, _ end: Date) -> String {
+    func bits(_ date: Date) -> (clock: String, half: String) {
+        let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
+        let hour = parts.hour ?? 0, minute = parts.minute ?? 0
+        let twelve = hour % 12 == 0 ? 12 : hour % 12
+        return (minute == 0 ? "\(twelve)" : String(format: "%d:%02d", twelve, minute), hour < 12 ? "am" : "pm")
+    }
+    let a = bits(start), b = bits(end)
+    return a.half == b.half ? "\(a.clock) – \(b.clock) \(b.half)" : "\(a.clock) \(a.half) – \(b.clock) \(b.half)"
+}
+
+/// When an event is, in words: "Wednesday 2 Dec, 10:30 am to 11:30 am", "Friday 27 Nov, all day".
+func eventTimeWords(_ event: CalendarEvent, now: Date) -> String {
+    let calendar = Sydney.calendar
+    func day(_ date: Date) -> String { "\(Words.weekday(date, long: true)) \(Words.dayMonth(date, now: now))" }
+    if event.isAllDay {
+        let last = calendar.date(byAdding: .day, value: -1, to: event.end) ?? event.start
+        return last > event.start ? "\(day(event.start)) to \(day(last))" : "\(day(event.start)), all day"
+    }
+    if calendar.isDate(event.start, inSameDayAs: event.end) || event.end == calendar.startOfDay(for: event.end) {
+        return "\(day(event.start)), \(clockTime(event.start)) to \(clockTime(event.end))"
+    }
+    return "\(day(event.start)), \(clockTime(event.start)) to \(day(event.end)), \(clockTime(event.end))"
+}
+
+/// The event card's one frame, for the form and the read-only card alike: a floating card 320 wide with 16 padding, its rows
+/// 12 apart.
+private enum EventCardFrame {
+    static let width: CGFloat = 320
+    /// The label column of an optional row: "At", "Notes", "Repeats", "Alert".
+    static let labelWidth: CGFloat = 52
+}
+
+/// One row of an event card, 28 tall: a label in the 52 pt column when it has one, then its value.
+private struct CardRow<Value: View>: View {
+    var label: String?
+    @ViewBuilder var value: Value
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+            if let label {
+                // One line always: "Repeats" may run a point or two into the gap, so every value keeps one edge.
+                Text(label).type(.note).foregroundStyle(ink.secondary).fixedSize()
+                    .frame(width: EventCardFrame.labelWidth, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
+            value
+        }
+        .frame(minHeight: Height.compact)
+    }
+}
+
+/// The ways out of an event card, as links in one row: the call, Google Calendar, and the email the event came from (which
+/// stays in the app, so it has no arrow, and is cut in the middle on its own line when its subject is long).
+private struct EventLinks: View {
+    @Bindable var model: AppModel
+    var event: CalendarEvent
+    /// False when the card's footer has Join as its primary: one control per job.
+    var join = true
+
+    var body: some View {
+        let meeting = join ? event.meetingURL : nil
+        let email = model.emailKey(for: event).flatMap { key in model.row(key).map { (key: key, subject: $0.thread.subject) } }
+        if meeting != nil || event.webURL != nil || email != nil {
+            VStack(alignment: .leading, spacing: 0) {
+                if meeting != nil || event.webURL != nil {
+                    Flow(spacing: Space.s, lineSpacing: 0) {
+                        if let meeting {
+                            // Opens the call in the default browser, only on this click.
+                            TextButton(title: Verb.joinCall, tone: .accent, leaves: true, help: "Join the call: \(meeting.host ?? "video call")") { model.openURL(meeting) }
+                        }
+                        if let url = event.webURL {
+                            TextButton(title: Verb.openInGoogleCalendar, tone: .accent, leaves: true) { model.openURL(url) }
+                        }
+                    }
+                }
+                if let email {
+                    TextButton(title: "From an email: \(email.subject)", tone: .accent, cuts: true) { model.showEmail(email.key) }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+
+/// An event that cannot be changed here (it has guests, or its calendar is view only), in the form's own frame: the same
+/// title with a close button on its line, the rows as plain text, why it cannot be changed, its links, and Join as the one
+/// primary when it has a call. One that can be changed opens as its form instead.
+private struct EventCard: View {
+    @Bindable var model: AppModel
+    var event: CalendarEvent
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let calendar = model.calendar
+        let info = calendar.calendar(of: event)
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .top, spacing: Space.s) {
+                Text(event.title).type(.title, .semibold).foregroundStyle(ink.primary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                IconButton(icon: "xmark", label: Verb.close, help: Verb.help(Verb.close, key: "Esc")) { calendar.selected = nil }
+                    .padding(.trailing, -Space.xs)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                CardRow {
+                    Text(eventTimeWords(event, now: model.now)).type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
+                }
+                if let info {
+                    CardRow {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Dot(color: Color(hex: info.colorHex), size: 8)
+                            Text(calendarWords(info.title)).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                if let place = event.location, !place.isEmpty {
+                    CardRow(label: "At") { Text(place).type(.note).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true) }
+                }
+                if let notes = event.notes, !notes.isEmpty {
+                    CardRow(label: "Notes") {
+                        Text(notes).type(.note).foregroundStyle(ink.primary).lineLimit(8).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                }
+            }
+            if !calendar.canChange(event) {
+                Text(event.guestCount > 0 ? "It has guests, so change it in Google Calendar: they may be emailed about a change."
+                    : "This calendar is view only, so it can't be changed here.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            EventLinks(model: model, event: event, join: false)
+            if let meeting = event.meetingURL {
+                HStack(spacing: Space.s) {
+                    // Opens the call in the default browser, only on this click.
+                    MailButton(title: Verb.join, icon: "video.fill", role: .primary, size: .compact, help: "Join the call: \(meeting.host ?? "video call")") {
+                        model.openURL(meeting)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, Space.l - Space.m)
+            }
+        }
+        .floatingCard(width: EventCardFrame.width)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Event details")
+    }
+
+    /// "Freelance, 2 guests, repeats".
+    private func calendarWords(_ name: String) -> String {
+        var words = [name]
+        if event.guestCount > 0 { words.append(event.guestCount == 1 ? "1 guest" : "\(event.guestCount) guests") }
+        if event.isRecurring { words.append("repeats") }
+        return words.joined(separator: ", ")
+    }
+}
+
+/// The new-event and change-event form, beside the slot it makes or changes, in the event card's frame: the title large on
+/// its line, then rows 28 tall and 12 apart (when, length, calendar, each added detail), one run of chips to add a detail or
+/// turn one on, the links, and a footer that never wraps. Times are typed ("3pm", "15:30", "noon") or set by a chip; the length
+/// stays when the start moves.
+struct EventFormCard: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focus: Field?
+    @State private var startText = ""
+    @State private var endText = ""
+    @State private var shakes = 0
+    /// Which day has its month open, if any.
+    @State private var picking: DayField?
+    /// The optional lines added this time, so an added line stays while it is still empty.
+    @State private var added: Set<Detail> = []
+    @State private var hoveredLine: Detail?
+
+    enum Field: Hashable { case title, start, end, place, notes }
+    enum DayField: Hashable { case day, lastDay }
+    enum Detail: Hashable { case place, notes, repeatRule, alert }
+
+    private var calendar: CalendarModel { model.calendar }
+
+    var body: some View {
+        if let current = calendar.form {
+            VStack(alignment: .leading, spacing: Space.m) {
+                titleField(current)
+                CardRow { when(current) }
+                CardRow { lengths(current) }
+                CardRow { calendarLine(current) }
+                ForEach(shownDetails(current), id: \.self) { detail in detailLine(detail, current) }
+                addLine(current)
+                if let event = current.editing { EventLinks(model: model, event: event) }
+                if let problem = current.error ?? (timeUnreadable ? "Type a time like 3pm, 15:30 or noon" : nil) {
+                    Text(problem).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true)
+                }
+                footer(current).padding(.top, Space.l - Space.m)
+            }
+            .floatingCard(width: EventCardFrame.width)
+            .modifier(Shake(travel: shakes))
+            // Every date in the form is a Sydney date, whatever the Mac is set to.
+            .environment(\.timeZone, Sydney.timeZone)
+            .environment(\.calendar, Sydney.calendar)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(current.editing == nil ? "New event" : "Change event")
+            // A new event takes typing in its title at once; a change waits for a click.
+            .defaultFocus($focus, current.editing == nil ? Field.title : nil)
+            .onAppear {
+                startText = Words.clock(current.start)
+                endText = Words.clock(current.end)
+                if current.editing == nil { focus = .title }
+            }
+            .onChange(of: current.start) { _, new in if focus != .start { startText = Words.clock(new) } }
+            .onChange(of: current.end) { _, new in if focus != .end { endText = Words.clock(new) } }
+            // A time that reads is used as it is typed, so Command-Return saves what the field shows.
+            .onChange(of: startText) { _, _ in if focus == .start { applyStart() } }
+            .onChange(of: endText) { _, _ in if focus == .end { applyEnd() } }
+            .onChange(of: focus) { old, _ in
+                if old == .start { commitStart() }
+                if old == .end { commitEnd() }
+            }
+            .onChange(of: current.error) { _, new in if new == CalendarModel.titleMissingWords { focus = .title } }
+            // A click outside or a key that would throw typing away: the card shakes to say it stayed.
+            .onChange(of: calendar.refusedSerial) { _, _ in
+                guard !reduceMotion else { return }
+                withAnimation(.linear(duration: 0.3)) { shakes += 1 }
+            }
+        }
+    }
+
+    /// A binding into the open form. Once the form is closed a write is dropped, so a field still holding the keyboard as the
+    /// form goes cannot open it again.
+    private func bind<Value>(_ path: WritableKeyPath<CalendarModel.Form, Value>, _ current: CalendarModel.Form) -> Binding<Value> {
+        Binding(get: { calendar.form?[keyPath: path] ?? current[keyPath: path] },
+                set: { value in if calendar.form != nil { calendar.form?[keyPath: path] = value } })
+    }
+
+    /// The title as one line that wraps: a new line (a paste, Option-Return) is dropped; Return saves through onSubmit. The write is dropped once the form is
+    /// closed, as every field's is.
+    private func titleBinding(_ current: CalendarModel.Form) -> Binding<String> {
+        Binding(get: { calendar.form?.title ?? current.title },
+                set: { value in
+                    guard calendar.form != nil else { return }
+                    // A new line (a paste, or Option-Return) is dropped, never a save: Return saves through onSubmit, Add through its button.
+                    calendar.form?.title = value.replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\r", with: "")
+                })
+    }
+
+    private func save() {
+        commitTimes()
+        Task { await calendar.save() }
+    }
+
+    // MARK: Title, when, length
+
+    /// The title, large, on the same hairline every typed value sits on, so it reads as the first blank to fill in rather than
+    /// a heading. It wraps to three lines and is never cut. Missing on Save, its placeholder and line turn red.
+    private func titleField(_ current: CalendarModel.Form) -> some View {
+        let missing = current.error == CalendarModel.titleMissingWords && current.title.isEmpty
+        return LineField(label: "Title", text: titleBinding(current), placeholder: "Title", focus: $focus, field: .title, width: nil,
+                         style: .title, weight: .semibold, bad: missing, lines: 1...3)
+            .onSubmit { save() }
+    }
+
+    /// The day, then the start and end as typed times; or the first and last day when it is all day. One row either way, so the
+    /// card keeps its height when All day flips.
+    @ViewBuilder private func when(_ current: CalendarModel.Form) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+            dayWord(current.isAllDay ? "First day" : "Day", field: .day, date: current.start, from: nil) { calendar.setFormDay($0) }
+                // A wider gap after the day than around "to", so its line and the start's read as two blanks, not one.
+                .padding(.trailing, current.isAllDay ? 0 : Space.xs)
+            if current.isAllDay {
+                Text("to").type(.note).foregroundStyle(ink.secondary).fixedSize()
+                dayWord("Last day", field: .lastDay, date: current.end, from: current.start) { calendar.setFormEnd($0) }
+            } else {
+                LineField(label: "Starts", text: $startText, placeholder: "Start", focus: $focus, field: .start, width: 76, digits: true,
+                            bad: unreadable(startText))
+                    .onSubmit { commitStart(); focus = .end }
+                Text("to").type(.note).foregroundStyle(ink.secondary).fixedSize()
+                LineField(label: "Ends", text: $endText, placeholder: "End", focus: $focus, field: .end, width: 76, digits: true,
+                            bad: unreadable(endText))
+                    .onSubmit { commitEnd(); save() }
+            }
+        }
+    }
+
+    /// A day as an underlined word: "Thu 26 Nov", or "8 Jan 2027" in another year, where the year takes the weekday's room so
+    /// the times still fit beside it. A click opens a month to pick from.
+    private func dayWord(_ label: String, field: DayField, date: Date, from earliest: Date?, set: @escaping (Date) -> Void) -> some View {
+        let otherYear = Sydney.calendar.component(.year, from: date) != Sydney.calendar.component(.year, from: model.now)
+        let words = otherYear ? Words.dayMonth(date, now: model.now) : "\(Words.weekday(date)) \(Words.dayMonth(date, now: model.now))"
+        return InlineWord(title: words, on: picking == field) {
+            picking = picking == field ? nil : field
+        }
+        .help("Pick the day")
+        .accessibilityLabel("\(label), \(Words.weekday(date, long: true)) \(Words.dayMonth(date, now: model.now))")
+        .popover(isPresented: Binding(get: { picking == field }, set: { if !$0 { picking = nil } }), arrowEdge: .bottom) {
+            Group {
+                if let earliest {
+                    DatePicker(label, selection: Binding(get: { date }, set: { set($0); picking = nil }), in: earliest..., displayedComponents: .date)
+                } else {
+                    DatePicker(label, selection: Binding(get: { date }, set: { set($0); picking = nil }), displayedComponents: .date)
+                }
+            }
+            .labelsHidden()
+            .datePickerStyle(.graphical)
+            .environment(\.timeZone, Sydney.timeZone)
+            .padding(Space.m)
+        }
+    }
+
+    private static let chipLengths: [(TimeInterval, String)] = [(1800, "30 min"), (3600, "1 h"), (7200, "2 h")]
+
+    /// Length chips and All day, the same row in both modes, so the card keeps its height when All day flips. A length no chip
+    /// says (a slot drawn from 5 to 6:30) lights no chip: the times above already say it, and a line of words for it would
+    /// come and go with All day.
+    private func lengths(_ current: CalendarModel.Form) -> some View {
+        let length = current.end.timeIntervalSince(current.start)
+        return HStack(spacing: Space.s) {
+            ForEach(Self.chipLengths, id: \.0) { seconds, words in
+                Chip(kind: .choice, title: words, on: !current.isAllDay && abs(length - seconds) < 1) {
+                    if calendar.form?.isAllDay == true { calendar.setFormAllDay(false) }
+                    calendar.setFormLength(seconds)
+                }
+            }
+            Chip(kind: .choice, title: "All day", on: current.isAllDay) { calendar.setFormAllDay(!current.isAllDay) }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Length, \(current.isAllDay ? "all day" : Words.length(from: current.start, to: current.end))")
+    }
+
+    // MARK: Calendar, details, add
+
+    /// "● Personal, just you": which calendar, and that nobody is invited. A menu when there is a choice; its chevron comes at
+    /// the end of the phrase, not in the middle of it.
+    private func calendarLine(_ current: CalendarModel.Form) -> some View {
+        let info = calendar.calendars.first { $0.id == current.calendarID }
+        let colour = Color(hex: info?.colorHex ?? "#888888")
+        let name = info?.title ?? "Calendar"
+        let tail = ", just you" + (current.editing?.isRecurring == true ? ", this time only" : "")
+        return Group {
+            if current.editing == nil, calendar.editable.count > 1 {
+                MenuWord(title: name, tail: tail, style: .note, colour: ink.primary, dot: colour, label: "Calendar") {
+                    ForEach(calendar.editable) { choice in
+                        // A hidden calendar is marked: adding to it turns it back on.
+                        let name = calendar.isHidden(choice) ? "\(choice.title), hidden" : choice.title
+                        Button { if calendar.form != nil { calendar.form?.calendarID = choice.id } } label: {
+                            if choice.id == current.calendarID { Label(name, systemImage: "checkmark") } else { Text(name) }
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Dot(color: colour, size: 8)
+                    Text(name + tail).type(.note).foregroundStyle(ink.secondary)
+                }
+            }
+        }
+        .help("Nobody is invited. Add guests in Google Calendar.")
+    }
+
+    /// The optional lines that have a value or were just added, in a fixed order.
+    private func shownDetails(_ current: CalendarModel.Form) -> [Detail] {
+        var lines: [Detail] = []
+        if !current.location.isEmpty || added.contains(.place) { lines.append(.place) }
+        if !current.notes.isEmpty || added.contains(.notes) { lines.append(.notes) }
+        if current.offersRepeat, current.repeatRule != nil { lines.append(.repeatRule) }
+        if current.reminder != nil { lines.append(.alert) }
+        return lines
+    }
+
+    /// An added detail as its own row, its label in the label column and a cross at its end on hover or while it has the keyboard.
+    private func detailLine(_ detail: Detail, _ current: CalendarModel.Form) -> some View {
+        CardRow(label: label(of: detail)) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                switch detail {
+                case .place:
+                    LineField(label: "Place", text: bind(\.location, current), placeholder: "Place", focus: $focus, field: .place, width: nil, style: .note)
+                        .onSubmit { save() }
+                case .notes:
+                    LineField(label: "Notes", text: bind(\.notes, current), placeholder: "Anything to remember", focus: $focus, field: .notes,
+                              width: nil, style: .note, lines: 1...6)
+                case .repeatRule:
+                    MenuWord(title: current.repeatRule?.words ?? "", style: .note, label: "Repeat") {
+                        ForEach(RepeatRule.allCases, id: \.self) { rule in
+                            Button { if calendar.form != nil { calendar.form?.repeatRule = rule } } label: {
+                                if rule == current.repeatRule { Label(rule.words, systemImage: "checkmark") } else { Text(rule.words) }
+                            }
+                        }
+                        Divider()
+                        Button("Doesn't repeat") { remove(.repeatRule) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                case .alert:
+                    MenuWord(title: current.reminder?.words ?? "", style: .note, label: "Alert") {
+                        ForEach(Reminder.allCases, id: \.self) { reminder in
+                            Button { if calendar.form != nil { calendar.form?.reminder = reminder } } label: {
+                                if reminder == current.reminder { Label(reminder.words, systemImage: "checkmark") } else { Text(reminder.words) }
+                            }
+                        }
+                        Divider()
+                        // On a change nothing is sent unless an alert is picked, so the event keeps its own.
+                        Button(current.editing == nil ? "Calendar's own alert" : "Keep its alert") { remove(.alert) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                removeButton(detail, visible: hoveredLine == detail || (detail == .place && focus == .place) || (detail == .notes && focus == .notes))
+            }
+        }
+        .onHover { inside in
+            if inside { hoveredLine = detail } else if hoveredLine == detail { hoveredLine = nil }
+        }
+    }
+
+    private func label(of detail: Detail) -> String {
+        switch detail {
+        case .place: "At"
+        case .notes: "Notes"
+        case .repeatRule: "Repeats"
+        case .alert: "Alert"
+        }
+    }
+
+    /// A small cross at the line's end, shown on hover or while the line has the keyboard. Its room is always kept, so nothing
+    /// shifts when it shows.
+    private func removeButton(_ detail: Detail, visible: Bool) -> some View {
+        IconButton(icon: "xmark", label: "Remove \(label(of: detail).lowercased())", help: "Remove") { remove(detail) }
+            .opacity(visible ? 1 : 0)
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+    }
+
+    private func remove(_ detail: Detail) {
+        guard calendar.form != nil else { return }
+        switch detail {
+        case .place:
+            calendar.form?.location = ""
+            if focus == .place { focus = nil }
+        case .notes:
+            calendar.form?.notes = ""
+            if focus == .notes { focus = nil }
+        case .repeatRule: calendar.form?.repeatRule = nil
+        case .alert: calendar.form?.reminder = nil
+        }
+        added.remove(detail)
+    }
+
+    /// One run of chips: a dashed add chip for each detail not shown yet (Place, Notes, Repeat, Alert), then the two details
+    /// that are only on or off (Meet link, Show as free) as toggles.
+    private func addLine(_ current: CalendarModel.Form) -> some View {
+        let shown = Set(shownDetails(current))
+        return Flow(spacing: Space.s, lineSpacing: Space.s) {
+            if !shown.contains(.place) {
+                Chip(kind: .add, title: "Place") { add(.place, focusing: .place) }
+            }
+            if !shown.contains(.notes) {
+                Chip(kind: .add, title: "Notes") { add(.notes, focusing: .notes) }
+            }
+            if current.offersRepeat, !shown.contains(.repeatRule) {
+                ChipMenu(title: "Repeat") {
+                    ForEach(RepeatRule.allCases, id: \.self) { rule in
+                        Button(rule.words) { if calendar.form != nil { calendar.form?.repeatRule = rule } }
+                    }
+                }
+            }
+            if !shown.contains(.alert) {
+                ChipMenu(title: "Alert") {
+                    ForEach(Reminder.allCases, id: \.self) { reminder in
+                        Button(reminder.words) { if calendar.form != nil { calendar.form?.reminder = reminder } }
+                    }
+                }
+            }
+            if current.offersMeet {
+                Chip(kind: .toggle, title: "Meet link", on: current.withMeet) { if calendar.form != nil { calendar.form?.withMeet.toggle() } }
+            }
+            Chip(kind: .toggle, title: "Show as free", on: current.showAsFree) { if calendar.form != nil { calendar.form?.showAsFree.toggle() } }
+        }
+    }
+
+    private func add(_ detail: Detail, focusing field: Field) {
+        added.insert(detail)
+        // The field is drawn on the next pass; focus it once it is there.
+        Task { @MainActor in focus = field }
+    }
+
+    // MARK: Footer
+
+    /// One line, never wrapped: the primary (Add for a new event; Done for an opened event with nothing changed, Save once
+    /// something has), the quiet way out (Cancel while nothing typed would be lost, Discard once it would), then Delete at the
+    /// trailing end. Done shows alone: it is already the way out.
+    private func footer(_ current: CalendarModel.Form) -> some View {
+        HStack(spacing: Space.s) {
+            if current.editing != nil, !current.isDirty {
+                MailButton(title: Verb.done, role: .primary, size: .compact, help: Verb.help(Verb.close, key: "Esc")) { calendar.closeForm() }
+            } else {
+                MailButton(title: current.editing == nil ? Verb.add : Verb.save, role: .primary, size: .compact,
+                           help: Verb.help(current.editing == nil ? Verb.add : Verb.save, key: "⌘Return")) { save() }
+                TextButton(title: current.isDirty ? Verb.discard : Verb.cancel, tone: .quiet, help: Verb.help(Verb.close, key: "Esc")) { calendar.discardForm() }
+                    .padding(.leading, Space.xs)
+            }
+            Spacer(minLength: Space.s)
+            if let event = current.editing {
+                // Never a filled button. A repeating event loses only this day.
+                TextButton(title: event.isRecurring ? Verb.deleteThisOne : Verb.delete, tone: .destructive, help: "Delete, with Undo, ⌫") {
+                    calendar.closeForm()
+                    calendar.delete(event)
+                }
+            }
+        }
+    }
+
+    // MARK: Typed times
+
+    private var timeUnreadable: Bool {
+        guard calendar.form?.isAllDay == false else { return false }
+        return unreadable(startText) || unreadable(endText)
+    }
+
+    private func unreadable(_ text: String) -> Bool {
+        let near = calendar.form?.start ?? model.now
+        return !text.trimmingCharacters(in: .whitespaces).isEmpty && Words.parseClock(text, near: near) == nil
+    }
+
+    /// Reads the start field. A bare hour reads as daytime ("9" is 9 am, "3" is 3 pm). Text that is not a time keeps the old start.
+    private func commitStart() {
+        applyStart()
+        if let form = calendar.form, !unreadable(startText) { startText = Words.clock(form.start) }
+    }
+
+    private func applyStart() {
+        guard let form = calendar.form else { return }
+        let day = Sydney.calendar.startOfDay(for: form.start)
+        let morning = Sydney.calendar.date(bySettingHour: 7, minute: 0, second: 0, of: day) ?? day
+        if let parts = Words.parseClock(startText, near: morning),
+           let date = Sydney.calendar.date(bySettingHour: parts.hour ?? 0, minute: parts.minute ?? 0, second: 0, of: day), date != form.start {
+            calendar.setFormStart(date)
+        }
+    }
+
+    /// Reads the end field. A bare hour reads as the first one after the start ("4" after a 3 pm start is 4 pm).
+    private func commitEnd() {
+        applyEnd()
+        if let form = calendar.form, !unreadable(endText) { endText = Words.clock(form.end) }
+    }
+
+    private func applyEnd() {
+        guard let form = calendar.form else { return }
+        guard let parts = Words.parseClock(endText, near: form.start),
+              let date = CalendarModel.formEnd(hour: parts.hour ?? 0, minute: parts.minute ?? 0, start: form.start, current: form.end) else { return }
+        if date != form.end { calendar.setFormEnd(date) }
+    }
+
+    /// Save straight from a time field still reads what was typed into it.
+    private func commitTimes() {
+        if focus == .start { commitStart() }
+        if focus == .end { commitEnd() }
+    }
+}
+
+/// One quick shake from side to side, 3 points each way: the form saying it stayed open.
+private struct Shake: GeometryEffect {
+    var travel: Int
+    var animatableData: CGFloat
+
+    init(travel: Int) {
+        self.travel = travel
+        animatableData = CGFloat(travel)
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 3 * sin(animatableData * .pi * 4), y: 0))
+    }
+}

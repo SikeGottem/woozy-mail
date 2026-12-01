@@ -1,0 +1,193 @@
+// Tests that the Gmail provider downloads only changed threads, stops after Gmail rate limits, and waits out a growing cooldown.
+import Foundation
+import Testing
+@testable import WoozyMailCore
+@testable import WoozyMailGmail
+
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_795_000_000)
+    var now: Date { lock.withLock { current } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+}
+
+/// Inbox state the fake gog reads from, so a test can change one thread between passes.
+final class FakeInbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int]
+    private var limited: Set<String> = []
+    let order: [String]
+
+    init(ids: [String]) {
+        order = ids
+        counts = Dictionary(uniqueKeysWithValues: ids.map { ($0, 1) })
+    }
+
+    func addMessage(to id: String) { lock.withLock { counts[id, default: 1] += 1 } }
+    func rateLimit(_ ids: Set<String>) { lock.withLock { limited = ids } }
+
+    var searchJSON: String {
+        lock.withLock {
+            Fixture.json(["threads": order.map { id in
+                ["id": id, "date": "2026-11-26 10:00", "from": "x", "subject": "x", "labels": ["INBOX", "UNREAD"], "messageCount": counts[id] ?? 1] as [String: Any]
+            }])
+        }
+    }
+
+    func isLimited(_ id: String) -> Bool { lock.withLock { limited.contains(id) } }
+
+    var runner: FakeRunner {
+        FakeRunner { [self] args in
+            if args.starts(with: ["gmail", "search"]) { return ok(searchJSON) }
+            if args.starts(with: ["gmail", "thread", "get"]) {
+                let id = args[3]
+                if isLimited(id) { return fail("googleapi: Error 429: Too many concurrent requests for user., rateLimitExceeded") }
+                let n = Int(id.dropFirst()) ?? 0
+                return ok(Fixture.thread(id: id, messages: [Fixture.message(id: "m\(n)", thread: id, from: "sam@example.test", ms: 1_795_000_000_000 + n * 1000, plain: "Body \(n)")]))
+            }
+            return fail("unexpected \(args)")
+        }
+    }
+}
+
+struct RateLimitTests {
+    func provider(_ runner: FakeRunner, clock: TestClock = TestClock()) -> GmailGogProvider {
+        GmailGogProvider(account: testAccount, runner: runner, gogPath: ProviderTests.gogPath, now: { clock.now })
+    }
+
+    func gets(_ runner: FakeRunner) -> [String] {
+        runner.calls.filter { $0.arguments.starts(with: ["gmail", "thread", "get"]) }.map { $0.arguments[3] }
+    }
+
+    @Test func anUnchangedInboxIsOneSearchAndStillComesBackWhole() async throws {
+        let inbox = FakeInbox(ids: (1...12).map { "t\($0)" })
+        let runner = inbox.runner
+        let gmail = provider(runner)
+        _ = try await gmail.fetchInbox(limit: 50)
+        #expect(runner.calls.count == 13)
+
+        let again = try await gmail.fetchInbox(limit: 50)
+        #expect(runner.calls.count == 14)
+        #expect(runner.calls.last?.arguments.starts(with: ["gmail", "search"]) == true)
+        // Every thread is still there, so nothing looks archived.
+        #expect(Set(again.map(\.id)) == Set(inbox.order))
+    }
+
+    @Test func onlyAChangedThreadIsDownloadedAgain() async throws {
+        let inbox = FakeInbox(ids: ["t1", "t2", "t3"])
+        let runner = inbox.runner
+        let gmail = provider(runner)
+        _ = try await gmail.fetchInbox(limit: 50)
+        inbox.addMessage(to: "t2")
+        let before = gets(runner).count
+        let threads = try await gmail.fetchInbox(limit: 50)
+        #expect(Array(gets(runner).dropFirst(before)) == ["t2"])
+        #expect(threads.count == 3)
+    }
+
+    @Test func aRateLimitStopsTheRestAndNamesThemAsUnread() async throws {
+        let ids = (1...20).map { "t\($0)" }
+        let inbox = FakeInbox(ids: ids)
+        inbox.rateLimit(Set(ids))
+        let runner = inbox.runner
+        do {
+            _ = try await provider(runner).fetchInbox(limit: 50)
+            Issue.record("a rate limited inbox must not pass as complete")
+        } catch let error as MailError {
+            // Every read failed, so the inbox itself is the problem.
+            #expect(error.message.contains("rate limiting"))
+        }
+        // Only the first few, already out together, ever reach Gmail.
+        #expect(gets(runner).count <= GmailGogProvider.concurrency)
+    }
+
+    @Test func somethingAlreadyReadStillLandsWhenTheRestAreHeldBack() async throws {
+        let ids = (1...10).map { "t\($0)" }
+        let inbox = FakeInbox(ids: ids)
+        let runner = inbox.runner
+        let clock = TestClock()
+        let gmail = provider(runner, clock: clock)
+        _ = try await gmail.fetchInbox(limit: 50)
+        for id in ids { inbox.addMessage(to: id) }
+        inbox.rateLimit(Set(ids.dropFirst()))
+        let before = gets(runner).count
+        do {
+            _ = try await gmail.fetchInbox(limit: 50)
+            Issue.record("held back threads must be named")
+        } catch let partial as PartialInboxFetch {
+            #expect(partial.threads.count + partial.failedThreadIDs.count == 10)
+            #expect(partial.failedThreadIDs.count >= 6)
+            #expect(partial.message.contains("rate limiting"))
+        }
+        #expect(gets(runner).count - before <= GmailGogProvider.concurrency)
+    }
+
+    @Test func aCooldownAsksGmailNothingThenGrowsWhenItHappensAgain() async throws {
+        let inbox = FakeInbox(ids: ["t1"])
+        inbox.rateLimit(["t1"])
+        let runner = inbox.runner
+        let clock = TestClock()
+        let gmail = provider(runner, clock: clock)
+        await #expect(throws: MailError.self) { try await gmail.fetchInbox(limit: 50) }
+        let calls = runner.calls.count
+
+        // Inside the first minute nothing is run, for the inbox or a search.
+        clock.advance(30)
+        await #expect(throws: MailError.self) { try await gmail.fetchInbox(limit: 50) }
+        await #expect(throws: MailError.self) { try await gmail.search("lunch", limit: 5) }
+        #expect(runner.calls.count == calls)
+
+        // After it, Gmail is asked again; a second limit in a row waits two minutes.
+        clock.advance(31)
+        await #expect(throws: MailError.self) { try await gmail.fetchInbox(limit: 50) }
+        #expect(runner.calls.count > calls)
+        #expect(gmail.state.cooldownLeft(now: clock.now) == GmailSyncState.cooldown(strikes: 2))
+
+        // Once Gmail answers, it starts over from one minute.
+        clock.advance(121)
+        inbox.rateLimit([])
+        let threads = try await gmail.fetchInbox(limit: 50)
+        #expect(threads.map(\.id) == ["t1"])
+        #expect(gmail.state.cooldownLeft(now: clock.now) == nil)
+    }
+
+    @Test func aLateSuccessDoesNotCutACooldownShort() {
+        let state = GmailSyncState()
+        let start = Date(timeIntervalSince1970: 0)
+        state.noteRateLimit(now: start)
+        state.noteRateLimit(now: start.addingTimeInterval(1))
+        state.noteSuccess(now: start.addingTimeInterval(2))
+        #expect(state.cooldownLeft(now: start.addingTimeInterval(2)) == 58)
+        #expect(GmailSyncState.cooldown(strikes: 1) == 60)
+        #expect(GmailSyncState.cooldown(strikes: 30) == GmailSyncState.maxCooldown)
+    }
+
+    @Test func gmailsOwnRetryTimeIsWaitedOutInFull() async throws {
+        let clock = TestClock()
+        let until = clock.now.addingTimeInterval(15 * 60)
+        let stamp = ISO8601DateFormatter().string(from: until)
+        let runner = FakeRunner { _ in fail("Google API error (429 rateLimitExceeded): User-rate limit exceeded.  Retry after \(stamp)") }
+        let gmail = provider(runner, clock: clock)
+        await #expect(throws: MailError.self) { try await gmail.fetchInbox(limit: 50) }
+        #expect(abs((gmail.state.cooldownLeft(now: clock.now) ?? 0) - 15 * 60) < 1)
+        clock.advance(14 * 60)
+        await #expect(throws: MailError.self) { try await gmail.fetchInbox(limit: 50) }
+        #expect(runner.calls.count == 1)
+        #expect(GmailGogProvider.retryAfter(fail("Retry after 2026-11-28T07:22:13.859Z")) != nil)
+        #expect(GmailGogProvider.retryAfter(fail("rate limited")) == nil)
+    }
+
+    @Test func rateLimitWordsAreRecognisedButSignInTroubleIsNot() {
+        #expect(GmailGogProvider.isRateLimit(fail("googleapi: Error 429: rateLimitExceeded")))
+        #expect(GmailGogProvider.isRateLimit(fail("User-rate limit exceeded")))
+        #expect(!GmailGogProvider.isRateLimit(fail("invalid_grant: token has been expired")))
+    }
+
+    @Test func searchHitsCarryAFingerprintThatChangesWithTheThread() throws {
+        let a = try GmailParsing.decodeSearch(#"{"threads":[{"id":"t1","date":"d","messageCount":1,"labels":["UNREAD","INBOX"]}]}"#)
+        let b = try GmailParsing.decodeSearch(#"{"threads":[{"id":"t1","date":"d","messageCount":1,"labels":["INBOX"]}]}"#)
+        let bare = try GmailParsing.decodeSearch(#"{"threads":[{"id":"t1"}]}"#)
+        #expect(a[0].fingerprint != b[0].fingerprint)
+        #expect(bare[0].fingerprint.isEmpty)
+    }
+}
