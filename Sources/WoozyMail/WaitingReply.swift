@@ -9,7 +9,9 @@ struct WaitingReplyCard: View {
 
     var body: some View {
         if let waiting = model.waitingReply(for: row) {
-            InfoCard {
+            // On the sheet under a hairline, like the reply pane: no card, the words on the sheet's text edge.
+            VStack(alignment: .leading, spacing: Space.m) {
+                Rectangle().fill(ink.rule).frame(height: ink.hairline)
                 VStack(alignment: .leading, spacing: Space.s) {
                     heading(waiting).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     Text(waiting.text).type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)

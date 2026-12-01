@@ -10,6 +10,7 @@ struct ReadingPane: View {
     var compact = false
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The sheet's own width: its gutter narrows under 560, whatever the window does.
     @State private var width: CGFloat = 800
 
@@ -36,6 +37,8 @@ struct ReadingPane: View {
                 .padding(.bottom, Space.m)
                 .frame(maxWidth: .infinity)
                 .background(ink.paper.ignoresSafeArea(edges: .top))
+                // The bar sits outside the email's own animation: it steps back and comes back with the pane on one spring.
+                .animation(Moves.spring(reduce: reduceMotion), value: model.pane)
                 if isSnapshot {
                     bar.zIndex(1)
                     content(row).frame(maxHeight: .infinity, alignment: .top).clipped()
@@ -78,64 +81,84 @@ struct ReadingPane: View {
             .frame(maxWidth: .infinity)
     }
 
-    /// Reply, the glass group, More, and the close circle, all 36 tall. `words` gives every cell of the group its word.
+    /// Reply, the glass group, More, and the close circle, all 36 tall. `words` gives every cell of the group its word. While a
+    /// reply or task pane is open the bar steps back to the close circle (the back chevron when narrow), which closes the pane,
+    /// so the pane's own Send is the one filled button on screen.
     private func toolbar(_ row: InboxRow, words: Bool) -> some View {
         let busy = model.pane != .none
+        // A reply on its way can't be closed: the pane stays until the send has an answer.
+        let locked = model.pane == .draft && model.draft.sending
         return GlassEffectContainer(spacing: Space.m) {
             HStack(spacing: Space.m) {
                 if compact {
-                    GlassIconButton(icon: "chevron.left", label: "Back to inbox", help: "Back, Esc") { model.escape() }
+                    GlassIconButton(icon: "chevron.left", label: busy ? closeLabel : "Back to inbox", help: busy ? closeHelp : "Back, Esc") { model.escape() }
+                        .disabled(locked)
                 }
-                // The one primary: never greyed. With the reply open it puts the caret back in it.
-                MailButton(title: row.thread.isReplied ? Verb.replyAgain : Verb.reply, icon: "arrowshape.turn.up.left", role: .primary,
-                           help: Verb.help(Verb.reply, key: "R")) { model.replyFromToolbar() }
-                ToolGroup {
-                    if model.movesToInbox(row.id) {
-                        ToolButton(title: Verb.moveToInbox, icon: "tray.and.arrow.down", key: nil, compact: !words) { Task { await model.unarchive() } }
-                            .disabled(busy)
-                    } else if !model.isArchived(row.id) {
-                        ToolButton(title: Verb.archive, icon: "archivebox", key: "E", compact: !words) { Task { await model.archive() } }
-                            .disabled(busy)
-                        ToolButton(title: Verb.snooze, icon: "clock", key: "B", compact: !words) {
-                            if model.snoozeMenuKey == row.id { model.snoozeMenuKey = nil } else { model.openSnoozeMenu(row.id) }
-                        }
-                        .disabled(busy)
-                        .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { ["toolbar": $0] }
-                    }
-                    if row.link == nil {
-                        // One click makes the task from the brief. Holding Option opens the form to change it first.
-                        ToolButton(title: model.addingTask ? Verb.adding : Verb.addTask, icon: "checkmark.circle", key: "T", compact: !words,
-                                   busy: model.addingTask, help: "Add task, T. Option-click to change it first") {
-                            let edit = NSEvent.modifierFlags.contains(.option)
-                            Task { await model.startTask(edit: edit) }
-                        }
-                        .disabled(busy)
-                    }
-                    if row.event == nil {
-                        // Works on any email: uses the event already found, else looks for one.
-                        let adding = model.addingEvent.contains(row.id)
-                        ToolButton(title: adding ? "Looking…" : Verb.addToCalendar, icon: "calendar.badge.plus", key: nil, compact: !words,
-                                   help: "Add to calendar. Option-click to change it first") {
-                            Task { await model.addToCalendarClick() }
-                        }
-                        .disabled(busy || adding)
-                        .help("Adds this email's event to your calendar. If the email gives no date, the event page it links to is opened to find one.")
-                    }
-                }
-                IconMenu(icon: "ellipsis", label: "More", help: model.webLabel.map { "Forward, mark as unread, \($0.prefix(1).lowercased() + $0.dropFirst())" } ?? "Forward, mark as unread") {
-                    Button(Verb.forward) { model.forward() }.disabled(busy)
-                    Button(Verb.markUnread) { Task { await model.toggleUnread() } }.disabled(busy)
-                    if let web = model.webLabel {
-                        Divider()
-                        Button(web) { model.openInWeb() }
-                    }
+                if model.pane == .none {
+                    actions(row, words: words, busy: busy).transition(Moves.view(reduce: reduceMotion))
                 }
                 Spacer(minLength: 0)
                 if !compact {
-                    GlassIconButton(icon: "xmark", label: "Close email", help: "Close, Esc") { model.escape() }
+                    GlassIconButton(icon: "xmark", label: busy ? closeLabel : "Close email", help: busy ? closeHelp : "Close, Esc") { model.escape() }
+                        .disabled(locked)
                 }
             }
             .frame(height: Height.regular)
+        }
+    }
+
+    /// What the close circle closes while a pane is open.
+    private var closeLabel: String { model.pane == .draft ? "Close reply" : "Close" }
+    private var closeHelp: String { model.pane == .draft ? "Close reply, Esc. Your reply is kept." : "Close, Esc" }
+
+    /// Reply, the glass group and More: drawn only while no pane is open.
+    @ViewBuilder private func actions(_ row: InboxRow, words: Bool, busy: Bool) -> some View {
+        HStack(spacing: Space.m) {
+            // The one primary: never greyed. With the reply open it puts the caret back in it.
+            MailButton(title: row.thread.isReplied ? Verb.replyAgain : Verb.reply, icon: "arrowshape.turn.up.left", role: .primary,
+                       help: Verb.help(Verb.reply, key: "R")) { model.replyFromToolbar() }
+            ToolGroup {
+                if model.movesToInbox(row.id) {
+                    ToolButton(title: Verb.moveToInbox, icon: "tray.and.arrow.down", key: nil, compact: !words) { Task { await model.unarchive() } }
+                        .disabled(busy)
+                } else if !model.isArchived(row.id) {
+                    ToolButton(title: Verb.archive, icon: "archivebox", key: "E", compact: !words) { Task { await model.archive() } }
+                        .disabled(busy)
+                    ToolButton(title: Verb.snooze, icon: "clock", key: "B", compact: !words) {
+                        if model.snoozeMenuKey == row.id { model.snoozeMenuKey = nil } else { model.openSnoozeMenu(row.id) }
+                    }
+                    .disabled(busy)
+                    .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { ["toolbar": $0] }
+                }
+                if row.link == nil {
+                    // One click makes the task from the brief. Holding Option opens the form to change it first.
+                    ToolButton(title: model.addingTask ? Verb.adding : Verb.addTask, icon: "checkmark.circle", key: "T", compact: !words,
+                               busy: model.addingTask, help: "Add task, T. Option-click to change it first") {
+                        let edit = NSEvent.modifierFlags.contains(.option)
+                        Task { await model.startTask(edit: edit) }
+                    }
+                    .disabled(busy)
+                }
+                // Not when the brief already offers the email's event: its Add to calendar is right there.
+                if row.event == nil && model.event(for: row) == nil {
+                    // Works on any email: uses the event already found, else looks for one.
+                    let adding = model.addingEvent.contains(row.id)
+                    ToolButton(title: adding ? "Looking…" : Verb.addToCalendar, icon: "calendar.badge.plus", key: nil, compact: !words,
+                               help: "Add to calendar. Option-click to change it first") {
+                        Task { await model.addToCalendarClick() }
+                    }
+                    .disabled(busy || adding)
+                    .help("Adds this email's event to your calendar. If the email gives no date, the event page it links to is opened to find one.")
+                }
+            }
+            IconMenu(icon: "ellipsis", label: "More", help: model.webLabel.map { "Forward, mark as unread, \($0.prefix(1).lowercased() + $0.dropFirst())" } ?? "Forward, mark as unread") {
+                Button(Verb.forward) { model.forward() }.disabled(busy)
+                Button(Verb.markUnread) { Task { await model.toggleUnread() } }.disabled(busy)
+                if let web = model.webLabel {
+                    Divider()
+                    Button(web) { model.openInWeb() }
+                }
+            }
         }
     }
 
@@ -151,22 +174,19 @@ struct ReadingPane: View {
                 .frame(minHeight: Height.compact)
                 .accessibilityAddTraits(.isHeader)
             } else {
+                // The counts are in the list beside it, so the headline stands alone.
                 Text(model.paneHeadline).type(.title, .bold).foregroundStyle(ink.primary)
                     .frame(minHeight: Height.compact)
                     .accessibilityAddTraits(.isHeader)
-                Text(model.paneSubline).type(.body).foregroundStyle(ink.secondary)
             }
             if !model.isFirstSync, let next = model.nextNeedingName {
                 TextButton(title: "Next: \(next)", tone: .accent, size: .regular, help: "Next: \(next), N") { model.openNextNeeding() }
-                    .padding(.top, Space.m)
+                    .padding(.top, Space.s)
             }
             if model.needsAccount {
                 // No account yet: this is the first thing a new person sees, so it says what to do next.
                 ConnectCard(model: model).padding(.top, Space.m)
             }
-            Text("Press ? for keys")
-                .type(.note).foregroundStyle(ink.secondary).padding(.top, Space.s)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: Self.column, alignment: .leading)
         .padding(.horizontal, gutter)
@@ -207,7 +227,7 @@ struct EmailView: View {
 
             // A reply already waiting is read here, without opening the pane.
             if model.pane == .none, model.waitingReply(for: row) != nil || model.predraftingKey == row.id {
-                WaitingReplyCard(model: model, row: row).padding(.top, Space.l)
+                WaitingReplyCard(model: model, row: row).padding(.top, Space.xl)
             }
 
             if model.donePromptKey == row.id, let link = row.link, !link.done {
@@ -231,7 +251,9 @@ struct EmailView: View {
             }
             .transition(Moves.view(reduce: reduceMotion))
 
-            MessagesView(model: model, row: row, now: model.now).padding(.top, Space.xl)
+            // A reply above the letter (open, or waiting) is set off from it by a rule, so its words never run into hers.
+            let replyAbove = model.pane != .none || model.waitingReply(for: row) != nil || model.predraftingKey == row.id
+            MessagesView(model: model, row: row, now: model.now, ruled: replyAbove).padding(.top, Space.xl)
         }
         // On the whole column, so the thread slides down with the pane instead of snapping.
         .animation(Moves.spring(reduce: reduceMotion), value: model.pane)
@@ -366,22 +388,21 @@ struct DonePrompt: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        InfoCard {
-            Flow(spacing: Space.s, lineSpacing: Space.s) {
-                Text("You replied. Is \(Text(title).fontWeight(.semibold)) done?")
-                    .type(.body)
-                    .foregroundStyle(ink.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.trailing, Space.xs)
-                MailButton(title: model.completing ? "Marking…" : "Mark done", role: .primary, size: .compact, busy: model.completing) {
-                    Task { await model.markTaskDone() }
-                }
-                TextButton(title: "Not yet", tone: .quiet) { model.notYet() }
+        // Words on the sheet, with Mark done as the one filled button.
+        Flow(spacing: Space.s, lineSpacing: Space.s) {
+            Text("You replied. Is \(Text(title).fontWeight(.semibold)) done?")
+                .type(.body)
+                .foregroundStyle(ink.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.trailing, Space.xs)
+            MailButton(title: model.completing ? "Marking…" : "Mark done", role: .primary, size: .compact, busy: model.completing) {
+                Task { await model.markTaskDone() }
+            }
+            TextButton(title: "Not yet", tone: .quiet) { model.notYet() }
+                .padding(.leading, Space.l - Space.s)
+            if let next = model.nextNeedingName {
+                TextButton(title: "Next: \(next)", tone: .quiet, help: "Next: \(next), N") { model.openNextNeeding() }
                     .padding(.leading, Space.l - Space.s)
-                if let next = model.nextNeedingName {
-                    TextButton(title: "Next: \(next)", tone: .quiet, help: "Next: \(next), N") { model.openNextNeeding() }
-                        .padding(.leading, Space.l - Space.s)
-                }
             }
         }
     }
@@ -394,13 +415,13 @@ struct NextLine: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        InfoCard {
-            HStack(spacing: Space.s) {
-                Text("Sent.").type(.body).foregroundStyle(ink.secondary)
-                TextButton(title: "Next: \(name)", tone: .accent, help: "Next: \(name), N") { model.openNextNeeding() }
-                Spacer(minLength: 0)
-            }
+        // One line on the sheet, no card.
+        HStack(spacing: Space.l) {
+            Text("Sent.").type(.body).foregroundStyle(ink.secondary)
+            TextButton(title: "Next: \(name)", tone: .accent, help: "Next: \(name), N") { model.openNextNeeding() }
+            Spacer(minLength: 0)
         }
+        .frame(minHeight: Height.compact)
     }
 }
 
@@ -465,7 +486,7 @@ enum ThreadFold {
     }
 }
 
-/// The task as Woozy Todo shows it: tick, title, project dot, date; and the line under it.
+/// The task as Woozy Todo shows it: tick, title, project dot, date. Its tick says whether it is done, so no line under it.
 struct WoozyRow: View {
     var link: TaskLink
     var deadline: BriefDeadline?
@@ -473,34 +494,28 @@ struct WoozyRow: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            // The in-flow card at object depth, hung like the brief so the title sits on the text edge.
-            InfoCard(elevation: .object) {
-                HStack(spacing: Space.s) {
-                    Tick(done: link.done)
-                    Text(link.title)
-                        .type(.body)
-                        .strikethrough(link.done, color: ink.secondary)
-                        .foregroundStyle(link.done ? ink.secondary : ink.primary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let dot = ink.projectDot(link.project) {
-                        Dot(color: dot).help(link.project ?? "")
-                    }
-                    if let label = dueLabel {
-                        Text(label.short).type(.note, label.tone == .plain ? .regular : .semibold).foregroundStyle(ink.tone(label.tone))
-                    } else {
-                        Text("No date").type(.note).foregroundStyle(ink.secondary)
-                    }
+        // The in-flow card at object depth, hung like the brief so the title sits on the text edge.
+        InfoCard(elevation: .object) {
+            HStack(spacing: Space.s) {
+                Tick(done: link.done)
+                Text(link.title)
+                    .type(.body)
+                    .strikethrough(link.done, color: ink.secondary)
+                    .foregroundStyle(link.done ? ink.secondary : ink.primary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let dot = ink.projectDot(link.project) {
+                    Dot(color: dot).help(link.project ?? "")
+                }
+                if let label = dueLabel {
+                    Text(label.short).type(.note, label.tone == .plain ? .regular : .semibold).foregroundStyle(ink.tone(label.tone))
+                } else {
+                    Text("No date").type(.note).foregroundStyle(ink.secondary)
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(spoken)
-
-            Text(link.done ? "Done in Woozy Todo." : "In Woozy Todo, linked to this email.")
-                .type(.note)
-                .foregroundStyle(ink.secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
     }
 
     private var dueLabel: DeadlineLabel? {
@@ -516,20 +531,19 @@ struct WoozyRow: View {
     }
 }
 
-/// One message's heading in a thread: a rule, who wrote it, and when at the trailing end. Folded, its first sentence sits
-/// between the two in quiet ink. Muted, the name steps back too (a single message, already introduced by the sender line).
+/// One message's heading in a thread of two or more: a rule, who wrote it, and when at the trailing end. Folded, its first
+/// sentence sits between the two in quiet ink, and the name steps back too. A one-message email has no heading.
 struct MessageHeader: View {
     var name: String
     var date: String
     var folded: String? = nil
-    var muted = false
     @Environment(\.ink) private var ink
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             Rectangle().fill(ink.rule).frame(height: ink.hairline)
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                Text(name).type(.body, .semibold).foregroundStyle(muted || folded != nil ? ink.secondary : ink.primary).lineLimit(1)
+                Text(name).type(.body, .semibold).foregroundStyle(folded != nil ? ink.secondary : ink.primary).lineLimit(1)
                     .layoutPriority(1)
                 if let folded {
                     Text(folded).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
@@ -546,15 +560,17 @@ struct MessagesView: View {
     @Bindable var model: AppModel
     var row: InboxRow
     var now: Date
+    /// A one-message email under a reply: a hairline above its words, still with no name or time.
+    var ruled = false
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if row.thread.messages.count == 1, let message = row.thread.messages.first {
-                // The sender line above already introduced it, so its heading is muted.
+                // The sender line above already says who and when, so the words start straight under the brief.
                 VStack(alignment: .leading, spacing: Space.m) {
-                    MessageHeader(name: message.isFromMe ? "You" : message.from.displayName, date: fullTime(message.date, now: now), muted: true)
+                    if ruled { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
                     bodyText(message)
                     files(message)
                 }
