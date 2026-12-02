@@ -25,6 +25,15 @@ Intelligence & Siri). That is the model that reads your mail, and it does so on 
 To see it before connecting anything, click **Look around with sample mail** on the first screen. That opens the app
 on made-up mail. Quit and reopen it to come back.
 
+## Updates
+
+Woozy Mail checks for a new version once a day and asks before installing it. To look straight away, use
+**Woozy Mail > Check for updates…**. Updates are signed, and the app refuses one that is not signed with the key it
+was built with.
+
+Version 0.1.0 cannot update itself. If you have it, download the newest disk image by hand once, as above; from then
+on updates come by themselves.
+
 ## First launch
 
 The app asks **whose mail this is**: your name, how you sign off to people you know and to formal contacts, and a few
@@ -103,7 +112,7 @@ words after "sounds like", used by the small on-device model) and the full `styl
 
 ## Build it yourself
 
-Needs macOS 26 and Swift 6.2 (Xcode 26 command-line tools). No third-party packages.
+Needs macOS 26 and Swift 6.2 (Xcode 26 command-line tools). One package: [Sparkle](https://sparkle-project.org), for updates.
 
 ```sh
 swift build
@@ -112,7 +121,10 @@ swift run WoozyMail --demo     # made-up mail, nothing connected
 swift run WoozyMail            # the live app: your real accounts
 Scripts/package-app.sh         # dist/Woozy Mail.app
 Scripts/make-dmg.sh            # dist/Woozy-Mail-<version>.dmg
+Scripts/release.sh 0.2.1 3     # a release's files; see RELEASING.md
 ```
+
+The version is set in `Scripts/version.sh`.
 
 Tests never touch real mail, a real `claude` login or a real task list. The people and companies in the sample mail
 and the tests are made up.

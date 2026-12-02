@@ -527,6 +527,8 @@ enum Verb {
     static let changeFirst = "Change first"
     static let close = "Close"
     static let discardDraft = "Discard draft"
+    /// The app menu item that opens another window, so it carries an ellipsis.
+    static let checkForUpdates = "Check for updates…"
     static let attach = "Attach"
     static let join = "Join"
     /// The link out to a call, in a card's link row.

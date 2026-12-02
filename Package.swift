@@ -1,4 +1,4 @@
-// Defines Woozy Mail: shared core types, the Gmail and Outlook providers, the Claude and on-device engines, the calendar bridge, the event page reader, the Woozy Todo bridge, the mail service, and the SwiftUI app.
+// Defines Woozy Mail: shared core types, the Gmail and Outlook providers, the Claude and on-device engines, the calendar bridge, the event page reader, the Woozy Todo bridge, the mail service, and the SwiftUI app (which updates itself with Sparkle).
 // swift-tools-version: 6.2
 
 import PackageDescription
@@ -8,6 +8,10 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .executable(name: "WoozyMail", targets: ["WoozyMail"]),
+    ],
+    dependencies: [
+        // Automatic updates. Pinned exactly: a new Sparkle is taken on purpose, not by a resolve.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
     ],
     targets: [
         .target(name: "WoozyMailCore"),
@@ -22,7 +26,8 @@ let package = Package(
         .executableTarget(
             name: "WoozyMail",
             dependencies: ["WoozyMailCore", "WoozyMailGmail", "WoozyMailOutlook", "WoozyMailClaude", "WoozyMailLocal", "WoozyMailCalendar",
-                           "WoozyMailEvents", "WoozyMailTodo", "WoozyMailService"]
+                           "WoozyMailEvents", "WoozyMailTodo", "WoozyMailService",
+                           .product(name: "Sparkle", package: "Sparkle")]
         ),
         .testTarget(name: "WoozyMailCoreTests", dependencies: ["WoozyMailCore"]),
         .testTarget(name: "WoozyMailGmailTests", dependencies: ["WoozyMailGmail"]),

@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, the Mail, Message, View, Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView, Check for updates… in the app menu, the Mail, Message, View, Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -10,6 +10,8 @@ struct WoozyMailApp: App {
     /// When the app last went to the back, so coming back after a while fetches the calendar again.
     @State private var awaySince: Date?
     @State private var tasksWatch: Task<Void, Never>?
+    /// Checks for a new version once a day. Nil in the demo and outside the packaged app.
+    @State private var updates = Updates.start()
 
     init() {
         let arguments = CommandLine.arguments
@@ -81,6 +83,7 @@ struct WoozyMailApp: App {
         .defaultSize(width: 1180, height: 800)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            UpdateCommands(updates: updates)
             CommandGroup(replacing: .appSettings) {
                 Button("Your Name and Sign-off…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
             }

@@ -14,7 +14,8 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 # The window a person sees: the app, and where to drag it.
-cp -R "$APP" "$STAGE/Woozy Mail.app"
+ditto "$APP" "$STAGE/Woozy Mail.app"
+codesign --verify --deep --strict "$STAGE/Woozy Mail.app"
 ln -s /Applications "$STAGE/Applications"
 
 rm -f "$DMG"
