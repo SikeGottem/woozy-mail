@@ -73,14 +73,21 @@ private struct FaceBody: View {
 }
 
 /// The keyboard focus ring: `Stroke.ring` in accent, 2 pt outside the control, at its radius plus 2.
-private struct FocusRing: ViewModifier {
+///
+/// `isFocused` is true for everything inside a focused focusable ancestor, not only for the control that has focus. A button
+/// takes keyboard focus only while the Mac's keyboard navigation is on; with it off, a true `isFocused` can only have come from
+/// a container around it, which would light every control inside at once. So the ring needs both.
+struct FocusRing: ViewModifier {
     var radius: CGFloat
     @Environment(\.isFocused) private var focused
     @Environment(\.ink) private var ink
 
+    /// Whether a control draws its ring: focused, and able to hold keyboard focus at all.
+    static func draws(focused: Bool, keyboardNavigation: Bool) -> Bool { focused && keyboardNavigation }
+
     func body(content: Content) -> some View {
         content.overlay {
-            if focused {
+            if Self.draws(focused: focused, keyboardNavigation: NSApplication.shared.isFullKeyboardAccessEnabled) {
                 RoundedRectangle(cornerRadius: radius + 2, style: .continuous)
                     .strokeBorder(ink.accent, lineWidth: Stroke.ring)
                     .padding(-2 - Stroke.ring / 2)

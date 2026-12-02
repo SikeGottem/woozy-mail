@@ -57,7 +57,7 @@ enum TaskDue {
     }
 }
 
-/// Scope, status, grouping, sort and Hide done, as one wrapping line of menu words. The board leaves out grouping and status.
+/// Scope, status, grouping, sort and Hide done, as one wrapping line: the Mac's own pop-up menus and a plain checkbox. The board leaves out grouping and status.
 struct TaskFilterBar: View {
     var model: ProjectsModel
     var showsGroup = true
@@ -66,7 +66,7 @@ struct TaskFilterBar: View {
 
     var body: some View {
         Flow(spacing: Space.xl, lineSpacing: Space.xs) {
-            MenuWord(title: scopeTitle, style: .note, label: "Which tasks") {
+            SystemMenu(title: scopeTitle, label: "Which tasks", bezel: true) {
                 taskMenuItem("All tasks", on: model.table.scope == .all) { model.table.scope = .all }
                 taskMenuItem("Not in a project", on: model.table.scope == .loose) { model.table.scope = .loose }
                 Divider()
@@ -75,7 +75,7 @@ struct TaskFilterBar: View {
                 }
             }
             if showsStatus {
-                MenuWord(title: model.table.standing?.label ?? "Any status", style: .note, label: "Status") {
+                SystemMenu(title: model.table.standing?.label ?? "Any status", label: "Status", bezel: true) {
                     taskMenuItem("Any status", on: model.table.standing == nil) { model.table.standing = nil }
                     Divider()
                     ForEach(ProjectsModel.Standing.allCases, id: \.self) { standing in
@@ -85,7 +85,7 @@ struct TaskFilterBar: View {
             }
             if showsGroup {
                 labelled("Group by") {
-                    MenuWord(title: model.table.group.label.lowercased(), style: .note, label: "Group by") {
+                    SystemMenu(title: model.table.group.label.lowercased(), label: "Group by", bezel: true) {
                         ForEach(ProjectsModel.TableGroup.allCases, id: \.self) { group in
                             taskMenuItem(group.label, on: model.table.group == group) { model.table.group = group }
                         }
@@ -93,13 +93,13 @@ struct TaskFilterBar: View {
                 }
             }
             labelled("Sort by") {
-                MenuWord(title: model.table.sort.label.lowercased(), style: .note, label: "Sort by") {
+                SystemMenu(title: model.table.sort.label.lowercased(), label: "Sort by", bezel: true) {
                     ForEach(ProjectsModel.TableSort.allCases, id: \.self) { sort in
                         taskMenuItem(sort.label, on: model.table.sort == sort) { model.table.sort = sort }
                     }
                 }
             }
-            Chip(kind: .toggle, title: "Hide done", on: model.table.hideDone) { model.table.hideDone.toggle() }
+            CheckWord(title: "Hide done", on: Binding(get: { model.table.hideDone }, set: { model.table.hideDone = $0 }))
         }
         .padding(.top, Space.l)
     }
@@ -150,7 +150,8 @@ struct ProjectTableView: View {
                         ForEach(sections) { section in
                             TableSectionHeader(model: model, section: section)
                             ForEach(section.rows) { row in
-                                TableRowView(model: model, row: row, wide: wide, widths: (statusWidth, projectWidth, dueWidth, afterWidth))
+                                TableRowView(model: model, row: row, wide: wide, showsProject: showsProject,
+                                             widths: (statusWidth, projectWidth, dueWidth, afterWidth))
                             }
                         }
                     }
@@ -162,11 +163,14 @@ struct ProjectTableView: View {
         }
     }
 
+    /// Grouped by project, each group's heading already names it: the column would only repeat it.
+    private var showsProject: Bool { model.table.group != .project }
+
     private func header(wide: Bool) -> some View {
         HStack(spacing: Space.l) {
             Text("Task").frame(maxWidth: .infinity, alignment: .leading)
             Text("Where").frame(width: statusWidth, alignment: .leading)
-            Text("Project").frame(width: projectWidth, alignment: .leading)
+            if showsProject { Text("Project").frame(width: projectWidth, alignment: .leading) }
             Text("Due").frame(width: dueWidth, alignment: .leading)
             if wide { Text("After").frame(width: afterWidth, alignment: .leading) }
         }
@@ -182,6 +186,14 @@ struct ProjectTableView: View {
 private struct TableSectionHeader: View {
     var model: ProjectsModel
     var section: ProjectsModel.TaskSection
+
+    /// The group's count, as the tree counts: steps only, with any ideas said apart ("16 steps, 3 ideas").
+    static func count(_ section: ProjectsModel.TaskSection) -> String {
+        let ideas = section.rows.count { $0.step.isIdea }
+        let steps = section.rows.count - ideas
+        guard ideas > 0, steps > 0 else { return "\(section.rows.count)" }
+        return "\(steps) \(steps == 1 ? "step" : "steps"), \(ideas) \(ideas == 1 ? "idea" : "ideas")"
+    }
     @Environment(\.ink) private var ink
     @State private var targeted = false
 
@@ -193,7 +205,7 @@ private struct TableSectionHeader: View {
                 if section.standing == nil { TaskProjectMark(project: section.project) }
                 else if let standing = section.standing { Dot(color: standing.colour(ink), size: 9) }
                 Text(section.title).type(.note, .semibold).foregroundStyle(ink.secondary)
-                Text("\(section.rows.count)").type(.note).foregroundStyle(ink.secondary).monospacedDigit()
+                Text(Self.count(section)).type(.note).foregroundStyle(ink.secondary).monospacedDigit()
                 Spacer(minLength: 0)
             }
             .frame(minHeight: Height.compact)
@@ -219,6 +231,7 @@ private struct TableRowView: View {
     var model: ProjectsModel
     var row: ProjectsModel.TaskRow
     var wide: Bool
+    var showsProject = true
     var widths: (status: CGFloat, project: CGFloat, due: CGFloat, after: CGFloat)
     @Environment(\.ink) private var ink
     @State private var hovering = false
@@ -234,7 +247,7 @@ private struct TableRowView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             statusMenu.frame(width: widths.status, alignment: .leading)
-            projectMenu.frame(width: widths.project, alignment: .leading)
+            if showsProject { projectMenu.frame(width: widths.project, alignment: .leading) }
             due.frame(width: widths.due, alignment: .leading)
             if wide { after.frame(width: widths.after, alignment: .leading) }
         }
@@ -254,21 +267,20 @@ private struct TableRowView: View {
 
     /// An idea is in the project but not on the tree yet: it says so rather than "Can start".
     private var statusMenu: some View {
-        MenuWord(title: row.step.isIdea ? "Idea" : row.standing.label, style: .note,
-                 dot: row.step.isIdea ? ink.rule : row.standing.colour(ink), label: "Where it is") {
+        SystemMenu(title: row.step.isIdea ? "Idea" : row.standing.label,
+                   dot: row.step.isIdea ? ink.rule : row.standing.colour(ink), label: "Where it is") {
             // The engine keeps a done task done; only one finished here this session can be put back.
             if row.standing != .done || model.canReopen(row.step.id) {
-                taskMenuItem("Doing now", on: row.standing == .doingNow) { _ = model.setStatus(task: row.step.id, .inProgress) }
-                taskMenuItem("To do", on: row.standing == .canStart || row.standing == .waiting) { _ = model.setStatus(task: row.step.id, .todo) }
+                taskMenuItem("Doing now", on: row.standing == .doingNow) { _ = model.start(row.step.id) }
+                taskMenuItem(Verb.notStarted, on: row.standing == .canStart || row.standing == .waiting) { _ = model.setStatus(task: row.step.id, .todo) }
             }
             taskMenuItem("Done", on: row.standing == .done) { _ = model.setStatus(task: row.step.id, .done) }
         }
     }
 
     private var projectMenu: some View {
-        MenuWord(title: ProjectsModel.short(row.project?.name ?? "Not in a project", 20), style: .note,
-                 colour: row.project == nil ? ink.secondary : ink.primary,
-                 dot: row.project.map { ink.projectColour($0) }, label: "Project") {
+        SystemMenu(title: ProjectsModel.short(row.project?.name ?? "Not in a project", 20),
+                   dot: row.project.map { ink.projectColour($0) }, colour: row.project == nil ? ink.secondary : ink.primary, label: "Project") {
             ForEach(model.projects.filter { $0.status != .archived }) { project in
                 taskMenuItem(project.name, on: row.project?.id == project.id) { _ = model.move(row.step.id, toProject: project.id) }
             }

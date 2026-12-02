@@ -1,4 +1,4 @@
-// Made-up projects for --demo, the stills and tests: the prototype's robot arm with its ideas, more made-up projects and loose errands, every write kept in memory with loop refusal and Undo, and a planner that answers the same way every time.
+// Made-up projects for --demo, the stills and tests: the prototype's robot arm with its ideas, a real-sized arm build, more made-up projects and loose errands, every write kept in memory with loop refusal and Undo, and a planner that answers the same way every time.
 import Foundation
 import WoozyMailCore
 
@@ -53,6 +53,7 @@ final class SampleProjects: ProjectSource, @unchecked Sendable {
             Project(id: 4, name: "Site studio", icon: "graduationcap", color: ProjectPalette.hex(3), status: .active),
             Project(id: 5, name: "Kitchen shelves", icon: "house", color: ProjectPalette.hex(4), status: .onHold),
             Project(id: 6, name: "Saltline photos", icon: "camera", color: ProjectPalette.hex(6), status: .done),
+            Project(id: 7, name: "Arm build", icon: "cpu", color: ProjectPalette.hex(7), status: .active),
         ]
         let items: [Item] = [
             // The prototype's robot arm, ids and links as drawn there.
@@ -97,6 +98,26 @@ final class SampleProjects: ProjectSource, @unchecked Sendable {
             // Saltline photos, done.
             Item(id: 70, title: "Shoot the Saltline set", status: .done, sortOrder: 0, projectID: 6),
             Item(id: 71, title: "Edit and send the photos", status: .done, sortOrder: 1, projectID: 6, after: [70]),
+            // Arm build: a real-sized project (16 steps, four lanes' worth of side chains, long titles), nothing done yet.
+            Item(id: 450, title: "Print the Lego test piece to check printer sizing", sortOrder: 0, projectID: 7),
+            Item(id: 451, title: "Print the follower arm parts", sortOrder: 1, projectID: 7, after: [450]),
+            Item(id: 452, title: "Order 6 follower servos (12V 30 kg ST3215)", sortOrder: 2, projectID: 7),
+            Item(id: 453, title: "Order 2 servo control boards", sortOrder: 3, projectID: 7),
+            Item(id: 454, title: "Buy power supplies, USB-C cables, clamps and screwdrivers", sortOrder: 4, projectID: 7, after: [453]),
+            Item(id: 455, title: "Set the follower servo IDs and centre them", sortOrder: 5, projectID: 7, after: [452, 453, 454]),
+            Item(id: 456, title: "Assemble the follower arm", sortOrder: 6, projectID: 7, after: [451, 455]),
+            Item(id: 457, title: "Install LeRobot and calibrate the follower", sortOrder: 7, projectID: 7, after: [456]),
+            Item(id: 458, title: "Order 6 leader servos from Feetech (1 / 2 / 3 gear split)", sortOrder: 8, projectID: 7),
+            Item(id: 459, title: "Print the leader arm parts", sortOrder: 9, projectID: 7, after: [450]),
+            Item(id: 460, title: "Set the leader servo IDs and centre them", sortOrder: 10, projectID: 7, after: [453, 454, 458]),
+            Item(id: 461, title: "Assemble the leader arm", sortOrder: 11, projectID: 7, after: [459, 460]),
+            Item(id: 462, title: "Teleoperate: follower copies the leader", sortOrder: 12, projectID: 7, after: [457, 461]),
+            Item(id: 463, title: "Get a webcam for recording demos", sortOrder: 13, projectID: 7),
+            Item(id: 464, title: "Record demos of one simple task", sortOrder: 14, projectID: 7, after: [462, 463]),
+            Item(id: 465, title: "Train a policy and let the arm do the task itself", sortOrder: 15, projectID: 7, after: [464]),
+            Item(id: 466, title: "Feel-through gripper with touch feedback", sortOrder: 16, isIdea: true, projectID: 7),
+            Item(id: 467, title: "Camera hand tracking as a second way to drive it", sortOrder: 17, isIdea: true, projectID: 7),
+            Item(id: 468, title: "Handheld gripper for recording demos (UMI style)", sortOrder: 18, isIdea: true, projectID: 7),
             // Not in a project.
             Item(id: 50, title: "Pick up dry cleaning", dueDate: day(0), sortOrder: 0),
             Item(id: 52, title: "Renew the library card", sortOrder: 1),

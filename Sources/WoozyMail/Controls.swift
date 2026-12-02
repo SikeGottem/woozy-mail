@@ -333,6 +333,108 @@ struct MenuWord<Items: View>: View {
     }
 }
 
+/// The Tasks screen's menus (a task's status and project, the table's filters): the Mac's own pull-down, at note size, with the
+/// system's chevron and the system's menu. In a row it is borderless (words and chevron); in the filter bar it has the pop-up
+/// button's bezel, so it reads as a control. Drawn as its face in pictures, where AppKit controls do not draw.
+struct SystemMenu<Items: View>: View {
+    var title: String
+    var dot: Color?
+    var colour: Color?
+    /// For VoiceOver: what is being picked.
+    var label: String
+    /// The pop-up button's rounded bezel, for a menu that stands on its own (the filter bar).
+    var bezel = false
+    @ViewBuilder var items: Items
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    var body: some View {
+        if isSnapshot {
+            HStack(spacing: Space.xs) {
+                if let dot { Dot(color: dot, size: 8) }
+                Text(title).type(.note).foregroundStyle(colour ?? ink.primary).lineLimit(1)
+                Image(systemName: bezel ? "chevron.up.chevron.down" : "chevron.down").icon(IconSize.inline - 3, .semibold)
+                    .foregroundStyle(ink.secondary)
+            }
+            .padding(.horizontal, bezel ? Space.s : 0)
+            .frame(minHeight: bezel ? 22 : Height.compact)
+            .background {
+                if bezel {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ink.paper)
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ink.rule, lineWidth: Stroke.outline))
+                }
+            }
+            .frame(minHeight: Height.compact)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityValue(title)
+        } else {
+            // A system menu draws only words and symbols in its label, so the dot sits just before it.
+            HStack(spacing: 6) {
+                if let dot { Dot(color: dot, size: 8) }
+                menu
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityLabel(label)
+                    .accessibilityValue(title)
+            }
+            .frame(minHeight: Height.compact)
+        }
+    }
+
+    @ViewBuilder private var menu: some View {
+        let words = Text(title).type(.note).foregroundStyle(colour ?? ink.primary).lineLimit(1)
+        if bezel {
+            Menu { items } label: { words }
+                .menuStyle(.button)
+                .buttonStyle(.bordered)
+                .menuIndicator(.visible)
+        } else {
+            Menu { items } label: { words }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .menuIndicator(.visible)
+                .tint(ink.primary)
+        }
+    }
+}
+
+/// A plain checkbox with note words, the Mac's own: the table's Hide done. Drawn as its face in pictures.
+struct CheckWord: View {
+    var title: String
+    @Binding var on: Bool
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    var body: some View {
+        if isSnapshot {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .fill(on ? ink.accent : ink.paper)
+                    .overlay {
+                        if on {
+                            Image(systemName: "checkmark").icon(9, .bold).foregroundStyle(ink.onAccent)
+                        } else {
+                            RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(ink.rule, lineWidth: Stroke.outline)
+                        }
+                    }
+                    .frame(width: 14, height: 14)
+                Text(title).type(.note).foregroundStyle(ink.primary)
+            }
+            .frame(minHeight: Height.compact)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue(on ? "On" : "Off")
+        } else {
+            Toggle(isOn: $on) { Text(title).type(.note).foregroundStyle(ink.primary) }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .type(.note)
+                .frame(minHeight: Height.compact)
+        }
+    }
+}
+
 /// A menu in a box form (the task strip's project and priority, the From address): the `BoxField` look, the chosen value and
 /// an up-down chevron. Never a system pop-up. Drawn as its face in pictures.
 struct Dropdown<Items: View>: View {

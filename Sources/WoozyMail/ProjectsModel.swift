@@ -734,6 +734,10 @@ final class ProjectsModel {
         })
     }
 
+    /// Not started to Doing now, in one click: the card's Start, a can-start step's circle on the tree, its right-click menu.
+    @discardableResult
+    func start(_ id: Int) -> Task<Void, Never> { setStatus(task: id, .inProgress) }
+
     /// Whether a done task can be put back to do: only one marked done here this session (see `completions`).
     func canReopen(_ id: Int) -> Bool { completions[id] != nil }
 
@@ -1082,6 +1086,33 @@ final class ProjectsModel {
             if previewDetail != nil { previewDetail = nil }
             if previewLayout != nil { previewLayout = nil }
         }
+    }
+
+    /// The open project's tree packed into at most `lanes` lanes, for a sheet too narrow for four wide ones. Four is `layout`.
+    func layout(lanes: Int) -> TrunkLayout? {
+        lanes >= 4 ? layout : detail.map { Self.narrow($0, lanes: lanes, cache: &narrowCache) }
+    }
+
+    /// The proposal's tree at the same lane count.
+    func previewLayout(lanes: Int) -> TrunkLayout? {
+        lanes >= 4 ? previewLayout : previewDetail.map { Self.narrow($0, lanes: lanes, cache: &narrowCache) }
+    }
+
+    /// Narrow trees already laid out, so a redraw does not lay one out again: the layout tries many lane choices.
+    @ObservationIgnored private var narrowCache: [NarrowKey: TrunkLayout] = [:]
+
+    private struct NarrowKey: Hashable {
+        var detail: ProjectDetail
+        var lanes: Int
+    }
+
+    private static func narrow(_ detail: ProjectDetail, lanes: Int, cache: inout [NarrowKey: TrunkLayout]) -> TrunkLayout {
+        let key = NarrowKey(detail: detail, lanes: lanes)
+        if let known = cache[key] { return known }
+        if cache.count > 8 { cache.removeAll() }
+        let laid = TrunkLayout(detail: detail, maxLanes: lanes)
+        cache[key] = laid
+        return laid
     }
 
     private static func layOut(_ detail: ProjectDetail) -> TrunkLayout {

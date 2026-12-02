@@ -152,8 +152,13 @@ private struct ProjectRow: View {
                     ProjectIcon(project: project)
                     VStack(alignment: .leading, spacing: Space.hair) {
                         Text(project.name).type(.body).foregroundStyle(ink.primary).lineLimit(1)
-                        Text(TrunkLayout.whereItsAt(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
-                            .truncationMode(.tail)
+                        // Where it's at in full when it fits; otherwise only what is in progress, never cut mid-phrase.
+                        ViewThatFits(in: .horizontal) {
+                            Text(TrunkLayout.whereItsAt(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                            Text(TrunkLayout.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                            Text(TrunkLayout.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                     }
                     Spacer(minLength: Space.s)
                 }

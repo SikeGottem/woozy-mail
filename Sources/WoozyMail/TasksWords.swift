@@ -15,4 +15,11 @@ extension Verb {
     static let notAProject = "Not a project"
     static let removeFromProject = "Remove from project"
     static let undoDone = "Undo done"
+    /// A step not started yet, to Doing now.
+    static let start = "Start"
+    /// A step in progress, back to not started.
+    static let pause = "Pause"
+    /// A step still waiting on others, to Doing now all the same.
+    static let startAnyway = "Start anyway"
+    static let notStarted = "Not started"
 }

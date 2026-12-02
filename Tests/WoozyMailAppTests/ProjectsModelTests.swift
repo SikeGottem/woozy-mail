@@ -378,6 +378,86 @@ private final class Notes {
         #expect(model.standing(model.step(13)!) == .canStart)
     }
 
+    @Test func startIsOneClickToDoingNowAndUndoable() async {
+        let source = FakeProjects()
+        let (model, notes) = await make(source)
+        #expect(model.standing(model.step(14)!) == .canStart)
+        let write = model.start(14)
+        #expect(model.step(14)?.status == .inProgress, "drawn at once")
+        await write.value
+        #expect(source.writes == ["status 14 in_progress"])
+        #expect(notes.last?.text.hasPrefix("Doing now: ") == true)
+        #expect(notes.last?.action != nil, "the note offers Undo")
+        // Pause puts it back to not started.
+        await model.setStatus(task: 14, .todo).value
+        #expect(model.step(14)?.status == .todo)
+    }
+
+    @Test func aFocusRingNeedsKeyboardNavigationNotJustAFocusedContainer() {
+        // A container that has focus makes everything inside it read as focused; without keyboard navigation no button can
+        // hold focus itself, so none of them draws a ring.
+        #expect(!FocusRing.draws(focused: true, keyboardNavigation: false))
+        #expect(FocusRing.draws(focused: true, keyboardNavigation: true))
+        #expect(!FocusRing.draws(focused: false, keyboardNavigation: true))
+    }
+
+    /// The Arm build sample a little way in: the test piece done, the follower arm parts in progress.
+    static let armUnderWay: [ProjectStep] = [
+        ProjectStep(id: 450, title: "Print the Lego test piece to check printer sizing", status: .done, sortOrder: 0),
+        ProjectStep(id: 451, title: "Print the follower arm parts", status: .inProgress, sortOrder: 1, after: [450]),
+        ProjectStep(id: 452, title: "Order 6 follower servos (12V 30 kg ST3215)", sortOrder: 2),
+        ProjectStep(id: 453, title: "Order 2 servo control boards", sortOrder: 3),
+        ProjectStep(id: 454, title: "Buy power supplies, USB-C cables, clamps and screwdrivers", sortOrder: 4, after: [453]),
+        ProjectStep(id: 455, title: "Set the follower servo IDs and centre them", sortOrder: 5, after: [452, 453, 454]),
+        ProjectStep(id: 456, title: "Assemble the follower arm", sortOrder: 6, after: [451, 455]),
+        ProjectStep(id: 457, title: "Install LeRobot and calibrate the follower", sortOrder: 7, after: [456]),
+        ProjectStep(id: 458, title: "Order 6 leader servos from Feetech (1 / 2 / 3 gear split)", sortOrder: 8),
+        ProjectStep(id: 459, title: "Print the leader arm parts", sortOrder: 9, after: [450]),
+        ProjectStep(id: 460, title: "Set the leader servo IDs and centre them", sortOrder: 10, after: [453, 454, 458]),
+        ProjectStep(id: 461, title: "Assemble the leader arm", sortOrder: 11, after: [459, 460]),
+        ProjectStep(id: 462, title: "Teleoperate: follower copies the leader", sortOrder: 12, after: [457, 461]),
+        ProjectStep(id: 463, title: "Get a webcam for recording demos", sortOrder: 13),
+        ProjectStep(id: 464, title: "Record demos of one simple task", sortOrder: 14, after: [462, 463]),
+        ProjectStep(id: 465, title: "Train a policy and let the arm do the task itself", sortOrder: 15, after: [464]),
+    ]
+
+    @Test(arguments: [1000.0, 1180.0, 1270.0])
+    func aStepsCardNeverCoversTheStepInProgressAndEndsAboveTheEdge(width: Double) {
+        let lanes = TrunkFrame.laneCap(availableWidth: width)
+        let layout = TrunkLayout(steps: Self.armUnderWay, maxLanes: lanes)
+        let frame = TrunkFrame(layout: layout, availableWidth: width)
+        let doing = layout.nodes.first { $0.state == .doingNow }!
+        let card = CGSize(width: ProjectStepCard.width, height: 300)
+        let bottom: CGFloat = 860
+        for node in layout.nodes where node.id != doing.id && node.state != .done {
+            let origin = frame.cardOrigin(for: node, in: layout, card: card, bottom: bottom)
+            let rect = CGRect(origin: origin, size: card)
+            #expect(!rect.intersects(frame.box(of: doing, in: layout)), "the card for \(node.id) covers the step in progress")
+            #expect(!rect.intersects(frame.box(of: node, in: layout)), "the card for \(node.id) covers its own step")
+            #expect(rect.maxY <= bottom, "the card for \(node.id) runs past the sheet's edge")
+            #expect(rect.minX >= 0 && rect.maxX <= frame.width)
+        }
+    }
+
+    @Test func aDoneRowAboveTheLineRunsOnToTheNextStepInItsRow() {
+        let layout = TrunkLayout(steps: Self.armUnderWay, maxLanes: 4)
+        let frame = TrunkFrame(layout: layout, availableWidth: 1180)
+        let done = layout.node(450)!
+        #expect(done.isCompressed)
+        #expect(frame.width(of: done, in: layout) > frame.nodeWidth, "nothing else is in its row, so it runs on to the edge")
+        #expect(frame.width(of: layout.node(451)!, in: layout) == frame.nodeWidth)
+    }
+
+    @Test func aHyphenInsideAWordNeverBreaks() {
+        #expect(TrunkWords.display("Buy USB-C cables") == "Buy USB\u{2011}C cables")
+        #expect(TrunkWords.display("Plan it - then go") == "Plan it - then go", "a dash between words still breaks")
+    }
+
+    @Test func thePulseFadesAsItGrowsAndTheCardEdgeFadesByMidBeat() {
+        #expect(Pulse.ringOpacity(0) > Pulse.ringOpacity(0.5) && Pulse.ringOpacity(1) == 0)
+        #expect(Pulse.edgeOpacity(0) > 0 && Pulse.edgeOpacity(0.5) == 0)
+    }
+
     @Test func boardDropsSetStatus() async {
         let source = FakeProjects()
         let (model, _) = await make(source)

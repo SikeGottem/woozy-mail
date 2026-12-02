@@ -714,6 +714,30 @@ func stageCases() -> [StageCase] {
             await model.projects.sortWithAI().value
         },
         StageCase(name: "tasks-tree-stub") { model, _ in await showProject(model, 4) },
+        // A real-sized project (Arm build: 16 steps, long titles) at about 1000, 1180 and 1270 of sheet (windows of 1316, 1550 and
+        // 1640), then as it stands once a step is under way: one done, one doing now.
+        StageCase(name: "tasks-tree-arm-1000", height: 1180, width: 1316) { model, _ in await showProject(model, 7) },
+        StageCase(name: "tasks-tree-arm-1000-dark", dark: true, height: 1180, width: 1316) { model, _ in await showProject(model, 7) },
+        StageCase(name: "tasks-tree-arm-1180", height: 1180, width: 1550) { model, _ in await showProject(model, 7) },
+        StageCase(name: "tasks-tree-arm-1180-dark", dark: true, height: 1180, width: 1550) { model, _ in await showProject(model, 7) },
+        StageCase(name: "tasks-tree-arm-1270", height: 1180, width: 1640) { model, _ in await showProject(model, 7) },
+        StageCase(name: "tasks-tree-arm-doing", height: 1180, width: 1316) { model, _ in await showArmUnderWay(model) },
+        StageCase(name: "tasks-tree-arm-doing-dark", dark: true, height: 1180, width: 1316) { model, _ in await showArmUnderWay(model) },
+        // The card of the step in progress (Done is its one action, Pause puts it back) and of one that can start (Start).
+        StageCase(name: "tasks-tree-arm-card", height: 1000, width: 1316) { model, _ in
+            await showArmUnderWay(model)
+            model.projects.openStep(451)
+        },
+        StageCase(name: "tasks-tree-arm-card-start", height: 1000, width: 1316) { model, _ in
+            await showArmUnderWay(model)
+            model.projects.openStep(453)
+        },
+        // A waiting step's card low in the tree, in a shorter window: it ends above the sheet's edge, offers no filled Start,
+        // and keeps off the step in progress.
+        StageCase(name: "tasks-tree-arm-card-waiting", height: 1000, width: 1550) { model, _ in
+            await showArmUnderWay(model)
+            model.projects.openStep(460)
+        },
         StageCase(name: "tasks-table") { model, _ in
             await showProject(model, 1)
             model.projects.screen = .table
@@ -763,6 +787,15 @@ private func showProject(_ model: AppModel, _ id: Int) async {
     model.show(.tasks)
     await model.projects.refresh()
     await model.projects.select(id).value
+}
+
+/// Arm build as it stands a little way in: the test piece done and the follower arm parts printing.
+@MainActor
+private func showArmUnderWay(_ model: AppModel) async {
+    await showProject(model, 7)
+    await model.projects.setStatus(task: 450, .done).value
+    await model.projects.setStatus(task: 451, .inProgress).value
+    for toast in model.toasts { model.dropToast(toast.id) }
 }
 
 /// Two made-up files for the compose stills: a small invoice and a print file big enough to bring up the size warning. The big

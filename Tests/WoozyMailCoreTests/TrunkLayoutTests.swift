@@ -1,4 +1,4 @@
-// Tests the Trunk layout: lanes, rows, goal, now line, wires, stubs and short words, against the prototype's robot arm and edge cases.
+// Tests the Trunk layout: lanes, rows, goal, now line, wires and their routes, labels, stubs and short words, against the prototype's robot arm, a real-sized arm build and edge cases.
 import Foundation
 import Testing
 import WoozyMailCore
@@ -18,6 +18,37 @@ import WoozyMailCore
         ProjectStep(id: 8, title: "Design the gripper", sortOrder: 9, after: [9]),
         ProjectStep(id: 11, title: "Mount a camera", sortOrder: 10, isIdea: true),
     ]
+
+    /// A real-sized project: 16 steps, long titles, side chains enough for every lane (the Arm build sample), nothing done.
+    static let armBuild: [ProjectStep] = [
+        ProjectStep(id: 450, title: "Print the Lego test piece to check printer sizing", sortOrder: 0),
+        ProjectStep(id: 451, title: "Print the follower arm parts", sortOrder: 1, after: [450]),
+        ProjectStep(id: 452, title: "Order 6 follower servos (12V 30 kg ST3215)", sortOrder: 2),
+        ProjectStep(id: 453, title: "Order 2 servo control boards", sortOrder: 3),
+        ProjectStep(id: 454, title: "Buy power supplies, USB-C cables, clamps and screwdrivers", sortOrder: 4, after: [453]),
+        ProjectStep(id: 455, title: "Set the follower servo IDs and centre them", sortOrder: 5, after: [452, 453, 454]),
+        ProjectStep(id: 456, title: "Assemble the follower arm", sortOrder: 6, after: [451, 455]),
+        ProjectStep(id: 457, title: "Install LeRobot and calibrate the follower", sortOrder: 7, after: [456]),
+        ProjectStep(id: 458, title: "Order 6 leader servos from Feetech (1 / 2 / 3 gear split)", sortOrder: 8),
+        ProjectStep(id: 459, title: "Print the leader arm parts", sortOrder: 9, after: [450]),
+        ProjectStep(id: 460, title: "Set the leader servo IDs and centre them", sortOrder: 10, after: [453, 454, 458]),
+        ProjectStep(id: 461, title: "Assemble the leader arm", sortOrder: 11, after: [459, 460]),
+        ProjectStep(id: 462, title: "Teleoperate: follower copies the leader", sortOrder: 12, after: [457, 461]),
+        ProjectStep(id: 463, title: "Get a webcam for recording demos", sortOrder: 13),
+        ProjectStep(id: 464, title: "Record demos of one simple task", sortOrder: 14, after: [462, 463]),
+        ProjectStep(id: 465, title: "Train a policy and let the arm do the task itself", sortOrder: 15, after: [464]),
+        ProjectStep(id: 466, title: "Feel-through gripper with touch feedback", sortOrder: 16, isIdea: true),
+    ]
+
+    /// The same a little way in: the test piece done, the follower arm parts in progress.
+    static var armBuildUnderWay: [ProjectStep] {
+        armBuild.map { step in
+            var s = step
+            if s.id == 450 { s.status = .done }
+            if s.id == 451 { s.status = .inProgress }
+            return s
+        }
+    }
 
     static func cells(_ l: TrunkLayout) -> [Int: [Int]] {
         Dictionary(uniqueKeysWithValues: l.nodes.map { ($0.id, [$0.lane, $0.row]) })
@@ -48,8 +79,9 @@ import WoozyMailCore
         #expect(l.node(11) == nil, "ideas stay off the tree")
         #expect(l.canStartCount == 2 && l.doneCount == 3)
 
-        #expect(l.node(10)?.meta == "After first reach test and the gripper")
-        #expect(l.node(7)?.meta == "After calibrating each servo's range and the inverse kinematics")
+        // What can be acted on is named first (the kinematics can start); then by row.
+        #expect(l.node(10)?.meta == "After the gripper and first reach test")
+        #expect(l.node(7)?.meta == "After the inverse kinematics and calibrating each servo's range")
         #expect(l.node(6)?.meta == "After the servo driver")
         #expect(l.node(4)?.meta == "Doing now")
         #expect(l.node(5)?.meta == "Can start")
@@ -65,9 +97,11 @@ import WoozyMailCore
         #expect(l.wires.filter(\.done).map(\.id).sorted() == ["1-2", "1-5", "2-3", "3-4"])
         #expect(wires["8-10"].map { [$0.fromLane, $0.fromRow, $0.toLane, $0.toRow] } == [2, 4, 0, 6])
 
-        #expect(l.laneLabels.map(\.text) == ["Inverse kinematics", "Gripper"])
-        #expect(l.laneLabels.map { [$0.lane, $0.row] } == [[1, 3], [2, 3]])
-        #expect(l.laneLabels.last?.stepIDs == [9, 8])
+        // A one-step chain's name would only repeat its step, and "Gripper" says nothing about measuring what it should lift.
+        #expect(l.laneLabels.isEmpty)
+        #expect(l.impliedLinks.isEmpty)
+        #expect(wires["1-5"]?.route == .rail(gap: 0, track: 0))
+        #expect(wires["8-10"]?.route == .rail(gap: 5, track: 0), "a join into the trunk crosses just above its step")
         #expect(l.stubs.isEmpty && l.ignoredLinks.isEmpty)
         #expect(l.whereItsAt == "Wiring the servo driver, 2 more can start")
         Self.assertSound(l)
@@ -240,6 +274,197 @@ import WoozyMailCore
         #expect(TrunkLayout(steps: steps, maxLanes: 2).laneCount <= 2)
     }
 
+    // MARK: A real-sized project
+
+    /// Every step another wire's straight run passes, other than its own two ends.
+    static func passedSteps(_ l: TrunkLayout) -> [String] {
+        let cells = Dictionary(uniqueKeysWithValues: l.nodes.map { ([$0.lane, $0.row], $0.id) })
+        var passed: [String] = []
+        func check(_ w: TrunkLayout.Wire, lane: Int, rows: ClosedRange<Int>?) {
+            guard let rows else { return }
+            for r in rows { if let id = cells[[lane, r]] { passed.append("\(w.id) passes \(id)") } }
+        }
+        func range(_ a: Int, _ b: Int) -> ClosedRange<Int>? { a <= b ? a...b : nil }
+        for w in l.wires {
+            switch w.route {
+            case .straight: check(w, lane: w.fromLane, rows: range(w.fromRow + 1, w.toRow - 1))
+            case .rail(let g, _):
+                check(w, lane: w.fromLane, rows: range(w.fromRow + 1, g))
+                check(w, lane: w.toLane, rows: range(g + 1, w.toRow - 1))
+            case .port: break
+            }
+        }
+        return passed
+    }
+
+    /// Wires that run down the same stretch of one lane without leaving or reaching the same step there: one would read as the
+    /// other. In the gap a wire turns in, it uses only the top of the stretch in its source's lane and the bottom in its
+    /// target's; a top and a bottom may share one when the top one turns on the higher track.
+    static func sharedRuns(_ l: TrunkLayout) -> [String] {
+        enum Part { case full, top, bottom }
+        var runs: [[Int]: [(wire: TrunkLayout.Wire, part: Part)]] = [:]
+        for w in l.wires {
+            var cells: [(Int, Int, Part)] = []
+            switch w.route {
+            case .straight: cells = (w.fromRow..<w.toRow).map { (w.fromLane, $0, .full) }
+            case .rail(let g, _):
+                cells = (w.fromRow...g).map { (w.fromLane, $0, $0 == g ? .top : .full) } + (g..<w.toRow).map { (w.toLane, $0, $0 == g ? .bottom : .full) }
+            case .port: break
+            }
+            for (lane, r, part) in cells { runs[[lane, r], default: []].append((w, part)) }
+        }
+        func track(_ w: TrunkLayout.Wire) -> Int { if case .rail(_, let t) = w.route { t } else { -1 } }
+        var shared: [String] = []
+        for (cell, ws) in runs {
+            for a in ws { for b in ws where a.wire.id < b.wire.id {
+                if (a.wire.from == b.wire.from && a.wire.fromLane == cell[0]) || (a.wire.to == b.wire.to && a.wire.toLane == cell[0]) { continue }
+                switch (a.part, b.part) {
+                case (.top, .bottom) where track(a.wire) < track(b.wire): continue
+                case (.bottom, .top) where track(b.wire) < track(a.wire): continue
+                default: shared.append("\(a.wire.id) & \(b.wire.id) in lane \(cell[0])")
+                }
+            } }
+        }
+        return shared
+    }
+
+    /// Where an across run in a gap meets another wire's run down a lane in that same gap.
+    static func crossings(_ l: TrunkLayout) -> Int {
+        var downs: [(lane: Int, gap: Int, id: String)] = []
+        for w in l.wires {
+            switch w.route {
+            case .straight: for g in w.fromRow..<w.toRow { downs.append((w.fromLane, g, w.id)) }
+            case .rail(let gap, _):
+                for g in w.fromRow..<gap { downs.append((w.fromLane, g, w.id)) }
+                for g in (gap + 1)..<max(gap + 1, w.toRow) { downs.append((w.toLane, g, w.id)) }
+            case .port: break
+            }
+        }
+        var count = 0
+        for w in l.wires {
+            guard case .rail(let gap, _) = w.route else { continue }
+            let lo = min(w.fromLane, w.toLane), hi = max(w.fromLane, w.toLane)
+            count += downs.filter { $0.gap == gap && $0.lane > lo && $0.lane < hi && $0.id != w.id }.count
+        }
+        return count
+    }
+
+    @Test(arguments: [2, 3, 4])
+    func aRealProjectDrawsNoFalseLinks(lanes: Int) {
+        for steps in [Self.armBuild, Self.armBuildUnderWay] {
+            let l = TrunkLayout(steps: steps, maxLanes: lanes)
+            Self.assertSound(l)
+            #expect(l.laneCount <= lanes)
+            #expect(Self.passedSteps(l).isEmpty, "\(Self.passedSteps(l))")
+            #expect(Self.sharedRuns(l).isEmpty, "\(Self.sharedRuns(l))")
+            #expect(l.gapTracks.allSatisfy { $0 <= 2 }, "\(l.gapTracks)")
+            // Implied links are left out of the drawing but kept.
+            #expect(Set(l.impliedLinks) == [StepLink(task: 455, after: 453), StepLink(task: 460, after: 453)])
+            #expect(!l.wires.contains { l.impliedLinks.contains(StepLink(task: $0.to, after: $0.from)) })
+            // With four lanes the webcam is not drawn into the leader arm's lane, where it would read as one of its steps.
+            let leader = l.node(461)!.lane
+            if lanes == 4 { #expect(l.node(463)!.lane != leader) }
+            #expect(l.node(458)!.lane == leader && l.node(460)!.lane == leader)
+            // No across run spans more than two lanes: a longer one would read as a rule across the sheet.
+            #expect(l.wires.allSatisfy { $0.route == .port || abs($0.toLane - $0.fromLane) <= TrunkLayout.maxAcross })
+            // No After line carries an ellipsis or names more than two steps.
+            for n in l.nodes { #expect(!(n.meta ?? "").contains("…"), "\(n.id): \(n.meta ?? "")") }
+            #expect(l.laneLabels.map(\.text) == ["Leader arm"])
+        }
+        let small = TrunkLayout(steps: Self.robotArm, maxLanes: lanes)
+        Self.assertSound(small)
+        #expect(Self.passedSteps(small).isEmpty && Self.sharedRuns(small).isEmpty)
+    }
+
+    @Test func aRealProjectAtFourLanesLeavesOneLinkToItsAfterLine() {
+        let l = TrunkLayout(steps: Self.armBuild)
+        #expect(l.laneCount == 4)
+        // The follower servos sit three lanes from the step that uses them: left to its After line. Every other link is drawn.
+        #expect(l.wires.filter { $0.route == .port }.map(\.id) == ["452-455"])
+        #expect(l.node(455)?.meta == "After the follower servos and buying power supplies")
+        #expect(Self.crossings(l) <= 2)
+        #expect(l.wires.count == 17)
+        let under = TrunkLayout(steps: Self.armBuildUnderWay)
+        #expect(under.node(450)?.isCompressed == true && under.node(451)?.state == .doingNow)
+        #expect(under.wires.filter { $0.route == .port }.allSatisfy { !$0.done }, "a done step needs no port")
+    }
+
+    /// The same with the follower arm parts done too.
+    static var armBuildFurther: [ProjectStep] {
+        armBuildUnderWay.map { step in
+            var s = step
+            if s.id == 451 { s.status = .done }
+            return s
+        }
+    }
+
+    @Test(arguments: [2, 3, 4])
+    func startingOrFinishingAStepMovesNoOtherStepSideways(lanes: Int) {
+        let states = [Self.armBuild, Self.armBuildUnderWay, Self.armBuildFurther]
+        let lanesOf = states.map { steps in
+            Dictionary(uniqueKeysWithValues: TrunkLayout(steps: steps, maxLanes: lanes).nodes.map { ($0.id, $0.lane) })
+        }
+        #expect(lanesOf[0] == lanesOf[1])
+        #expect(lanesOf[1] == lanesOf[2])
+    }
+
+    @Test(arguments: [3, 4])
+    func stepsThatCanStartSitInTheFirstRows(lanes: Int) {
+        // Five steps wait on nothing; at most `lanes` fit the first open row. The rest take the next free row in their lane,
+        // never one picked to sit beside the step that uses them.
+        let l = TrunkLayout(steps: Self.armBuild, maxLanes: lanes)
+        let roots = l.nodes.filter { $0.state == .canStart }
+        #expect(roots.count == 5)
+        #expect(roots.filter { $0.row == 0 }.count == lanes)
+        #expect(l.node(463)!.row < l.node(464)!.row - 1, "the webcam is not sunk beside recording demos")
+        let under = TrunkLayout(steps: Self.armBuildUnderWay, maxLanes: lanes)
+        #expect(under.node(463)!.row < under.node(464)!.row - 1)
+        #expect(l.rowCount == 8, "the 16 steps fit in the trunk's own eight rows")
+    }
+
+    @Test func aRealProjectsAfterLinesAreShortAndNameWhatCanStartFirst() {
+        let l = TrunkLayout(steps: Self.armBuild)
+        #expect(l.node(454)?.meta == "After the servo control boards")
+        #expect(l.node(455)?.meta == "After the follower servos and buying power supplies", "453 is implied by 454, so it is not named")
+        #expect(l.node(460)?.meta == "After the leader servos and buying power supplies")
+        #expect(l.node(456)?.meta == "After the follower arm parts and the follower servo IDs")
+        #expect(l.node(462)?.meta == "After the leader arm and installing LeRobot")
+        #expect(l.node(464)?.meta == "After getting a webcam and teleoperating")
+        #expect(l.node(465)?.meta == "After recording demos")
+        #expect(l.node(456)?.shortMeta == "After the follower arm parts and the follower servo IDs", "two names are never cut to one")
+        #expect(l.node(465)?.shortMeta == "After recording demos")
+        let titles = Self.armBuild.map { TrunkLayout.shortTitle($0.title) }
+        #expect(titles.prefix(6) == ["the Lego test piece", "the follower arm parts", "the follower servos", "the servo control boards",
+                                     "buying power supplies", "the follower servo IDs"])
+        #expect(TrunkLayout.shortTitle("Order 6 leader servos from Feetech (1 / 2 / 3 gear split)") == "the leader servos")
+        #expect(TrunkLayout.shortTitle("Install LeRobot and calibrate the follower") == "installing LeRobot")
+        #expect(TrunkLayout.shortTitle("Record demos of one simple task") == "recording demos")
+        #expect(TrunkLayout.shortTitle("Get a webcam for recording demos") == "getting a webcam")
+        #expect(TrunkLayout.shortTitle("Teleoperate: follower copies the leader") == "teleoperating")
+        #expect(titles.allSatisfy { !$0.contains("…") && !$0.contains("(") && !$0.contains(",") })
+    }
+
+    @Test func aChainIsNamedOnlyWhenTheNameAddsSomething() {
+        let steps = [
+            ProjectStep(id: 1, title: "Goal", sortOrder: 0, after: [2, 4, 6, 10]),
+            // The trunk, longer than any side chain.
+            ProjectStep(id: 12, title: "Plan it", sortOrder: 10),
+            ProjectStep(id: 11, title: "Build it", sortOrder: 11, after: [12]),
+            ProjectStep(id: 10, title: "Test it", sortOrder: 12, after: [11]),
+            // Two steps sharing "arm": named.
+            ProjectStep(id: 3, title: "Order the arm servos", sortOrder: 1),
+            ProjectStep(id: 2, title: "Assemble the leader arm", sortOrder: 2, after: [3]),
+            // One step: its name would repeat it.
+            ProjectStep(id: 4, title: "Design the gripper", sortOrder: 3),
+            // Two steps with nothing in common: no name.
+            ProjectStep(id: 5, title: "Measure the desk", sortOrder: 4),
+            ProjectStep(id: 6, title: "Print the base", sortOrder: 5, after: [5]),
+        ]
+        let l = TrunkLayout(steps: steps)
+        #expect(l.laneLabels.map(\.text) == ["Leader arm"])
+        #expect(l.laneLabels.first?.stepIDs == [3, 2])
+    }
+
     // MARK: Words
 
     @Test func shortTitlesDropAVerbOnlyWhenItReadsWell() {
@@ -253,15 +478,21 @@ import WoozyMailCore
         #expect(TrunkLayout.shortTitle("TPX2041 site analysis") == "TPX2041 site analysis")
         #expect(TrunkLayout.shortTitle("Design the") == "designing the")
         #expect(TrunkLayout.shortTitle("Order parts") == "ordering parts")
-        #expect(TrunkLayout.shortTitle("Pick up a cup and put it down") == "picking up a cup…")
-        #expect(TrunkLayout.shortTitle("Collect every single receipt and invoice and statement") == "Collect every single receipt…")
+        #expect(TrunkLayout.shortTitle("Pick up a cup and put it down") == "picking up a cup")
+        #expect(TrunkLayout.shortTitle("Collect every single receipt and invoice and statement") == "Collect every single receipt")
+        #expect(TrunkLayout.shortTitle("Gather every last little scrap of paper") == "Gather every last little scrap")
+        #expect(TrunkLayout.shortTitle("Moodboard") == "Moodboard")
         #expect(TrunkLayout.shortTitle("   ") == "")
     }
 
     @Test func afterTextJoinsWithAnd() {
         #expect(TrunkLayout.afterText(["the wiring"]) == "After the wiring")
         #expect(TrunkLayout.afterText(["a", "b"]) == "After a and b")
-        #expect(TrunkLayout.afterText(["a", "b", "c"]) == "After a, b and c")
+        #expect(TrunkLayout.afterText(["a", "b", "c"]) == "After a and 2 more")
+        #expect(TrunkLayout.afterText(["the inverse kinematics", "calibrating each servo's range"])
+            == "After the inverse kinematics and calibrating each servo's range", "two are always both named; the line wraps")
+        #expect(!TrunkLayout.afterText(["a", "b"]).contains("more"))
+        #expect(!TrunkLayout.afterText(["a", "b", "c", "d"]).contains("…"))
         #expect(TrunkLayout.stubText(title: "Approve the signage proof", projectName: "Fernhill rebrand")
             == "After the signage proof · Fernhill rebrand")
     }
@@ -272,6 +503,9 @@ import WoozyMailCore
                                                   canStartCount: canStart))
         }
         #expect(p(now: "Wire the servo driver to the Pi", canStart: 2) == "Wiring the servo driver, 2 more can start")
+        #expect(TrunkLayout.whereItsAtShort(ProjectSummary(id: 1, name: "X", status: .active, openCount: 5, doneCount: 1,
+                                                           nowTitle: "Print the follower arm parts", canStartCount: 5))
+            == "Printing the follower arm parts", "a narrow row names only what is in progress")
         #expect(p(now: "Reply to Juno about the kiln") == "Replying to Juno")
         #expect(p(now: "Playtest build", canStart: 1) == "Playtest build, 1 more can start")
         #expect(p(canStart: 2) == "2 steps can start")

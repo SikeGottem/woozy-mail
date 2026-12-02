@@ -1,4 +1,4 @@
-// The floating card for one step on the project tree: its title, where it is, what it waits on and unlocks, its due date, and Done, Add after, Add beside and Remove from project.
+// The floating card for one step on the project tree: its title, what it waits on and unlocks (each with the tree's own mark), its due date, one action that moves it along (Start, then Done, with Pause back; a waiting step offers only a quiet Start anyway), Add after, Add beside and Remove from project.
 import SwiftUI
 import WoozyMailCore
 
@@ -9,6 +9,8 @@ struct ProjectStepCard: View {
 
     var model: ProjectsModel
     var step: ProjectStep
+    /// The tree's After line when the step is still waiting on others: "After the leader servos and buying power supplies".
+    var waitingOn: String?
     @Environment(\.ink) private var ink
     @State private var title: String
     @State private var adding: Adding?
@@ -26,9 +28,10 @@ struct ProjectStepCard: View {
     /// The label column, wide enough for "Unlocks".
     private let labelWidth: CGFloat = 64
 
-    init(model: ProjectsModel, step: ProjectStep) {
+    init(model: ProjectsModel, step: ProjectStep, waitingOn: String? = nil) {
         self.model = model
         self.step = step
+        self.waitingOn = waitingOn
         _title = State(initialValue: step.title)
     }
 
@@ -38,13 +41,17 @@ struct ProjectStepCard: View {
                       style: .title, weight: .semibold, lines: 1...3)
                 .onSubmit(commitTitle)
                 .onChange(of: focus) { old, _ in if old == .title { commitTitle() } }
-            row("Where") { whereMenu }
             row("After") { afterChips }
             row("Unlocks") { unlocksChips }
             if let due = Self.dueWords(step.dueDate) {
                 row("Due") { Text(due).type(.note).foregroundStyle(ink.primary) }
             }
             if let adding { addLine(adding) }
+            if let waitingOn, step.status == .todo {
+                // Nothing filled offers to start a step that is still waiting: it says what it waits on instead.
+                Text(TrunkWords.display(waitingOn)).type(.note).foregroundStyle(ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ViewThatFits(in: .horizontal) {
                 footer(roomy: true)
                 footer(roomy: false)
@@ -52,6 +59,8 @@ struct ProjectStepCard: View {
             .padding(.top, Space.xs)
         }
         .floatingCard(width: Self.width)
+        // A click on the tree closes the card without taking focus from the title, so a rename in progress is kept here.
+        .onDisappear(perform: commitTitle)
         .onExitCommand {
             if adding != nil { adding = nil } else { model.closeStep() }
         }
@@ -73,34 +82,6 @@ struct ProjectStepCard: View {
             title = step.title
         } else if clean != step.title {
             model.rename(task: step.id, to: clean)
-        }
-    }
-
-    // MARK: Where
-
-    private var standing: ProjectsModel.Standing { model.standing(step) }
-
-    private var dotColour: Color {
-        switch standing {
-        case .doingNow, .canStart: ink.accent
-        case .waiting: ink.secondary
-        case .done: ink.green
-        }
-    }
-
-    private var whereMenu: some View {
-        MenuWord(title: standing.label, dot: dotColour, label: "Where it is") {
-            if step.status != .done || model.canReopen(step.id) {
-                item("Doing now", on: step.status == .inProgress) { model.setStatus(task: step.id, .inProgress) }
-                item("Not started", on: step.status == .todo) { model.setStatus(task: step.id, .todo) }
-            }
-            item(Verb.done, on: step.status == .done) { model.setStatus(task: step.id, .done) }
-        }
-    }
-
-    private func item(_ words: String, on: Bool, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            if on { Label(words, systemImage: "checkmark") } else { Text(words) }
         }
     }
 
@@ -135,11 +116,17 @@ struct ProjectStepCard: View {
         return { model.openStep(id) }
     }
 
+    /// A step's mark as the tree draws it: done, doing now, can start or waiting. A task outside the tree is done or waiting.
+    private func state(of id: Int) -> TrunkLayout.NodeState {
+        if let node = model.layout?.node(id) { return node.state }
+        return isDone(id) ? .done : .waiting
+    }
+
     private var afterChips: some View {
         let options = candidates
-        return Flow(spacing: Space.xl, lineSpacing: Space.xs) {
+        return VStack(alignment: .leading, spacing: Space.xs) {
             ForEach(step.after, id: \.self) { id in
-                DependencyChip(title: model.title(of: id), done: isDone(id), open: opens(id)) {
+                DependencyChip(title: model.title(of: id), state: state(of: id), open: opens(id)) {
                     model.removeDependency(task: step.id, after: id)
                 }
             }
@@ -163,9 +150,9 @@ struct ProjectStepCard: View {
             if list.isEmpty {
                 Text("Nothing yet").type(.note).foregroundStyle(ink.secondary).frame(minHeight: Height.compact)
             } else {
-                Flow(spacing: Space.xl, lineSpacing: Space.xs) {
+                VStack(alignment: .leading, spacing: Space.xs) {
                     ForEach(list) { next in
-                        DependencyChip(title: next.title, done: next.status == .done, open: opens(next.id), remove: nil)
+                        DependencyChip(title: next.title, state: state(of: next.id), open: opens(next.id), remove: nil)
                     }
                 }
             }
@@ -191,10 +178,12 @@ struct ProjectStepCard: View {
 
     // MARK: Footer
 
-    /// Done is the card's one primary. When the words do not fit on one line, Add beside moves into the menu at the end.
+    /// One primary moves the step along: Start while it is not started, Done while it is in progress (Pause puts it back to not
+    /// started). Done is always its own click. When the words do not fit on one line, Add beside moves into the menu at the end.
     private func footer(roomy: Bool) -> some View {
         HStack(spacing: roomy ? Space.m : Space.l) {
-            if step.status == .done {
+            switch step.status {
+            case .done, .skipped:
                 // The engine keeps a done task done; only one finished here this session can be put back.
                 if model.canReopen(step.id) {
                     TextButton(title: Verb.undoDone, tone: .accent, help: "Put it back to do") {
@@ -202,8 +191,24 @@ struct ProjectStepCard: View {
                         model.closeStep()
                     }
                 }
-            } else {
+            case .inProgress:
                 MailButton(title: Verb.done, size: .compact, help: "Mark it done") {
+                    model.setStatus(task: step.id, .done)
+                    model.closeStep()
+                }
+                TextButton(title: Verb.pause, tone: .accent, help: "Back to not started") { model.setStatus(task: step.id, .todo) }
+            case .todo where waitingOn != nil:
+                // Still waiting: no filled button. Done and a quiet Start anyway, for when the wait no longer holds.
+                TextButton(title: Verb.done, tone: .accent, help: "Mark it done") {
+                    model.setStatus(task: step.id, .done)
+                    model.closeStep()
+                }
+                TextButton(title: Verb.startAnyway, tone: .quiet, help: "Doing it now, though it still waits on other steps") {
+                    model.start(step.id)
+                }
+            case .todo:
+                MailButton(title: Verb.start, size: .compact, help: "Doing it now") { model.start(step.id) }
+                TextButton(title: Verb.done, tone: .accent, help: "Mark it done") {
                     model.setStatus(task: step.id, .done)
                     model.closeStep()
                 }
@@ -237,11 +242,11 @@ struct ProjectStepCard: View {
     }
 }
 
-/// A step named in the card's After or Unlocks row. Click opens that step's card. A step it waits on shows a mark that turns
-/// into an x on hover: click it to stop waiting.
+/// A step named in the card's After or Unlocks row: the tree's mark for it and its whole title, wrapping. Click opens that
+/// step's card. A step it waits on shows its mark turning into an x on hover: click it to stop waiting.
 private struct DependencyChip: View {
     var title: String
-    var done: Bool
+    var state: TrunkLayout.NodeState
     /// Nil when it is not a step on this tree (a task in another project), which has no card here.
     var open: (() -> Void)?
     /// Nil on Unlocks, which only names.
@@ -249,21 +254,24 @@ private struct DependencyChip: View {
     @Environment(\.ink) private var ink
     @State private var hovering = false
 
+    /// The mark's size: the tree's marker, a little smaller beside note words.
+    private let markSize: CGFloat = 12
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
-        HStack(spacing: Space.xs) {
-            mark
+        HStack(alignment: .top, spacing: Space.s) {
+            mark.frame(width: markSize + Space.xs, height: TrunkMetrics.noteLine)
             Button { open?() } label: {
-                Text(title).type(.note).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: 190, alignment: .leading)
-                    .fixedSize(horizontal: true, vertical: false)
+                Text(TrunkWords.display(title)).type(.note).foregroundStyle(ink.primary)
+                    .lineLimit(3).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
             .disabled(open == nil)
-            .opacity(1)
         }
         .padding(.horizontal, Edge.word)
-        .frame(minHeight: Height.compact)
+        .padding(.vertical, Space.xs)
         .background(shape.fill(hovering ? ink.hover : .clear))
         .contentShape(shape)
         .padding(.horizontal, -Edge.word)
@@ -272,21 +280,24 @@ private struct DependencyChip: View {
     }
 
     @ViewBuilder private var mark: some View {
+        let face = MarkerFace(shape: Circle(), state: state, pulses: false).frame(width: markSize, height: markSize)
         if let remove {
             Button(action: remove) {
-                Image(systemName: hovering ? "xmark" : (done ? "checkmark.circle.fill" : "circle"))
-                    .icon(IconSize.inline, hovering ? .semibold : .medium)
-                    .foregroundStyle(hovering ? ink.secondary : (done ? ink.green : ink.secondary))
-                    .frame(width: IconSize.inline + Space.xs, height: Height.compact)
+                ZStack {
+                    if hovering {
+                        Image(systemName: "xmark").icon(IconSize.inline - 2, .semibold).foregroundStyle(ink.secondary)
+                    } else {
+                        face
+                    }
+                }
+                .frame(width: markSize + Space.xs, height: TrunkMetrics.noteLine)
+                .contentShape(Rectangle())
             }
             .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
             .help("Stop waiting on this")
             .accessibilityLabel("Stop waiting on \(title)")
         } else {
-            Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                .icon(IconSize.inline)
-                .foregroundStyle(done ? ink.green : ink.secondary)
-                .accessibilityHidden(true)
+            face.accessibilityHidden(true)
         }
     }
 }
