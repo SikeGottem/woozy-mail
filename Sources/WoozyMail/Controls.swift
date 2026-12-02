@@ -141,7 +141,8 @@ enum ChipKind { case choice, toggle, add, file }
 
 /// A chip's face, 28 tall. Choice, toggle and add are words at rest, with `Edge.word` at the sides that the chip hangs past the
 /// text edge like a text button: no outline (a `rule` edge under Increase Contrast only), the hover fill under the pointer and the
-/// selection fill when picked (a toggle also gets a checkmark). Add leads with a plus in grey words. File: 10 at the sides, a
+/// selection fill when picked. A toggle leads with a box, empty with grey words when off and filled when on. Add leads with a
+/// plus in grey words. File: 10 at the sides, a
 /// wash fill, the kind's icon, the name cut in the middle and its size.
 struct ChipFace<Trailing: View>: View {
     var kind: ChipKind
@@ -167,8 +168,9 @@ struct ChipFace<Trailing: View>: View {
                 Image(systemName: icon).icon(IconSize.control).foregroundStyle(ink.secondary).frame(width: 16).accessibilityHidden(true)
             } else if kind == .add {
                 Image(systemName: "plus").icon(IconSize.inline, .semibold).accessibilityHidden(true)
-            } else if kind == .toggle, on {
-                Image(systemName: "checkmark").icon(IconSize.inline, .semibold).accessibilityHidden(true)
+            } else if kind == .toggle {
+                // A box that fills when on, so a toggle at rest reads as a switch and not as a fact about the event.
+                Image(systemName: on ? "checkmark.square.fill" : "square").icon(IconSize.inline, .medium).accessibilityHidden(true)
             }
             if kind == .file {
                 Text(title).type(.note).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.middle)
@@ -184,7 +186,7 @@ struct ChipFace<Trailing: View>: View {
             }
             trailing
         }
-        .foregroundStyle(kind == .add && !hot ? ink.secondary : ink.primary)
+        .foregroundStyle((kind == .add || (kind == .toggle && !on)) && !hot ? ink.secondary : ink.primary)
         .padding(.horizontal, kind == .file ? 10 : Edge.word)
         .frame(minHeight: Height.compact)
         .background(shape.fill(fill(hot)))

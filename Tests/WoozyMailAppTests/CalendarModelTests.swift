@@ -60,6 +60,65 @@ private func event(_ title: String, _ start: Date, _ end: Date, calendar: String
         #expect(find("d").columns == 1, "an event on its own takes the full width")
     }
 
+    @Test func eventsThatStartWellApartCascadeInsteadOfSqueezing() {
+        // A 113 pt week column, two overlapping events: the first keeps the whole column, the later one lies over it 16 in.
+        let first = Lanes.frame(column: 0, of: 2, in: 113, cascade: true)
+        let later = Lanes.frame(column: 1, of: 2, in: 113, cascade: true)
+        #expect(first.x == 2 && first.width == 107)
+        #expect(later.x == 18 && later.width == 91)
+        // Without a cascade they keep the 56 minimum, spread over the room.
+        #expect(Lanes.frame(column: 0, of: 2, in: 113).width == 56)
+        // Wide enough for an even share, a cascade changes nothing.
+        #expect(Lanes.frame(column: 1, of: 2, in: 300, cascade: true) == Lanes.frame(column: 1, of: 2, in: 300))
+
+        let day = at(0, 0)
+        let placed = CalendarModel.place([
+            event("studio", at(0, 13), at(0, 16)),
+            event("hold", at(0, 15), at(0, 16)),
+            event("call", at(0, 9), at(0, 10)),
+            event("talk", at(0, 9, 15), at(0, 10)),
+        ], from: day, to: day.addingTimeInterval(86_400))
+        func find(_ title: String) -> CalendarModel.Placed { placed.first { $0.event.title == title }! }
+        #expect(Lanes.cascades(find("studio"), among: placed) && Lanes.cascades(find("hold"), among: placed), "two hours apart: they cascade")
+        #expect(!Lanes.cascades(find("call"), among: placed) && !Lanes.cascades(find("talk"), among: placed), "15 minutes apart: side by side")
+        let hold = Lanes.slot(find("hold"), among: placed, in: 113)
+        #expect(hold.liesOver && hold.x == 18 && hold.width == 91)
+        #expect(!Lanes.slot(find("studio"), among: placed, in: 113).liesOver)
+    }
+
+    @Test func aCascadeStacksByStartSoAReusedColumnIsNeverBuried() {
+        // c takes a's freed column 0, but starts after b: it must lie over b, one step further in, not under it.
+        let day = at(0, 0)
+        let placed = CalendarModel.place([
+            event("a", at(0, 9), at(0, 10)),
+            event("b", at(0, 9, 45), at(0, 12)),
+            event("c", at(0, 10, 30), at(0, 11)),
+        ], from: day, to: day.addingTimeInterval(86_400))
+        func slot(_ title: String) -> Lanes.Slot { Lanes.slot(placed.first { $0.event.title == title }!, among: placed, in: 113) }
+        #expect(placed.first { $0.event.title == "c" }!.column == 0, "c reuses a's column")
+        let a = slot("a"), b = slot("b"), c = slot("c")
+        #expect(a.x == 2 && b.x == 18 && c.x == 34, "each later start one step further in")
+        #expect(c.layer > b.layer && b.layer > a.layer, "the later start lies on top")
+        #expect(c.liesOver && b.liesOver && !a.liesOver)
+        #expect(c.width >= Lanes.minimum)
+    }
+
+    @Test func aRunWithTwoCloseStartsStaysSideBySideThroughout() {
+        // a and b start 10 minutes apart, so the run keeps its columns; c, two hours later, must not lie over a squeezed a.
+        let day = at(0, 0)
+        let placed = CalendarModel.place([
+            event("a", at(0, 13), at(0, 16)),
+            event("b", at(0, 13, 10), at(0, 14)),
+            event("c", at(0, 15), at(0, 16)),
+        ], from: day, to: day.addingTimeInterval(86_400))
+        func find(_ title: String) -> CalendarModel.Placed { placed.first { $0.event.title == title }! }
+        #expect(!Lanes.cascades(find("c"), among: placed), "the run does not cascade")
+        let a = Lanes.slot(find("a"), among: placed, in: 113), c = Lanes.slot(find("c"), among: placed, in: 113)
+        #expect(!c.liesOver && c.width == 56 && a.width == 56)
+        let b = Lanes.slot(find("b"), among: placed, in: 113)
+        #expect(c.x == b.x && c.x > a.x + a.width / 2, "c sits in b's column beside a, not over a's words")
+    }
+
     @Test func hidingACalendarHidesItsEvents() async {
         let (model, _) = await makeCalendar()
         let before = model.timed(on: at(0, 0)).count
@@ -313,8 +372,11 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         #expect(CalendarPeriod.title(start: CalendarPeriod.step(december, span: .month, by: 1), span: .month, now: monday) == "January 2027")
         #expect(CalendarPeriod.contains(sydney(2026, 11, 30, 23), start: month, span: .month))
         #expect(!CalendarPeriod.contains(sydney(2026, 12, 1), start: month, span: .month), "the grid's spill-over days are not the month")
-        #expect(CalendarPeriod.title(start: three, span: .threeDays, now: monday, short: true) == "30 Nov – 2 Dec 2026")
-        #expect(CalendarPeriod.title(start: day, span: .day, now: monday, short: true) == "Mon 30 Nov 2026")
+        #expect(CalendarPeriod.title(start: three, span: .threeDays, now: monday, short: true) == "30 Nov – 2 Dec")
+        #expect(CalendarPeriod.title(start: day, span: .day, now: monday, short: true) == "Mon 30 Nov")
+        let nextYear = CalendarPeriod.step(day, span: .day, by: 40)
+        #expect(CalendarPeriod.title(start: nextYear, span: .day, now: monday, short: true) == "Sat 9 Jan 2027", "another year's day says its year")
+        #expect(CalendarPeriod.title(start: month, span: .month, now: monday, short: true) == "Nov 2026")
     }
 
     @Test func daylightSavingNeverShiftsADay() {

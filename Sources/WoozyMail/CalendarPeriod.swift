@@ -74,22 +74,24 @@ enum CalendarPeriod {
     }
 
     /// "Thursday 26 November 2026" for a day, "23 – 29 November 2026" for three days or a week, "November 2026" for a month.
-    /// `short` gives "Thu 26 Nov 2026", "26 – 28 Nov 2026" and "Nov 2026", for a narrow window.
+    /// `short` gives the toolbar's label: "Thu 26 Nov", "26 – 28 Nov" and "Nov 2026", with the year on a day or week only
+    /// when it is not this year's.
     nonisolated static func title(start: Date, span: CalendarSpan, now: Date, short: Bool = false) -> String {
         let calendar = Sydney.calendar
         let a = calendar.dateComponents([.day, .month, .year], from: start)
         let months = short ? Words.monthShort : CalendarModel.monthLong
+        let thisYear = calendar.component(.year, from: now)
+        func year(_ y: Int?) -> String { short && y == thisYear ? "" : " \(y ?? 0)" }
         switch span {
         case .day:
-            return "\(Words.weekday(start, long: !short)) \(a.day ?? 1) \(months[(a.month ?? 1) - 1]) \(a.year ?? 0)"
+            return "\(Words.weekday(start, long: !short)) \(a.day ?? 1) \(months[(a.month ?? 1) - 1])\(year(a.year))"
         case .month:
             return "\(months[(a.month ?? 1) - 1]) \(a.year ?? 0)"
         case .threeDays, .week:
             let last = calendar.date(byAdding: .day, value: span == .week ? 6 : 2, to: start) ?? start
             let b = calendar.dateComponents([.day, .month, .year], from: last)
-            let year = b.year ?? 0
-            if a.month == b.month { return "\(a.day ?? 1) – \(b.day ?? 1) \(months[(b.month ?? 1) - 1]) \(year)" }
-            return "\(a.day ?? 1) \(Words.monthShort[(a.month ?? 1) - 1]) – \(b.day ?? 1) \(Words.monthShort[(b.month ?? 1) - 1]) \(year)"
+            if a.month == b.month { return "\(a.day ?? 1) – \(b.day ?? 1) \(months[(b.month ?? 1) - 1])\(year(b.year))" }
+            return "\(a.day ?? 1) \(Words.monthShort[(a.month ?? 1) - 1]) – \(b.day ?? 1) \(Words.monthShort[(b.month ?? 1) - 1])\(year(b.year))"
         }
     }
 }

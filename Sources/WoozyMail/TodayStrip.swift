@@ -123,7 +123,7 @@ struct TodayStrip: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 ForEach(events) { event in
                     let look = EventLook.of(event, dark: ink.isDark, past: event.end <= model.now)
-                    Text(event.title).type(.small, .semibold).foregroundStyle(ink.primary).strikethrough(look.struck).lineLimit(1)
+                    Text(event.title).type(.small, .medium).foregroundStyle(ink.primary).strikethrough(look.struck).lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(calendar.color(of: event).opacity(look.fill)))
@@ -157,13 +157,19 @@ struct TodayStrip: View {
                             .accessibilityHidden(true)
                     }
                 }
-                ForEach(calendar.timed(on: day)) { placed in
-                    let frame = Lanes.frame(column: placed.column, of: placed.columns, in: lane, inset: 0)
-                    let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
-                    let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 16)
-                    block(placed.event, height: height)
-                        .frame(width: frame.width, height: height, alignment: .topLeading)
-                        .offset(x: Self.gutter + frame.x, y: top)
+                let timed = calendar.timed(on: day)
+                // A stack of their own, so a later event lies over the one it overlaps but never over the stated block or now.
+                ZStack(alignment: .topLeading) {
+                    ForEach(timed) { placed in
+                        let frame = Lanes.slot(placed, among: timed, in: lane, inset: 0)
+                        let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
+                        let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 16)
+                        block(placed.event, height: height,
+                              cascaded: frame.liesOver)
+                            .frame(width: frame.width, height: height, alignment: .topLeading)
+                            .offset(x: Self.gutter + frame.x, y: top)
+                            .zIndex(frame.layer)
+                    }
                 }
                 if let span = model.suggestionSpan, let stated = model.openSuggestion, !model.emailFormOpen {
                     let top = CGFloat(CalendarModel.wallHours(of: span.start, on: day)) * hour
@@ -192,12 +198,12 @@ struct TodayStrip: View {
     }
 
     /// One event, in the week's own block face. A click opens it in the calendar.
-    private func block(_ event: CalendarEvent, height: CGFloat) -> some View {
+    private func block(_ event: CalendarEvent, height: CGFloat, cascaded: Bool) -> some View {
         Button { model.openCalendar(showing: event) } label: {
-            EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < model.now)
+            EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < model.now, cascaded: cascaded)
         }
         .buttonStyle(RowPressStyle(radius: Radius.compact))
-        .help("\(event.title), \(Words.span(event.start, event.end))")
+        .help("\(event.title), \(Words.span(event.start, event.end))\(event.location.map { ", \($0)" } ?? "")")
         .accessibilityLabel("\(event.title), \(Words.span(event.start, event.end))")
     }
 }
