@@ -1,0 +1,82 @@
+# Builds and tests the parts of Woozy Mail that are meant to run on Windows (the core, Gmail, the calendar and the cache) on GitHub's Windows machines, and runs the core check program there.
+name: Windows core
+
+on:
+  push:
+    branches: [feat/windows]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.4.2-release
+          swift-build: 6.4.2-RELEASE
+
+      - uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swift --version
+
+      # Each part on its own, so one run lists every part that fails, not only the first.
+      - name: Build WoozyMailCore
+        id: core
+        continue-on-error: true
+        run: swift build --target WoozyMailCore
+      - name: Build WoozyMailGmail
+        id: gmail
+        continue-on-error: true
+        run: swift build --target WoozyMailGmail
+      - name: Build WoozyMailCalendar
+        id: calendar
+        continue-on-error: true
+        run: swift build --target WoozyMailCalendar
+      - name: Build WoozyMailService
+        id: service
+        continue-on-error: true
+        run: swift build --target WoozyMailService
+      - name: Build WoozyMailCheck
+        id: check
+        continue-on-error: true
+        run: swift build --product WoozyMailCheck
+
+      - name: Run the tests
+        id: tests
+        continue-on-error: true
+        run: swift test
+
+      # The check program stands in for gog when copied as gog.exe, then tries a real gog for Windows (no account, version only).
+      - name: Run the core check
+        id: run_check
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $bin = (swift build --show-bin-path).Trim()
+          Copy-Item "$bin\WoozyMailCheck.exe" "$bin\gog.exe"
+          $zip = "$env:RUNNER_TEMP\gog.zip"
+          Invoke-WebRequest "https://github.com/openclaw/gogcli/releases/download/v0.48.2/gogcli_0.48.2_windows_amd64.zip" -OutFile $zip
+          $sums = (Invoke-WebRequest "https://github.com/openclaw/gogcli/releases/download/v0.48.2/checksums.txt").Content
+          $want = ($sums -split "`n" | Where-Object { $_ -match "gogcli_0.48.2_windows_amd64.zip" }) -replace "\s+.*$", ""
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "gog checksum does not match: $got vs $want" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\realgog"
+          $real = (Get-ChildItem "$env:RUNNER_TEMP\realgog" -Recurse -Filter gog.exe | Select-Object -First 1).FullName
+          & "$bin\WoozyMailCheck.exe" --stand-in "$bin\gog.exe" --real-gog $real
+          if ($LASTEXITCODE -ne 0) { throw "the core check failed" }
+
+      - name: Result
+        shell: pwsh
+        run: |
+          $steps = @{
+            "build Core" = "${{ steps.core.outcome }}"; "build Gmail" = "${{ steps.gmail.outcome }}"; "build Calendar" = "${{ steps.calendar.outcome }}";
+            "build Service" = "${{ steps.service.outcome }}"; "build Check" = "${{ steps.check.outcome }}"; "tests" = "${{ steps.tests.outcome }}";
+            "core check" = "${{ steps.run_check.outcome }}"
+          }
+          $steps.GetEnumerator() | Sort-Object Name | ForEach-Object { "{0,-16} {1}" -f $_.Name, $_.Value }
+          if ($steps.Values -contains "failure") { exit 1 }

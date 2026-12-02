@@ -1,6 +1,10 @@
 // Thin SQLite3 wrapper for the mail cache: creates the file, WAL journal, busy timeout, bound parameters and BEGIN IMMEDIATE transactions.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import SwiftToolchainCSQLite
+#endif
 import WoozyMailCore
 
 enum SQLValue {
