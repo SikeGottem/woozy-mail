@@ -55,7 +55,9 @@ if [[ "$KEYCHAIN_KEY" != "$PUBLIC_KEY" ]]; then
     exit 1
 fi
 SIGNATURE="$("$SIGN_UPDATE" --account "$ACCOUNT" "$ZIP" 2>&1)" || true
-if [[ "$SIGNATURE" != *'sparkle:edSignature="'* ]]; then
+# Only the two attributes go in the feed, whatever else sign_update says.
+ATTRS="$(grep -oE 'sparkle:edSignature="[^"]+" length="[0-9]+"' <<<"$SIGNATURE" || true)"
+if [[ -z "$ATTRS" ]]; then
     echo "If macOS asked about the Keychain, run this again and click Always Allow." >&2
     echo "error: sign_update did not sign the zip: $SIGNATURE" >&2
     exit 1
@@ -77,7 +79,7 @@ cat > "$APPCAST" <<EOF
             <sparkle:version>$BUILD</sparkle:version>
             <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <enclosure url="$URL" $SIGNATURE type="application/octet-stream"/>
+            <enclosure url="$URL" $ATTRS type="application/octet-stream"/>
         </item>
     </channel>
 </rss>
