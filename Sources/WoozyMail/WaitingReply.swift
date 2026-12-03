@@ -1,4 +1,4 @@
-// The reply waiting on an open email, shown under its brief while the reply pane is closed: one written ahead, or one he left earlier. Send, edit or discard it from there.
+// The reply waiting on an open email, shown in its own washed box under the brief while the reply pane is closed: one written ahead, or one he left earlier. Send, edit or discard it from there.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -10,39 +10,48 @@ struct WaitingReplyCard: View {
 
     var body: some View {
         if let waiting = model.waitingReply(for: row) {
-            // On the sheet under a hairline, like the reply pane: no card, the words on the sheet's text edge.
-            VStack(alignment: .leading, spacing: Space.m) {
-                Rectangle().fill(ink.rule).frame(height: ink.hairline)
-                VStack(alignment: .leading, spacing: Space.s) {
+            // In its own washed box, so it is never taken for a message in the chain: the pencil line the list marks a drafted
+            // reply with, its heading, "Not sent" at the end, then the words and what can be done with them.
+            let shape = RoundedRectangle(cornerRadius: Radius.box, style: .continuous)
+            VStack(alignment: .leading, spacing: Space.s) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                    Image(systemName: "pencil.line").icon(IconSize.inline, .semibold).foregroundStyle(ink.secondary).accessibilityHidden(true)
                     heading(waiting).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                    Text(waiting.text).type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                    // A clash in the calendar when it was written is said again here, so it is seen before the reply is sent.
-                    // "You're free then" is already in the brief above.
-                    if let calendar = waiting.calendar, calendar.hasPrefix("Clashes") {
-                        Text("Your calendar: \(calendar.prefix(1).lowercased() + calendar.dropFirst())")
-                            .type(.note, .semibold).foregroundStyle(ink.amber).fixedSize(horizontal: false, vertical: true)
-                    }
-                    // Two things are looked at before a reply goes, so the card says them and offers no Send: open it first.
-                    if waiting.maySent {
-                        Text(AppModel.maySentWords).type(.note, .semibold).foregroundStyle(ink.amber).fixedSize(horizontal: false, vertical: true)
-                    } else if waiting.newerSince {
-                        Text("A newer message arrived after you wrote this. Open it to check it still fits.")
-                            .type(.note, .semibold).foregroundStyle(ink.amber).fixedSize(horizontal: false, vertical: true)
-                    }
-                    HStack(spacing: Space.s) {
-                        if waiting.canSendFromCard {
-                            MailButton(title: Verb.send, role: .primary, size: .compact, busy: model.sendingKey == row.id,
-                                       help: "Send this reply to \(model.replyWords(row).sendTo)") { Task { await model.sendWaitingReply() } }
-                        }
-                        TextButton(title: Verb.edit, tone: .accent, help: Verb.help(Verb.edit, key: "R")) { model.startDraft() }
-                            .padding(.leading, waiting.canSendFromCard ? Space.l - Space.s : 0)
-                        Spacer(minLength: Space.s)
-                        TextButton(title: Verb.discardDraft, tone: .destructive) { model.discardWaitingReply(row) }
-                    }
-                    .padding(.top, Space.xs)
+                    Spacer(minLength: Space.s)
+                    Text("Not sent").type(.small, .semibold).foregroundStyle(ink.secondary).fixedSize()
                 }
+                Text(waiting.text).type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.top, Space.xs)
+                // A clash in the calendar when it was written is said again here, so it is seen before the reply is sent.
+                // "You're free then" is already in the brief above.
+                if let calendar = waiting.calendar, calendar.hasPrefix("Clashes") {
+                    Text("Your calendar: \(calendar.prefix(1).lowercased() + calendar.dropFirst())")
+                        .type(.note, .semibold).foregroundStyle(ink.amber).fixedSize(horizontal: false, vertical: true)
+                }
+                // Two things are looked at before a reply goes, so the card says them and offers no Send: open it first.
+                if waiting.maySent {
+                    Text(AppModel.maySentWords).type(.note, .semibold).foregroundStyle(ink.amber).fixedSize(horizontal: false, vertical: true)
+                } else if waiting.newerSince {
+                    Text("A newer message arrived after you wrote this. Open it to check it still fits.")
+                        .type(.note, .semibold).foregroundStyle(ink.amber).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: Space.s) {
+                    if waiting.canSendFromCard {
+                        MailButton(title: Verb.send, role: .primary, size: .compact, busy: model.sendingKey == row.id,
+                                   help: "Send this reply to \(model.replyWords(row).sendTo)") { Task { await model.sendWaitingReply() } }
+                    }
+                    TextButton(title: Verb.edit, tone: .accent, help: Verb.help(Verb.edit, key: "R")) { model.startDraft() }
+                        .padding(.leading, waiting.canSendFromCard ? Space.l - Space.s : 0)
+                    Spacer(minLength: Space.s)
+                    TextButton(title: Verb.discardDraft, tone: .destructive) { model.discardWaitingReply(row) }
+                }
+                .padding(.top, Space.s)
             }
+            .padding(Space.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(ink.wash))
+            .overlay { if ink.increaseContrast { shape.strokeBorder(ink.rule, lineWidth: ink.hairline) } }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(waiting.kept ? "Your draft" : "Draft reply\(waiting.saying.map { ", saying \($0)" } ?? "")")
         } else if model.predraftingKey == row.id {

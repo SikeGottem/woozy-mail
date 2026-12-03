@@ -38,6 +38,7 @@ struct WoozyMailApp: App {
         AppDelegate.model = model
         KeyMonitor.shared.install(model: model)
         SwipeMonitor.shared.install(model: model)
+        TitleBarZoom.shared.install()
     }
 
     var body: some Scene {
@@ -80,7 +81,7 @@ struct WoozyMailApp: App {
                     awaySince = nil
                 }
         }
-        .defaultSize(width: 1180, height: 800)
+        .defaultSize(width: 1320, height: 860)
         .windowStyle(.hiddenTitleBar)
         .commands {
             UpdateCommands(updates: updates)
