@@ -738,6 +738,26 @@ func stageCases() -> [StageCase] {
             await showArmUnderWay(model)
             model.projects.openStep(460)
         },
+        // The plus by a step, open: a line under it for a new step after it. And a step being dragged onto another: the drop
+        // target lit, "After <that step>" under it. Hover and a real drag can't be captured, so both are staged in the model.
+        StageCase(name: "tasks-tree-plus", height: 1000, width: 1316, liveOnly: true) { model, _ in
+            await showArmUnderWay(model)
+            model.projects.beginAddAfter(455)
+        },
+        StageCase(name: "tasks-tree-plus-selected", height: 1000, width: 1316, liveOnly: true) { model, _ in
+            await showArmUnderWay(model)
+            model.projects.openStep(455)
+        },
+        StageCase(name: "tasks-tree-drag", height: 1000, width: 1316, liveOnly: true) { model, _ in
+            await showArmUnderWay(model)
+            model.projects.beginDrag(.step(461))
+            model.projects.target(.step(456), true)
+        },
+        StageCase(name: "tasks-tree-drag-refused", height: 1000, width: 1316, liveOnly: true) { model, _ in
+            await showArmUnderWay(model)
+            model.projects.beginDrag(.step(456))
+            model.projects.target(.step(462), true)
+        },
         StageCase(name: "tasks-table") { model, _ in
             await showProject(model, 1)
             model.projects.screen = .table

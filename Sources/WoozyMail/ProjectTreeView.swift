@@ -582,12 +582,16 @@ struct ProjectTreeView: View {
         let previewing = model.proposal != nil
         return VStack(alignment: .leading, spacing: 0) {
             ZStack(alignment: .topLeading) {
-                Color.clear.contentShape(Rectangle()).onTapGesture { model.closeStep() }
+                Color.clear.contentShape(Rectangle()).onTapGesture { model.closeStep(); model.cancelAddAfter() }
                 if shown.isEmpty {
                     emptyTree(project)
                 } else {
                     Wires(frame: frame, layout: shown, adds: model.proposedAdds, removes: model.proposedRemoves)
-                    NowLine(width: frame.width, visibleWidth: frame.visibleWidth, dotX: frame.nowDotX(shown))
+                    if !previewing && !isSnapshot {
+                        TopDrop(model: model, width: frame.width).offset(y: frame.nowY - TrunkMetrics.nowGap / 2)
+                    }
+                    NowLine(width: frame.width, visibleWidth: frame.visibleWidth, dotX: frame.nowDotX(shown),
+                            dropping: !previewing && model.dropTarget == .top && model.dropVerdict(on: .top)?.isAllowed == true)
                         .offset(y: frame.nowY - TrunkMetrics.marker / 2)
                     ForEach(frame.labels) { spot in
                         // A label is never cut: one that does not fit is left off.
@@ -597,12 +601,22 @@ struct ProjectTreeView: View {
                         }
                         .frame(width: frame.nodeWidth - TrunkMetrics.titleInset, height: TrunkMetrics.labelHeight, alignment: .topLeading)
                         .offset(x: spot.x, y: spot.y)
+                        .allowsHitTesting(false)
                     }
                     ForEach(frame.stubs) { spot in StubLine(spot: spot, width: frame.laneStep - TrunkMetrics.titleInset - Space.m) }
                     ForEach(shown.nodes) { node in
                         TrunkNodeView(model: model, node: node, width: frame.width(of: node, in: shown), selected: !previewing && model.openStepID == node.id,
                                   previewing: previewing)
                             .offset(x: frame.laneX(node.lane) - Space.m, y: frame.titleY(node.row) - TrunkNodeView.topPadding(node))
+                            // Its drop hint and plus reach past its box: over the steps around it, never under them.
+                            .zIndex(model.dropTarget == .step(node.id) || model.addingAfterID == node.id ? 1 : 0)
+                    }
+                    if !previewing, let id = model.addingAfterID, let node = shown.node(id) {
+                        let box = frame.box(of: node, in: shown)
+                        PlusLine(model: model, after: node.step.title, width: max(frame.nodeWidth, PlusLine.minWidth))
+                            .offset(x: min(box.minX, frame.width - max(frame.nodeWidth, PlusLine.minWidth) - Space.s), y: box.maxY + Space.xs)
+                            .transition(Moves.view(reduce: reduceMotion))
+                            .zIndex(2)
                     }
                     if !previewing, let id = model.openStepID, let node = shown.node(id), let step = model.step(id), id > 0 {
                         let origin = frame.cardOrigin(for: node, in: shown, card: CGSize(width: ProjectStepCard.width, height: cardHeight),
@@ -624,6 +638,7 @@ struct ProjectTreeView: View {
             // light all their rings at once. Esc reaches the card and the preview through the app's own keys.
             .frame(width: frame.width, height: shown.isEmpty ? Height.regular * 3 : frame.height, alignment: .topLeading)
             .animation(Moves.spring(reduce: reduceMotion), value: model.openStepID)
+            .animation(Moves.animation(reduce: reduceMotion), value: model.addingAfterID)
             // The card opens past the tree's last row; the Ideas below must not draw over it.
             .zIndex(1)
             ideas(width: frame.width)
@@ -740,6 +755,8 @@ private struct NowLine: View {
     var visibleWidth: CGFloat
     /// The dot's middle.
     var dotX: CGFloat
+    /// A step dragged over the top of the tree would land here: the words say what a drop does.
+    var dropping = false
     @Environment(\.ink) private var ink
 
     var body: some View {
@@ -749,7 +766,8 @@ private struct NowLine: View {
             Dot(color: ink.red, size: dot).offset(x: dotX - dot / 2)
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
-                Text("You are here").type(.small, .semibold).foregroundStyle(ink.red).lineLimit(1).fixedSize()
+                Text(dropping ? "Drop to wait on nothing" : "You are here").type(.small, .semibold)
+                    .foregroundStyle(dropping ? ink.accent : ink.red).lineLimit(1).fixedSize()
                     .padding(.leading, Space.s)
                     .background(ink.paper)
                     .padding(.trailing, TrunkMetrics.margin)
@@ -795,7 +813,8 @@ private struct TrunkNodeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     @State private var markerHover = false
-    @State private var targeted = false
+    @State private var plusHover = false
+    @FocusState private var plusFocused: Bool
 
     private var isNew: Bool { node.id < 0 }
     /// The opened step's accent tint: the prototype's selection, accent at 0.12.
@@ -810,12 +829,30 @@ private struct TrunkNodeView: View {
         node.state == .done && node.isCompressed ? Space.xs : Space.s
     }
     private var settled: Bool { node.state == .done && node.isCompressed }
-    private var draggingIdea: Bool { if case .idea = model.dragging { true } else { false } }
     private var acts: Bool { !isNew && !previewing }
+    /// Something dragged is over this step: what dropping it here would do, or why it would not.
+    private var verdict: StepMove.Verdict? {
+        guard acts, model.dropTarget == .step(node.id) else { return nil }
+        return model.dropVerdict(on: .step(node.id))
+    }
+    private var targetedBinding: Binding<Bool> {
+        Binding(get: { model.dropTarget == .step(node.id) }, set: { model.target(.step(node.id), $0) })
+    }
+    /// The plus shows under the pointer, on the opened step, while its line is open, and while it has the keyboard.
+    private var showsPlus: Bool {
+        acts && (hovering || plusHover || selected || plusFocused || model.addingAfterID == node.id)
+    }
 
     var body: some View {
+        nodeButton
+            .overlay(alignment: .topLeading) { plus }
+            .overlay(alignment: .bottomLeading) { dropHint }
+            .modifier(NamedAction(name: "Add a step after \(node.step.title)", on: acts) { model.beginAddAfter(node.id) })
+    }
+
+    @ViewBuilder private var nodeButton: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-        let drop = targeted && draggingIdea && !isNew
+        let drop = verdict?.isAllowed == true
         let button = Button {
             if !isNew { selected ? model.closeStep() : model.openStep(node.id) }
         } label: {
@@ -859,11 +896,60 @@ private struct TrunkNodeView: View {
                     model.beginDrag(.step(node.id))
                     return NSItemProvider(object: node.step.title as NSString)
                 }
-                .onDrop(of: [.plainText], isTargeted: $targeted) { providers in
-                    guard draggingIdea else { return false }
+                .onDrop(of: [.plainText], isTargeted: targetedBinding) { providers in
+                    // A refused drop writes nothing: the drag goes back where it came from.
+                    guard model.dropVerdict(on: .step(node.id))?.isAllowed == true else {
+                        if model.dragging != nil { model.endDrag() }
+                        return false
+                    }
                     return model.receive(providers) { _ in model.drop(onStep: node.id) }
                 }
         }
+    }
+
+    /// The plus by a step: a new step after it, a new branch out of it. It sits on the box's trailing edge, level with the first
+    /// line, in the room the box keeps past its words and the gap to the next lane, so it never moves or covers anything.
+    @ViewBuilder private var plus: some View {
+        if acts {
+            let line = settled ? TrunkMetrics.settledLine : TrunkMetrics.bodyLine
+            IconButton(icon: "plus", label: "Add a step after \(node.step.title)", help: "Add a step after this one") {
+                model.beginAddAfter(node.id)
+            }
+            .focused($plusFocused)
+            .onHover { plusHover = $0 }
+            .opacity(showsPlus ? 1 : 0)
+            .allowsHitTesting(showsPlus)
+            .accessibilityHidden(!showsPlus)
+            .animation(Moves.hover, value: showsPlus)
+            .offset(x: width - Height.compact / 2, y: Self.topPadding(node) + line / 2 - Height.compact / 2)
+        }
+    }
+
+    /// Under a step something is dragged over: "After <this step>" where it would land, or why it can't.
+    @ViewBuilder private var dropHint: some View {
+        if let verdict {
+            Text(verdict.refusal?.words ?? "After \(Self.hintTitle(node.step.title))")
+                .type(.note, .semibold)
+                .foregroundStyle(verdict.isAllowed ? ink.accent : ink.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, Space.s)
+                .frame(height: Self.hintHeight)
+                .elevation(.floating, radius: Radius.compact)
+                .padding(.leading, Space.m + TrunkMetrics.titleInset - Space.s)
+                // On the box's lower edge: in its own bottom padding and the air before the next row, so it covers neither this
+                // step's words nor the next row's.
+                .offset(y: Self.hintHeight - Space.s)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    static let hintHeight: CGFloat = TrunkMetrics.settledLine
+
+    /// A long title cut for the drop hint, so it stays short.
+    static func hintTitle(_ title: String) -> String {
+        title.count <= 32 ? title : String(title.prefix(31)).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     /// A can-start step's circle is its Start: one click and it is Doing now. 28 square round the 16 circle, the smallest hit.
@@ -933,6 +1019,21 @@ private struct TrunkNodeView: View {
 
     /// Doing now and Can start read in accent, semibold, as in the prototype: where you are, and what you can pick up next.
     private var emphasised: Bool { node.state == .doingNow || node.state == .canStart }
+}
+
+/// A named VoiceOver action on a step, beside the click that opens its card.
+private struct NamedAction: ViewModifier {
+    var name: String
+    var on: Bool
+    var run: () -> Void
+
+    func body(content: Content) -> some View {
+        if on {
+            content.accessibilityAction(named: name, run)
+        } else {
+            content
+        }
+    }
 }
 
 /// VoiceOver's Start on a can-start step, beside the click that opens its card.
@@ -1100,10 +1201,58 @@ private struct IdeaChip: View {
     }
 }
 
+/// The top of the tree, round the now line: a step dropped here waits on nothing in the project. It takes only drops; clicks
+/// go through to the sheet under it.
+private struct TopDrop: View {
+    var model: ProjectsModel
+    var width: CGFloat
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let on = model.dropTarget == .top && model.dropVerdict(on: .top)?.isAllowed == true
+        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            .fill(on ? ink.accent.opacity(TrunkNodeView.selectedTint) : .clear)
+            .padding(.horizontal, TrunkMetrics.margin - Space.m)
+            .frame(width: width, height: TrunkMetrics.nowGap)
+            .contentShape(Rectangle())
+            .onDrop(of: [.plainText], isTargeted: Binding(get: { model.dropTarget == .top }, set: { model.target(.top, $0) })) { providers in
+                guard model.dropVerdict(on: .top)?.isAllowed == true else { return false }
+                return model.receive(providers) { _ in model.dropOnTop() }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The plus's line under a step: type a new step's title; Return adds it after that step, Esc closes the line.
+private struct PlusLine: View {
+    static let minWidth: CGFloat = 260
+    var model: ProjectsModel
+    var after: String
+    var width: CGFloat
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s + Space.hair) {
+            Circle().strokeBorder(ink.secondary, style: StrokeStyle(lineWidth: Stroke.focus, dash: [3, 2.5]))
+                .frame(width: TrunkMetrics.marker, height: TrunkMetrics.marker)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                .accessibilityHidden(true)
+            AddLine(placeholder: "A step after this one", label: "Add a step after \(after)",
+                    onCancel: { model.cancelAddAfter() }) { model.addAfterFromPlus($0) }
+        }
+        .padding(.horizontal, Space.m)
+        .padding(.vertical, Space.s)
+        .frame(width: width, alignment: .leading)
+        .elevation(.floating, radius: Radius.control)
+    }
+}
+
 /// A line to type a new step or idea on. Return adds it; Esc closes it when it can be closed.
 private struct AddLine: View {
     enum Field: Hashable { case line }
     var placeholder: String
+    /// What VoiceOver calls the line; the placeholder when nil.
+    var label: String?
     /// Stays open and empty after Return, for the next one.
     var keepsOpen = false
     var onCancel: (() -> Void)?
@@ -1112,7 +1261,7 @@ private struct AddLine: View {
     @FocusState private var focus: Field?
 
     var body: some View {
-        LineField(label: placeholder, text: $text, placeholder: placeholder, focus: $focus, field: .line, style: .note)
+        LineField(label: label ?? placeholder, text: $text, placeholder: placeholder, focus: $focus, field: .line, style: .note)
             .onSubmit {
                 let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !title.isEmpty else { return }

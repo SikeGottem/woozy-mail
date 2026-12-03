@@ -156,12 +156,23 @@ final class ProjectsModel {
     /// The open project's tree.
     private(set) var layout: TrunkLayout?
     var screen: Screen = .tree {
-        didSet { if screen != oldValue { closeStep() } }
+        didSet { if screen != oldValue { closeStep(); cancelAddAfter() } }
     }
     var table = TableState()
     /// The step whose floating card is open.
     private(set) var openStepID: Int?
     var dragging: DragItem?
+    /// Where a step or idea being dragged over the tree would land: a step, or the top of the tree. Held here, not in the
+    /// view, so a still can stage a drag.
+    var dropTarget: DropTarget?
+    /// The step whose plus is open: a line under it to type a new step that comes after it.
+    private(set) var addingAfterID: Int?
+
+    enum DropTarget: Hashable {
+        case step(Int)
+        /// The now line and the space above the first open row: waits on nothing.
+        case top
+    }
     /// Tasks marked done here this session, with the change that did it and what they were before. The engine keeps a done task
     /// done; undoing that change is the only way back, so only these can be put back to do.
     private(set) var completions: [Int: Completion] = [:]
@@ -314,6 +325,7 @@ final class ProjectsModel {
         guard id != selectedProjectID else { return }
         selectedProjectID = id
         closeStep()
+        cancelAddAfter()
         cancelProposal()
         relayout()
     }
@@ -325,7 +337,10 @@ final class ProjectsModel {
         }
     }
 
-    func openStep(_ id: Int) { openStepID = id }
+    func openStep(_ id: Int) {
+        openStepID = id
+        if addingAfterID != id { cancelAddAfter() }
+    }
     func closeStep() { if openStepID != nil { openStepID = nil } }
     var openStep: ProjectStep? { openStepID.flatMap { step($0) } }
 
@@ -658,6 +673,45 @@ final class ProjectsModel {
         return addStep(title, project: step.projectID, after: step.after)
     }
 
+    /// The plus by a step on the tree: opens a line under it for a new step after it. The step's card closes, so the two
+    /// never cover each other.
+    func beginAddAfter(_ id: Int) {
+        guard id > 0, step(id) != nil, proposal == nil else { return }
+        closeStep()
+        addingAfterID = id
+    }
+
+    func cancelAddAfter() { if addingAfterID != nil { addingAfterID = nil } }
+
+    /// Return on the plus's line: a new step after that step. Empty adds nothing and leaves the line open.
+    @discardableResult
+    func addAfterFromPlus(_ title: String) -> Task<Void, Never> {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let id = addingAfterID, !title.isEmpty else { return Task {} }
+        addingAfterID = nil
+        return addAfter(id, title: title)
+    }
+
+    /// What moving a step after `target` (nil: the top of the tree) would do, by the tree's own rules.
+    func moveVerdict(_ id: Int, after target: Int?) -> StepMove.Verdict {
+        guard let step = step(id), let projectID = step.projectID, let detail = shown.details[projectID] else { return .refused(.notOnTree) }
+        return StepMove.plan(moving: id, after: target, steps: detail.steps)
+    }
+
+    /// A step dragged on the tree and dropped on another (or on the top, nil): it comes after that step alone, which moves it into
+    /// that step's branch. One change, one Undo. A drop the rules refuse writes nothing.
+    @discardableResult
+    func moveStep(_ id: Int, after target: Int?) -> Task<Void, Never> {
+        guard let source, case .move(let add, let remove) = moveVerdict(id, after: target) else { return Task {} }
+        let words = target.map { "Moved after " + Self.short(title(of: $0), 44) } ?? "Waits on nothing now"
+        if openStepID == id { closeStep() }
+        return perform(failed: "Couldn't move it.", draw: { shown in
+            shown.updateStep(id) { $0.after = StepMove.applied($0.after, add: add, remove: remove) }
+        }, body: { changes in
+            changes.add(try await source.applyPlan(add: add, remove: remove, order: []))
+        }, done: { _ in (words, true) })
+    }
+
     /// Moves a task into a project, or out of every project with nil. What it waits on is kept.
     @discardableResult
     func move(_ id: Int, toProject projectID: Int?) -> Task<Void, Never> {
@@ -814,8 +868,29 @@ final class ProjectsModel {
 
     // MARK: Drag and drop
 
-    func beginDrag(_ item: DragItem) { dragging = item }
-    func endDrag() { dragging = nil }
+    func beginDrag(_ item: DragItem) {
+        dragging = item
+        dropTarget = nil
+    }
+    func endDrag() {
+        dragging = nil
+        dropTarget = nil
+    }
+
+    /// For a drop target's `isTargeted`: sets or clears this one as where the drag would land.
+    func target(_ target: DropTarget, _ on: Bool) {
+        if on { dropTarget = target } else if dropTarget == target { dropTarget = nil }
+    }
+
+    /// Whether what is being dragged may land here, and what it would do: a step moves after it, an idea is placed after it.
+    func dropVerdict(on target: DropTarget) -> StepMove.Verdict? {
+        switch (dragging, target) {
+        case (.step(let id), .step(let on)): moveVerdict(id, after: on)
+        case (.step(let id), .top): moveVerdict(id, after: nil)
+        case (.idea(let id), .step(let on)): id == on ? .refused(.itself) : .move(add: [StepLink(task: id, after: on)], remove: [])
+        default: nil
+        }
+    }
 
     /// The text a drag carries is the task's title. A drop counts only when that text is the dragged task's own: a drag that
     /// was cancelled (SwiftUI never says so, so `dragging` stays set) or text dragged in from another app then changes nothing
@@ -823,7 +898,7 @@ final class ProjectsModel {
     func dropMatches(_ text: String?) -> DragItem? {
         guard let item = dragging else { return nil }
         guard let text, let step = step(item.taskID), text == step.title else {
-            dragging = nil
+            endDrag()
             return nil
         }
         return item
@@ -846,16 +921,28 @@ final class ProjectsModel {
     @discardableResult
     func drop(onProject projectID: Int?) -> Task<Void, Never> {
         guard let item = dragging else { return Task {} }
-        dragging = nil
+        endDrag()
         return move(item.taskID, toProject: projectID)
     }
 
-    /// An idea dropped on a step on the tree.
+    /// An idea or a step dropped on a step on the tree: the idea goes on the tree after it; the step moves after it.
     @discardableResult
     func drop(onStep stepID: Int) -> Task<Void, Never> {
-        guard case .idea(let idea) = dragging else { dragging = nil; return Task {} }
-        dragging = nil
-        return placeIdea(idea, after: stepID)
+        let item = dragging
+        endDrag()
+        switch item {
+        case .idea(let idea): return placeIdea(idea, after: stepID)
+        case .step(let id): return moveStep(id, after: stepID)
+        default: return Task {}
+        }
+    }
+
+    /// A step dropped on the top of the tree, at the now line: it waits on nothing in the project.
+    @discardableResult
+    func dropOnTop() -> Task<Void, Never> {
+        guard case .step(let id) = dragging else { endDrag(); return Task {} }
+        endDrag()
+        return moveStep(id, after: nil)
     }
 
     /// A card dropped in a board column. Doing now starts it, Done completes it, Can start takes it back to to-do. Waiting
@@ -881,6 +968,7 @@ final class ProjectsModel {
         let projectID = detail.project.id
         aiBusy = true
         closeStep()
+        cancelAddAfter()
         return Task { [weak self] in
             do {
                 let proposal = try await planner.proposeOrder(project: detail)
