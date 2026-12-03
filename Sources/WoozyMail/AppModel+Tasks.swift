@@ -3,7 +3,7 @@ import Foundation
 
 extension AppModel {
     /// Keys while the Tasks screen is on show. Only what the screen itself answers: the letter keys that act on mail do nothing
-    /// here, so an email out of sight is never archived or moved. Esc closes the step card, then the Sort with AI preview.
+    /// here, so an email out of sight is never archived or moved. Esc closes a plus's line, the step card, then the Sort with AI preview.
     func handleTasks(_ key: Key, typing: Bool) -> Bool {
         switch key {
         case .commandK: toggleCommandBar(); return true
@@ -16,6 +16,7 @@ extension AppModel {
         case .escape:
             // A field's own Esc (an add line, a rename) belongs to it.
             guard !typing else { return false }
+            if projects.addingAfterID != nil { projects.cancelAddAfter(); return true }
             if projects.openStepID != nil { projects.closeStep(); return true }
             if projects.proposal != nil { projects.cancelProposal(); return true }
             return false

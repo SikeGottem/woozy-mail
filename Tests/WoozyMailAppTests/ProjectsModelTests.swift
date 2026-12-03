@@ -485,6 +485,103 @@ private final class Notes {
         #expect(source.task(16)?.isIdea == true)
     }
 
+    // MARK: Moving steps between branches, and the plus
+
+    @Test func aStepDroppedOnAnotherComesAfterItInOneUndoableChange() async {
+        let source = FakeProjects()
+        let (model, notes) = await make(source)
+        model.beginDrag(.step(13))
+        model.target(.step(14), true)
+        #expect(model.dropVerdict(on: .step(14))?.isAllowed == true, "the hint and the drop agree")
+        let write = model.drop(onStep: 14)
+        #expect(model.dragging == nil && model.dropTarget == nil)
+        #expect(model.step(13)?.after == [14], "drawn at once")
+        await write.value
+        #expect(source.writes == [#"plan +["13>14"] -["13>12"] []"#], "one change")
+        #expect(source.task(13)?.after == [14])
+        #expect(notes.last?.text == "Moved after Write the kinematics")
+        #expect(notes.last?.action == "Undo")
+        #expect(notes.last!.text.count < 60)
+        notes.last?.run?()
+        #expect(await waitFor { source.task(13)?.after == [12] })
+        #expect(source.writes.last == "undo change-1")
+        #expect(await waitFor { model.step(13)?.after == [12] })
+    }
+
+    @Test func loopAndSelfDropsWriteNothing() async {
+        let source = FakeProjects()
+        let (model, notes) = await make(source)
+        let before = notes.all.count
+        model.beginDrag(.step(12))
+        #expect(model.dropVerdict(on: .step(15)) == .refused(.loop), "15 waits on 13, which waits on 12")
+        await model.drop(onStep: 15).value
+        model.beginDrag(.step(12))
+        await model.drop(onStep: 13).value
+        model.beginDrag(.step(13))
+        #expect(model.dropVerdict(on: .step(13)) == .refused(.itself))
+        await model.drop(onStep: 13).value
+        model.beginDrag(.step(13))
+        #expect(model.dropVerdict(on: .step(12)) == .refused(.unchanged))
+        await model.drop(onStep: 12).value
+        #expect(source.writes.isEmpty)
+        #expect(notes.all.count == before, "refused calmly, no note")
+        #expect(model.step(12)?.after == [11] && model.step(13)?.after == [12])
+    }
+
+    @Test func aDoneStepIsDoneAndCannotBeDragged() async {
+        let source = FakeProjects()
+        let (model, _) = await make(source)
+        model.beginDrag(.step(11))
+        #expect(model.dropVerdict(on: .step(14)) == .refused(.notOpen))
+        await model.drop(onStep: 14).value
+        #expect(source.writes.isEmpty)
+    }
+
+    @Test func aStepDroppedOnTheTopWaitsOnNothing() async {
+        let source = FakeProjects()
+        let (model, notes) = await make(source)
+        model.beginDrag(.step(15))
+        let write = model.dropOnTop()
+        #expect(model.step(15)?.after == [])
+        await write.value
+        #expect(source.writes == [#"plan +[] -["15>13", "15>14"] []"#])
+        #expect(notes.last?.text == "Waits on nothing now")
+        model.beginDrag(.step(15))
+        await model.dropOnTop().value
+        #expect(source.writes.count == 1, "already at the top: nothing more")
+    }
+
+    @Test func thePlusAddsAStepAfterThatStep() async {
+        let source = FakeProjects()
+        let (model, notes) = await make(source)
+        model.openStep(14)
+        model.beginAddAfter(14)
+        #expect(model.addingAfterID == 14)
+        #expect(model.openStepID == nil, "the card makes way for the line")
+        await model.addAfterFromPlus("   ").value
+        #expect(source.writes.isEmpty, "empty adds nothing")
+        #expect(model.addingAfterID == 14, "and the line stays open")
+        let write = model.addAfterFromPlus("Tune the PID loop")
+        #expect(model.addingAfterID == nil)
+        #expect(model.detail?.steps.first { $0.title == "Tune the PID loop" }?.after == [14])
+        await write.value
+        #expect(source.writes == ["add Tune the PID loop after [14]"])
+        #expect(notes.last?.text == "Added: Tune the PID loop")
+    }
+
+    @Test func thePlusLineClosesWithEscAnotherStepOrAnotherProject() async {
+        let (model, _) = await make()
+        model.beginAddAfter(13)
+        model.cancelAddAfter()
+        #expect(model.addingAfterID == nil)
+        model.beginAddAfter(13)
+        model.openStep(14)
+        #expect(model.addingAfterID == nil)
+        model.beginAddAfter(13)
+        await model.select(2).value
+        #expect(model.addingAfterID == nil)
+    }
+
     // MARK: Rolled back
 
     @Test func aRefusedAddComesBackOutWithTheReason() async {
