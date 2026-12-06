@@ -1,4 +1,4 @@
-// The Tasks screen's sheet: the toolbar (the open project's tile and name, the Tree, Table and Board switch, Add step) over the chosen view, and a scroll view that stills can draw.
+// The Tasks screen's sheet: the toolbar (the open project's tile and name, the Tree, Table and Board switch, Add step) over the chosen view, the New project and edit sheet, and a scroll view that stills can draw.
 import SwiftUI
 import WoozyMailCore
 
@@ -21,6 +21,10 @@ struct TasksSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: projects.selectedProjectID) { _, _ in adding = false }
+        // Here rather than on the projects column, which a narrow window hides: New project has to open from either width.
+        .sheet(item: Binding(get: { projects.sheet }, set: { projects.sheet = $0 })) { target in
+            ProjectSheet(model: projects, target: target) { projects.sheet = nil }
+        }
     }
 
     @ViewBuilder private var content: some View {

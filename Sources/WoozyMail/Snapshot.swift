@@ -805,6 +805,12 @@ func stageCases() -> [StageCase] {
             model.show(.tasks)
             await model.projects.refresh()
         },
+        // A narrow window hides the projects column: New project still opens its sheet.
+        StageCase(name: "tasks-local-empty-narrow-new", width: 620, liveOnly: true, projects: { await localProjectsModel(seeded: false) }) { model, _ in
+            model.show(.tasks)
+            await model.projects.refresh()
+            model.projects.openSheet(.new)
+        },
         StageCase(name: "tasks-local", projects: { await localProjectsModel(seeded: true) }) { model, _ in
             model.show(.tasks)
             await model.projects.refresh()

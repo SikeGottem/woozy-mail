@@ -108,14 +108,11 @@ enum TasksFile {
             projectRows.append((id, project, steps))
         }
 
-        // Projects without an id get the next free one, in file order, so the same file always reads the same way.
-        var nextProject = (projectRows.compactMap(\.0).max() ?? 0) + 1
-        var projectIDs: [Int] = []
-        for (id, var project, steps) in projectRows {
-            if id == nil { project.id = nextProject; nextProject += 1 }
+        // An id is never made up on reading: one given now and not saved could point at another task by the next read.
+        for (id, project, steps) in projectRows {
+            guard id != nil else { throw MailError("The project \(project.name) has no id. Give it the highest project id in the file + 1.") }
             guard world.projects[project.id] == nil else { throw MailError("Two projects share the id \(project.id).") }
             world.projects[project.id] = project
-            projectIDs.append(project.id)
             for (index, value) in steps.enumerated() {
                 pending.append(try item(value, label: "Step \(index + 1) of \(project.name)", projectID: project.id))
             }
@@ -124,9 +121,8 @@ enum TasksFile {
             pending.append(try item(value, label: "Task \(index + 1) in \"tasks\"", projectID: nil))
         }
 
-        var nextItem = (pending.compactMap(\.0).max() ?? 0) + 1
-        for (id, var item, _) in pending {
-            if let id { item.id = id } else { item.id = nextItem; nextItem += 1 }
+        for (id, item, _) in pending {
+            guard id != nil else { throw MailError("The task \(item.title) has no id. Give it the highest task id in the file + 1.") }
             guard world.items[item.id] == nil else { throw MailError("Two tasks share the id \(item.id).") }
             world.items[item.id] = item
         }

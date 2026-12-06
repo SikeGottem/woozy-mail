@@ -35,9 +35,6 @@ struct ProjectsColumn: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .sheet(item: Binding(get: { model.sheet }, set: { model.sheet = $0 })) { target in
-            ProjectSheet(model: model, target: target) { model.sheet = nil }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Projects")
     }

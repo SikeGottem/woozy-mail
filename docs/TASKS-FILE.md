@@ -63,9 +63,9 @@ The tree works out the rest by itself: the goal, the lanes, what can start and w
 
 ## Editing by hand or by an agent
 
-- **Add a step**: add an object to the project's `steps` with a new `id` (highest id in the file + 1), a `title`, and
-  `after` listing the ids it waits on. `id` may be left out: the app gives it the next free number and writes it on its
-  next save, but then nothing else can name it in `after` until it has one.
+- **Add a step**: add an object to the project's `steps` with a new `id` (the highest task id in the file + 1), a
+  `title`, and `after` listing the ids it waits on. Every task and project needs its `id`: a file with one missing is
+  refused, not guessed at.
 - **Mark a step done**: set its `"status"` to `"done"`. Use `"in_progress"` for the one being worked on now.
 - **Move a task** to another project: cut its object from one `steps` list (or `tasks`) and paste it into another.
 - **Never** delete a task to finish it; mark it done. Don't make loops in `after` (the app refuses them, and the tree
@@ -73,7 +73,7 @@ The tree works out the rest by itself: the goal, the lanes, what can start and w
 - Keys the app doesn't know (say `"notes"`) are kept as they are when the app saves.
 - Missing optional keys get the defaults above.
 
-If the file can't be read (broken JSON, a status word the app doesn't know, two tasks with the same id, a wrong type),
+If the file can't be read (broken JSON, a missing id, a status word the app doesn't know, two tasks with the same id, a wrong type),
 the app **does not touch it**: the Tasks screen says what is wrong and where the file is, and every change is refused
 until it is fixed. Guessing would change data, so the app doesn't guess.
 

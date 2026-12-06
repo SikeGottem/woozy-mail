@@ -269,14 +269,14 @@ import Testing
         #expect(try await store.project(id: arm.project).steps.map(\.title) == ["Pick the servos", "Order the parts", "First reach test"])
     }
 
-    @Test func anAgentCanAddAStepWithoutAnIdAndMarkOneDone() async throws {
+    @Test func anAgentCanAddAStepAndMarkOneDone() async throws {
         try handEdit("""
         {
           "version": 1,
           "projects": [
             {"id": 3, "name": "Tidepool game", "steps": [
               {"id": 7, "title": "Sketch the tide map", "status": "done"},
-              {"title": "Block out the pool level", "after": [7], "notes": "use the grey box kit"}
+              {"id": 10, "title": "Block out the pool level", "after": [7], "notes": "use the grey box kit"}
             ]}
           ],
           "tasks": [{"id": 9, "title": "Water the plants"}],
@@ -287,7 +287,7 @@ import Testing
         #expect(detail.steps.map(\.id) == [7, 10])
         #expect(detail.steps.map(\.status) == [.done, .todo])
         #expect(detail.project.status == .active && detail.project.canStartCount == 1)
-        // A write keeps the keys the app doesn't know, and gives the new step its id.
+        // A write keeps the keys the app doesn't know.
         _ = try await store.setStatus(task: 10, status: .inProgress)
         let json = try text()
         #expect(json.contains("\"notes\" : \"use the grey box kit\""))
@@ -334,6 +334,17 @@ import Testing
         #expect(await message { _ = try await store.looseTasks() }?.contains("newer Woozy Mail") == true)
         try handEdit(#"{"version": 1, "projects": [{"id": 1, "name": "Robot arm", "steps": [{"id": 2, "title": "Order parts", "after": "1"}]}]}"#, offset: 40)
         #expect(await message { _ = try await store.looseTasks() }?.contains("\"after\" must be a list") == true)
+    }
+
+    @Test func aMissingIdIsRefusedNotGuessed() async throws {
+        let json = #"{"version": 1, "projects": [{"id": 3, "name": "Tidepool game", "steps": [{"title": "Block out the pool level"}]}]}"#
+        try handEdit(json)
+        #expect(await message { _ = try await store.project(id: 3) }?
+            .contains("The task Block out the pool level has no id. Give it the highest task id in the file + 1.") == true)
+        #expect(await message { _ = try await store.add(title: "Water the plants") } != nil)
+        #expect(try text() == json)
+        try handEdit(#"{"projects": [{"name": "Robot arm"}]}"#, offset: 20)
+        #expect(await message { _ = try await store.looseTasks() }?.contains("The project Robot arm has no id.") == true)
     }
 
     @Test func roundTripIsExact() throws {
