@@ -91,11 +91,11 @@ enum FlowWords {
 
 /// Measures a card's words the way the flow sets them, for its height.
 enum FlowMeasure {
-    /// Lines a text takes at a width, at most `limit`. It measures a little narrower than the real column, so a guess errs toward
+    /// Lines a text takes at a width, at most `limit`. It measures a point narrower than the real column, so a guess errs toward
     /// one line too many.
     static func lines(_ text: String, style: TypeStyle, weight: NSFont.Weight = .regular, width: CGFloat, limit: Int, face: TypeFace) -> Int {
         let font = face.nsFont(size: style.size, weight: weight)
-        let rect = (text as NSString).boundingRect(with: NSSize(width: max(width - 4, 10), height: .greatestFiniteMagnitude),
+        let rect = (text as NSString).boundingRect(with: NSSize(width: max(width - 1, 10), height: .greatestFiniteMagnitude),
                                                    options: [.usesLineFragmentOrigin], attributes: [.font: font])
         let line = font.ascender - font.descender + font.leading
         return min(limit, max(1, Int((rect.height / line).rounded())))
@@ -151,6 +151,8 @@ struct ProjectTreeView: View {
     /// Where the flow is scrolled, and the project it was last opened on (it opens scrolled to its focus once).
     @State private var position = ScrollPosition()
     @State private var openedProject: Int?
+    /// How far the flow is scrolled across, so the Ideas below stay put at the sheet's leading edge.
+    @State private var scrollX: CGFloat = 0
 
     var body: some View {
         Group {
@@ -198,18 +200,19 @@ struct ProjectTreeView: View {
                     FlowMeasure.height(card, in: shown, width: cardWidth, face: ink.face)
                 }
                 if isSnapshot {
-                    scene(shown, geometry: geometry, project: project, visibleHeight: geo.size.height)
+                    scene(shown, geometry: geometry, project: project, visibleHeight: geo.size.height, viewport: width)
                         .frame(maxHeight: .infinity, alignment: .top).clipped()
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView([.horizontal, .vertical]) {
                             // A flow smaller than the sheet sits at its top leading corner, not in its middle.
-                            scene(shown, geometry: geometry, project: project, visibleHeight: geo.size.height)
+                            scene(shown, geometry: geometry, project: project, visibleHeight: geo.size.height, viewport: width)
                                 .frame(minWidth: width, minHeight: geo.size.height, alignment: .topLeading)
                         }
                         .scrollPosition($position)
                         // It opens scrolled just far enough that the step in progress (or the first that can start) is in view:
                         // once per project, as soon as the scroll view knows how wide the flow is.
+                        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, x in scrollX = max(0, x) }
                         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.width }) { _, contentWidth in
                             guard openedProject != project.id, contentWidth >= geometry.size.width - 1 else { return }
                             openedProject = project.id
@@ -310,14 +313,18 @@ struct ProjectTreeView: View {
         return pick.flatMap { layout.node($0)?.cardID }
     }
 
-    /// How far across the flow opens: just far enough to show the focus card's trailing edge.
+    /// How far across the flow opens: to the first column that still shows the focus card whole, so no card is cut at the
+    /// leading edge.
     static func openOffset(_ layout: FlowLayout, geometry: FlowGeometry, viewport: CGFloat) -> CGFloat {
         let spare = geometry.size.width - viewport
         guard spare > 0, let focus = focusCard(layout).flatMap({ geometry.frame($0) }) else { return 0 }
-        return min(spare, max(0, focus.maxX + FlowSizes.margin - viewport))
+        let need = focus.maxX + FlowSizes.margin - viewport
+        guard need > 0 else { return 0 }
+        let starts = geometry.columnX.map { $0 - FlowSizes.margin }
+        return min(spare, starts.first { $0 >= need } ?? need)
     }
 
-    private func scene(_ shown: FlowLayout, geometry: FlowGeometry, project: ProjectSummary, visibleHeight: CGFloat) -> some View {
+    private func scene(_ shown: FlowLayout, geometry: FlowGeometry, project: ProjectSummary, visibleHeight: CGFloat, viewport: CGFloat) -> some View {
         // A still shows only the sheet's height; a scrolling flow has room under it, and scrolls the card into view.
         let height = max(geometry.size.height, Height.regular * 3)
         let visibleBottom = isSnapshot ? visibleHeight : max(visibleHeight, height + FlowSizes.bottomRoom)
@@ -370,7 +377,9 @@ struct ProjectTreeView: View {
             .animation(Moves.animation(reduce: reduceMotion), value: model.addingAfterID)
             // The card opens past the flow's last row; the Ideas below must not draw over it.
             .zIndex(1)
-            ideas(width: geometry.size.width)
+            // The Ideas are not part of the flow: they keep to the sheet's width and do not scroll across with it.
+            ideas(width: min(geometry.size.width, viewport))
+                .offset(x: isSnapshot ? 0 : min(scrollX, max(0, geometry.size.width - viewport)))
         }
         .padding(.bottom, FlowSizes.bottomRoom)
     }

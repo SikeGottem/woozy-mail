@@ -789,6 +789,12 @@ func stageCases() -> [StageCase] {
             await showProject(model, 1)
             await model.projects.sortWithAI().value
         },
+        // A proposal that changes links: the new one in accent, the one it takes away faded, nothing written until Apply.
+        StageCase(name: "tasks-tree-sort-links", height: 900, width: 1870, liveOnly: true,
+                  projects: { ProjectsModel(source: SampleProjects(now: snapshotNow), planner: RelinkingPlanner(), clock: { snapshotNow }) }) { model, _ in
+            await showProject(model, 1)
+            await model.projects.sortWithAI().value
+        },
         StageCase(name: "tasks-tree-stub") { model, _ in await showProject(model, 4) },
         StageCase(name: "tasks-tree-fernhill") { model, _ in await showProject(model, 3) },
         StageCase(name: "tasks-tree-fernhill-dark", dark: true) { model, _ in await showProject(model, 3) },
@@ -952,6 +958,19 @@ private func showArmUnderWay(_ model: AppModel) async {
     await model.projects.setStatus(task: 450, .done).value
     await model.projects.setStatus(task: 451, .inProgress).value
     for toast in model.toasts { model.dropToast(toast.id) }
+}
+
+/// For the Sort with AI picture only: on the robot arm it proposes that the cup test wait on the inverse kinematics directly,
+/// not through the first reach test.
+private struct RelinkingPlanner: ProjectPlanning {
+    var isAvailable: Bool { true }
+
+    func proposeOrder(project: ProjectDetail) async throws -> PlanProposal {
+        PlanProposal(add: [StepLink(task: 10, after: 5)], remove: [StepLink(task: 7, after: 5)], order: [],
+                     reason: "The reach test only needs the servos calibrated; the kinematics matter once it picks up the cup.")
+    }
+
+    func proposeSteps(name: String, goal: String) async throws -> [ProposedStep] { [] }
 }
 
 /// Arm build far along: the parts printed and ordered, the follower servos set, and the follower arm being assembled.
