@@ -258,7 +258,7 @@ private struct DependencyChip: View {
     private let markSize: CGFloat = 12
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         HStack(alignment: .top, spacing: Space.s) {
             mark.frame(width: markSize + Space.xs, height: TrunkMetrics.noteLine)
             Button { open?() } label: {
@@ -267,7 +267,7 @@ private struct DependencyChip: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+            .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
             .disabled(open == nil)
         }
         .padding(.horizontal, Edge.word)
@@ -293,7 +293,7 @@ private struct DependencyChip: View {
                 .frame(width: markSize + Space.xs, height: TrunkMetrics.noteLine)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+            .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
             .help("Stop waiting on this")
             .accessibilityLabel("Stop waiting on \(title)")
         } else {

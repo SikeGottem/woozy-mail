@@ -1,4 +1,4 @@
-// The one theme struct every view draws from: Woozy Todo's Classic colours value for value (light, dark, and both with Increase Contrast), its project dots and its 22 / 16 / 14 type scale.
+// The one struct every view draws from (`MailInk`, made by the chosen theme), Classic's colours value for value (Woozy Todo's, light, dark, and both with Increase Contrast), its project dots and its 22 / 16 / 14 type scale.
 import SwiftUI
 import WoozyMailCore
 
@@ -31,15 +31,46 @@ struct MailInk: Equatable {
     var dots: [Color]
     var hairline: CGFloat
 
+    // What a theme owns beyond the colours above. Classic's values are set in `classic(dark:increaseContrast:)`.
+
+    /// The theme this ink came from.
+    var themeID = "classic"
+    /// Words that are accent-coloured (text buttons, links). The accent itself is for fills, marks and focus.
+    var accentText: Color = .clear
+    /// The window's ground, which the list sits straight on: a step darker than the sheet, so the open email reads as the one
+    /// lit thing in the window. Over a wash, this is the wash's base.
+    var sidebar: Color = .clear
+    /// The sheet the open email lies on, and the open row that belongs to it: white, as mail is written for.
+    var paper: Color = .clear
+    /// A picked chip or toggle's fill.
+    var selection: Color = .clear
+    /// A row or chip under the pointer: lighter than the open row, so the two never read as the same state.
+    var hover: Color = .clear
+    /// An in-flow card's fill (brief, info card, banner, the waiting reply).
+    var card: Color = .clear
+    /// What the window is laid on.
+    var ground: Ground = .flat(.clear)
+    var radius: RadiusScale = .classic
+    /// The reading, calendar and Tasks sheets: edge and shadow.
+    var sheet = SheetLook(edge: .clear, edgeWidth: 0, shadows: [])
+    /// Shadows under an `.object` (the open row, the task row on an email), a `.floating` card and a `.modal` one.
+    var objectShadows: [ShadowLayer] = []
+    var floatingShadows: [ShadowLayer] = []
+    var modalShadows: [ShadowLayer] = []
+    var face: TypeFace = .system
+    /// Nil: toasts are floating cards in this ink.
+    var toast: ToastColours?
+
     /// Classic's measured colours. Body text clears 4.5:1 on the surface in both appearances; Increase Contrast firms every edge.
     static func classic(dark: Bool, increaseContrast ic: Bool) -> MailInk {
         let dotValues: [(Double, Double, Double)] = dark
             ? [(100, 170, 255), (180, 140, 255), (80, 205, 210), (140, 150, 255), (150, 165, 185), (180, 168, 200), (205, 130, 220), (130, 200, 240)]
             : [(0, 112, 224), (136, 80, 208), (0, 140, 150), (72, 84, 200), (90, 105, 125), (112, 100, 128), (160, 70, 180), (0, 130, 190)]
         let dots = dotValues.map { Color(red: $0.0 / 255, green: $0.1 / 255, blue: $0.2 / 255) }
+        var ink: MailInk
         if dark {
             let accent = Color(red: 120 / 255, green: 180 / 255, blue: 1)
-            return MailInk(isDark: true, increaseContrast: ic,
+            ink = MailInk(isDark: true, increaseContrast: ic,
                            primary: .white.opacity(ic ? 1 : 0.95),
                            secondary: .white.opacity(ic ? 0.85 : 0.72),
                            accent: accent,
@@ -57,8 +88,8 @@ struct MailInk: Equatable {
                            veil: .black.opacity(ic ? 0.40 : 0.18),
                            dots: dots,
                            hairline: ic ? 1 : 0.5)
-        }
-        return MailInk(isDark: false, increaseContrast: ic,
+        } else {
+        ink = MailInk(isDark: false, increaseContrast: ic,
                        primary: .black.opacity(ic ? 1 : 0.92),
                        secondary: .black.opacity(ic ? 0.85 : 0.72),
                        accent: Color(red: 0, green: 88 / 255, blue: 208 / 255),
@@ -76,19 +107,48 @@ struct MailInk: Equatable {
                        veil: .black.opacity(ic ? 0.28 : 0.06),
                        dots: dots,
                        hairline: ic ? 1 : 0.5)
+        }
+        ink.accentText = ink.accent
+        ink.sidebar = dark ? Color(red: 21 / 255, green: 21 / 255, blue: 23 / 255) : Color(red: 240 / 255, green: 240 / 255, blue: 244 / 255)
+        ink.paper = dark ? Color(red: 34 / 255, green: 34 / 255, blue: 37 / 255) : .white
+        ink.selection = dark ? .white.opacity(ic ? 0.22 : 0.13) : .black.opacity(ic ? 0.16 : 0.085)
+        ink.hover = ink.wash.opacity(0.6)
+        ink.card = ink.wash
+        ink.ground = .flat(ink.sidebar)
+        ink.radius = .classic
+        ink.sheet = SheetLook(edge: ink.rim, edgeWidth: ink.hairline,
+                              shadows: [ShadowLayer(color: ink.shadow.opacity(dark ? 0.35 : 0.07), radius: 5, y: 1)])
+        ink.floatingShadows = [ShadowLayer(color: ink.shadow.opacity(dark ? 0.5 : 0.16), radius: 18, y: 6),
+                               ShadowLayer(color: ink.shadow.opacity(0.08), radius: 2, y: 1)]
+        ink.modalShadows = [ShadowLayer(color: ink.shadow.opacity(dark ? 0.55 : 0.26), radius: 32, y: 16),
+                            ShadowLayer(color: ink.shadow.opacity(0.08), radius: 3, y: 2)]
+        ink.face = .system
+        return ink
     }
 
-    /// The window's ground, which the list sits straight on: a step darker than the sheet, so the open email reads as the one
-    /// lit thing in the window.
-    var sidebar: Color {
-        isDark ? Color(red: 21 / 255, green: 21 / 255, blue: 23 / 255) : Color(red: 240 / 255, green: 240 / 255, blue: 244 / 255)
+    /// The toast's own ink: the theme's toast colours over this one, or this one unchanged.
+    var forToast: MailInk {
+        guard let toast else { return self }
+        var ink = self
+        ink.primary = toast.text
+        ink.secondary = toast.text.opacity(0.8)
+        ink.accent = toast.action
+        ink.accentText = toast.action
+        ink.red = toast.danger
+        ink.green = toast.done
+        ink.raised = toast.fill
+        ink.rim = toast.edge
+        ink.rule = toast.edge
+        ink.hover = toast.text.opacity(0.1)
+        ink.isDark = true
+        return ink
     }
-    /// The sheet the open email lies on, and the open row that belongs to it: white, as mail is written for.
-    var paper: Color { isDark ? Color(red: 34 / 255, green: 34 / 255, blue: 37 / 255) : .white }
-    /// A picked chip or toggle's fill.
-    var selection: Color { isDark ? .white.opacity(increaseContrast ? 0.22 : 0.13) : .black.opacity(increaseContrast ? 0.16 : 0.085) }
-    /// A row or chip under the pointer: lighter than the open row, so the two never read as the same state.
-    var hover: Color { wash.opacity(0.6) }
+
+    /// Text in a style, in this theme's face.
+    func font(_ style: TypeStyle, _ weight: Font.Weight = .regular) -> Font { face.font(size: style.size, weight: weight) }
+
+    /// Tracking for a style in this theme's face.
+    func tracking(_ style: TypeStyle) -> CGFloat { style == .title ? face.titleTracking : 0 }
 
     /// The account's dot, by its colour index.
     func accountDot(_ account: MailAccount) -> Color { dots[((account.colorIndex % dots.count) + dots.count) % dots.count] }
@@ -128,6 +188,8 @@ extension EnvironmentValues {
     @Entry var isSnapshot: Bool = false
     /// Draws the Increase Contrast colours whatever the system says. For snapshots, which can't set the system setting.
     @Entry var forceIncreaseContrast: Bool = false
+    /// The chosen theme's id. `Inked` turns it into the ink.
+    @Entry var theme: String = Theme.classic.id
 }
 
 /// Woozy Todo's Classic scale: 22 titles, 16 body, 14 notes; and two small sizes for the time grid only.
@@ -164,16 +226,28 @@ enum TypeStyle {
         }
     }
 
-    /// The system font at this size, for a view that takes a `Font` (a text editor) rather than `.type`.
+    /// Classic's face at this size. Views use `ink.font(style, weight)`, which follows the theme.
     func font(_ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight) }
 }
 
-extension View {
-    /// Text in the scale: system font at the style's size, weight and line spacing.
-    func type(_ style: TypeStyle, _ weight: Font.Weight = .regular) -> some View {
-        font(style.font(weight))
+/// Text in the scale, in the theme's face.
+private struct Typed: ViewModifier {
+    var style: TypeStyle
+    var weight: Font.Weight
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        content
+            .font(ink.font(style, weight))
             .lineSpacing(style.lineSpacing)
-            .tracking(style.tracking)
+            .tracking(ink.tracking(style))
+    }
+}
+
+extension View {
+    /// Text in the scale: the theme's face at the style's size, weight and line spacing.
+    func type(_ style: TypeStyle, _ weight: Font.Weight = .regular) -> some View {
+        modifier(Typed(style: style, weight: weight))
     }
 
     /// A symbol at one of the two icon sizes, medium weight unless a state needs another.
@@ -183,22 +257,6 @@ extension View {
 }
 
 // MARK: - Shape, space and depth tokens (Todo's ThemeShape values)
-
-/// Corner radii. Nested shapes: inner = outer minus the padding between them.
-enum Radius {
-    /// Compact (28) controls, chips, a word's hover fill, key caps, event blocks and all-day chips.
-    static let compact: CGFloat = 7
-    /// 36-tall controls, list and sidebar rows, the search box, dropdowns, the toolbar group's cells.
-    static let control: CGFloat = 10
-    /// In-flow cards (brief, info card, banner, task row) and the toolbar group.
-    static let card: CGFloat = 12
-    /// Writing boxes and floating cards (event card and form, snooze menu, toast).
-    static let box: CGFloat = 14
-    /// The reading and calendar sheets.
-    static let sheet: CGFloat = 16
-    /// The command bar and the key sheet.
-    static let modal: CGFloat = 24
-}
 
 /// The only gaps and paddings views use.
 enum Space {
@@ -279,17 +337,16 @@ struct Elevated: ViewModifier {
                 shape.fill(fill ?? ink.raised)
                     // In dark mode the rim barely shows on paper, so the open row and the task row take the rule, as floating cards do.
                     .overlay(shape.strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .shadows(ink.objectShadows, shape: shape)
             case .floating:
                 shape.fill(fill ?? ink.raised)
                     // In dark mode raised is close to paper, so the edge is the rule.
                     .overlay(shape.strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
-                    .shadow(color: ink.shadow.opacity(ink.isDark ? 0.5 : 0.16), radius: 18, y: 6)
-                    .shadow(color: ink.shadow.opacity(0.08), radius: 2, y: 1)
+                    .shadows(ink.floatingShadows, shape: shape)
             case .modal:
                 shape.fill(fill ?? ink.raised)
                     .overlay(shape.strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
-                    .shadow(color: ink.shadow.opacity(ink.isDark ? 0.55 : 0.26), radius: 32, y: 16)
-                    .shadow(color: ink.shadow.opacity(0.08), radius: 3, y: 2)
+                    .shadows(ink.modalShadows, shape: shape)
             }
         }
     }
@@ -307,11 +364,14 @@ struct Inked: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.forceIncreaseContrast) private var forceContrast
+    @Environment(\.theme) private var theme
 
     func body(content: Content) -> some View {
-        let ink = MailInk.classic(dark: scheme == .dark, increaseContrast: forceContrast || contrast == .increased)
+        let chosen = Theme.named(theme)
+        let ink = chosen.ink(dark: scheme == .dark, increaseContrast: forceContrast || contrast == .increased)
         content
             .environment(\.ink, ink)
+            .environment(\.colorScheme, ink.isDark ? .dark : scheme)
             .tint(ink.accent)
             .foregroundStyle(ink.primary)
     }

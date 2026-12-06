@@ -127,7 +127,7 @@ private struct MonthCell: View {
                 Button { calendar.showDay(day) } label: {
                     Text("+\(more) more").type(.small).foregroundStyle(ink.secondary).padding(.leading, 6).contentShape(Rectangle())
                 }
-                .buttonStyle(RowPressStyle(radius: Radius.compact))
+                .buttonStyle(RowPressStyle(radius: ink.radius.compact))
                 .help("Show this day")
             }
             Spacer(minLength: 0)
@@ -153,7 +153,7 @@ private struct MonthLine: View {
         let color = calendar.color(of: event)
         let open = calendar.selected?.id == event.id
         let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button { calendar.open(event) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if !event.isAllDay {
@@ -170,7 +170,7 @@ private struct MonthLine: View {
             .overlay(shape.strokeBorder(open ? color : .clear, lineWidth: Stroke.focus))
             .contentShape(shape)
         }
-        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        .buttonStyle(RowPressStyle(radius: ink.radius.compact))
         .onHover { hovering = $0 }
         .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
         .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")

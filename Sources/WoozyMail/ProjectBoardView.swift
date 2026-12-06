@@ -61,7 +61,7 @@ private struct BoardColumnView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 220, alignment: .topLeading)
         .contentShape(Rectangle())
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(targeted ? ink.hover : .clear).padding(-Space.xs))
+        .background(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous).fill(targeted ? ink.hover : .clear).padding(-Space.xs))
         .liveOnly {
             $0.onDrop(of: [.plainText], isTargeted: $targeted) { providers in
                 model.receive(providers) { item in model.drop(task: item.taskID, on: column.standing) }
@@ -103,7 +103,7 @@ private struct BoardCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Space.s + Space.hair)
         .padding(.horizontal, Edge.hang)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(hovering ? ink.hover : ink.wash))
+        .background(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous).fill(hovering ? ink.hover : ink.wash))
         .onHover { hovering = $0 }
         .liveOnly {
             $0.onDrag {
