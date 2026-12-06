@@ -19,6 +19,8 @@ struct StageCase {
     var liveOnly = false
     /// Keeps the snapshot the drive left, instead of laying the sample inbox over it again (the state before the first fetch).
     var keepsSnapshot = false
+    /// Live captures only: panes already dragged to these widths, with their handle hints drawn so the places can be checked.
+    var paneWidths: [PaneBoundary: CGFloat] = [:]
     var drive: @MainActor (AppModel, SampleMailService) async -> Void = { _, _ in }
 }
 
@@ -758,6 +760,13 @@ func stageCases() -> [StageCase] {
             model.projects.beginDrag(.step(456))
             model.projects.target(.step(462), true)
         },
+        // Panes dragged to stored widths, with the handle hints drawn.
+        StageCase(name: "resize-mail-1000", width: 1000, liveOnly: true, paneWidths: [.mailList: 520]) { model, _ in model.open(maren) },
+        StageCase(name: "resize-mail-1000-narrowed", width: 1000, liveOnly: true, paneWidths: [.mailList: 340]) { model, _ in model.open(maren) },
+        StageCase(name: "resize-wide-1500", width: 1500, liveOnly: true, paneWidths: [.mailListWide: 520, .todayStrip: 330]) { model, _ in model.open(maren) },
+        StageCase(name: "resize-wide-1500-strip-wide", width: 1500, liveOnly: true, paneWidths: [.mailListWide: 330, .todayStrip: 420]) { model, _ in model.open(maren) },
+        StageCase(name: "resize-calendar-1500", width: 1500, liveOnly: true, paneWidths: [.calendarColumn: 440]) { model, _ in model.show(.calendar) },
+        StageCase(name: "resize-tasks-1316", height: 1000, width: 1316, liveOnly: true, paneWidths: [.projects: 460]) { model, _ in await showProject(model, 1) },
         StageCase(name: "tasks-table") { model, _ in
             await showProject(model, 1)
             model.projects.screen = .table

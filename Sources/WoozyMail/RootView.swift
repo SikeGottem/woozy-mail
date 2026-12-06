@@ -7,9 +7,17 @@ struct RootView: View {
     /// Set by the snapshot renderer: lays out at this width with no scroll view, which ImageRenderer can't draw.
     var snapshotWidth: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The widths the person has dragged the panes to, kept in the model's defaults (none in the demo, tests and pictures).
+    @State private var panes: PaneStore
+
+    init(model: AppModel, snapshotWidth: CGFloat? = nil, panes: PaneStore? = nil) {
+        self.model = model
+        self.snapshotWidth = snapshotWidth
+        _panes = State(initialValue: panes ?? PaneStore(defaults: model.stateDefaults))
+    }
 
     var body: some View {
-        RootBody(model: model, snapshotWidth: snapshotWidth, reduceMotion: reduceMotion)
+        RootBody(model: model, panes: panes, snapshotWidth: snapshotWidth, reduceMotion: reduceMotion)
             .overlay { SetupCard(model: model) }
             .inked()
             .focusEffectDisabled()
@@ -18,6 +26,7 @@ struct RootView: View {
 
 private struct RootBody: View {
     @Bindable var model: AppModel
+    var panes: PaneStore
     var snapshotWidth: CGFloat?
     var reduceMotion: Bool
     @Environment(\.ink) private var ink
@@ -44,7 +53,7 @@ private struct RootBody: View {
                     } else {
                         HStack(alignment: .top, spacing: 0) {
                             CalendarColumn(model: model)
-                                .frame(width: min(360, max(300, geometry.size.width * 0.27)))
+                                .frame(width: width(.calendarColumn, geometry.size.width))
                                 .frame(maxHeight: .infinity, alignment: .top)
                             onSheet(WeekSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
                         }
@@ -62,12 +71,18 @@ private struct RootBody: View {
                 } else {
                     HStack(alignment: .top, spacing: 0) {
                         ListColumn(model: model)
-                            .frame(width: min(440, max(340, geometry.size.width * 0.34)))
+                            .frame(width: width(.mailList, geometry.size.width))
                             .frame(maxHeight: .infinity, alignment: .top)
                         // No rule between the panes: the list sits on the window's ground and the email on a white sheet
                         // laid on it, so the edge of the sheet is the divide.
                         onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
                     }
+                }
+            }
+            // The invisible drag handles in the gaps, below the title bar strip so its double-click still zooms.
+            .overlay(alignment: .topLeading) {
+                if snapshotWidth == nil && !compact {
+                    handles(width: geometry.size.width, both: both, top: max(0, TitleBarZoom.height - geometry.safeAreaInsets.top))
                 }
             }
             .onChange(of: compact, initial: true) { _, now in model.advanceAfterArchive = !now }
@@ -99,11 +114,63 @@ private struct RootBody: View {
 
     /// From this width on, mail and calendar are on one screen.
     static let bothWidth: CGFloat = 1100
-    /// The strip of a day beside the open email, a little wider when it shows where an event would go.
-    private static let stripWidth: CGFloat = 212
-    private static let stripWidthWithEvent: CGFloat = 252
     /// The open email when it is kept beside the week.
     private static let besideWidth: CGFloat = 448
+
+    /// A boundary's width in use at this window width.
+    private func width(_ boundary: PaneBoundary, _ window: CGFloat) -> CGFloat {
+        PaneMath.width(boundary, window: window, stored: panes.width(boundary))
+    }
+
+    /// The wide layout's left column and, in Mail, the strip of a day: stored or computed, then kept inside the window.
+    private func oneScreenWidths(width: CGFloat) -> (left: CGFloat, strip: CGFloat) {
+        let event = model.openSuggestion != nil
+        if model.mode == .mail {
+            let wide = PaneMath.wideMail(window: width, list: panes.width(.mailListWide), strip: panes.width(.todayStrip), eventStrip: event)
+            return (wide.list, wide.strip)
+        }
+        let beside = model.emailBesideShown
+        let left = PaneMath.width(.calendarColumn, window: width, stored: panes.width(.calendarColumn),
+                                  others: beside ? Self.besideWidth : 0, emailBeside: beside)
+        return (left, PaneMath.defaultWidth(.todayStrip, window: width, eventStrip: event))
+    }
+
+    /// The handles for the layout on show, each centred on a gap (or on the sheet's edge, where the ground has none).
+    @ViewBuilder private func handles(width: CGFloat, both: Bool, top: CGFloat) -> some View {
+        let mail = model.mode == .mail
+        ZStack(alignment: .topLeading) {
+            if model.mode == .tasks {
+                let col = self.width(.projects, width)
+                handle(.projects, at: col, current: col, range: PaneMath.range(.projects, window: width))
+            } else if both {
+                let (left, strip) = oneScreenWidths(width: width)
+                if mail {
+                    handle(.mailListWide, at: left, current: left, range: PaneMath.range(.mailListWide, window: width, others: strip))
+                    handle(.todayStrip, at: width - strip - Self.sheetGap / 2, current: strip, direction: -1, gap: true,
+                           range: PaneMath.range(.todayStrip, window: width, others: left))
+                } else {
+                    let beside = model.emailBesideShown
+                    handle(.calendarColumn, at: left, current: left,
+                           range: PaneMath.range(.calendarColumn, window: width, others: beside ? Self.besideWidth : 0, emailBeside: beside))
+                }
+            } else if model.mode == .calendar {
+                let col = self.width(.calendarColumn, width)
+                handle(.calendarColumn, at: col, current: col, range: PaneMath.range(.calendarColumn, window: width))
+            } else {
+                let list = self.width(.mailList, width)
+                handle(.mailList, at: list, current: list, range: PaneMath.range(.mailList, window: width))
+            }
+        }
+        .padding(.top, top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func handle(_ boundary: PaneBoundary, at x: CGFloat, current: CGFloat, direction: CGFloat = 1, gap: Bool = false,
+                        range: ClosedRange<CGFloat>) -> some View {
+        PaneHandle(boundary: boundary, store: panes, current: current, range: range, direction: direction, hintShift: gap ? 0 : -2)
+            .frame(maxHeight: .infinity)
+            .offset(x: x - PaneHandle.hit / 2)
+    }
 
     /// Both on one screen. On the ground at the left, the mail list or the calendar's own column. Then two sheets: the open
     /// email, and the calendar, which is a strip of one day while mail is in use and the whole period once it is clicked.
@@ -111,8 +178,7 @@ private struct RootBody: View {
     private func oneScreen(width: CGFloat) -> some View {
         let mail = model.mode == .mail
         // The calendar's column gives a little room up while an email shares the screen with the week.
-        let left = mail ? min(420, max(330, width * 0.30)) : (model.emailBesideShown ? 300 : min(360, max(300, width * 0.27)))
-        let strip = model.openSuggestion == nil ? Self.stripWidth : Self.stripWidthWithEvent
+        let (left, strip) = oneScreenWidths(width: width)
         let email: CGFloat = mail ? width - left - strip : (model.emailBesideShown ? Self.besideWidth : 0)
         let calendar = width - left - email
         return HStack(alignment: .top, spacing: 0) {
@@ -155,7 +221,7 @@ private struct RootBody: View {
         } else {
             HStack(alignment: .top, spacing: 0) {
                 ProjectsColumn(model: model.projects)
-                    .frame(width: min(360, max(290, width * 0.26)))
+                    .frame(width: self.width(.projects, width))
                     .frame(maxHeight: .infinity, alignment: .top)
                 onSheet(TasksSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
             }
