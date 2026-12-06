@@ -34,7 +34,10 @@ func runLiveShots(to directory: URL) async -> Int32 {
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: test.dark ? .darkAqua : .aqua)
-        window.contentView = NSHostingView(rootView: RootView(model: model).environment(\.forceIncreaseContrast, test.contrast))
+        let panes = PaneStore()
+        for (boundary, width) in test.paneWidths { panes.set(boundary, to: width) }
+        panes.showsHints = !test.paneWidths.isEmpty
+        window.contentView = NSHostingView(rootView: RootView(model: model, panes: panes).environment(\.forceIncreaseContrast, test.contrast))
         window.setContentSize(size)
         // Stay out of the way: sit under every normal window, at the back, and never take the mouse or the keyboard.
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.normalWindow)) - 1)
