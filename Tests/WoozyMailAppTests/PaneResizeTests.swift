@@ -18,19 +18,19 @@ final class PaneResizeTests: XCTestCase {
 
     func testClampsAtFloorAndCeiling() {
         XCTAssertEqual(PaneMath.width(.mailList, window: 1400, stored: 100), 340)
-        XCTAssertEqual(PaneMath.width(.mailList, window: 1400, stored: 5000), 640)
-        XCTAssertEqual(PaneMath.width(.mailList, window: 1000, stored: 5000), 580, "the email keeps 420")
+        XCTAssertEqual(PaneMath.width(.mailList, window: 1400, stored: 5000), 840)
+        XCTAssertEqual(PaneMath.width(.mailList, window: 1000, stored: 5000), 600, "never past six tenths of the window")
         XCTAssertEqual(PaneMath.width(.todayStrip, window: 1500, stored: 50, others: 330), 180)
-        XCTAssertEqual(PaneMath.width(.todayStrip, window: 1500, stored: 900, others: 330), 420)
-        XCTAssertEqual(PaneMath.width(.projects, window: 1200, stored: 900), 560)
+        XCTAssertEqual(PaneMath.width(.todayStrip, window: 1500, stored: 900, others: 330), 750)
+        XCTAssertEqual(PaneMath.width(.projects, window: 1200, stored: 900), 600)
         XCTAssertEqual(PaneMath.width(.projects, window: 800, stored: 900), 400)
         XCTAssertEqual(PaneMath.width(.mailList, window: 400, stored: 500), 340, "the floor wins in a tiny window")
     }
 
     func testShrinkingWindowClampsAgain() {
         XCTAssertEqual(PaneMath.width(.mailList, window: 1400, stored: 600), 600)
-        XCTAssertEqual(PaneMath.width(.mailList, window: 900, stored: 600), 480)
-        XCTAssertEqual(PaneMath.width(.mailList, window: 760, stored: 600), 340)
+        XCTAssertEqual(PaneMath.width(.mailList, window: 900, stored: 600), 520)
+        XCTAssertEqual(PaneMath.width(.mailList, window: 760, stored: 600), 380)
         // The width comes back when the window does: the stored value is not rewritten by a smaller window.
         XCTAssertEqual(PaneMath.width(.mailList, window: 1400, stored: 600), 600)
     }
@@ -38,7 +38,7 @@ final class PaneResizeTests: XCTestCase {
     func testWideMailKeepsEmailAndStripInside() {
         for w in [CGFloat(1100), 1180, 1500, 2200] {
             let r = PaneMath.wideMail(window: w, list: 5000, strip: 5000, eventStrip: false)
-            XCTAssertGreaterThanOrEqual(w - r.list - r.strip, 420 - 0.001, "window \(w)")
+            XCTAssertGreaterThanOrEqual(w - r.list - r.strip, 380 - 0.001, "window \(w)")
             XCTAssertGreaterThanOrEqual(r.list, 330)
             XCTAssertGreaterThanOrEqual(r.strip, 180)
             let low = PaneMath.wideMail(window: w, list: 1, strip: 1, eventStrip: false)

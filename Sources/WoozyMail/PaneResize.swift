@@ -16,7 +16,7 @@ enum PaneBoundary: String, CaseIterable, Codable {
     /// The Tasks screen: the projects column | the open project's sheet.
     case projects
 
-    /// Never narrower than this: the minimums the layout always had.
+    /// Never narrower than this: below it the pane's own header and filters no longer fit and get cut off.
     var floor: CGFloat {
         switch self {
         case .mailList: 340
@@ -27,21 +27,20 @@ enum PaneBoundary: String, CaseIterable, Codable {
         }
     }
 
-    /// Never wider than this, whatever the window.
-    var cap: CGFloat {
+    /// Never wider than this share of the window: the room is the person's to hand out, so only the pane beside it sets a limit.
+    func cap(window: CGFloat) -> CGFloat {
         switch self {
-        case .mailList: 640
-        case .mailListWide: 560
-        case .todayStrip: 420
-        case .calendarColumn: 480
-        case .projects: 560
+        case .mailList, .mailListWide: window * 0.6
+        case .todayStrip: window * 0.5
+        case .calendarColumn: 520
+        case .projects: window * 0.5
         }
     }
 
     /// What the pane that takes the rest keeps at least.
     func rest(emailBeside: Bool) -> CGFloat {
         switch self {
-        case .mailList, .mailListWide, .todayStrip: 420
+        case .mailList, .mailListWide, .todayStrip: 380
         case .calendarColumn: emailBeside ? 360 : 400
         case .projects: 400
         }
@@ -74,7 +73,7 @@ enum PaneMath {
     /// What this pane may be, given the room the other fixed panes take. The floor wins when the window is too small.
     static func range(_ boundary: PaneBoundary, window: CGFloat, others: CGFloat = 0, emailBeside: Bool = false) -> ClosedRange<CGFloat> {
         let room = window - others - boundary.rest(emailBeside: emailBeside)
-        return boundary.floor...max(boundary.floor, min(boundary.cap, room))
+        return boundary.floor...max(boundary.floor, min(boundary.cap(window: window), room))
     }
 
     /// The width in use: the stored one if there is one, else the default, kept inside the range for this window.
@@ -132,7 +131,7 @@ final class PaneStore {
     }
 }
 
-/// An 8 point strip over the gap between two panes: left-right cursor, a short rule on hover and while dragged, double-click to
+/// A 16 point strip centred on the gap between two panes: left-right cursor, a short rule on hover that runs the full height while dragged, double-click to
 /// reset, and adjustable for VoiceOver. Nothing is drawn at rest.
 struct PaneHandle: View {
     var boundary: PaneBoundary
@@ -148,7 +147,7 @@ struct PaneHandle: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var start: CGFloat?
     @State private var hovering = false
-    static let hit: CGFloat = 8
+    static let hit: CGFloat = 16
     private static let step: CGFloat = 24
 
     var body: some View {
@@ -156,8 +155,10 @@ struct PaneHandle: View {
         Color.clear
             .frame(width: Self.hit)
             .overlay {
-                Capsule().fill(ink.secondary.opacity(0.5))
-                    .frame(width: 3, height: 40)
+                Capsule().fill(ink.secondary.opacity(start != nil ? 0.35 : 0.5))
+                    .frame(width: start != nil ? 2 : 3)
+                    .frame(maxHeight: start != nil ? .infinity : 40)
+                    .padding(.vertical, start != nil ? Space.l : 0)
                     .offset(x: hintShift)
                     .opacity(shown ? 1 : 0)
                     .animation(Moves.spring(reduce: reduceMotion, 0.2), value: shown)
