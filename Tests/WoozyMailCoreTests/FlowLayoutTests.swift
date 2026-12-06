@@ -207,7 +207,7 @@ import WoozyMailCore
             ProjectStep(id: 5, title: "E", sortOrder: 4, after: [1]), ProjectStep(id: 6, title: "F", sortOrder: 5, after: [5]),
         ]
         let l = FlowLayout(steps: steps)
-        #expect(l.columns[1].contains(.pass("step-4>step-3")))
+        #expect(l.columns[1].contains(.pass("step-4>step-3", 1)))
         let g = Self.place(l)
         #expect(g.passes["step-4>step-3"]?[1] != nil)
         Self.assertClean(l, g)

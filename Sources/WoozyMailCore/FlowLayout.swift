@@ -87,8 +87,8 @@ public struct FlowLayout: Hashable, Sendable {
     /// One place in a column, top to bottom: a card, or a link passing through.
     public enum Slot: Hashable, Sendable {
         case card(String)
-        /// A link (its id) passing through this column.
-        case pass(String)
+        /// A link (its id) passing through a column (its index).
+        case pass(String, Int)
     }
 
     public var nodes: [Node]
@@ -324,7 +324,7 @@ public struct FlowLayout: Hashable, Sendable {
         for c in cards.values.sorted(by: { cardKey($0) < cardKey($1) }) { slots[c.column].append(.card(c.id)) }
         for link in links {
             let a = cards[link.from]!.column, b = cards[link.to]!.column
-            if b - a > 1 { for col in (a + 1)..<b { slots[col].append(.pass(link.id)) } }
+            if b - a > 1 { for col in (a + 1)..<b { slots[col].append(.pass(link.id, col)) } }
         }
         slots = Self.order(slots, links: links, columnOf: { cards[$0]!.column })
 
@@ -373,7 +373,7 @@ extension FlowLayout {
             guard b > a else { continue }
             var previous = Slot.card(link.from)
             for col in (a + 1)...b {
-                let next: Slot = col == b ? .card(link.to) : .pass(link.id)
+                let next: Slot = col == b ? .card(link.to) : .pass(link.id, col)
                 out[col - 1].append((previous, next))
                 previous = next
             }

@@ -199,6 +199,25 @@ public struct FlowGeometry: Hashable, Sendable {
                 }
             }
         }
+        // A link that passes through columns runs straight when it can: all its passes level with its source's port, or its target's.
+        for link in layout.links {
+            let a = cards[link.from]!.column, b = cards[link.to]!.column
+            guard b - a > 1 else { continue }
+            let ends = [top[.card(link.from)]! + m.portOffset, top[.card(link.to)]! + m.portOffset]
+            for target in ends {
+                let fits = ((a + 1)..<b).allSatisfy { c in
+                    let col = columns[c]
+                    guard let i = col.firstIndex(of: .pass(link.id, c)) else { return false }
+                    let low = i > 0 ? top[col[i - 1]]! + h(col[i - 1]) + gap(col[i - 1], col[i]) : -CGFloat.infinity
+                    let high = i + 1 < col.count ? top[col[i + 1]]! - gap(col[i], col[i + 1]) : CGFloat.infinity
+                    return target >= low - 0.01 && target <= high + 0.01
+                }
+                if fits {
+                    for c in (a + 1)..<b { top[.pass(link.id, c)] = target }
+                    break
+                }
+            }
+        }
         // Whole points, and the top at the padding.
         let least = top.values.min() ?? 0
         for key in top.keys { top[key] = (top[key]! - least).rounded() + m.padding }
@@ -209,7 +228,7 @@ public struct FlowGeometry: Hashable, Sendable {
             for s in col {
                 switch s {
                 case .card(let id): frames[id] = CGRect(x: xs[c], y: top[s]!, width: width, height: h(s))
-                case .pass(let id): passes[id, default: [:]][c] = top[s]!
+                case .pass(let id, _): passes[id, default: [:]][c] = top[s]!
                 }
             }
         }
@@ -253,7 +272,7 @@ public struct FlowGeometry: Hashable, Sendable {
             var at = y(.card(link.from))
             points.append(CGPoint(x: xs[a] + width, y: at))
             for col in (a + 1)...b {
-                let next = col == b ? y(.card(link.to)) : y(.pass(link.id))
+                let next = col == b ? y(.card(link.to)) : y(.pass(link.id, col))
                 let turn = turns[link.id]![col - 1]!
                 buses[col - 1] = turn.bus
                 if let cx = turn.channel {
