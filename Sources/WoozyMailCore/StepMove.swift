@@ -1,9 +1,9 @@
 // What dropping a step on another step of its project's tree means: the dependency links to add and take away, or why the drop is refused.
 import Foundation
 
-/// Lanes on the Trunk are not stored: a step sits in the branch of the steps it waits on. So moving a step between branches is
+/// Columns on the flow are not stored: a step sits after the steps it waits on. So moving a step elsewhere on the flow is
 /// changing what it waits on. Dropped on a step, it comes after that step alone (its other links inside the project go); dropped
-/// on the top of the tree, it waits on nothing in the project. Links to tasks outside the project are always kept.
+/// in the first column, it waits on nothing in the project. Links to tasks outside the project are always kept.
 public enum StepMove {
     public enum Refusal: String, Hashable, Sendable {
         /// The step is done, skipped, an idea, or not written yet.
@@ -38,8 +38,8 @@ public enum StepMove {
         public var refusal: Refusal? { if case .refused(let why) = self { why } else { nil } }
     }
 
-    /// What moving `step` after `target` means among `steps` (the project's steps, ideas included). A nil target is the top of the
-    /// tree: it waits on nothing in the project.
+    /// What moving `step` after `target` means among `steps` (the project's steps, ideas included). A nil target is the first column of the
+    /// flow: it waits on nothing in the project.
     public static func plan(moving id: Int, after target: Int?, steps: [ProjectStep]) -> Verdict {
         guard id > 0, let step = steps.first(where: { $0.id == id }), step.isOpen, !step.isIdea else { return .refused(.notOpen) }
         let onTree = Dictionary(steps.filter { !$0.isIdea && $0.status != .skipped }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })

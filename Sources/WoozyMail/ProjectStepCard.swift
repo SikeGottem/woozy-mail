@@ -49,7 +49,7 @@ struct ProjectStepCard: View {
             if let adding { addLine(adding) }
             if let waitingOn, step.status == .todo {
                 // Nothing filled offers to start a step that is still waiting: it says what it waits on instead.
-                Text(TrunkWords.display(waitingOn)).type(.note).foregroundStyle(ink.secondary)
+                Text(FlowWords.display(waitingOn)).type(.note).foregroundStyle(ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ViewThatFits(in: .horizontal) {
@@ -117,7 +117,7 @@ struct ProjectStepCard: View {
     }
 
     /// A step's mark as the tree draws it: done, doing now, can start or waiting. A task outside the tree is done or waiting.
-    private func state(of id: Int) -> TrunkLayout.NodeState {
+    private func state(of id: Int) -> StepState {
         if let node = model.layout?.node(id) { return node.state }
         return isDone(id) ? .done : .waiting
     }
@@ -246,7 +246,7 @@ struct ProjectStepCard: View {
 /// step's card. A step it waits on shows its mark turning into an x on hover: click it to stop waiting.
 private struct DependencyChip: View {
     var title: String
-    var state: TrunkLayout.NodeState
+    var state: StepState
     /// Nil when it is not a step on this tree (a task in another project), which has no card here.
     var open: (() -> Void)?
     /// Nil on Unlocks, which only names.
@@ -260,9 +260,9 @@ private struct DependencyChip: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
         HStack(alignment: .top, spacing: Space.s) {
-            mark.frame(width: markSize + Space.xs, height: TrunkMetrics.noteLine)
+            mark.frame(width: markSize + Space.xs, height: FlowSizes.noteLine)
             Button { open?() } label: {
-                Text(TrunkWords.display(title)).type(.note).foregroundStyle(ink.primary)
+                Text(FlowWords.display(title)).type(.note).foregroundStyle(ink.primary)
                     .lineLimit(3).multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -290,7 +290,7 @@ private struct DependencyChip: View {
                         face
                     }
                 }
-                .frame(width: markSize + Space.xs, height: TrunkMetrics.noteLine)
+                .frame(width: markSize + Space.xs, height: FlowSizes.noteLine)
                 .contentShape(Rectangle())
             }
             .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))

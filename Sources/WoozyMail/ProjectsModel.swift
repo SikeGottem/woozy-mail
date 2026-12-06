@@ -153,8 +153,8 @@ final class ProjectsModel {
     private(set) var shown = Snapshot()
     var projectFilter: ProjectFilter = .active
     private(set) var selectedProjectID: Int?
-    /// The open project's tree.
-    private(set) var layout: TrunkLayout?
+    /// The open project's flow.
+    private(set) var layout: FlowLayout?
     var screen: Screen = .tree {
         didSet { if screen != oldValue { closeStep(); cancelAddAfter() } }
     }
@@ -162,15 +162,18 @@ final class ProjectsModel {
     /// The step whose floating card is open.
     private(set) var openStepID: Int?
     var dragging: DragItem?
-    /// Where a step or idea being dragged over the tree would land: a step, or the top of the tree. Held here, not in the
+    /// Where a step or idea being dragged over the tree would land: a step, or the first column. Held here, not in the
     /// view, so a still can stage a drag.
     var dropTarget: DropTarget?
-    /// The step whose plus is open: a line under it to type a new step that comes after it.
+    /// The step whose plus is open: a line beside it to type a new step that comes after it.
     private(set) var addingAfterID: Int?
+    /// Stages on the flow opened by hand (Show all, or a folded done stage opened), by their card id. Held here, not in the view,
+    /// so a still can stage one open.
+    var openStages: Set<String> = []
 
     enum DropTarget: Hashable {
         case step(Int)
-        /// The now line and the space above the first open row: waits on nothing.
+        /// The flow's first column, outside any card: waits on nothing.
         case top
     }
     /// Tasks marked done here this session, with the change that did it and what they were before. The engine keeps a done task
@@ -191,7 +194,7 @@ final class ProjectsModel {
     private(set) var proposalProjectID: Int?
     /// The open project as it would be with the proposal applied; proposed new steps carry negative ids.
     private(set) var previewDetail: ProjectDetail?
-    private(set) var previewLayout: TrunkLayout?
+    private(set) var previewLayout: FlowLayout?
     /// Steps the model proposed for a new project, for review before Create. `after` holds indexes into this array.
     private(set) var proposedSteps: [ProposedStep] = []
     /// The name and goal `proposedSteps` were planned from.
@@ -692,7 +695,7 @@ final class ProjectsModel {
         return addAfter(id, title: title)
     }
 
-    /// What moving a step after `target` (nil: the top of the tree) would do, by the tree's own rules.
+    /// What moving a step after `target` (nil: the first column, waiting on nothing) would do, by the tree's own rules.
     func moveVerdict(_ id: Int, after target: Int?) -> StepMove.Verdict {
         guard let step = step(id), let projectID = step.projectID, let detail = shown.details[projectID] else { return .refused(.notOnTree) }
         return StepMove.plan(moving: id, after: target, steps: detail.steps)
@@ -937,7 +940,7 @@ final class ProjectsModel {
         }
     }
 
-    /// A step dropped on the top of the tree, at the now line: it waits on nothing in the project.
+    /// A step dropped in the flow's first column, outside any card: it waits on nothing in the project.
     @discardableResult
     func dropOnTop() -> Task<Void, Never> {
         guard case .step(let id) = dragging else { endDrag(); return Task {} }
@@ -1161,50 +1164,20 @@ final class ProjectsModel {
     // MARK: Layout
 
     private func relayout() {
-        let next = detail.map { Self.layOut($0) }
+        let next = detail.map { FlowLayout(detail: $0) }
         if next != layout { layout = next }
         if let proposal, let projectID = proposalProjectID, shown.details[projectID] != nil {
             var shaped: ProjectDetail? = shown.details[projectID]
             Self.lay(add: proposal.add, remove: proposal.remove, order: proposal.order, newSteps: proposal.newSteps, standIn: -1_000_000, onto: &shaped)
             guard let preview = shaped else { return }
             if preview != previewDetail { previewDetail = preview }
-            let laid = Self.layOut(preview)
+            // The links the proposal takes away are drawn faded where they still run left to right.
+            let laid = FlowLayout(detail: preview, ghosts: proposal.remove)
             if laid != previewLayout { previewLayout = laid }
         } else {
             if previewDetail != nil { previewDetail = nil }
             if previewLayout != nil { previewLayout = nil }
         }
-    }
-
-    /// The open project's tree packed into at most `lanes` lanes, for a sheet too narrow for four wide ones. Four is `layout`.
-    func layout(lanes: Int) -> TrunkLayout? {
-        lanes >= 4 ? layout : detail.map { Self.narrow($0, lanes: lanes, cache: &narrowCache) }
-    }
-
-    /// The proposal's tree at the same lane count.
-    func previewLayout(lanes: Int) -> TrunkLayout? {
-        lanes >= 4 ? previewLayout : previewDetail.map { Self.narrow($0, lanes: lanes, cache: &narrowCache) }
-    }
-
-    /// Narrow trees already laid out, so a redraw does not lay one out again: the layout tries many lane choices.
-    @ObservationIgnored private var narrowCache: [NarrowKey: TrunkLayout] = [:]
-
-    private struct NarrowKey: Hashable {
-        var detail: ProjectDetail
-        var lanes: Int
-    }
-
-    private static func narrow(_ detail: ProjectDetail, lanes: Int, cache: inout [NarrowKey: TrunkLayout]) -> TrunkLayout {
-        let key = NarrowKey(detail: detail, lanes: lanes)
-        if let known = cache[key] { return known }
-        if cache.count > 8 { cache.removeAll() }
-        let laid = TrunkLayout(detail: detail, maxLanes: lanes)
-        cache[key] = laid
-        return laid
-    }
-
-    private static func layOut(_ detail: ProjectDetail) -> TrunkLayout {
-        TrunkLayout(detail: detail)
     }
 
     /// A project's steps with a proposal laid over them: links added and taken away, the order written, new steps added with
