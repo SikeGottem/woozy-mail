@@ -26,6 +26,7 @@ func runLiveShots(to directory: URL) async -> Int32 {
         // Each case says when a draft is written, so the empty reply pane can still be shown.
         model.autoDraft = false
         model.setTheme(stageTheme(test))
+        model.setAccent(test.accent ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_ACCENT"])
         model.apply(service.current)
 
         let size = NSSize(width: test.width, height: test.height ?? 800)

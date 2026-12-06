@@ -190,6 +190,8 @@ extension EnvironmentValues {
     @Entry var forceIncreaseContrast: Bool = false
     /// The chosen theme's id. `Inked` turns it into the ink.
     @Entry var theme: String = Theme.classic.id
+    /// A picked accent colour as "#RRGGBB", worn on whichever theme is on; nil for the theme's own.
+    @Entry var accentHex: String? = nil
 }
 
 /// Woozy Todo's Classic scale: 22 titles, 16 body, 14 notes; and two small sizes for the time grid only.
@@ -365,10 +367,12 @@ struct Inked: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.forceIncreaseContrast) private var forceContrast
     @Environment(\.theme) private var theme
+    @Environment(\.accentHex) private var accentHex
 
     func body(content: Content) -> some View {
         let chosen = Theme.named(theme)
-        let ink = chosen.ink(dark: scheme == .dark, increaseContrast: forceContrast || contrast == .increased)
+        let ink = chosen.ink(dark: scheme == .dark, increaseContrast: forceContrast || contrast == .increased,
+                             accent: AccentColour.parse(accentHex))
         content
             .environment(\.ink, ink)
             .environment(\.colorScheme, ink.isDark ? .dark : scheme)

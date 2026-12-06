@@ -221,6 +221,8 @@ A surface is never faded while it loads. Past and declined events fade their fil
 
 Everything above describes **Classic**, the default theme. Its rules are the app's rules; other themes are other looks for the same app, chosen in Settings (⌘,), View > Theme or the command bar, and built as described in [THEMES.md](THEMES.md).
 
+One **accent colour** may also be picked with the Mac's colour wheel (Settings, under the theme tiles, or "Accent colour…" in the command bar). It is one colour for every theme, kept as hex in the app's defaults, and "Use the theme's colour" goes back. It replaces the theme's accent only after it is made readable: see "A picked accent" in THEMES.md. Red, amber and green never change with it.
+
 What a theme may change: every colour role in `MailInk` (including `sidebar`, `paper`, `selection`, `hover`, `card`, `accentText` and the eight dots), the window's ground (flat or a wash of colours from the corners), see-through glass sheets, the `RadiusScale`, the shadows under sheets, objects, floating cards and modals, the type face (family, title tracking, the weight of bold headings), the toast's own colours, and whether it is always dark.
 
 What a theme may never change: layout (sizes, gaps, paddings, the sheet gap, pane widths, which panes show), words, behaviour, keys, motion, or which control does which job. The roles keep their meaning in every theme: `accent` still means "do the thing" and focus, `red` faults, `amber` soon and the star, `green` done; the dots keep their slots so a project keeps its colour. Body text clears 4.5:1 on every ground in light, dark and Increase Contrast, and Increase Contrast flattens the ground, makes glass solid and firms every edge.

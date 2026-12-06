@@ -17,14 +17,31 @@ extension AppModel {
         stateDefaults?.set(theme.id, forKey: Self.themeKey)
     }
 
+    /// Where a picked accent colour is kept.
+    static let accentKey = "accent"
+
+    /// The accent kept in these defaults, as "#RRGGBB"; nil when there is none or it doesn't read as a colour.
+    static func savedAccent(_ defaults: UserDefaults?) -> String? {
+        AccentColour.parse(defaults?.string(forKey: accentKey)).map(AccentColour.hex)
+    }
+
+    /// Wears a picked accent on every theme at once and remembers it; nil goes back to the theme's own colour.
+    func setAccent(_ hex: String?) {
+        let clean = AccentColour.parse(hex).map(AccentColour.hex)
+        guard clean != accentHex else { return }
+        accentHex = clean
+        if let clean { stateDefaults?.set(clean, forKey: Self.accentKey) } else { stateDefaults?.removeObject(forKey: Self.accentKey) }
+    }
+
     /// The command bar's theme entries, only once something is typed: they never crowd the bar's first list.
     func themeCommandItems(query: String) -> [CommandItem] {
         let words = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !words.isEmpty else { return [] }
-        return Theme.all.map { theme in
+        let items = Theme.all.map { theme in
             CommandItem(id: "theme-\(theme.id)", label: "Theme: \(theme.name)", hint: theme.id == themeID ? "In use" : "",
                         action: .theme(theme.id), search: "theme look appearance colours colors")
-        }
-        .filter { "\($0.label) \($0.hint) \($0.search)".lowercased().contains(words) }
+        } + [CommandItem(id: "accent-colour", label: "Accent colour…", hint: accentHex ?? "", action: .accentColour,
+                         search: "accent colour color wheel picker tint highlight theme")]
+        return items.filter { "\($0.label) \($0.hint) \($0.search)".lowercased().contains(words) }
     }
 }

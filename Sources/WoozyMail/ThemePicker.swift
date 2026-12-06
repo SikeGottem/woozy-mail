@@ -1,4 +1,4 @@
-// The Theme section of Settings: each theme as a small live preview tile with its name, worn at once on a click, with a line when the theme's own font isn't on this Mac.
+// The Theme section of Settings: each theme as a small live preview tile with its name, worn at once on a click, a line when the theme's own font isn't on this Mac, and the accent colour row with the system colour wheel.
 import SwiftUI
 
 struct ThemePicker: View {
@@ -16,7 +16,47 @@ struct ThemePicker: View {
             if !model.theme.hasItsFont(), let font = model.theme.font {
                 Text(font.howToGet).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            AccentRow(model: model)
+                .padding(.top, Space.xs)
+                .id(AccentRow.id)
         }
+    }
+}
+
+/// One accent colour for every theme: the Mac's colour wheel, worn live as it moves, and a way back to the theme's own.
+struct AccentRow: View {
+    static let id = "accent-row"
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            Text("Accent colour").type(.note, .semibold).foregroundStyle(ink.secondary)
+            if isSnapshot {
+                // Pictures can't draw the AppKit well: the colour in a small round swatch.
+                Circle().fill(shown).frame(width: 22, height: 22)
+                    .overlay(Circle().strokeBorder(ink.rule, lineWidth: ink.hairline))
+            } else {
+                ColorPicker("Accent colour", selection: picked, supportsOpacity: false)
+                    .labelsHidden()
+                    .help("Pick any colour. It is adjusted only as far as it needs to be to stay readable.")
+            }
+            if model.accentHex != nil {
+                TextButton(title: "Use the theme's colour", tone: .quiet, help: "Back to \(model.theme.name)'s own accent") {
+                    model.setAccent(nil)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: Height.compact)
+    }
+
+    /// The colour as picked (not as adjusted), or the theme's own.
+    private var shown: Color { AccentColour.parse(model.accentHex)?.color ?? ink.accent }
+
+    private var picked: Binding<Color> {
+        Binding(get: { shown }, set: { model.setAccent(AccentColour.hex(Contrast.RGBA($0))) })
     }
 }
 

@@ -185,6 +185,7 @@ extension AppModel.CommandItem {
         case .showTasks: "checklist"
         case .openProject: "folder"
         case .theme: "paintpalette"
+        case .accentColour: "eyedropper"
         }
     }
 }

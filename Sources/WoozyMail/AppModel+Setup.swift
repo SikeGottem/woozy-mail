@@ -17,6 +17,8 @@ struct SetupState: Equatable {
     var canCancel = false
     /// Opened as Settings (from the app menu): the theme tiles show above the name. Never on the first launch.
     var showsThemes = false
+    /// Opened from the command bar's Accent colour…: the card brings that row into view.
+    var atAccent = false
 
     init(_ profile: VoiceProfile, canCancel: Bool) {
         fullName = profile.fullName
@@ -73,11 +75,12 @@ extension AppModel {
     }
 
     /// From the app menu: the same card as Settings, the theme above what is saved now.
-    func openSetup() {
+    func openSetup(atAccent: Bool = false) {
         guard setup == nil else { return }
         let now = profileURL.flatMap { VoiceProfile.load(from: $0) } ?? currentProfile()
         setup = SetupState(now, canCancel: true)
         setup?.showsThemes = true
+        setup?.atAccent = atAccent
     }
 
     func cancelSetup() {

@@ -32,12 +32,27 @@ A theme is one look for the whole app. It changes colours, the window's ground, 
 
 - [ ] Light, dark and Increase Contrast all given. A theme that is only dark says `alwaysDark: true` (the window, menus and the Mac's own controls follow).
 - [ ] Exactly eight dots, in Classic's slot order (blue, purple, teal, indigo, slate, mauve, magenta, cyan) or that order's nearest hues, with no red, amber or green: a project's dot is FNV-1a of its name modulo 8, the same in Woozy Todo.
-- [ ] `accent` is for fills, marks and focus; `accentText` for words. Words on `accent` use `onAccent` at 4.5:1 or more.
+- [ ] `accent` is for fills, marks and focus; `accentText` for words. Words on `accent` use `onAccent` at 4.5:1 or more. Never hard-code a colour where the accent goes: a picked accent replaces all three.
 - [ ] `primary`, `secondary`, `accentText`, `red` and `amber` clear **4.5:1** on the ground (its base and each wash stop), `paper`, `raised`, a `card` on paper, and glass over the lightest and darkest ground under it. `primary` and `secondary` clear it on `selection` and on a card on the ground. The test says which pair failed and by how much.
 - [ ] Increase Contrast flattens a wash, makes glass solid (`glass: nil`), gives edges a visible grey at `hairline` 1, and never weakens a rule or the notes.
 - [ ] Shadows that use `inset` (a CSS negative spread) are drawn from a black shape behind the card, so only use them under opaque cards, never under glass.
 - [ ] A font that isn't on every Mac: a `ThemeFont` with the family names to look for, the fallback design and one plain sentence on how to get it (Settings shows it while it's missing). Never commit font files.
 - [ ] Layout, words and behaviour unchanged. Classic's pictures don't move: `--snapshot` before and after, then compare the files.
+
+## A picked accent
+
+Settings has an Accent colour row under the theme tiles: the Mac's colour wheel (no opacity), worn live as it moves, and "Use the theme's colour" while one is picked. The command bar's "Accent colour…" opens Settings at that row. The pick is **global**, one colour on whichever theme is on, kept as `#RRGGBB` under `accent` in the app's defaults (the demo, tests and pictures keep nothing; a stage case sets `accent:`, or `WOOZY_MAIL_ACCENT=#RRGGBB` sets it for every case). The theme tiles preview it.
+
+`AccentColour.derive` (`AccentColour.swift`) is a pure function from the picked colour and the surfaces of the current ink (paper, raised, a card on paper and on the ground, the ground's base and wash stops, glass over each) to four colours. Only lightness moves; hue and saturation are kept, and nothing moves that already passes:
+
+- **Fill** (`accent`: filled buttons, switches, focus, today, the unread dot, tints): moved darker on light surfaces or lighter on dark ones until it is 3:1 against every surface (4.5:1 under Increase Contrast) and black or white reads on it at 4.5:1.
+- **Ink on the fill** (`onAccent`, and a switch's knob when on): black or white, whichever is higher.
+- **Words** (`accentText`): moved the same way until 4.5:1 on every surface (7:1 under Increase Contrast).
+- **The toast's doing-word**, for a theme with its own dark toast: lightened until it reads on the toast at the words floor.
+
+Light and dark each get their own variant from the one pick. Red, amber and green stay; a pick close to red or amber is allowed and nothing is said. `AccentColourTests` holds pure yellow, near-white, near-black, mid grey, saturated red, hot pink, lime, deep purple and each theme's own accent to these floors on every theme, appearance and Increase Contrast, and runs the whole contrast suite with each.
+
+A theme needs nothing extra for this: it works from the ink the theme builds.
 
 ## The contrast test
 

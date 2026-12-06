@@ -24,14 +24,18 @@ struct SetupCard: View {
                 } else {
                     // Settings is taller than a short window: it scrolls there, and sits in the middle where it fits.
                     GeometryReader { proxy in
-                        ScrollView(.vertical) {
-                            card
-                                .frame(maxWidth: 520)
-                                .padding(Space.l)
-                                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                        ScrollViewReader { reader in
+                            ScrollView(.vertical) {
+                                card
+                                    .frame(maxWidth: 520)
+                                    .padding(Space.l)
+                                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .scrollIndicators(.automatic)
+                            // From the command bar's Accent colour…: that row in view.
+                            .onAppear { if model.setup?.atAccent == true { reader.scrollTo(AccentRow.id, anchor: .center) } }
                         }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .scrollIndicators(.automatic)
                     }
                 }
             }

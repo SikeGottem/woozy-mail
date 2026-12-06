@@ -405,8 +405,9 @@ struct SwitchToggle: View {
             .overlay { if ink.increaseContrast && !on { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
             .overlay {
                 Circle()
-                    // In dark mode `raised` would sink into the track, so the knob is the light secondary ink.
-                    .fill(ink.isDark ? ink.secondary : ink.raised)
+                    // On, the knob is the ink drawn on the accent (black or white, whichever reads on it in this theme and with any
+                    // picked accent). Off, in dark mode `raised` would sink into the track, so it is the light secondary ink.
+                    .fill(on ? ink.onAccent : (ink.isDark ? ink.secondary : ink.raised))
                     .overlay(Circle().strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
                     .frame(width: Self.knob, height: Self.knob)
                     .offset(x: on ? travel : -travel)

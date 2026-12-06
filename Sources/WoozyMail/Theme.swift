@@ -39,9 +39,11 @@ struct Theme: Identifiable, Sendable {
         return font.resolve(installed: installed)
     }
 
-    func ink(dark: Bool, increaseContrast: Bool, installed: (String) -> Bool = FontProbe.isInstalled) -> MailInk {
+    /// The ink for one appearance; with a picked `accent`, that colour made readable here in place of the theme's.
+    func ink(dark: Bool, increaseContrast: Bool, accent: Contrast.RGBA? = nil, installed: (String) -> Bool = FontProbe.isInstalled) -> MailInk {
         var ink = makeInk(dark || alwaysDark, increaseContrast, face(installed: installed))
         ink.themeID = id
+        if let accent { ink = ink.withAccent(accent) }
         return ink
     }
 

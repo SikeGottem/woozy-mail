@@ -13,6 +13,8 @@ struct StageCase {
     var contrast = false
     /// The theme to wear, by id. Nil: `WOOZY_MAIL_THEME` if set (to picture every screen in one theme), else Classic.
     var theme: String?
+    /// A picked accent colour ("#RRGGBB"). Nil: `WOOZY_MAIL_ACCENT` if set, else the theme's own.
+    var accent: String?
     var height: CGFloat?
     var width: CGFloat = 1180
     var scenario: SampleMailService.Scenario = .standard
@@ -982,6 +984,7 @@ func runSnapshots(to directory: URL) async -> Int32 {
         // Each case says when a draft is written, so the empty reply pane can still be shown.
         model.autoDraft = false
         model.setTheme(stageTheme(test))
+        model.setAccent(test.accent ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_ACCENT"])
         model.apply(service.current)
         await test.drive(model, service)
         if !test.keepsSnapshot { model.apply(service.current) }
