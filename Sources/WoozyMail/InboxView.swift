@@ -486,9 +486,11 @@ struct InboxRowView: View {
     private static let wakeSlot: CGFloat = 72
     /// How far the hover buttons reach in from the end of the marks: 28 each, the last one hung by its glyph's inset.
     private var hoverWidth: CGFloat {
-        let count = 1 + (!model.isArchived(row.id) || model.movesToInbox(row.id) ? 1 : 0)
+        let count = 1 + (!model.isArchived(row.id) || model.movesToInbox(row.id) ? 1 : 0) + (offersHandled ? 1 : 0)
         return CGFloat(count) * Height.compact - (Height.compact - IconSize.control) / 2
     }
+    /// A row under Needs you offers Mark as handled on hover, before star and archive.
+    private var offersHandled: Bool { (model.row(row.id).map(needsYou) ?? false) && model.canToggleHandled(row.id) }
     /// A snoozed row in Snoozed, which offers Wake now at all times.
     private var wakes: Bool { model.filter == .snoozed && snooze?.woke == false }
 
@@ -580,6 +582,11 @@ struct InboxRowView: View {
                     // Star on every row. Archive where archiving applies; on mail already out of the inbox, Move to inbox. A
                     // Sent-only thread has neither.
                     HStack(spacing: 0) {
+                        if offersHandled {
+                            IconButton(icon: "text.badge.checkmark", label: Verb.markHandled, help: Verb.help(Verb.markHandled, key: "H")) {
+                                model.markHandled(row.id)
+                            }
+                        }
                         IconButton(icon: row.thread.isStarred ? "star.fill" : "star", label: row.thread.isStarred ? Verb.removeStar : Verb.star,
                                    help: Verb.help(row.thread.isStarred ? Verb.removeStar : Verb.star, key: "S"),
                                    on: row.thread.isStarred, onColour: ink.amber) { Task { await model.toggleStar(row.id) } }
@@ -612,6 +619,9 @@ struct InboxRowView: View {
             Divider()
             Button(row.thread.isStarred ? "Remove star" : "Star") { Task { await model.toggleStar(row.id) } }
             Button(row.thread.isUnread ? "Mark as read" : "Mark as unread") { Task { await model.toggleUnread(row.id) } }
+            if model.canToggleHandled(row.id) {
+                Button(row.isHandled ? Verb.markNotHandled : Verb.markHandled) { model.toggleHandled(row.id) }
+            }
             if snooze?.woke == false {
                 Button("Wake now") { Task { await model.wakeNow(row.id) } }
             } else if !model.isArchived(row.id) {

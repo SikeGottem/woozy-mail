@@ -18,7 +18,8 @@ struct WoozyMailApp: App {
         let demo = arguments.contains("--demo")
         // Remembered state and kept drafts belong to the real app; the demo keeps nothing.
         let model = AppModel(service: makeService(arguments: arguments), calendar: makeCalendar(arguments: arguments),
-                             tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()))
+                             tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()),
+                             handled: demo ? nil : HandledStore.inFolder(MailHome.url()))
         model.sendHold = .seconds(8)
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
         model.releaseFocus = { NSApp.keyWindow?.makeFirstResponder(nil) }
@@ -140,6 +141,11 @@ struct WoozyMailApp: App {
                 Button(model.actionKey.flatMap(model.row)?.thread.isStarred == true ? "Remove Star" : "Star") { Task { await model.toggleStar() } }
                     .disabled(!model.canStar)
                 Button("Mark as Unread") { Task { await model.toggleUnread() } }.disabled(!model.canMarkUnread)
+                // Title case like its neighbours: the same words as everywhere else.
+                Button(model.handledMenuWord == Verb.markNotHandled ? "Mark as Not Handled" : "Mark as Handled") {
+                    if let key = model.actionKey { model.toggleHandled(key) }
+                }
+                .disabled(!model.canToggleHandled)
                 Button("Move to Inbox") { Task { await model.unarchive() } }.disabled(!model.canMoveToInbox)
                 Divider()
                 Button(model.webLabel ?? "Open in Gmail") { model.openInWeb() }.disabled(!model.canOpenInWeb)
@@ -291,6 +297,7 @@ final class KeyMonitor {
         case "u": return .u
         case "f": return .f
         case "b": return .b
+        case "h": return .h
         case "/": return .slash
         default: return nil
         }

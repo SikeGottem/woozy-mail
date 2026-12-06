@@ -290,13 +290,19 @@ struct InboxGroups: Equatable {
     func navigable(bulkOpen: Bool) -> [InboxRow] { main + fyi + (bulkOpen ? bulk : []) }
 }
 
+/// True for a row drawn under Needs you: someone is waiting, it is not folded with receipts, and he has not marked it handled.
+func needsYou(_ row: InboxRow) -> Bool {
+    !(row.thread.isBulk && !row.thread.isStarred) && freshBrief(row)?.kind == .needsYou && !row.isHandled
+}
+
 func groupRows(_ rows: [InboxRow]) -> InboxGroups {
     var groups = InboxGroups()
     for row in rows {
         // A starred thread was picked out by hand, so it is never folded away with receipts and newsletters.
         if row.thread.isBulk && !row.thread.isStarred { groups.bulk.append(row); continue }
         switch freshBrief(row)?.kind {
-        case .needsYou: groups.need.append(row)
+        // Marked as handled by hand: still in the inbox, now just for reading, until someone writes again.
+        case .needsYou: if row.isHandled { groups.fyi.append(row) } else { groups.need.append(row) }
         case .fyi: groups.fyi.append(row)
         case nil: groups.unread.append(row)
         }
@@ -417,8 +423,11 @@ func noBriefWords(_ row: InboxRow, engine: EngineStatus, reader: Reader) -> Stri
 
 /// The Dock icon's badge: how many unread emails need you, or nil when none do.
 enum Badge {
-    static func label(for snapshot: InboxSnapshot) -> String? {
-        let count = groupRows(snapshot.rows).need.filter(\.thread.isUnread).count
+    static func label(for snapshot: InboxSnapshot) -> String? { label(for: snapshot.rows) }
+
+    /// The same for rows that already carry what was changed here (marked handled), so the badge follows at once.
+    static func label(for rows: [InboxRow]) -> String? {
+        let count = groupRows(rows).need.filter(\.thread.isUnread).count
         return count > 0 ? "\(count)" : nil
     }
 }
@@ -510,6 +519,10 @@ enum Verb {
     static let removeStar = "Remove star"
     static let markUnread = "Mark as unread"
     static let markRead = "Mark as read"
+    /// Out of Needs you and into Just for reading, without archiving. Not "Done", which is the event form's and the task's word.
+    static let markHandled = "Mark as handled"
+    /// Back into Needs you, on an email he marked handled.
+    static let markNotHandled = "Mark as not handled"
     static let addTask = "Add task"
     static let adding = "Adding…"
     static let addToCalendar = "Add to calendar"

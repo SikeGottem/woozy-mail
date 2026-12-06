@@ -33,11 +33,11 @@ protocol LocalModel: Sendable {
 struct SummaryFields {
     @Guide(description: "One or two plain sentences saying what the newest message asks the user to do, or tells the user. Write about the sender by name, as an outsider would: never I, we, me or you.")
     var want: String
-    @Guide(description: "needsYou when the sender is waiting on the user to reply, decide or do something. fyi when there is nothing for the user to do.", .anyOf(["needsYou", "fyi"]))
+    @Guide(description: "needsYou when the sender is waiting on the user to reply, decide or do something. fyi when there is nothing for the user to do. Automated or no-reply mail is needsYou only when the user must act, such as verify, pay or check a sign-in.", .anyOf(["needsYou", "fyi"]))
     var kind: String
     @Guide(description: "At most 8 words. For needsYou, what the user is asked to do, starting with the verb, never the sender's name or the due day. For fyi, what the email tells the user.")
     var ask: String
-    @Guide(description: "Different definite answers the user might give to what was asked, each 2 to 6 words, written as the user would say it. None for fyi.", .maximumCount(3))
+    @Guide(description: "Different definite answers the user might give to what was asked, each 2 to 6 words, written as the user would say it. None for fyi or for automated or no-reply mail.", .maximumCount(3))
     var directions: [String]
     @Guide(description: "What the user should do next about this email, starting with a verb and naming the person or thing.")
     var taskTitle: String

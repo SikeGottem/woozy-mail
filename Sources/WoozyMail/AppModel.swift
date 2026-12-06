@@ -151,7 +151,7 @@ final class AppModel {
         case makeTask, draftReply, archive, back, refresh
         case filterUnread, filterAll, toggleBulk, archiveBulk, newEmail
         case open(String)
-        case star, unread, forward
+        case star, unread, forward, handled
         case snooze(Date, String)
         case searchAll(String)
         case filter(ListFilter)
@@ -210,7 +210,7 @@ final class AppModel {
     enum Key: Equatable, CaseIterable {
         case up, down, j, k, returnKey, escape, t, r, e, slash
         case commandK, commandReturn, commandR, commandZ
-        case left, right, n, d, w, m, delete
+        case left, right, n, d, w, m, delete, h
         case commandLeftBracket, commandRightBracket
         case s, u, f, b
         case question, commandF
@@ -426,6 +426,10 @@ final class AppModel {
     var unreadKeys: Set<String> = []
     /// Stars set or taken off here, shown before the next snapshot says so.
     var starOverrides: [String: Bool] = [:]
+    /// Emails he marked handled, by thread: the newest incoming message each mark covers. Kept in `handledStore` across launches.
+    var handledMarks: [String: HandledMark] = [:]
+    /// Where the marks are kept. Nil in the demo, tests and pictures unless a test hands one in.
+    let handledStore: HandledStore?
 
     // MARK: Search of all mail and the Sent list
 
@@ -608,8 +612,10 @@ final class AppModel {
     @ObservationIgnored var projectsWatch: Task<Void, Never>?
 
     init(service: MailService, calendar: CalendarModel? = nil, tasks: TasksModel? = nil, projects: ProjectsModel? = nil,
-         clock: @escaping () -> Date = { Date() }, defaults: UserDefaults? = nil, drafts: DraftStore? = nil) {
+         clock: @escaping () -> Date = { Date() }, defaults: UserDefaults? = nil, drafts: DraftStore? = nil, handled: HandledStore? = nil) {
         self.service = service
+        self.handledStore = handled
+        self.handledMarks = handled?.load() ?? [:]
         self.tasks = tasks ?? TasksModel(clock: clock)
         self.projects = projects ?? ProjectsModel()
         self.clock = clock
@@ -732,7 +738,9 @@ final class AppModel {
             importantPreloaded = true
             Task { await preloadLabels() }
         }
-        if setsDockBadge { NSApp.dockTile.badgeLabel = Badge.label(for: next) }
+        // A newer message from someone else ends a handled mark, so the email can need him again.
+        pruneHandled(next)
+        if setsDockBadge { NSApp.dockTile.badgeLabel = Badge.label(for: next.rows.map(withHandled)) }
         for (key, link) in recentLinks {
             if let row = next.rows.first(where: { $0.id == key }), let current = row.link, current.done || !link.done { recentLinks[key] = nil }
         }
@@ -855,9 +863,10 @@ final class AppModel {
     }
     /// The snapshot without rows archived here, so the headline agrees with the list while an archive waits out its Undo time.
     private var shownSnapshot: InboxSnapshot {
-        guard !hiddenKeys.isEmpty else { return snapshot }
+        guard !hiddenKeys.isEmpty || !handledMarks.isEmpty else { return snapshot }
         var shown = snapshot
         shown.rows.removeAll { hiddenKeys.contains($0.id) }
+        shown.rows = shown.rows.map(withHandled)
         return shown
     }
     /// The empty reading pane's words: the inbox headline in All, otherwise what the filter on show holds.
@@ -919,6 +928,7 @@ final class AppModel {
         if readKeys.contains(row.id) { row.thread.isUnread = false }
         if unreadKeys.contains(row.id) { row.thread.isUnread = true }
         if let star = starOverrides[row.id] { row.thread.isStarred = star }
+        row = withHandled(row)
         if row.event == nil, let event = recentEvents[row.id] { row.event = event }
         guard let recent = recentLinks[row.id] else { return row }
         if row.link == nil || (recent.done && row.link?.done == false) { row.link = recent }
@@ -1455,7 +1465,8 @@ final class AppModel {
     /// A reply is drafted at once only for mail that needs him and has not been answered. Reply again, mail for reading and
     /// threads already replied to open empty, with the chips ready and the cursor in the box.
     static func autoDirection(_ row: InboxRow) -> (direction: String, chip: String?)? {
-        guard !row.thread.isReplied, freshBrief(row)?.kind == .needsYou else { return nil }
+        // Nothing is drafted for an email he marked handled, or for mail nobody reads a reply to (a no-reply sender, a receipt).
+        guard !row.thread.isReplied, freshBrief(row)?.kind == .needsYou, !row.isHandled, AutomatedMail.takesReply(row.thread) else { return nil }
         return firstDirection(row)
     }
 
@@ -2030,6 +2041,10 @@ final class AppModel {
     var canSnooze: Bool { canArchive }
     var canStar: Bool { menuRow != nil }
     var canMarkUnread: Bool { menuRowIsFree && menuRow?.thread.isUnread == false && sendingKey == nil }
+    /// Mark as handled on an email in Needs you, or Mark as not handled on one he marked.
+    var canToggleHandled: Bool { menuRowIsFree && (menuRow.map { canToggleHandled($0.id) } ?? false) }
+    /// The Message menu's word for what H does to the picked email now.
+    var handledMenuWord: String { menuRow?.isHandled == true ? Verb.markNotHandled : Verb.markHandled }
     var canMoveToInbox: Bool { canReply && (openKey.map(movesToInbox) ?? false) }
     var canOpenInWeb: Bool { mailInUse && !compose.isOpen && webLabel != nil }
     var canStepEmail: Bool { mode == .mail && !compose.isOpen && pane == .none && !navigable.isEmpty }
@@ -2085,6 +2100,10 @@ final class AppModel {
             items.append(CommandItem(id: "forward", label: "Forward", hint: "F", action: .forward, search: "send on fwd"))
             items.append(CommandItem(id: "star", label: open.thread.isStarred ? "Remove star" : "Star", hint: "S", action: .star, search: "star flag"))
             items.append(CommandItem(id: "unread", label: "Mark as unread", hint: "U", action: .unread, search: "unread new"))
+            if canToggleHandled(key) {
+                items.append(CommandItem(id: "handled", label: open.isHandled ? Verb.markNotHandled : Verb.markHandled, hint: "H", action: .handled,
+                                         search: "done handled dismiss no reply needed"))
+            }
             if !isArchived(key) {
                 for option in SnoozeTimes.options(now: now) {
                     items.append(CommandItem(id: "snooze-\(option.label)", label: "Snooze until \(option.label.lowercased())", hint: SnoozeTimes.words(option.date, now: now),
@@ -2176,6 +2195,7 @@ final class AppModel {
         case .open(let key): showEmail(key)
         case .star: await toggleStar()
         case .unread: await toggleUnread()
+        case .handled: if let key = openKey { toggleHandled(key) }
         case .forward: forward()
         case .snooze(let until, _): await snooze(until: until)
         case .searchAll(let query):
@@ -2291,6 +2311,7 @@ final class AppModel {
             case .u: guard cursorShown else { return false }; Task { await toggleUnread() }
             case .f: guard cursorShown else { return false }; forward()
             case .b: guard cursorShown, let key = selectedKey, !isArchived(key) else { return false }; openSnoozeMenu(key)
+            case .h: guard cursorShown, let key = selectedKey, canToggleHandled(key) else { return false }; toggleHandled(key)
             case .n: return openNextNeeding()
             default: return false
             }
@@ -2306,6 +2327,7 @@ final class AppModel {
             case .u where pane == .none: Task { await toggleUnread() }
             case .f where pane == .none: forward()
             case .b where pane == .none: guard let key = openKey, !isArchived(key) else { return false }; openSnoozeMenu(key)
+            case .h where pane == .none: guard let key = openKey, canToggleHandled(key) else { return false }; toggleHandled(key)
             case .returnKey where pane == .task: Task { await addTask() }
             case .n where pane == .none: return openNextNeeding()
             default: return false

@@ -8,6 +8,9 @@ final class SampleMailService: MailService, @unchecked Sendable {
         case standard
         /// Claude signed out: earlier briefs stay, one new email has none.
         case signedOut
+        /// The prototype's inbox plus two automated emails the reader wrongly took as asking for a reply: a sign-in check from a
+        /// no-reply sender (an action, so it stays in Needs you) and an appointment notice that asks to reply (just for reading).
+        case automated
     }
 
     static let freelance = MailAccount(email: "studio@woozy.example", kind: .gmail, label: "Freelance", colorIndex: 0)
@@ -395,7 +398,9 @@ final class SampleMailService: MailService, @unchecked Sendable {
         let rows = threads.sorted { $0.lastDate > $1.lastDate }.compactMap { thread -> InboxRow? in
             guard let account = accounts[thread.accountID] else { return nil }
             let (thread, rule) = InboxRow.applying(senderRules, to: thread)
-            var row = InboxRow(thread: thread, account: account, brief: briefs[thread.key], link: links[thread.key], event: events[thread.key])
+            // Mail nobody reads a reply to gets no reply directions, as the live service does it.
+            let brief = briefs[thread.key].map { AutomatedMail.guarded($0, for: thread) }
+            var row = InboxRow(thread: thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key])
             row.senderRule = rule
             return row
         }
@@ -593,6 +598,27 @@ final class SampleMailService: MailService, @unchecked Sendable {
                 "hey, are you free saturday arvo to playtest the new map with kofi? 2pm works for me",
                 "B",
             ])
+        }
+
+        if scenario == .automated {
+            let signIn = add("signin", Self.personal, name: "Saltline Accounts", email: "no-reply@accounts.saltline.example",
+                             subject: "Check this new sign-in", minutesAgo: 20, body: [
+                "Someone signed in to your Saltline account from a new Mac in Sydney.",
+                "If this was you, there is nothing to do. If not, reset your password now.",
+            ])
+            brief(signIn, .needsYou, ask: "Check the new sign-in to your account",
+                  want: "Saltline saw a sign-in from a new Mac. If it was not you, the password needs resetting.",
+                  directions: [("Yes, that was me", "Hi,\n\nYes, that was me.\n\nCheers,\nAlex C")],
+                  task: SuggestedTask(title: "Check the new Saltline sign-in", project: nil, priority: .high))
+            let booking = add("booking", Self.personal, name: "Harbour Dental", email: "notifications@harbourdental.example",
+                              subject: "Your appointment on Friday", minutesAgo: 40, body: [
+                "Your check-up is booked for Friday at 9:00 am.",
+                "Reply YES to confirm your appointment.",
+            ])
+            brief(booking, .needsYou, ask: "Reply to confirm the appointment",
+                  want: "Harbour Dental asks for a reply to confirm Friday's check-up.",
+                  directions: [("Confirm it", "Hi,\n\nYES, confirmed for Friday.\n\nCheers,\nAlex C")],
+                  task: SuggestedTask(title: "Confirm the dental check-up", project: nil, priority: .low))
         }
 
         readUpTo = briefs.values.map(\.generatedAt).max()
