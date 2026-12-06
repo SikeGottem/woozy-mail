@@ -356,7 +356,8 @@ struct ProjectTreeView: View {
                         let others = shown.cards.filter { $0.id != node.cardID }.compactMap { geometry.frame($0.id) }
                         let size = CGSize(width: ProjectStepCard.width, height: cardHeight)
                         let origin = FlowGeometry.popoverOrigin(beside: rect, size: size,
-                                                                bounds: CGRect(x: Space.s, y: 0, width: geometry.size.width - Space.s * 2, height: visibleBottom),
+                                                                bounds: Self.cardBounds(geometry: geometry, viewport: viewport, scrollX: isSnapshot ? 0 : scrollX,
+                                                                                        height: visibleBottom),
                                                                 bottom: visibleBottom, keepClear: doing, others: others)
                         ProjectStepCard(model: model, step: step, waitingOn: node.waitingText)
                             .id(id)
@@ -382,6 +383,14 @@ struct ProjectTreeView: View {
                 .offset(x: isSnapshot ? 0 : min(scrollX, max(0, geometry.size.width - viewport)))
         }
         .padding(.bottom, FlowSizes.bottomRoom)
+    }
+
+    /// Where a step's card may open: the part of the flow on screen across, so it never opens out of sight on a wide flow;
+    /// the whole flow when the screen's part is too narrow for it.
+    static func cardBounds(geometry: FlowGeometry, viewport: CGFloat, scrollX: CGFloat, height: CGFloat) -> CGRect {
+        let all = CGRect(x: Space.s, y: 0, width: geometry.size.width - Space.s * 2, height: height)
+        let seen = CGRect(x: scrollX + Space.s, y: 0, width: min(viewport, geometry.size.width - scrollX) - Space.s * 2, height: height)
+        return seen.width >= ProjectStepCard.width + Space.l ? seen.intersection(all) : all
     }
 
     /// The rect a step takes: its own card, or its row in a stage.
