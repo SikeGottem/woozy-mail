@@ -258,16 +258,16 @@ private struct DependencyChip: View {
     private let markSize: CGFloat = 12
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         HStack(alignment: .top, spacing: Space.s) {
-            mark.frame(width: markSize + Space.xs, height: FlowSizes.noteLine)
+            mark.frame(width: markSize + Space.xs, height: FlowSizes.line(.note, ink.face))
             Button { open?() } label: {
                 Text(FlowWords.display(title)).type(.note).foregroundStyle(ink.primary)
                     .lineLimit(3).multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+            .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
             .disabled(open == nil)
         }
         .padding(.horizontal, Edge.word)
@@ -290,10 +290,10 @@ private struct DependencyChip: View {
                         face
                     }
                 }
-                .frame(width: markSize + Space.xs, height: FlowSizes.noteLine)
+                .frame(width: markSize + Space.xs, height: FlowSizes.line(.note, ink.face))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+            .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
             .help("Stop waiting on this")
             .accessibilityLabel("Stop waiting on \(title)")
         } else {

@@ -275,7 +275,7 @@ private struct PickCell<Face: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button(action: action) {
             face
                 .frame(width: Height.compact, height: Height.compact)
@@ -284,7 +284,7 @@ private struct PickCell<Face: View>: View {
                 .contentShape(shape)
                 .animation(Moves.hover, value: hovering)
         }
-        .buttonStyle(FaceStyle(radius: Radius.compact))
+        .buttonStyle(FaceStyle(radius: ink.radius.compact))
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(label)

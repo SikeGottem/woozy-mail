@@ -1,0 +1,88 @@
+// The Theme section of Settings: each theme as a small live preview tile with its name, worn at once on a click, with a line when the theme's own font isn't on this Mac.
+import SwiftUI
+
+struct ThemePicker: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            Text("Theme").type(.note, .semibold).foregroundStyle(ink.secondary).accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: Space.m) {
+                ForEach(Theme.all) { theme in
+                    ThemeTile(theme: theme, on: theme.id == model.themeID) { model.setTheme(theme.id) }
+                }
+            }
+            if !model.theme.hasItsFont(), let font = model.theme.font {
+                Text(font.howToGet).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// One theme: a little window drawn in that theme (its ground, a sheet with two lines of words and an accent mark), then its name.
+private struct ThemeTile: View {
+    var theme: Theme
+    var on: Bool
+    var pick: () -> Void
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: pick) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                // Inked reads the theme from outside it, so the tile's own theme goes on after.
+                ThemePreview()
+                    .inked()
+                    .environment(\.theme, theme.id)
+                    .frame(height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
+                            .strokeBorder(on ? ink.accent : (hovering ? ink.secondary : ink.rule), lineWidth: on ? Stroke.ring : ink.hairline)
+                    }
+                Text(theme.name).type(.note, on ? .semibold : .regular).foregroundStyle(ink.primary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(theme.summary)
+        .accessibilityLabel("\(theme.name) theme")
+        .accessibilityHint(theme.summary)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// The picture inside a tile, in whatever theme the environment wears.
+private struct ThemePreview: View {
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            GroundFill()
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Capsule().fill(ink.primary).frame(width: 22, height: 3)
+                    Capsule().fill(ink.secondary.opacity(0.7)).frame(width: 16, height: 3)
+                    Capsule().fill(ink.secondary.opacity(0.7)).frame(width: 19, height: 3)
+                }
+                .padding(.top, 10)
+                .padding(.leading, 8)
+                let shape = RoundedRectangle(cornerRadius: ink.radius.sheet / 2.5, style: .continuous)
+                VStack(alignment: .leading, spacing: 4) {
+                    Capsule().fill(ink.primary).frame(width: 40, height: 4)
+                    Capsule().fill(ink.secondary.opacity(0.7)).frame(width: 52, height: 3)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous).fill(ink.card).frame(height: 12)
+                    Capsule().fill(ink.accent).frame(width: 22, height: 7)
+                }
+                .padding(7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(shape.fill(ink.paper).overlay(shape.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth)))
+                .padding([.top, .trailing, .bottom], 6)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}

@@ -164,7 +164,7 @@ struct CalendarColumn: View {
                 .padding(.top, Space.s)
                 .padding(.bottom, Space.m)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(ink.sidebar)
+                .background(GroundFill(patch: true))
         }
     }
 
@@ -191,7 +191,7 @@ private struct CalendarWord: View {
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button(action: action) {
             HStack(spacing: 6) {
                 Circle()
@@ -206,7 +206,7 @@ private struct CalendarWord: View {
             .contentShape(shape)
             .animation(Moves.hover, value: hovering)
         }
-        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        .buttonStyle(RowPressStyle(radius: ink.radius.compact))
         .onHover { hovering = $0 }
         .help(help)
         .padding(.horizontal, -Edge.word)
@@ -274,7 +274,7 @@ private struct MiniMonth: View {
                         .accessibilityLabel("\(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: calendar.now))")
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(shown ? ink.wash : .clear))
+                .background(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous).fill(shown ? ink.wash : .clear))
             }
         }
     }
@@ -687,10 +687,10 @@ private struct DayName: View {
             .padding(.leading, Edge.word)
             .padding(.trailing, Space.hair)
             .frame(minHeight: Height.compact)
-            .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(hovering ? ink.hover : .clear))
-            .contentShape(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous))
+            .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(hovering ? ink.hover : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous))
         }
-        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        .buttonStyle(RowPressStyle(radius: ink.radius.compact))
         .onHover { hovering = $0 }
         .help("Show this day")
         .accessibilityLabel("\(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: calendar.now))\(isToday ? ", today" : "")")
@@ -847,7 +847,7 @@ private struct FormGhost: View {
                   color: Color(hex: calendar.calendars.first { $0.id == form.calendarID }?.colorHex ?? "#888888"),
                   height: ghostHeight(form.start, form.end, on: day))
                 // A change covers the event it changes, so the old words under it do not show through.
-                .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(form.editing == nil ? .clear : ink.paper))
+                .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(form.editing == nil ? .clear : ink.paper))
                 .frame(width: slot.width)
                 .anchorPreference(key: EventAnchorKey.self, value: .bounds) { ["form": $0] }
                 .offset(x: slot.x, y: CGFloat(CalendarModel.wallHours(of: form.start, on: day)) * WeekSheet.hourHeight)
@@ -996,7 +996,7 @@ private struct AllDayAdd: View {
     static let height: CGFloat = 22
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button { calendar.clickAllDay(day: day) } label: {
             shape.fill(hovering ? ink.hover : .clear)
                 .overlay(alignment: .leading) {
@@ -1045,7 +1045,7 @@ private struct AllDayStack: View {
 private struct RunShape: Shape {
     var openLeading: Bool
     var openTrailing: Bool
-    var radius: CGFloat = Radius.compact
+    var radius: CGFloat = RadiusScale.classic.compact
 
     func path(in rect: CGRect) -> Path {
         Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(topLeading: openLeading ? 0 : radius, bottomLeading: openLeading ? 0 : radius,
@@ -1059,7 +1059,7 @@ private struct RunOutline: Shape {
     var openLeading: Bool
     var openTrailing: Bool
     var lineWidth: CGFloat
-    var radius: CGFloat = Radius.compact
+    var radius: CGFloat = RadiusScale.classic.compact
 
     func path(in rect: CGRect) -> Path {
         let inset = lineWidth / 2
@@ -1112,8 +1112,8 @@ private struct FormAllDayGhost: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RunShape(openLeading: ends.leading, openTrailing: ends.trailing).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
-                    .overlay(RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.focus).stroke(color, lineWidth: Stroke.focus))
+                    .background(RunShape(openLeading: ends.leading, openTrailing: ends.trailing, radius: ink.radius.compact).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
+                    .overlay(RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.focus, radius: ink.radius.compact).stroke(color, lineWidth: Stroke.focus))
                     .padding(.leading, ends.leading ? -2 : 0)
                     .padding(.trailing, ends.trailing ? -2 : 0)
                     // Every day's piece is named, so the card can sit clear of the whole bar.
@@ -1167,10 +1167,10 @@ private struct Ghost: View {
         .padding(.vertical, height > 26 ? 4 : 1)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(height: height, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
-        .overlay(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).strokeBorder(color, lineWidth: Stroke.focus))
+        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
+        .overlay(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).strokeBorder(color, lineWidth: Stroke.focus))
         // Lifted off the grid: it is not there yet.
-        .elevation(.floating, radius: Radius.compact, fill: ink.paper)
+        .elevation(.floating, radius: ink.radius.compact, fill: ink.paper)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -1224,7 +1224,7 @@ struct EventBlockFace: View {
 
     var body: some View {
         let look = EventLook.of(event, dark: ink.isDark, past: past)
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let range = shortRange(event.start, event.end)
         ViewThatFits(in: .vertical) {
             if wide {
@@ -1269,6 +1269,7 @@ struct EventBlockFace: View {
 /// A timed event in the grid: its block face, a click opens it. One that can be changed here can be dragged to a new time, or
 /// by its bottom edge to a new length.
 private struct EventBlock: View {
+    @Environment(\.ink) private var ink
     @Bindable var model: AppModel
     var event: CalendarEvent
     var height: CGFloat
@@ -1293,7 +1294,7 @@ private struct EventBlock: View {
                         .gesture(drag(.resize))
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous))
             .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
             .onHover { hovering = $0 }
             .onTapGesture { calendar.open(event) }
@@ -1330,7 +1331,7 @@ private struct EventChip: View {
         let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
         // An event over several days is one bar: square and unlined where it carries on, titled on its first day on show.
         let ends = runEnds(start: event.start, end: event.end, day: day, firstShown: calendar.days.first)
-        let shape = RunShape(openLeading: ends.leading, openTrailing: ends.trailing)
+        let shape = RunShape(openLeading: ends.leading, openTrailing: ends.trailing, radius: ink.radius.compact)
         Button { calendar.open(event) } label: {
             Text(event.title)
                 .type(.small, .medium)
@@ -1344,17 +1345,17 @@ private struct EventChip: View {
                 .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1))))
                 .overlay {
                     if look.dashed && !open {
-                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.outline)
+                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.outline, radius: ink.radius.compact)
                             .stroke(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
                     } else if open {
-                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.ring).stroke(color, lineWidth: Stroke.ring)
+                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.ring, radius: ink.radius.compact).stroke(color, lineWidth: Stroke.ring)
                     }
                 }
                 .contentShape(Rectangle())
         }
         .padding(.leading, ends.leading ? -2 : 0)
         .padding(.trailing, ends.trailing ? -2 : 0)
-        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        .buttonStyle(RowPressStyle(radius: ink.radius.compact))
         // Faded while the form changes it: the form's ghost chip shows it as it will be.
         .opacity(calendar.editingID == event.id ? 0.35 : 1)
         .onHover { hovering = $0 }

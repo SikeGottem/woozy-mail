@@ -1,0 +1,466 @@
+// Themes: the registry of looks the app can wear, and the value types a theme fills in (ground, radii, shadows, type face, toast colours), plus the font probe and the contrast maths the tests hold every theme to.
+import AppKit
+import SwiftUI
+
+/// One look for the whole app. A theme changes colours, the window's ground, corner radii, shadows and the type face; it never
+/// changes layout, words or behaviour. Adding one is one file with one `static let` value, plus a line in `Theme.all`.
+struct Theme: Identifiable, Sendable {
+    /// Kept in the app's defaults; never shown.
+    let id: String
+    /// Its name in Settings, the View menu and the command bar.
+    let name: String
+    /// One short line under the name in Settings.
+    let summary: String
+    /// The family the theme is drawn in, or nil for the system font.
+    let font: ThemeFont?
+    /// True for a theme that is dark whatever the system says; otherwise light and dark follow the system.
+    var alwaysDark = false
+    /// Builds every colour and token for one appearance. `face` is the type face as it resolved on this Mac.
+    let makeInk: @Sendable (_ dark: Bool, _ increaseContrast: Bool, _ face: TypeFace) -> MailInk
+
+    init(id: String, name: String, summary: String, font: ThemeFont?, alwaysDark: Bool = false,
+         makeInk: @escaping @Sendable (_ dark: Bool, _ increaseContrast: Bool, _ face: TypeFace) -> MailInk) {
+        self.id = id
+        self.name = name
+        self.summary = summary
+        self.font = font
+        self.alwaysDark = alwaysDark
+        self.makeInk = makeInk
+    }
+
+    /// Every theme, in the order Settings shows them. Classic first: it is the default.
+    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass]
+
+    static func named(_ id: String?) -> Theme { all.first { $0.id == id } ?? .classic }
+
+    /// The face this theme draws in on this Mac.
+    func face(installed: (String) -> Bool = FontProbe.isInstalled) -> TypeFace {
+        guard let font else { return .system }
+        return font.resolve(installed: installed)
+    }
+
+    func ink(dark: Bool, increaseContrast: Bool, installed: (String) -> Bool = FontProbe.isInstalled) -> MailInk {
+        var ink = makeInk(dark || alwaysDark, increaseContrast, face(installed: installed))
+        ink.themeID = id
+        return ink
+    }
+
+    /// False when the theme names a font this Mac doesn't have, so Settings can say how to get it.
+    func hasItsFont(installed: (String) -> Bool = FontProbe.isInstalled) -> Bool {
+        guard let font else { return true }
+        return font.resolve(installed: installed).family != nil
+    }
+}
+
+extension Color {
+    /// A colour from a 0xRRGGBB value, for themes written from hex tokens.
+    static func hex(_ value: UInt32, _ alpha: Double = 1) -> Color {
+        Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
+            .opacity(alpha)
+    }
+}
+
+// MARK: - Type face
+
+/// A theme's own font, and what it falls back to when the Mac doesn't have it.
+struct ThemeFont: Sendable {
+    /// The family names to look for, in order (a static install and a variable one name themselves differently).
+    var families: [String]
+    /// What is drawn when none is installed.
+    var fallback: Font.Design
+    /// Words for Settings when it is missing: where to get it.
+    var howToGet: String
+    /// Tracking and weights the face is drawn with, installed or not.
+    var style: TypeFace
+
+    func resolve(installed: (String) -> Bool) -> TypeFace {
+        var face = style
+        face.family = families.first(where: installed)
+        face.design = face.family == nil ? fallback : .default
+        return face
+    }
+}
+
+/// The type face as it resolved: a family (nil for the system font), its design, tracking per style and weight changes.
+struct TypeFace: Equatable, Sendable {
+    var family: String?
+    var design: Font.Design = .default
+    /// Title tracking in points at the title size.
+    var titleTracking: CGFloat = -0.2
+    /// Bold headings are drawn at this weight instead (a face that reads heavier than the system font asks for less).
+    var boldWeight: Font.Weight = .bold
+
+    /// The system font, as Classic draws it.
+    static let system = TypeFace()
+
+    func weight(_ weight: Font.Weight) -> Font.Weight { weight == .bold ? boldWeight : weight }
+
+    func font(size: CGFloat, weight: Font.Weight) -> Font {
+        let weight = self.weight(weight)
+        if let family { return .custom(family, fixedSize: size).weight(weight) }
+        if design == .default { return .system(size: size, weight: weight) }
+        return .system(size: size, weight: weight, design: design)
+    }
+
+    /// The same face for AppKit, where text is measured for layout.
+    func nsFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let mapped: NSFont.Weight = weight == .bold && boldWeight == .semibold ? .semibold : weight
+        if let family, let named = NSFontManager.shared.font(withFamily: family, traits: [], weight: Self.managerWeight(mapped), size: size) {
+            return named
+        }
+        let system = NSFont.systemFont(ofSize: size, weight: mapped)
+        if design == .rounded, let rounded = system.fontDescriptor.withDesign(.rounded), let font = NSFont(descriptor: rounded, size: size) {
+            return font
+        }
+        return system
+    }
+
+    /// NSFontManager's 0–15 weight scale.
+    private static func managerWeight(_ weight: NSFont.Weight) -> Int {
+        switch weight {
+        case ..<NSFont.Weight.light: 3
+        case ..<NSFont.Weight.regular: 4
+        case ..<NSFont.Weight.medium: 5
+        case ..<NSFont.Weight.semibold: 6
+        case ..<NSFont.Weight.bold: 8
+        default: 9
+        }
+    }
+}
+
+/// Which font families this Mac has, read once.
+enum FontProbe {
+    nonisolated(unsafe) private static var families: Set<String>?
+    private static let lock = NSLock()
+
+    static func isInstalled(_ family: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if families == nil { families = Set(NSFontManager.shared.availableFontFamilies) }
+        return families?.contains(family) ?? false
+    }
+}
+
+// MARK: - The window, for a theme that is always dark
+
+/// Makes the window dark while an always-dark theme is worn, and gives it back the appearance it had (the system's, or the
+/// one a picture set) when another theme is picked.
+struct ThemeWindowAppearance: NSViewRepresentable {
+    var dark: Bool
+
+    func makeNSView(context: Context) -> Holder { Holder() }
+    func updateNSView(_ view: Holder, context: Context) {
+        view.dark = dark
+        view.apply()
+    }
+
+    final class Holder: NSView {
+        var dark = false
+        /// What the window had before it was made dark; nil while it isn't.
+        private var before: NSAppearance??
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            guard let window else { return }
+            if dark, before == nil {
+                before = .some(window.appearance)
+                window.appearance = NSAppearance(named: .darkAqua)
+            } else if !dark, let saved = before {
+                window.appearance = saved
+                before = nil
+            }
+        }
+    }
+}
+
+// MARK: - Ground, radii, depth
+
+/// What the window is laid on: a flat colour, or a soft wash of colours from the corners over a base.
+enum Ground: Equatable {
+    case flat(Color)
+    case wash(base: Color, stops: [WashStop])
+
+    var base: Color {
+        switch self {
+        case .flat(let colour): colour
+        case .wash(let base, _): base
+        }
+    }
+}
+
+/// One corner of a wash: a colour fading out from `center` over an ellipse `size` of the window's width and height.
+struct WashStop: Equatable {
+    var color: Color
+    var center: UnitPoint
+    var size: CGSize
+}
+
+/// Corner radii. Nested shapes: inner = outer minus the padding between them.
+struct RadiusScale: Equatable {
+    /// Compact (28) controls, chips, a word's hover fill, key caps, event blocks and all-day chips.
+    var compact: CGFloat
+    /// 36-tall controls, list and sidebar rows, the search box, dropdowns, the toolbar group's cells.
+    var control: CGFloat
+    /// In-flow cards (brief, info card, banner, task row) and the toolbar group.
+    var card: CGFloat
+    /// Writing boxes and floating cards (event card and form, snooze menu, toast).
+    var box: CGFloat
+    /// The reading and calendar sheets.
+    var sheet: CGFloat
+    /// The command bar and the key sheet.
+    var modal: CGFloat
+
+    /// Woozy Todo's ThemeShape values.
+    static let classic = RadiusScale(compact: 7, control: 10, card: 12, box: 14, sheet: 16, modal: 24)
+}
+
+/// One shadow. `inset` draws it from a shape that much smaller than the card, which is how a CSS negative spread is drawn.
+struct ShadowLayer: Equatable {
+    var color: Color
+    var radius: CGFloat
+    var x: CGFloat = 0
+    var y: CGFloat
+    var inset: CGFloat = 0
+}
+
+/// A sheet's edge and shadows, and its fill when it isn't `paper`: a see-through glass the ground shows through.
+struct SheetLook: Equatable {
+    var edge: Color
+    var edgeWidth: CGFloat
+    var shadows: [ShadowLayer]
+    /// Nil: the sheet is `paper`. Otherwise drawn over the ground, so a theme can make its sheets glass.
+    var glass: Color? = nil
+}
+
+/// A theme's own toast: Classic leaves it nil and the toast is a floating card in the usual ink.
+struct ToastColours: Equatable {
+    var fill: Color
+    var text: Color
+    var action: Color
+    var danger: Color
+    var done: Color
+    var edge: Color
+}
+
+extension View {
+    /// Up to four shadow layers, in order. Layers with an inset are drawn from a smaller shape of `shape` behind the content,
+    /// so the content must be opaque.
+    @ViewBuilder func shadows(_ layers: [ShadowLayer], shape: some InsettableShape) -> some View {
+        let plain = layers.filter { $0.inset == 0 }
+        let inset = layers.filter { $0.inset != 0 }
+        if inset.isEmpty {
+            plainShadows(plain)
+        } else {
+            background {
+                ZStack {
+                    ForEach(Array(inset.enumerated()), id: \.offset) { _, layer in
+                        shape.inset(by: layer.inset).fill(.black)
+                            .shadow(color: layer.color, radius: layer.radius, x: layer.x, y: layer.y)
+                    }
+                }
+            }
+            .plainShadows(plain)
+        }
+    }
+
+    @ViewBuilder private func plainShadows(_ layers: [ShadowLayer]) -> some View {
+        switch layers.count {
+        case 0: self
+        case 1: shadow(layers[0])
+        case 2: shadow(layers[0]).shadow(layers[1])
+        case 3: shadow(layers[0]).shadow(layers[1]).shadow(layers[2])
+        default: shadow(layers[0]).shadow(layers[1]).shadow(layers[2]).shadow(layers[3])
+        }
+    }
+
+    private func shadow(_ layer: ShadowLayer) -> some View {
+        shadow(color: layer.color, radius: layer.radius, x: layer.x, y: layer.y)
+    }
+}
+
+// MARK: - The ground, drawn
+
+/// The window's ground: the theme's flat colour or its wash. Over a wash, a patch (a header that rows scroll under) draws the
+/// same wash lined up with the window, so it reads as the ground and not as a band.
+struct GroundFill: View {
+    /// A patch inside the window rather than the whole window.
+    var patch = false
+    @Environment(\.ink) private var ink
+    @Environment(\.groundFrame) private var groundFrame
+
+    var body: some View {
+        switch ink.ground {
+        case .flat(let colour):
+            colour
+        case .wash(let base, let stops):
+            if patch {
+                GeometryReader { proxy in
+                    let frame = proxy.frame(in: .global)
+                    Wash(base: base, stops: stops)
+                        .frame(width: groundFrame.width, height: groundFrame.height)
+                        .offset(x: groundFrame.minX - frame.minX, y: groundFrame.minY - frame.minY)
+                }
+                .clipped()
+            } else {
+                Wash(base: base, stops: stops)
+            }
+        }
+    }
+}
+
+/// What a sheet is drawn in, for a strip on it that covers what scrolls under (a toolbar, the Today strip's list): `paper`,
+/// or over a glass sheet the same ground and glass lined up with the window, so the strip doesn't show as a solid band.
+struct SheetFill: View {
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        if let glass = ink.sheet.glass {
+            ZStack {
+                GroundFill(patch: true)
+                glass
+            }
+        } else {
+            ink.paper
+        }
+    }
+}
+
+/// A base colour with each stop fading to nothing across its ellipse.
+struct Wash: View {
+    var base: Color
+    var stops: [WashStop]
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            ZStack {
+                base
+                ForEach(Array(stops.enumerated()), id: \.offset) { _, stop in
+                    // A circle squashed into the stop's ellipse; it fades to the same colour at zero, so no grey fringe.
+                    let width = size.width * stop.size.width
+                    let height = size.height * stop.size.height
+                    RadialGradient(gradient: Gradient(stops: [.init(color: stop.color, location: 0),
+                                                              .init(color: stop.color.opacity(0), location: 0.7)]),
+                                   center: .center, startRadius: 0, endRadius: width)
+                        .frame(width: width * 2, height: width * 2)
+                        .scaleEffect(x: 1, y: height / max(width, 1))
+                        .position(x: size.width * stop.center.x, y: size.height * stop.center.y)
+                }
+            }
+            .drawingGroup()
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Where the window's ground is drawn, for a ground patch to line its wash up with it.
+    @Entry var groundFrame: CGRect = .zero
+}
+
+// MARK: - Contrast
+
+/// WCAG 2 contrast, for the tests that hold every theme's text to 4.5:1 on its grounds.
+enum Contrast {
+    /// sRGB components 0–1 and alpha.
+    struct RGBA: Equatable {
+        var r: Double, g: Double, b: Double, a: Double
+
+        init(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) {
+            self.r = r; self.g = g; self.b = b; self.a = a
+        }
+
+        init(_ color: Color) {
+            let ns = NSColor(color).usingColorSpace(.sRGB) ?? .black
+            self.init(Double(ns.redComponent), Double(ns.greenComponent), Double(ns.blueComponent), Double(ns.alphaComponent))
+        }
+
+        /// This colour laid over an opaque one.
+        func over(_ ground: RGBA) -> RGBA {
+            RGBA(r * a + ground.r * (1 - a), g * a + ground.g * (1 - a), b * a + ground.b * (1 - a), 1)
+        }
+
+        var luminance: Double {
+            func linear(_ c: Double) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+    }
+
+    /// The ratio of text over a ground; both may be see-through and are laid over `under` (opaque) first.
+    static func ratio(_ text: RGBA, on ground: RGBA, under: RGBA = RGBA(1, 1, 1)) -> Double {
+        let back = ground.over(under)
+        let front = text.over(back)
+        let (l1, l2) = (front.luminance, back.luminance)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    /// One pair to check: words of `text` on `ground`, laid over `under`.
+    struct Pair {
+        var name: String
+        var text: Color
+        var ground: Color
+        var under: Color
+        var minimum: Double = 4.5
+
+        var ratio: Double { Contrast.ratio(RGBA(text), on: RGBA(ground), under: RGBA(under)) }
+    }
+
+    /// Every place body text sits in a theme: the ground (its base and each wash stop), the sheet, raised cards, in-flow
+    /// cards, chips, and the toast.
+    static func pairs(_ ink: MailInk) -> [Pair] {
+        var grounds: [(String, Color, Color)] = [("ground", ink.ground.base, ink.ground.base), ("paper", ink.paper, ink.paper),
+                                                 ("raised", ink.raised, ink.raised), ("card", ink.card, ink.paper),
+                                                 ("card on ground", ink.card, ink.ground.base),
+                                                 ("selection", ink.selection, ink.paper), ("open row", ink.paper, ink.paper)]
+        if case .wash(let base, let stops) = ink.ground {
+            for (index, stop) in stops.enumerated() {
+                let solid = Color(nsColor: blend(stop.color, over: base))
+                grounds.append(("wash \(index + 1)", solid, solid))
+            }
+        }
+        var pairs: [Pair] = []
+        // A picked chip carries only plain words, and a banner on the ground plain words and an accent doing-word (its tone
+        // is a dot), so those two are held to what they show; everywhere else red and amber words appear too.
+        for (name, ground, under) in grounds {
+            pairs.append(Pair(name: "primary on \(name)", text: ink.primary, ground: ground, under: under))
+            pairs.append(Pair(name: "secondary on \(name)", text: ink.secondary, ground: ground, under: under))
+            if name == "selection" { continue }
+            pairs.append(Pair(name: "accent words on \(name)", text: ink.accentText, ground: ground, under: under))
+            if name == "card on ground" { continue }
+            pairs.append(Pair(name: "red on \(name)", text: ink.red, ground: ground, under: under))
+            pairs.append(Pair(name: "amber on \(name)", text: ink.amber, ground: ground, under: under))
+        }
+        pairs.append(Pair(name: "words on accent", text: ink.onAccent, ground: ink.accent, under: ink.paper))
+        // A glass sheet is checked over the ground's base and every wash stop under it: its lightest and darkest.
+        if let glass = ink.sheet.glass {
+            var unders: [(String, Color)] = [("base", ink.ground.base)]
+            if case .wash(let base, let stops) = ink.ground {
+                unders += stops.enumerated().map { ("wash \($0.offset + 1)", Color(nsColor: blend($0.element.color, over: base))) }
+            }
+            for (name, under) in unders {
+                let solid = Color(nsColor: blend(glass, over: under))
+                for (word, colour) in [("primary", ink.primary), ("secondary", ink.secondary), ("accent words", ink.accentText),
+                                       ("red", ink.red), ("amber", ink.amber)] {
+                    pairs.append(Pair(name: "\(word) on glass over \(name)", text: colour, ground: solid, under: solid))
+                }
+                let card = Color(nsColor: blend(ink.card, over: Color(nsColor: blend(glass, over: under))))
+                pairs.append(Pair(name: "primary on a card on glass over \(name)", text: ink.primary, ground: card, under: card))
+                pairs.append(Pair(name: "secondary on a card on glass over \(name)", text: ink.secondary, ground: card, under: card))
+            }
+        }
+        if let toast = ink.toast {
+            pairs.append(Pair(name: "toast words", text: toast.text, ground: toast.fill, under: toast.fill))
+            pairs.append(Pair(name: "toast action", text: toast.action, ground: toast.fill, under: toast.fill))
+            pairs.append(Pair(name: "toast danger", text: toast.danger, ground: toast.fill, under: toast.fill))
+        }
+        return pairs
+    }
+
+    private static func blend(_ top: Color, over base: Color) -> NSColor {
+        let mixed = RGBA(top).over(RGBA(base))
+        return NSColor(srgbRed: mixed.r, green: mixed.g, blue: mixed.b, alpha: 1)
+    }
+}

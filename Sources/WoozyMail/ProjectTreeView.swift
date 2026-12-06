@@ -23,19 +23,18 @@ enum FlowSizes {
     static let titleLines = 2
     /// Room under the flow and Ideas, so the last card's step card has somewhere to open.
     static let bottomRoom: CGFloat = 160
-    /// One line of words as the system sets them: body (a title) and note (the line under it, metas, headers).
-    static let bodyLine: CGFloat = line(TypeStyle.body)
-    static let noteLine: CGFloat = line(TypeStyle.note)
     /// The air between two lines of a wrapped title.
     static let bodyLeading: CGFloat = TypeStyle.body.lineSpacing
 
-    static func line(_ style: TypeStyle) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: style.size)
+    /// One line of words as the theme's face sets them: body (a title) and note (the line under it, metas, headers).
+    static func line(_ style: TypeStyle, _ face: TypeFace) -> CGFloat {
+        let font = face.nsFont(size: style.size, weight: .regular)
         return (font.ascender - font.descender + font.leading).rounded(.up)
     }
 
     /// The flow's geometry in the design's tokens: ports level with a card's first line, stage rows a control tall plus air.
-    static var metrics: FlowMetrics {
+    static func metrics(_ face: TypeFace) -> FlowMetrics {
+        let bodyLine = line(.body, face)
         var m = FlowMetrics()
         m.padding = margin
         m.columnGap = Space.xxl * 2 + Space.s
@@ -94,45 +93,45 @@ enum FlowWords {
 enum FlowMeasure {
     /// Lines a text takes at a width, at most `limit`. It measures a little narrower than the real column, so a guess errs toward
     /// one line too many.
-    static func lines(_ text: String, style: TypeStyle, weight: NSFont.Weight = .regular, width: CGFloat, limit: Int) -> Int {
-        let font = NSFont.systemFont(ofSize: style.size, weight: weight)
+    static func lines(_ text: String, style: TypeStyle, weight: NSFont.Weight = .regular, width: CGFloat, limit: Int, face: TypeFace) -> Int {
+        let font = face.nsFont(size: style.size, weight: weight)
         let rect = (text as NSString).boundingRect(with: NSSize(width: max(width - 4, 10), height: .greatestFiniteMagnitude),
                                                    options: [.usesLineFragmentOrigin], attributes: [.font: font])
         let line = font.ascender - font.descender + font.leading
         return min(limit, max(1, Int((rect.height / line).rounded())))
     }
 
-    static func width(_ text: String, style: TypeStyle, weight: NSFont.Weight = .regular) -> CGFloat {
-        (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: style.size, weight: weight)]).width.rounded(.up)
+    static func width(_ text: String, style: TypeStyle, weight: NSFont.Weight = .regular, face: TypeFace) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: face.nsFont(size: style.size, weight: weight)]).width.rounded(.up)
     }
 
     /// The room a step card's meta takes at its trailing end: the due day, and the goal's flag.
-    static func metaWidth(_ node: FlowLayout.Node) -> CGFloat {
+    static func metaWidth(_ node: FlowLayout.Node, face: TypeFace) -> CGFloat {
         var w: CGFloat = 0
-        if let due = FlowWords.due(node.step.dueDate) { w += width(due, style: .note) }
+        if let due = FlowWords.due(node.step.dueDate) { w += width(due, style: .note, face: face) }
         if node.isGoal { w += IconSize.inline + (w > 0 ? Space.xs : 0) }
         return w > 0 ? w + Space.s : 0
     }
 
     /// How wide a step card's title may run.
-    static func titleWidth(_ node: FlowLayout.Node, cardWidth: CGFloat) -> CGFloat {
-        cardWidth - FlowSizes.inset * 2 - FlowSizes.marker - FlowSizes.markerGap - metaWidth(node)
+    static func titleWidth(_ node: FlowLayout.Node, cardWidth: CGFloat, face: TypeFace) -> CGFloat {
+        cardWidth - FlowSizes.inset * 2 - FlowSizes.marker - FlowSizes.markerGap - metaWidth(node, face: face)
     }
 
     /// A step or outside card's height at a width.
-    static func height(_ card: FlowLayout.Card, in layout: FlowLayout, width: CGFloat) -> CGFloat {
+    static func height(_ card: FlowLayout.Card, in layout: FlowLayout, width: CGFloat, face: TypeFace) -> CGFloat {
         if let outside = card.outside {
             let words = width - FlowSizes.inset * 2 - FlowSizes.marker - FlowSizes.markerGap
-            let titleLines = lines(FlowWords.display(outside.title), style: .note, width: words, limit: 2)
-            let note = CGFloat(titleLines) * FlowSizes.noteLine + CGFloat(titleLines - 1) * TypeStyle.note.lineSpacing
-            let project = outside.projectName == nil ? 0 : FlowSizes.noteLine
-            return FlowSizes.metrics.portOffset - FlowSizes.noteLine / 2 + note + project + FlowSizes.inset
+            let titleLines = lines(FlowWords.display(outside.title), style: .note, width: words, limit: 2, face: face)
+            let note = CGFloat(titleLines) * FlowSizes.line(.note, face) + CGFloat(titleLines - 1) * TypeStyle.note.lineSpacing
+            let project = outside.projectName == nil ? 0 : FlowSizes.line(.note, face)
+            return FlowSizes.metrics(face).portOffset - FlowSizes.line(.note, face) / 2 + note + project + FlowSizes.inset
         }
-        guard let id = card.stepIDs.first, let node = layout.node(id) else { return FlowSizes.inset * 2 + FlowSizes.bodyLine }
+        guard let id = card.stepIDs.first, let node = layout.node(id) else { return FlowSizes.inset * 2 + FlowSizes.line(.body, face) }
         let n = lines(FlowWords.display(node.step.title), style: .body, weight: node.isGoal ? .semibold : .regular,
-                      width: titleWidth(node, cardWidth: width), limit: FlowSizes.titleLines)
-        var h = FlowSizes.inset * 2 + CGFloat(n) * FlowSizes.bodyLine + CGFloat(n - 1) * FlowSizes.bodyLeading
-        if node.state == .doingNow || node.id < 0 { h += Space.xs + FlowSizes.noteLine }
+                      width: titleWidth(node, cardWidth: width, face: face), limit: FlowSizes.titleLines, face: face)
+        var h = FlowSizes.inset * 2 + CGFloat(n) * FlowSizes.line(.body, face) + CGFloat(n - 1) * FlowSizes.bodyLeading
+        if node.state == .doingNow || node.id < 0 { h += Space.xs + FlowSizes.line(.note, face) }
         return h
     }
 }
@@ -195,8 +194,8 @@ struct ProjectTreeView: View {
             }
             GeometryReader { geo in
                 let width = geo.size.width
-                let geometry = FlowGeometry(layout: shown, availableWidth: width, metrics: FlowSizes.metrics, openStages: model.openStages) { card, cardWidth in
-                    FlowMeasure.height(card, in: shown, width: cardWidth)
+                let geometry = FlowGeometry(layout: shown, availableWidth: width, metrics: FlowSizes.metrics(ink.face), openStages: model.openStages) { card, cardWidth in
+                    FlowMeasure.height(card, in: shown, width: cardWidth, face: ink.face)
                 }
                 if isSnapshot {
                     scene(shown, geometry: geometry, project: project, visibleHeight: geo.size.height)
@@ -455,7 +454,7 @@ struct ProjectTreeView: View {
 
 /// Every wire as a right-angled line with soft elbows: grey, green once the card it leaves is done, a proposal's new links in
 /// accent and the links it takes away faded. Wires that share a bus share their line; each colour is stroked as one path so a
-/// shared piece never darkens. Done wires go under the rest, so a join that still waits reads grey.
+/// shared piece never darkens. Done wires go under the rest, so a join that still waits reads mostly grey.
 private struct WiresView: View {
     var layout: FlowLayout
     var geometry: FlowGeometry
@@ -480,8 +479,6 @@ private struct WiresView: View {
             context.stroke(path(ghosts), with: .color(ink.secondary.opacity(Opacity.disabled / 2)), style: style)
             context.stroke(path(plain.filter(\.link.done)), with: .color(ink.green), style: style)
             let waiting = path(plain.filter { !$0.link.done })
-            // The sheet first, so a waiting line over a done one reads as waiting, not as a mix of the two.
-            context.stroke(waiting, with: .color(ink.paper), style: style)
             context.stroke(waiting, with: .color(ink.secondary.opacity(0.42)), style: style)
             context.stroke(path(added), with: .color(ink.accent), style: style)
         }
@@ -544,13 +541,13 @@ private struct StartDrop: View {
         let on = model.dropTarget == .top && model.dropVerdict(on: .top)?.isAllowed == true
         let width = (geometry.columnX.first ?? FlowSizes.margin) + geometry.cardWidth + geometry.metrics.columnGap / 2 - Space.s
         ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+            RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
                 .fill(on ? ink.accent.opacity(StepFace.selectedTint) : .clear)
             if on {
-                Text("Drop to wait on nothing").type(.note, .semibold).foregroundStyle(ink.accent)
+                Text("Drop to wait on nothing").type(.note, .semibold).foregroundStyle(ink.accentText)
                     .padding(.horizontal, Space.s)
                     .frame(height: Height.compact - Space.s)
-                    .elevation(.floating, radius: Radius.compact)
+                    .elevation(.floating, radius: ink.radius.compact)
                     .padding(.top, Space.s)
             }
         }
@@ -571,9 +568,10 @@ private struct StartDrop: View {
 private struct CardSurface: ViewModifier {
     var raised: Bool
     var quiet = false
+    @Environment(\.ink) private var ink
 
     func body(content: Content) -> some View {
-        content.elevation(quiet ? .flat : raised ? .floating : .object, radius: Radius.card)
+        content.elevation(quiet ? .flat : raised ? .floating : .object, radius: ink.radius.card)
     }
 }
 
@@ -590,8 +588,8 @@ private struct StepCardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-        StepFace(model: model, node: node, size: size, radius: Radius.card, selected: selected, previewing: previewing, compact: false)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
+        StepFace(model: model, node: node, size: size, radius: ink.radius.card, selected: selected, previewing: previewing, compact: false)
             .background {
                 // The card is drawn under the face, so the face's tint and the pulse sit on it.
                 shape.fill(Color.clear).modifier(CardSurface(raised: node.state == .doingNow))
@@ -639,7 +637,7 @@ private struct StageCardView: View {
                 if folds {
                     // A done stage folds and opens from its header.
                     Button { withAnimation(Moves.animation(reduce: reduceMotion)) { open.toggle() } } label: { header }
-                        .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+                        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
                         .help(shape.folded ? "Show the steps" : "Fold the steps")
                         .accessibilityHint(shape.folded ? "Shows its steps" : "Folds its steps")
                 } else {
@@ -650,7 +648,7 @@ private struct StageCardView: View {
             .accessibilityLabel("Stage, \(FlowWords.stageHeader(done: done, of: nodes.count))")
             ForEach(shape.rows, id: \.self) { id in
                 if let node = layout.node(id) {
-                    StepFace(model: model, node: node, size: CGSize(width: size.width, height: metrics.stageRow), radius: Radius.control,
+                    StepFace(model: model, node: node, size: CGSize(width: size.width, height: metrics.stageRow), radius: ink.radius.control,
                              selected: !previewing && model.openStepID == id, previewing: previewing, compact: true)
                         .padding(.horizontal, Space.xs)
                         .frame(width: size.width)
@@ -688,7 +686,7 @@ private struct OutsideCardView: View {
         HStack(alignment: .top, spacing: FlowSizes.markerGap) {
             MarkerFace(shape: Circle(), state: outside.done ? .done : .waiting, pulses: false)
                 .frame(width: FlowSizes.marker, height: FlowSizes.marker)
-                .padding(.top, (FlowSizes.noteLine - FlowSizes.marker) / 2)
+                .padding(.top, (FlowSizes.line(.note, ink.face) - FlowSizes.marker) / 2)
             VStack(alignment: .leading, spacing: 0) {
                 Text(FlowWords.display(outside.title)).type(.note).foregroundStyle(ink.primary).lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -699,9 +697,9 @@ private struct OutsideCardView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, FlowSizes.inset)
-        .padding(.top, FlowSizes.metrics.portOffset - FlowSizes.noteLine / 2)
+        .padding(.top, FlowSizes.metrics(ink.face).portOffset - FlowSizes.line(.note, ink.face) / 2)
         .frame(width: size.width, height: size.height, alignment: .topLeading)
-        .elevation(.flat, radius: Radius.card, fill: ink.wash)
+        .elevation(.flat, radius: ink.radius.card, fill: ink.wash)
         .help(outside.projectName.map { "\(outside.title) · \($0)" } ?? outside.title)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Outside this project: \(outside.title)\(outside.projectName.map { ", in \($0)" } ?? "")")
@@ -742,7 +740,7 @@ private struct StepFace: View {
     }
     private var showsPlus: Bool { acts && (hovering || plusHover || selected || plusFocused || model.addingAfterID == node.id) }
     /// Where the first line's middle sits from the face's top, so the mark, the plus and the port line up.
-    private var lineMiddle: CGFloat { compact ? size.height / 2 : FlowSizes.metrics.portOffset }
+    private var lineMiddle: CGFloat { compact ? size.height / 2 : FlowSizes.metrics(ink.face).portOffset }
 
     var body: some View {
         faceButton
@@ -797,7 +795,7 @@ private struct StepFace: View {
     private var face: some View {
         HStack(alignment: .top, spacing: FlowSizes.markerGap) {
             StepMarker(state: node.state)
-                .padding(.top, (FlowSizes.bodyLine - FlowSizes.marker) / 2)
+                .padding(.top, (FlowSizes.line(.body, ink.face) - FlowSizes.marker) / 2)
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text(FlowWords.display(node.step.title))
                     .type(.body, node.isGoal ? .semibold : .regular)
@@ -807,22 +805,22 @@ private struct StepFace: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 if !compact, node.state == .doingNow || isNew {
-                    Text(isNew ? "New step" : StepState.doingNow.word).type(.note, .semibold).foregroundStyle(ink.accent).lineLimit(1)
+                    Text(isNew ? "New step" : StepState.doingNow.word).type(.note, .semibold).foregroundStyle(ink.accentText).lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             meta
         }
         .padding(.horizontal, compact ? FlowSizes.inset - Space.xs : FlowSizes.inset)
-        .padding(.top, lineMiddle - FlowSizes.bodyLine / 2)
+        .padding(.top, lineMiddle - FlowSizes.line(.body, ink.face) / 2)
     }
 
     /// The quiet end of the line: "Doing now" in a stage's row, the due day, the goal's flag.
     @ViewBuilder private var meta: some View {
         let due = FlowWords.due(node.step.dueDate)
         if compact && node.state == .doingNow {
-            Text(StepState.doingNow.word).type(.note, .semibold).foregroundStyle(ink.accent).lineLimit(1).fixedSize()
-                .frame(height: FlowSizes.bodyLine)
+            Text(StepState.doingNow.word).type(.note, .semibold).foregroundStyle(ink.accentText).lineLimit(1).fixedSize()
+                .frame(height: FlowSizes.line(.body, ink.face))
         } else if due != nil || node.isGoal {
             HStack(spacing: Space.xs) {
                 if node.isGoal {
@@ -831,7 +829,7 @@ private struct StepFace: View {
                 }
                 if let due { Text(due).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize() }
             }
-            .frame(height: FlowSizes.bodyLine)
+            .frame(height: FlowSizes.line(.body, ink.face))
         }
     }
 
@@ -864,12 +862,12 @@ private struct StepFace: View {
         if let verdict {
             Text(verdict.refusal?.words ?? "After \(FlowWords.hint(node.step.title))")
                 .type(.note, .semibold)
-                .foregroundStyle(verdict.isAllowed ? ink.accent : ink.secondary)
+                .foregroundStyle(verdict.isAllowed ? ink.accentText : ink.secondary)
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, Space.s)
                 .frame(height: Height.compact - Space.s)
-                .elevation(.floating, radius: Radius.compact)
+                .elevation(.floating, radius: ink.radius.compact)
                 .padding(.leading, FlowSizes.inset)
                 // Just under the card, in the gap before the next one, so it covers neither.
                 .offset(y: Height.compact - Space.xs)
@@ -1055,7 +1053,7 @@ private struct IdeaChip: View {
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let face = HStack(spacing: Space.s) {
             Circle().strokeBorder(ink.secondary, style: StrokeStyle(lineWidth: Stroke.focus, dash: [2, 2])).frame(width: 10, height: 10)
             Text(idea.title).type(.note).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.tail)
@@ -1107,7 +1105,7 @@ private struct PlusLine: View {
         .padding(.horizontal, FlowSizes.inset)
         .padding(.vertical, Space.s)
         .frame(width: width, alignment: .leading)
-        .elevation(.floating, radius: Radius.card)
+        .elevation(.floating, radius: ink.radius.card)
     }
 }
 

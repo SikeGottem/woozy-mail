@@ -108,7 +108,7 @@ extension MailInk {
     func paletteColour(_ index: Int) -> Color { dots[((index % dots.count) + dots.count) % dots.count] }
 }
 
-/// A project's tile: a rounded square (`Radius.compact`) with its symbol in its colour on a tint of that colour. Woozy Todo's
+/// A project's tile: a rounded square (`ink.radius.compact`) with its symbol in its colour on a tint of that colour. Woozy Todo's
 /// own projects often carry an emoji instead of a symbol name, which is drawn as it is; anything else, or nothing, shows the
 /// first letter of its name. 28 in the column and the sheet, 20 in rows that name a project.
 struct ProjectIcon: View {
@@ -145,7 +145,7 @@ struct ProjectIcon: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let tint = colour ?? project.map { ink.projectColour($0) } ?? ink.secondary
         ZStack {
             switch Self.face(of: icon) {

@@ -424,8 +424,8 @@ private final class Notes {
     @Test(arguments: [1000.0, 1180.0, 1500.0])
     func aStepsCardNeverCoversTheStepInProgressAndStaysOnTheSheet(width: Double) {
         let layout = FlowLayout(steps: Self.armUnderWay)
-        let geometry = FlowGeometry(layout: layout, availableWidth: width, metrics: FlowSizes.metrics) { card, w in
-            FlowMeasure.height(card, in: layout, width: w)
+        let geometry = FlowGeometry(layout: layout, availableWidth: width, metrics: FlowSizes.metrics(.system)) { card, w in
+            FlowMeasure.height(card, in: layout, width: w, face: .system)
         }
         let doing = geometry.frame(layout.node(451)!.cardID)!
         let size = CGSize(width: ProjectStepCard.width, height: 300)
@@ -449,10 +449,10 @@ private final class Notes {
             ProjectStep(id: 3, title: "Print parts", status: .inProgress, sortOrder: 2),
         ])
         let short = layout.card(of: 1)!, long = layout.card(of: 2)!, doing = layout.card(of: 3)!
-        let one = FlowMeasure.height(short, in: layout, width: 240)
-        #expect(FlowMeasure.height(long, in: layout, width: 240) > one, "a long title takes a second line")
-        #expect(FlowMeasure.height(doing, in: layout, width: 240) > one, "Doing now sits under the title")
-        #expect(FlowSizes.metrics.portOffset == FlowSizes.inset + FlowSizes.bodyLine / 2)
+        let one = FlowMeasure.height(short, in: layout, width: 240, face: .system)
+        #expect(FlowMeasure.height(long, in: layout, width: 240, face: .system) > one, "a long title takes a second line")
+        #expect(FlowMeasure.height(doing, in: layout, width: 240, face: .system) > one, "Doing now sits under the title")
+        #expect(FlowSizes.metrics(.system).portOffset == FlowSizes.inset + FlowSizes.line(.body, .system) / 2)
     }
 
     @Test func theFlowOpensOnTheStepInProgressOrTheFirstThatCanStart() {
