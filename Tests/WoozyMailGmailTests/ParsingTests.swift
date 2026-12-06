@@ -87,6 +87,18 @@ struct ParsingTests {
         #expect(try build([m]).isBulk)
     }
 
+    /// Gmail keeps an important update out of the fold, so its headers are what say no person reads a reply to it.
+    @Test func automatedHeadersMarkTheMessage() throws {
+        let alert = Fixture.message(id: "a", thread: "t1", from: "security@example.test", ms: base, labels: ["INBOX", "CATEGORY_UPDATES", "IMPORTANT"],
+                                    plain: "New sign-in", extraHeaders: [Fixture.header("Auto-Submitted", "auto-generated")])
+        let thread = try build([alert])
+        #expect(!thread.isBulk && thread.messages[0].isAutomated)
+        #expect(!AutomatedMail.takesReply(thread))
+        let person = Fixture.message(id: "a", thread: "t1", from: "sam@example.test", ms: base, plain: "Lunch?",
+                                     extraHeaders: [Fixture.header("Auto-Submitted", "no")])
+        #expect(try build([person]).messages[0].isAutomated == false)
+    }
+
     @Test func threadIEverWroteInIsNotBulk() throws {
         let theirs = Fixture.message(id: "a", thread: "t1", from: "news@example.test", ms: base, labels: ["INBOX", "CATEGORY_PROMOTIONS"], plain: "x")
         let mine = Fixture.message(id: "b", thread: "t1", from: "owner@example.test", ms: base + 1, labels: ["SENT"], plain: "Please unsubscribe me")

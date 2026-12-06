@@ -8,7 +8,8 @@ extension AppModel {
 
     /// The reply written ahead for this row, while it still answers the newest message and nothing he typed has replaced it.
     func predraft(for row: InboxRow) -> Predraft? {
-        guard let made = predrafts[row.id], made.messageID == row.thread.lastIncoming?.id, !row.thread.isReplied, !hasKeptDraft(row.id) else { return nil }
+        guard let made = predrafts[row.id], made.messageID == row.thread.lastIncoming?.id, !row.thread.isReplied, !hasKeptDraft(row.id),
+              !withHandled(row).isHandled else { return nil }
         return made
     }
 
@@ -98,7 +99,8 @@ extension AppModel {
             do {
                 let text = try await service.draft(threadKey: row.id, direction: first.direction, facts: known.facts)
                 // Written while he was away from it; if he has since opened the pane or typed a reply, his wins.
-                if !hasKeptDraft(row.id), !(openKey == row.id && pane == .draft) {
+                // Marked handled while it was being written: it is not wanted.
+                if !hasKeptDraft(row.id), !(openKey == row.id && pane == .draft), self.row(row.id)?.isHandled != true {
                     predrafts[row.id] = Predraft(text: text, line: first.chip.map(Self.inSentence) ?? "a short answer", chip: first.chip,
                                                  messageID: incoming.id, calendar: known.words)
                 }

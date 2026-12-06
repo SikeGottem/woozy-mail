@@ -35,6 +35,11 @@ func stageCases() -> [StageCase] {
         StageCase(name: "inbox-bulk-open") { model, _ in model.toggleBulk() },
         StageCase(name: "email-brief") { model, _ in model.open(nadia) },
         StageCase(name: "email-brief-dark", dark: true) { model, _ in model.open(nadia) },
+        // Mark as handled: in the toolbar of an email under Needs you, then the list with Kofi's email moved to Just for reading.
+        StageCase(name: "email-mark-handled") { model, _ in model.open(nadia) },
+        StageCase(name: "inbox-handled") { model, _ in model.markHandled("\(SampleMailService.personal.id)/kofi") },
+        // An automated sign-in check: still his to do, with no reply drafted and none offered.
+        StageCase(name: "email-automated-action", scenario: .automated) { model, _ in model.open("\(SampleMailService.personal.id)/signin") },
         StageCase(name: "make-task") { model, _ in
             model.open(nadia)
             await model.startTask()

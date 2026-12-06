@@ -67,13 +67,16 @@ public struct MailMessage: Codable, Hashable, Identifiable, Sendable {
     public var attachments: [MailAttachment]
     /// Where the sender asked for answers to go (the Reply-To header), when that is not the From address. A reply goes there.
     public var replyTo: [MailAddress]
+    /// Its headers say a machine sent it (Auto-Submitted, a List-Id or List-Unsubscribe, Precedence bulk or list), as far as the
+    /// provider shows them. Such a message cannot take a reply. See `AutomatedMail`.
+    public var isAutomated: Bool
 
     public init(id: String, threadID: String, from: MailAddress, to: [MailAddress] = [], cc: [MailAddress] = [],
                 subject: String, date: Date, bodyText: String, snippet: String = "", isFromMe: Bool = false, bodyHTML: String? = nil,
-                attachments: [MailAttachment] = [], replyTo: [MailAddress] = []) {
+                attachments: [MailAttachment] = [], replyTo: [MailAddress] = [], isAutomated: Bool = false) {
         self.id = id; self.threadID = threadID; self.from = from; self.to = to; self.cc = cc
         self.subject = subject; self.date = date; self.bodyText = bodyText; self.snippet = snippet; self.isFromMe = isFromMe
-        self.bodyHTML = bodyHTML; self.attachments = attachments; self.replyTo = replyTo
+        self.bodyHTML = bodyHTML; self.attachments = attachments; self.replyTo = replyTo; self.isAutomated = isAutomated
     }
 }
 
@@ -94,6 +97,7 @@ extension MailMessage {
         bodyHTML = try c.decodeIfPresent(String.self, forKey: .bodyHTML)
         attachments = try c.decodeIfPresent([MailAttachment].self, forKey: .attachments) ?? []
         replyTo = try c.decodeIfPresent([MailAddress].self, forKey: .replyTo) ?? []
+        isAutomated = try c.decodeIfPresent(Bool.self, forKey: .isAutomated) ?? false
     }
 }
 
@@ -582,6 +586,11 @@ public struct InboxRow: Hashable, Identifiable, Sendable {
     public var event: EventLink?
     /// Set while the row is snoozed on this Mac, and once it has woken until it is next opened.
     public var snooze: Snooze?
+    /// The newest incoming message's id when he marked the email as handled by hand. A newer message from someone else
+    /// leaves it behind, so the email can need him again.
+    public var handled: String?
+    /// True while his mark still covers the newest incoming message: the email reads as handled, not as needing him.
+    public var isHandled: Bool { handled != nil && handled == thread.lastIncoming?.id }
     public var id: String { thread.key }
     public init(thread: MailThread, account: MailAccount, brief: Brief? = nil, link: TaskLink? = nil, event: EventLink? = nil) {
         self.thread = thread; self.account = account; self.brief = brief; self.link = link; self.event = event

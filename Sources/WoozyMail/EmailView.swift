@@ -134,6 +134,11 @@ struct ReadingPane: View {
                     }
                     .disabled(busy)
                     .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { ["toolbar": $0] }
+                    // Only under Needs you: out of it and into Just for reading, without archiving.
+                    if model.canToggleHandled(row.id), model.row(row.id)?.isHandled != true {
+                        ToolButton(title: Verb.markHandled, icon: "text.badge.checkmark", key: "H", compact: !words) { model.markHandled(row.id) }
+                            .disabled(busy)
+                    }
                 }
                 if row.link == nil {
                     // One click makes the task from the brief. Holding Option opens the form to change it first.
@@ -159,6 +164,9 @@ struct ReadingPane: View {
             IconMenu(icon: "ellipsis", label: "More", help: model.webLabel.map { "Forward, mark as unread, \($0.prefix(1).lowercased() + $0.dropFirst())" } ?? "Forward, mark as unread") {
                 Button(Verb.forward) { model.forward() }.disabled(busy)
                 Button(Verb.markUnread) { Task { await model.toggleUnread() } }.disabled(busy)
+                if model.row(row.id)?.isHandled == true {
+                    Button(Verb.markNotHandled) { model.markNotHandled(row.id) }.disabled(busy)
+                }
                 if let web = model.webLabel {
                     Divider()
                     Button(web) { model.openInWeb() }

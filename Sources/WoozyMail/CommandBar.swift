@@ -173,6 +173,7 @@ extension AppModel.CommandItem {
         case .open, .showMail: "envelope"
         case .star: "star"
         case .unread: "envelope.badge"
+        case .handled: "text.badge.checkmark"
         case .forward: "arrowshape.turn.up.right"
         case .snooze: "clock"
         case .searchAll: "magnifyingglass"

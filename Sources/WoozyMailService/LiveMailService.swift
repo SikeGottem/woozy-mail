@@ -400,7 +400,7 @@ public actor LiveMailService: MailService {
         let events = store.allEventLinks()
         return store.archivedThreads(limit: Self.archivedLimit).compactMap { thread -> InboxRow? in
             guard let account = accounts[thread.accountID] else { return nil }
-            let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? $0 : nil }
+            let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
             return InboxRow(thread: thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key])
         }
     }
@@ -532,7 +532,7 @@ public actor LiveMailService: MailService {
         for thread in found {
             Log.attempt("store", "upsert") { try store.upsert(thread, inInbox: store.isInInbox(key: thread.key), fromSearch: true) }
             guard let account = accounts[thread.accountID] else { continue }
-            let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? $0 : nil }
+            let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
             rows.append(InboxRow(thread: store.thread(key: thread.key) ?? thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key]))
         }
         return rows
@@ -819,7 +819,7 @@ public actor LiveMailService: MailService {
         let rows = store.inboxThreads(withOlder: Set(store.snoozes().keys)).compactMap { stored -> InboxRow? in
             guard let account = accounts[stored.accountID] else { return nil }
             let (thread, rule) = InboxRow.applying(rules, to: stored)
-            let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? $0 : nil }
+            let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
             var row = InboxRow(thread: thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key])
             row.senderRule = rule
             return row
@@ -848,7 +848,7 @@ public actor LiveMailService: MailService {
 
     private func currentBrief(for thread: MailThread) -> Brief? {
         guard let brief = store.brief(threadKey: thread.key), brief.messageID == thread.lastIncoming?.id else { return nil }
-        return brief
+        return AutomatedMail.guarded(brief, for: thread)
     }
 
     private func lookup(_ threadKey: String) throws -> (MailThread, MailProvider) {
