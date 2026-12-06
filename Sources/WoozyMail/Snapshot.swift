@@ -48,16 +48,39 @@ func stageTheme(_ test: StageCase) -> String {
 @MainActor
 func themedCases(_ cases: [StageCase]) -> [StageCase] {
     let picked = ["inbox-light", "inbox-dark", "email-brief", "email-brief-dark", "reply-waiting", "reply-waiting-dark", "compose",
-                  "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "tasks-tree", "tasks-tree-dark",
-                  "tasks-table", "tasks-board", "command-bar", "key-help-mail", "toast-stack", "setup-first-launch", "inbox-light-contrast"]
+                  "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "calendar-day", "tasks-tree", "tasks-tree-dark",
+                  "tasks-table", "tasks-board", "tasks-board-light", "command-bar", "key-help-mail", "toast-stack", "setup-first-launch", "inbox-light-contrast"]
     var settings = StageCase(name: "settings", height: 900) { model, _ in model.openSetup() }
     var themed = [settings]
     settings.dark = true
     settings.name = "settings-dark"
     themed.append(settings)
+    // Live only: Settings in a short window, where the card must still reach Save.
+    themed.append(StageCase(name: "settings-short", height: 600, liveOnly: true) { model, _ in model.openSetup() })
+    // Live only: back to Classic from a theme that is always dark, in a light window: the window must come back light.
+    themed.append(StageCase(name: "graphite-then-classic", theme: Theme.graphite.id, liveOnly: true) { model, _ in
+        try? await Task.sleep(for: .milliseconds(300))
+        model.setTheme(Theme.classic.id)
+    })
+    var all = cases
+    // Each picked screen in the other appearance too, when it has no twin of its own.
+    // A twin is made only for a light case with none: "-light" and "-contrast" cases and the already-dark ones are left.
+    func needsTwin(_ name: String) -> Bool {
+        guard !name.hasSuffix("-dark"), !name.hasSuffix("-light"), !name.hasSuffix("-contrast"), !picked.contains("\(name)-dark") else { return false }
+        return cases.first(where: { $0.name == name })?.dark == false
+    }
+    for name in picked where needsTwin(name) {
+        if var twin = cases.first(where: { $0.name == name }) {
+            twin.name = "\(name)-dark"
+            twin.dark = true
+            all.append(twin)
+        }
+    }
     for theme in Theme.all where theme.id != Theme.classic.id {
-        for name in ["settings", "settings-dark"] + picked {
-            guard var test = (themed + cases).first(where: { $0.name == name }) else { continue }
+        let names = ["settings", "settings-dark"] + picked
+            + picked.filter(needsTwin).map { "\($0)-dark" }
+        for name in names {
+            guard var test = (themed + all).first(where: { $0.name == name }) else { continue }
             test.name = "\(theme.id)-\(name)"
             test.theme = theme.id
             themed.append(test)

@@ -141,6 +141,42 @@ enum FontProbe {
     }
 }
 
+// MARK: - The window, for a theme that is always dark
+
+/// Makes the window dark while an always-dark theme is worn, and gives it back the appearance it had (the system's, or the
+/// one a picture set) when another theme is picked.
+struct ThemeWindowAppearance: NSViewRepresentable {
+    var dark: Bool
+
+    func makeNSView(context: Context) -> Holder { Holder() }
+    func updateNSView(_ view: Holder, context: Context) {
+        view.dark = dark
+        view.apply()
+    }
+
+    final class Holder: NSView {
+        var dark = false
+        /// What the window had before it was made dark; nil while it isn't.
+        private var before: NSAppearance??
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            guard let window else { return }
+            if dark, before == nil {
+                before = .some(window.appearance)
+                window.appearance = NSAppearance(named: .darkAqua)
+            } else if !dark, let saved = before {
+                window.appearance = saved
+                before = nil
+            }
+        }
+    }
+}
+
 // MARK: - Ground, radii, depth
 
 /// What the window is laid on: a flat colour, or a soft wash of colours from the corners over a base.

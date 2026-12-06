@@ -21,8 +21,9 @@ struct RootView: View {
             .overlay { SetupCard(model: model) }
             .inked()
             .environment(\.theme, model.themeID)
-            // A theme that is always dark asks the window for it too, so the Mac's own controls and menus match.
-            .preferredColorScheme(model.theme.alwaysDark ? .dark : nil)
+            // A theme that is always dark asks the window for it too, so the Mac's own controls and menus match; leaving it gives
+            // the window back the appearance it had.
+            .background(ThemeWindowAppearance(dark: model.theme.alwaysDark))
             .focusEffectDisabled()
     }
 }

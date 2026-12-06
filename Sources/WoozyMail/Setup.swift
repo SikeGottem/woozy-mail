@@ -5,6 +5,7 @@ import WoozyMailCore
 struct SetupCard: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
     @FocusState private var focus: Field?
 
     enum Field: Hashable { case name, casual, formal, style }
@@ -16,9 +17,23 @@ struct SetupCard: View {
                 ink.sidebar.opacity(0.94).ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {}
-                card
-                    .frame(maxWidth: 520)
-                    .padding(Space.l)
+                if isSnapshot {
+                    card
+                        .frame(maxWidth: 520)
+                        .padding(Space.l)
+                } else {
+                    // Settings is taller than a short window: it scrolls there, and sits in the middle where it fits.
+                    GeometryReader { proxy in
+                        ScrollView(.vertical) {
+                            card
+                                .frame(maxWidth: 520)
+                                .padding(Space.l)
+                                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollIndicators(.automatic)
+                    }
+                }
             }
             .onAppear { focus = .name }
         }
