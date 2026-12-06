@@ -1,4 +1,4 @@
-// The field and chip half of the one control set: a typed value on a hairline (LineField), a word that acts like one, chips for one choice, a toggle, an added detail or a file, a menu drawn as words (MenuWord), a menu in a box (Dropdown), and the paper box things are written or searched in (BoxField).
+// The field and chip half of the one control set: a typed value on a hairline (LineField), a value in a filled well (FilledField, FilledWord), chips for one choice, an added detail or a file, a switch (SwitchToggle), a menu drawn as words (MenuWord), a menu in a box (Dropdown), and the paper box things are written or searched in (BoxField).
 import SwiftUI
 
 extension View {
@@ -46,6 +46,11 @@ struct LineField<F: Hashable>: View {
     /// Room kept clear at the end of the line for something drawn over it (the reply's Draft it), so typed words stop short
     /// of it while the line itself still runs the full width.
     var trailingInset: CGFloat = 0
+    /// False draws no line at rest: a hairline under the pointer, the accent line only while it has the keyboard (the event
+    /// form's title, which is the card's heading as much as a blank).
+    var restLine = true
+    /// The placeholder's weight, when it should read lighter than typed words. Nil uses `weight`.
+    var placeholderWeight: Font.Weight?
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var hovering = false
@@ -55,16 +60,19 @@ struct LineField<F: Hashable>: View {
         Group {
             if isSnapshot {
                 Text(text.isEmpty ? placeholder : text)
-                    .type(style, weight)
+                    .type(style, text.isEmpty ? (placeholderWeight ?? weight) : weight)
                     .monospacedDigit(digits)
                     .foregroundStyle(text.isEmpty ? (bad ? ink.red : ink.secondary) : (bad ? ink.red : ink.primary))
                     .lineLimit(lines.map { $0.upperBound } ?? 1)
                     .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: lines != nil)
             } else if let lines {
-                TextField(text: $text, prompt: clearPrompt, axis: .vertical) { Text(label) }
+                // A placeholder of its own weight is the field's own prompt, drawn while the field is empty in that weight:
+                // one drawn behind would not sit exactly under the Mac's. Bad, the prompt is a blank and the red words are
+                // drawn behind instead.
+                TextField(text: $text, prompt: placeholderWeight == nil ? clearPrompt : ownPrompt, axis: .vertical) { Text(label) }
                     .textFieldStyle(.plain)
-                    .type(style, weight)
+                    .type(style, text.isEmpty ? (placeholderWeight ?? weight) : weight)
                     .lineLimit(lines)
                     .foregroundStyle(bad ? ink.red : ink.primary)
                     .focused(focus, equals: field)
@@ -85,7 +93,9 @@ struct LineField<F: Hashable>: View {
         .frame(minHeight: Height.compact, alignment: .bottomLeading)
         .frame(width: width, alignment: .leading)
         .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
-        .overlay(alignment: .bottom) { InlineUnderline(focused: focused, hovering: hovering, bad: bad) }
+        .overlay(alignment: .bottom) {
+            if restLine || focused || bad || hovering { InlineUnderline(focused: focused, hovering: hovering && restLine, bad: bad) }
+        }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .accessibilityLabel(bad ? "\(label), not a time yet" : label)
@@ -94,63 +104,141 @@ struct LineField<F: Hashable>: View {
     /// The field's own prompt, clear: it keeps the field's measure, while the words seen are drawn behind it.
     private var clearPrompt: Text { Text(placeholder).foregroundStyle(Color.clear) }
 
+    /// The prompt of a field whose placeholder has its own weight: the placeholder in `secondary`, or a blank while it is bad.
+    private var ownPrompt: Text { bad ? Text(" ") : Text(placeholder).foregroundStyle(ink.secondary) }
+
     /// Drawn behind the field rather than as its prompt, which keeps the colour it first had and so could not turn red.
     @ViewBuilder private var placeholderText: some View {
-        if text.isEmpty {
-            Text(placeholder).type(style, weight).foregroundStyle(bad ? ink.red : ink.secondary).lineLimit(1)
+        if text.isEmpty && (placeholderWeight == nil || bad || isSnapshot) {
+            Text(placeholder).type(style, placeholderWeight ?? weight).foregroundStyle(bad ? ink.red : ink.secondary).lineLimit(1)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
 }
 
-/// A button drawn exactly like a `LineField` at rest, at its natural width: the day in the event form.
-struct InlineWord: View {
-    var title: String
-    var style: TypeStyle = .body
-    /// True while what it opens is open: the line turns accent.
-    var on = false
-    var action: () -> Void
+/// The filled well a short value sits in when it should read as a field at a glance (the event form's day and times): a
+/// `wash` fill at the compact radius, `buttonFill` under the pointer, an accent edge at `Stroke.focus` while it has the
+/// keyboard or what it opens is open, a red edge when what is in it cannot be read, and a `rule` edge under Increase Contrast.
+/// Its edge sits on the text edge; the words are `Space.s` in from it.
+struct Well: ViewModifier {
+    var focused: Bool
+    var bad = false
+    /// A click in the well's padding, outside the words: the time fields take the keyboard from it.
+    var tap: (() -> Void)?
     @Environment(\.ink) private var ink
     @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
 
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        content
+            .padding(.horizontal, Space.s)
+            .frame(minHeight: Height.compact)
+            .background {
+                let fill = shape.fill(hovering && enabled && !focused ? ink.buttonFill : ink.wash)
+                // Only a field takes a click here; inside a button (the day) a gesture would swallow the button's own click.
+                if let tap { fill.onTapGesture { tap() } } else { fill }
+            }
+            .overlay {
+                if bad || focused {
+                    shape.strokeBorder(bad ? ink.red : ink.accent, lineWidth: Stroke.focus)
+                } else if ink.increaseContrast {
+                    shape.strokeBorder(ink.rule, lineWidth: Stroke.outline)
+                }
+            }
+            .contentShape(shape)
+            .onHover { hovering = $0 }
+            .animation(Moves.hover, value: hovering)
+            .animation(Moves.hover, value: focused)
+    }
+}
+
+extension View {
+    func well(focused: Bool, bad: Bool = false, tap: (() -> Void)? = nil) -> some View {
+        modifier(Well(focused: focused, bad: bad, tap: tap))
+    }
+}
+
+/// A short typed value in a filled well, body size, filling the width it is given: the event form's start and end times.
+struct FilledField<F: Hashable>: View {
+    var label: String
+    @Binding var text: String
+    var placeholder: String
+    var focus: FocusState<F?>.Binding
+    var field: F
+    var digits = false
+    var bad = false
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    var body: some View {
+        Group {
+            if isSnapshot {
+                Text(text.isEmpty ? placeholder : text)
+                    .type(.body)
+                    .monospacedDigit(digits)
+                    .foregroundStyle(bad ? ink.red : (text.isEmpty ? ink.secondary : ink.primary))
+                    .lineLimit(1)
+            } else {
+                TextField(text: $text, prompt: Text(placeholder).foregroundStyle(ink.secondary)) { Text(label) }
+                    .textFieldStyle(.plain)
+                    .type(.body)
+                    .monospacedDigit(digits)
+                    .foregroundStyle(bad ? ink.red : ink.primary)
+                    .lineLimit(1)
+                    .focused(focus, equals: field)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .well(focused: focus.wrappedValue == field, bad: bad) { focus.wrappedValue = field }
+        .accessibilityLabel(bad ? "\(label), not a time yet" : label)
+    }
+}
+
+/// A button drawn as a `FilledField`: the event form's day, which opens a month to pick from. Its natural width, or the width
+/// it is given when `fills`.
+struct FilledWord: View {
+    var title: String
+    /// True while what it opens is open: the accent edge, as a field with the keyboard.
+    var on = false
+    var fills = false
+    var action: () -> Void
+
     var body: some View {
         Button(action: action) {
             Text(title)
-                .type(style)
+                .type(.body)
                 .monospacedDigit()
-                .foregroundStyle(ink.primary)
-                .padding(.vertical, Space.xs)
-                .padding(.bottom, Space.hair)
-                .frame(minHeight: Height.compact, alignment: .bottomLeading)
-                .overlay(alignment: .bottom) { InlineUnderline(focused: on, hovering: hovering && enabled, bad: false) }
-                .contentShape(Rectangle())
+                .lineLimit(1)
+                .fixedSize()
+                .frame(maxWidth: fills ? .infinity : nil, alignment: .leading)
+                .well(focused: on)
         }
         // A field never scales.
-        .buttonStyle(FaceStyle(radius: 0, scales: false))
-        .fixedSize()
-        .onHover { hovering = $0 }
+        .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+        .fixedSize(horizontal: !fills, vertical: false)
     }
 }
 
 // MARK: - Chips
 
-/// What a chip is for: one choice among a few, a detail turned on or off, an optional detail to add, or a file.
-enum ChipKind { case choice, toggle, add, file }
+/// What a chip is for: one choice among a few, an optional thing to add (words), an optional detail to add to a form (a filled
+/// chip with its glyph), or a file.
+enum ChipKind { case choice, add, detail, file }
 
-/// A chip's face, 28 tall. Choice, toggle and add are words at rest, with `Edge.word` at the sides that the chip hangs past the
-/// text edge like a text button: no outline (a `rule` edge under Increase Contrast only), the hover fill under the pointer and the
-/// selection fill when picked. A toggle leads with a box, empty with grey words when off and filled when on. Add leads with a
-/// plus in grey words. File: 10 at the sides, a
-/// wash fill, the kind's icon, the name cut in the middle and its size.
+/// A chip's face, 28 tall. Choice and add are words at rest, with `Edge.word` at the sides that the chip hangs past the text
+/// edge like a text button: no outline (a `rule` edge under Increase Contrast only), the hover fill under the pointer and the
+/// selection fill when picked. Add leads with a plus in grey words. Detail and file are filled (10 at the sides for a file, 8
+/// for a detail): a wash fill (`buttonFill` under the pointer) and their icon in grey. A detail's word is `primary`; a file's name is cut in the middle
+/// and followed by its size.
 struct ChipFace<Trailing: View>: View {
     var kind: ChipKind
     var title: String
     var on = false
     var hovering = false
     var busy = false
-    /// A file chip's kind icon.
+    /// A file chip's kind icon, or a detail chip's glyph.
     var icon: String?
     /// A file chip's size, in secondary ink after the name.
     var detail: String?
@@ -161,16 +249,16 @@ struct ChipFace<Trailing: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
         let hot = hovering && enabled
-        HStack(spacing: kind == .file ? Space.s : 6) {
+        let filled = kind == .file || kind == .detail
+        HStack(spacing: kind == .file ? Space.s : (kind == .detail ? Space.xs : 6)) {
             if busy {
                 ProgressDot().frame(width: kind == .file ? 16 : nil)
             } else if kind == .file, let icon {
                 Image(systemName: icon).icon(IconSize.control).foregroundStyle(ink.secondary).frame(width: 16).accessibilityHidden(true)
+            } else if kind == .detail, let icon {
+                Image(systemName: icon).icon(IconSize.inline).foregroundStyle(ink.secondary).accessibilityHidden(true)
             } else if kind == .add {
                 Image(systemName: "plus").icon(IconSize.inline, .semibold).accessibilityHidden(true)
-            } else if kind == .toggle {
-                // A box that fills when on, so a toggle at rest reads as a switch and not as a fact about the event.
-                Image(systemName: on ? "checkmark.square.fill" : "square").icon(IconSize.inline, .medium).accessibilityHidden(true)
             }
             if kind == .file {
                 Text(title).type(.note).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.middle)
@@ -186,13 +274,14 @@ struct ChipFace<Trailing: View>: View {
             }
             trailing
         }
-        .foregroundStyle((kind == .add || (kind == .toggle && !on)) && !hot ? ink.secondary : ink.primary)
-        .padding(.horizontal, kind == .file ? 10 : Edge.word)
+        .foregroundStyle(kind == .add && !hot ? ink.secondary : ink.primary)
+        // A detail chip is a little tighter than a file chip, so the form's four fit on one line.
+        .padding(.horizontal, kind == .file ? 10 : (kind == .detail ? Space.s : Edge.word))
         .frame(minHeight: Height.compact)
         .background(shape.fill(fill(hot)))
         .overlay {
-            // At rest only a file chip is a shape; the others show an edge only under Increase Contrast.
-            if ink.increaseContrast && (kind == .file || !on) { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) }
+            // At rest only a file or detail chip is a shape; the others show an edge only under Increase Contrast.
+            if ink.increaseContrast && (filled || !on) { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) }
         }
         .contentShape(shape)
         .animation(Moves.hover, value: hot)
@@ -200,9 +289,9 @@ struct ChipFace<Trailing: View>: View {
 
     private func fill(_ hot: Bool) -> Color {
         switch kind {
-        case .file: hot ? ink.buttonFill : ink.wash
+        case .file, .detail: hot ? ink.buttonFill : ink.wash
         case .add: hot ? ink.hover : .clear
-        case .choice, .toggle: on ? ink.selection : (hot ? ink.hover : .clear)
+        case .choice: on ? ink.selection : (hot ? ink.hover : .clear)
         }
     }
 }
@@ -213,10 +302,12 @@ extension ChipFace where Trailing == EmptyView {
     }
 }
 
-/// A chip as a button: a choice among a few (lengths, reply directions), a detail turned on or off, or a detail to add.
+/// A chip as a button: a choice among a few (reply directions), a thing to add, or a detail to add to a form.
 struct Chip: View {
     var kind: ChipKind = .choice
     var title: String
+    /// A detail chip's glyph.
+    var icon: String?
     var on = false
     /// Something is on its way: a slow dot before the words.
     var busy = false
@@ -226,37 +317,101 @@ struct Chip: View {
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) { ChipFace(kind: kind, title: title, on: on, hovering: hovering, busy: busy) }
+        Button(action: action) { ChipFace(kind: kind, title: title, on: on, hovering: hovering, busy: busy, icon: icon) }
             .buttonStyle(FaceStyle(radius: Radius.compact))
             .fixedSize()
             .onHover { hovering = $0 }
-            // Like a text button, the face hangs past the words so the words sit on the text edge.
-            .padding(.horizontal, kind == .file ? 0 : -Edge.word)
-            .accessibilityLabel(label ?? (kind == .add ? "Add \(title.lowercased())" : title))
+            // Like a text button, a face of words hangs past them so they sit on the text edge; a filled one sits on it.
+            .padding(.horizontal, kind == .file || kind == .detail ? 0 : -Edge.word)
+            .accessibilityLabel(label ?? (kind == .add || kind == .detail ? "Add \(title.lowercased())" : title))
             .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 }
 
-/// An add chip that opens a menu of choices: picking one adds it ("+ Alert"). Drawn as its face in pictures.
+/// An add or detail chip that opens a menu of choices: picking one adds it ("+ Add", a bell and Alert). Drawn as its face in
+/// pictures.
 struct ChipMenu<Items: View>: View {
     var title: String
+    var kind: ChipKind = .add
+    /// A detail chip's glyph.
+    var icon: String?
     @ViewBuilder var items: Items
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var hovering = false
 
     var body: some View {
+        let hang = kind == .detail ? 0 : -Edge.word
         if isSnapshot {
-            ChipFace(kind: .add, title: title).padding(.horizontal, -Edge.word)
+            ChipFace(kind: kind, title: title, icon: icon).padding(.horizontal, hang)
         } else {
-            Menu { items } label: { ChipFace(kind: .add, title: title, hovering: hovering) }
+            Menu { items } label: { ChipFace(kind: kind, title: title, hovering: hovering, icon: icon) }
                 .menuStyle(.button)
                 .buttonStyle(FaceStyle(radius: Radius.compact))
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .onHover { hovering = $0 }
-                .padding(.horizontal, -Edge.word)
+                .padding(.horizontal, hang)
                 .accessibilityLabel("Add \(title.lowercased())")
         }
+    }
+}
+
+// MARK: - Switches
+
+/// A detail that is only on or off (Meet link, Show as free, an opened event's All day): a small switch and its note words.
+/// The track is `selection` when off (`buttonFill` under the pointer) and `accent` when on, with a `raised` knob that slides
+/// across; under Increase Contrast an off track takes a `rule` edge. The whole of it, switch and words, is one 28-tall button.
+/// Drawn the same in pictures.
+struct SwitchToggle: View {
+    var title: String
+    var on: Bool
+    var help: String?
+    var action: () -> Void
+    @Environment(\.ink) private var ink
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    /// The switch's own measure, written once here: a 26 by 16 track and a 12 knob, 2 in from its ends.
+    private static let track = CGSize(width: 26, height: 16)
+    private static let knob: CGFloat = 12
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Space.s) {
+                face
+                Text(title).type(.note).foregroundStyle(ink.primary)
+            }
+            .frame(minHeight: Height.compact)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .modifier(OptionalHelp(help: help))
+        .accessibilityLabel(title)
+        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+    }
+
+    private var face: some View {
+        let hot = hovering && enabled
+        let travel = (Self.track.width - Self.knob) / 2 - Space.hair
+        return Capsule()
+            .fill(on ? ink.accent : (hot ? ink.buttonFill : ink.selection))
+            .overlay { if ink.increaseContrast && !on { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+            .overlay {
+                Circle()
+                    // In dark mode `raised` would sink into the track, so the knob is the light secondary ink.
+                    .fill(ink.isDark ? ink.secondary : ink.raised)
+                    .overlay(Circle().strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .frame(width: Self.knob, height: Self.knob)
+                    .offset(x: on ? travel : -travel)
+            }
+            .frame(width: Self.track.width, height: Self.track.height)
+            .animation(Moves.spring(reduce: reduceMotion), value: on)
+            .animation(Moves.hover, value: hot)
+            .accessibilityHidden(true)
     }
 }
 
@@ -440,6 +595,8 @@ struct CheckWord: View {
 struct Dropdown<Items: View>: View {
     var title: String
     var dot: Color?
+    /// Quiet words after the value (", just you"), in `secondary`, cut with it if the box runs out.
+    var tail: String?
     /// For VoiceOver: what is being picked.
     var label: String
     @ViewBuilder var items: Items
@@ -449,7 +606,8 @@ struct Dropdown<Items: View>: View {
     var body: some View {
         let face = HStack(spacing: Space.s) {
             if let dot { Dot(color: dot) }
-            Text(title).type(.body).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.middle)
+            (Text(title).foregroundStyle(ink.primary) + Text(tail ?? "").foregroundStyle(ink.secondary))
+                .type(.body).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.up.chevron.down").icon(IconSize.inline).foregroundStyle(ink.secondary).accessibilityHidden(true)
         }
@@ -463,7 +621,7 @@ struct Dropdown<Items: View>: View {
                 .buttonStyle(FaceStyle(radius: Radius.control, scales: false))
                 .menuIndicator(.hidden)
                 .accessibilityLabel(label)
-                .accessibilityValue(title)
+                .accessibilityValue(title + (tail ?? ""))
         }
     }
 }

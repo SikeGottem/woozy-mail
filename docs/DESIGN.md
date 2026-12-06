@@ -10,7 +10,7 @@ The look is Woozy Todo's Classic theme (its `ClassicTheme.swift` and `REDESIGN.m
 3. **A click answers within a frame.** Every click changes something on screen at once: the row moves, the block is drawn, the button says "Adding…". No click is followed by an empty area while something is fetched. What has already been loaded stays on screen while newer data loads.
 4. **The fewest steps.** A one-click action stays one click. A change of mind is an Undo or a field that is already open, never an extra card between a click and the thing he wanted.
 5. **Mail and calendar are one app.** Both sides share the toolbar height, the type scale, the cards and the buttons. Only the time grid has its own small type.
-6. **Shapes are for what is in use.** At rest a control is words on the surface. The only fill at rest is the one primary button of a surface. A fill appears for what you are in (the open row, the focused box, the picked chip) and for what is under the pointer.
+6. **Shapes are for what is in use.** At rest a control is words on the surface. The only fill at rest is the one primary button of a surface. A fill appears for what you are in (the open row, the focused box, the picked chip) and for what is under the pointer. The one exception is a form where every blank must read as a blank at a glance: the event form's day and times sit in `wash` wells, and its detail chips are `wash` chips.
 7. **Say it once.** A fact shown in one place on a screen is not shown again. Status is shown only when it is not fine.
 
 ## Tokens
@@ -19,7 +19,7 @@ All of these live in `Ink.swift`. Views never write a number for a radius, font 
 
 ### Colour roles (`MailInk`, values unchanged)
 
-- `accent` only for: the one primary fill, accent text buttons and links, focus, the unread dot, today's number. Never for unread times or headings. Accent text is always clickable.
+- `accent` only for: the one primary fill, accent text buttons and links, focus, the unread dot, today's number, a switch that is on. Never for unread times or headings. Accent text is always clickable.
 - `red` only for faults, "late" and Delete. `amber` for due soon, clashes, size warnings and the star. `green` for live and done.
 - `secondary` for notes, labels, icons, times, quiet buttons and placeholders; on `wash` only at 14 pt or larger.
 - Fills: `paper` for sheets, the open row, writing boxes and the segmented thumb; `wash` for in-flow cards, the keyboard row and the segmented track; `hover` for what is under the pointer; `selection` for a picked or toggled chip; `buttonFill` for an icon button's hover and a file chip's hover; `raised` with `rim` for objects and floating cards.
@@ -43,7 +43,7 @@ Icons: `IconSize.inline` **new** 12 (beside note text: chevrons, a chip's xmark,
 
 `Space` **new**: `hair` 2, `xs` 4, `s` 8, `m` 12, `l` 16, `xl` 24, `xxl` 32. Views use only these for gaps and padding. The padding inside a shared control (a button's 14 sides, a file chip's 10) is owned by that control and written once in it.
 
-- Lines that belong together: `xs`. Rows in a form or list block: `m`. Blocks in a pane: `l`. Sections: `xl` above the header, `s` below it.
+- Lines that belong together: `xs`. Rows in a form or list block: `m` (in the event form, whose rows sit in groups: `s` inside a group, `l` between groups). Blocks in a pane: `l`. Sections: `xl` above the header, `s` below it.
 - `Edge.text` 32 and `Edge.box` 10 stay for the list and calendar column. Add `Edge.gutter` **new** 32 (20 when the sheet is under 560 pt wide) for both sheets, `Edge.hang` **new** 12 for how far an in-flow card hangs outside the text edge, and `Edge.word` **new** 8 for how far a word button's hover fill hangs.
 
 ### Radius (`Radius`, **new**; values from Todo's `ThemeShape`)
@@ -57,7 +57,7 @@ Icons: `IconSize.inline` **new** 12 (beside note text: chevrons, a chip's xmark,
 | `Radius.sheet` | 16 | | the reading and calendar sheets |
 | `Radius.modal` | 24 | `panelRadius` | command bar, key sheet |
 
-Capsule only for the segmented control's track and thumb. Nested shapes: inner radius = outer radius minus the padding between them.
+Capsule only for the segmented control's track and thumb, and a switch's track. Nested shapes: inner radius = outer radius minus the padding between them.
 
 ### Heights, strokes, shadows
 
@@ -88,18 +88,20 @@ Shared states for all of them: hover in 120 ms; pressed scales to `Press.scale` 
 | Link out of the app or to another place | `TextButton(tone: .accent, leaves: true)` | min 28 | compact | `Edge.word`, hung | note regular | `accent` words, trailing `arrow.up.right` at `IconSize.inline` | underline plus `hover` fill | none |
 | Destructive | `TextButton(tone: .destructive)` | min 28 or 36 | compact / control | `Edge.word`, hung | same as quiet | `red` words | `red` at 0.1 fill | none |
 | Icon button | `IconButton(icon:label:size:)` | 28 square in rows and cards, 36 in toolbars | compact / control | | icon `IconSize.control` medium | `secondary` glyph | `buttonFill` | an `accent` glyph when it shows a state that is on |
-| Switch view (Mail or Calendar, Day, Week or Month) | `Segmented(value:options:)` | 28 in the title bar, 36 in a toolbar | capsule | 12 sides, track 2 | note; picked semibold | `wash` track | words to `primary` | `paper` thumb with `.object` edge |
+| Switch view (Mail or Calendar, Day, Week or Month), and a new event's length (30 min, 1 h, 2 h, All day) | `Segmented(value:options:)` | 28 in the title bar, 36 in a toolbar | capsule | 12 sides, track 2 | note; picked semibold | `wash` track | words to `primary` | `paper` thumb with `.object` edge |
 | Filter a list (All, Unread, Important, Starred, More) | `TabRow` | 36 | compact hover | 8 sides, hung | note; picked semibold `primary` | `secondary` words | `hover` behind the word | 2 pt `accent` bar under the word |
-| Pick one value of a few (lengths, reply directions) | `Chip(kind: .choice)` | 28 | compact | `Edge.word` sides, hung like a text button | note; picked semibold, width held | words in `primary`, no outline (a `rule` edge under Increase Contrast) | `hover` fill | `selection` fill, no outline |
-| Turn a detail on or off (Meet link, Show as free) | `Chip(kind: .toggle)` | 28 | compact | as choice | note | leading empty `square` at `IconSize.inline`, `secondary` words, no outline | `hover` fill, `primary` words | `selection` fill, the box filled (`checkmark.square.fill`), `primary` words |
-| Add an optional detail (Place, Notes, Alert, Repeat) | `Chip(kind: .add)` | 28 | compact | as choice | note | leading `plus`, `secondary` words, no outline | `hover` fill, `primary` words | not used |
+| Pick one value of a few (reply directions) | `Chip(kind: .choice)` | 28 | compact | `Edge.word` sides, hung like a text button | note; picked semibold, width held | words in `primary`, no outline (a `rule` edge under Increase Contrast) | `hover` fill | `selection` fill, no outline |
+| Turn a detail on or off (Meet link, Show as free, an opened event's All day) | `SwitchToggle` | 28 | compact focus ring | none; the words sit `Space.s` after the switch | note `primary` | a 26 by 16 capsule track in `selection` (a `rule` edge under Increase Contrast) with a 12 knob at its leading end: `raised` with the object edge, `secondary` in dark | track to `buttonFill` | track `accent`, knob slides to the trailing end on `Moves.spring` |
+| Add an optional thing (an idea, a step) | `Chip(kind: .add)` | 28 | compact | as choice | note | leading `plus`, `secondary` words, no outline | `hover` fill, `primary` words | not used |
+| Add a detail to the event form (Place, Notes, Repeat, Alert) | `Chip(kind: .detail, icon:)` | 28 | compact | 8 sides, not hung | note `primary` | `wash` fill, a `secondary` glyph at `IconSize.inline` (`mappin`, `text.alignleft`, `repeat`, `bell`) `Space.xs` before the word | `buttonFill` | not used |
 | A file | `Chip(kind: .file)` | 28 | compact | 10 sides | note | `wash` fill, kind icon, name middle-cut, size `secondary` | `buttonFill` | not used |
+| Type a short value that must read as a field at a glance (the event form's day and times) | `FilledField`, `FilledWord` (a button that opens a picker) | 28 | compact | `Space.s` sides, not hung | body, tabular digits | `wash` fill (a `rule` edge under Increase Contrast) | `buttonFill` | focused or open: `accent` edge at `Stroke.focus`; bad: `red` edge |
 | Type a short value | `LineField` (was `InlineField`) | 28 | none | none | body (title in a card's title row) | words on an `ink.hairline` line | line to `secondary` | focused: line `accent` at `Stroke.focus`; bad: `red` |
 | Write several lines, or search | `BoxField` (merges `WriteBox`, `FieldBox` and the search capsule) | 36 for one line, grows | control for one line, box for many | 12 sides, 8 top and bottom | body; note in search | `paper` fill, `Stroke.outline` `rule` edge | edge to `secondary` | focused: `accent` edge at `Stroke.focus` |
 | Pick from a menu, in a line form or a sentence (the From address) | `MenuWord` | 28 | compact hover | `Edge.word`, hung | as its row | words, an up-down chevron at `IconSize.inline`, and the field's hairline under it | `hover` fill | not used |
 | Pick from a menu on the Tasks screen (a task's status and project, the table's filters) | `SystemMenu` | 28 | system | system | note | the Mac's own pull-down at small size: borderless in a row (words and the system chevron, a status or project dot just before it), with the pop-up button's bezel in the filter bar | system | system |
 | Switch a filter on or off (the table's Hide done) | `CheckWord` | 28 | system | none | note | the Mac's own checkbox and its words, no pill | system | system |
-| Pick from a menu, in a box form (task strip project and priority) | `Dropdown` | 36 | control | 12 sides | body | `BoxField` look plus the up-down chevron | as box | not used |
+| Pick from a menu, in a box form (task strip project and priority, the event form's calendar) | `Dropdown` | 36 | control | 12 sides | body | `BoxField` look plus the up-down chevron | as box | not used |
 | Close or dismiss | `IconButton(icon: "xmark")` | 28 in cards, 36 glass circle in the mail toolbar | as icon button | | | | | |
 
 Rules that go with the table:
@@ -107,7 +109,7 @@ Rules that go with the table:
 - At most one `.primary` per card, pane, toolbar or sheet header. A surface with nothing to commit has none.
 - Filled controls (primary, file chips, box fields) put their edge on the text edge. Unfilled controls (text buttons, choice, toggle and add chips, menu words, tabs) put their words on the text edge and hang their hover fill outside it.
 - Text buttons: busy shows `ProgressDot` before the -ing words.
-- Chip rows space their chips `Space.xl` apart.
+- Chip rows space their chips `Space.xl` apart; rows of filled chips (detail chips) `Space.s` apart, and switches `Space.xl` apart.
 - Accent text is always clickable. Nothing that cannot be clicked is accent: unread times go `secondary`.
 - A card with a footer has no close button; Esc and its quiet button close it. A card without a footer has one 28 `xmark` at the trailing end of its title line. The snooze menu has no close button.
 - `KeyCap` is note text in `secondary` with no fill or edge, keys written together (⌘K). Toasts show no key hint; the Undo tooltip says it. Tooltips read "Archive, E", "Reply, R": verb, comma, key.
@@ -142,7 +144,7 @@ Calendar column: Calendars are one run of dot-and-name words directly under the 
 
 **The waiting reply.** A reply written ahead, or one he left, sits in its own box (`wash` fill, `Radius.box`, `Space.l` inside) so it is never taken for a message in the chain: the list's `pencil.line` mark and its heading, 'Not sent' (`.small` semibold `secondary`) at the trailing end, its words, any amber warning, then Send (`.primary`, compact), Edit (`TextButton(.accent)`) and Discard draft at the trailing end. It goes away when the pane opens, where the same words sit in the box. Under the box, one line changes the reply: Shorter, More formal, Friendlier as `TextButton(.accent)`, then the `LineField` (at least 150 wide), which drops under them only when they cannot share a line. The reply pane has no close button of its own.
 
-**Floating cards.** One `FloatingCard` modifier **new**: `raised`, `Radius.box`, 16 padding, `.floating`. Width 320 for event cards and forms, 290 for snooze. A card never covers the day header row of the calendar; it is placed beside its block and nudged below that row.
+**Floating cards.** One `FloatingCard` modifier **new**: `raised`, `Radius.box`, 16 padding, `.floating`. Width 344 for event cards and forms (the form's four detail chips need 312 inside), 290 for snooze. A card never covers the day header row of the calendar; it is placed beside its block and nudged below that row.
 
 **Action rows.** `Flow` with `Space.s` between items and lines. Order: primary, accent words, quiet words, then a `Spacer` and the destructive one at the trailing end; a text button after another control sits at least `Space.l` from it, so hover fills do not touch. A card's footer is designed to fit on one line; if it cannot, take an action out to a link line, never wrap the footer.
 
@@ -150,18 +152,20 @@ Calendar column: Calendars are one run of dot-and-name words directly under the 
 
 ### The event form
 
-The card the owner photographed. One container for both the form and the read-only card.
+The card the owner photographed, redesigned so the three kinds of thing (when, where it goes, extras) are three groups and every blank looks like a control. One container for both the form and the read-only card.
 
-- `FloatingCard`, 320 wide, 16 padding.
-- Title row: `LineField` in `.title` semibold, wraps to 3 lines, placeholder "Title". Never cut. The read-only card shows the same title as text.
-- Below it, form rows of `Height.compact`, `Space.m` apart. Optional rows have a 52 pt label column in note `secondary` ("At", "Notes", "Repeats", "Alert"); rows without a label start on the text edge.
-  1. When: day (`InlineWord`), start, "to", end (`LineField`, tabular digits).
-  2. Lengths: for a new event only, `Chip(.choice)` 30 min, 1 h, 2 h, All day. The only choice chips in the card. An opened event has All day as a toggle chip at the start of the details run.
-  3. Calendar: `MenuWord` with its dot ("Personal, just you").
-  4. Each added detail as its own row (`LineField` or `MenuWord`), with a 28 `xmark` `IconButton` at the trailing end shown on hover or focus.
-  5. One `Flow` of the details not yet added as `Chip(.add)` (Place, Notes, Repeat, Alert) followed by `Chip(.toggle)` Meet link and Show as free.
-  6. A link row when there is one: `TextButton(.accent, leaves: true)` "Join call", "Open in Google Calendar", and "From an email: subject" (that one stays in the app, so no arrow).
-- Footer, `Space.l` above: `.primary` (Add for a new event; Done when nothing changed; Save once something has), then `.quiet` (Cancel when nothing typed would be lost, Discard when it would), then a `Spacer`, then `.destructive` Delete ("Delete this one" for a repeating event). Delete is never a filled button.
+- `FloatingCard`, 344 wide, 16 padding. Rows inside a group are `Space.s` apart; groups are `Space.l` apart.
+- Title: `LineField` in `.title` semibold, the largest thing in the card, wraps to 3 lines, never cut. Empty, it shows "New event" in regular `secondary` (lighter than typed words). No line at rest, a hairline under the pointer, the `accent` line only while it has the keyboard. An opened event shows its title. The read-only card shows the same title as text.
+- When it is, `Space.m` under the title:
+  1. One row of wells: the day (`FilledWord`, opens a month), then start and end (`FilledField`, tabular digits) sharing the rest of the width, with a `secondary` `arrow.right` at `IconSize.inline` between them for "to". All day: the times go and the last day takes their room in the same row, so the card keeps its height and the first day does not move.
+  2. A new event's length: `Segmented` 30 min, 1 h, 2 h, All day. A length no preset says picks none and is said in note `secondary` words at the row's trailing end ("15 min", "1 h 30 min"); a preset or all day is not said again. Picking a length turns All day off. An opened event has no length row: its times say its length, and All day is one of its switches.
+  3. Calendar: `Dropdown` the card's width, its dot, the name and ", just you" in `secondary`. With nothing to choose (an opened event, one calendar to write to) the same words, body size, without a box.
+- A hairline rule, `Space.l` above and below, then the extras:
+  4. Each added detail as its own row (`LineField` or `MenuWord`) with its 52 pt label in note `secondary` ("At", "Notes", "Repeats", "Alert") and a 28 `xmark` `IconButton` at the trailing end shown on hover or focus.
+  5. One row of `Chip(.detail)` for the details not yet added: Place, Notes, Repeat (new events only), Alert. A chip leaves the row when its detail is added; with none left the row goes.
+  6. One row of `SwitchToggle`: Meet link and Show as free for a new event; All day and Show as free for an opened one.
+- A link row when there is one, `Space.m` above: `TextButton(.accent, leaves: true)` "Join call", "Open in Google Calendar", and "From an email: subject" (that one stays in the app, so no arrow).
+- Footer, `Space.l` above: `.primary` (Add for a new event; Done when nothing changed; Save once something has), then `.quiet` (Cancel when nothing typed would be lost, Discard when it would), then a `Spacer`, then `.destructive` Delete ("Delete this one" for a repeating event). Delete is never a filled button. No key hint beside Add: as with every primary, the key is in its tooltip.
 - The read-only card (guests or a view-only calendar) has the rows as plain text and no note line: the Google Calendar link reads 'Change in Google Calendar' when it has guests, with why in its tooltip, and 'Open in Google Calendar' when the calendar is view only. With no Google Calendar link, one note `secondary` line says why instead. It has the link row, and a footer only when the call can be joined: Join as the one `.primary`.
 
 ## Words

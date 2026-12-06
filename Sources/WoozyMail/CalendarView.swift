@@ -571,8 +571,8 @@ struct CardLayer: View {
     @Bindable var model: AppModel
     var anchors: [String: Anchor<CGRect>]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var cardSize = CGSize(width: 320, height: 220)
-    @State private var formCardSize = CGSize(width: 320, height: 250)
+    @State private var cardSize = CGSize(width: EventCardFrame.width, height: 220)
+    @State private var formCardSize = CGSize(width: EventCardFrame.width, height: 250)
 
     /// The anchor on the day names and all-day row (or the month's weekday names): cards sit below it.
     static let headerKey = "grid-header"
@@ -1430,10 +1430,10 @@ func eventTimeWords(_ event: CalendarEvent, now: Date) -> String {
     return "\(day(event.start)), \(clockTime(event.start)) to \(day(event.end)), \(clockTime(event.end))"
 }
 
-/// The event card's one frame, for the form and the read-only card alike: a floating card 320 wide with 16 padding, its rows
-/// 12 apart.
+/// The event card's one frame, for the form and the read-only card alike: a floating card 344 wide with 16 padding. 344, not
+/// 320: the form's four detail chips and its day with two times in wells need 312 inside to sit on one line each.
 private enum EventCardFrame {
-    static let width: CGFloat = 320
+    static let width: CGFloat = 344
     /// The label column of an optional row: "At", "Notes", "Repeats", "Alert".
     static let labelWidth: CGFloat = 52
 }
@@ -1571,10 +1571,11 @@ private struct EventCard: View {
     }
 }
 
-/// The new-event and change-event form, beside the slot it makes or changes, in the event card's frame: the title large on
-/// its line, then rows 28 tall and 12 apart (when, length, calendar, each added detail), one run of chips to add a detail or
-/// turn one on, the links, and a footer that never wraps. Times are typed ("3pm", "15:30", "noon") or set by a chip; the length
-/// stays when the start moves.
+/// The new-event and change-event form, beside the slot it makes or changes, in the event card's frame. Three groups, `Space.s`
+/// between rows inside one and `Space.l` between them: the title, large; then when it is (the day and times in filled wells,
+/// the length switch for a new event) and which calendar it goes in (a dropdown); then, under a hairline, the extras (each
+/// added detail, one row of chips to add another, and the switches). Then the links and a footer that never wraps. Times are
+/// typed ("3pm", "15:30", "noon") or set by the length switch; the length stays when the start moves.
 struct EventFormCard: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
@@ -1598,19 +1599,31 @@ struct EventFormCard: View {
 
     var body: some View {
         if let current = calendar.form {
-            VStack(alignment: .leading, spacing: Space.m) {
+            VStack(alignment: .leading, spacing: 0) {
                 titleField(current)
-                CardRow { when(current) }
-                // An opened event's times already say its length; All day joins its details instead.
-                if current.editing == nil { CardRow { lengths(current) } }
-                CardRow { calendarLine(current) }
-                ForEach(shownDetails(current), id: \.self) { detail in detailLine(detail, current) }
-                addLine(current)
-                if let event = current.editing { EventLinks(model: model, event: event) }
+                VStack(alignment: .leading, spacing: Space.s) {
+                    when(current)
+                    // An opened event's times already say its length; All day is one of its switches instead.
+                    if current.editing == nil { lengths(current) }
+                    calendarLine(current)
+                }
+                .padding(.top, Space.m)
+                Rectangle().fill(ink.rule).frame(height: ink.hairline)
+                    .padding(.vertical, Space.l)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s) {
+                    ForEach(shownDetails(current), id: \.self) { detail in detailLine(detail, current) }
+                    addLine(current)
+                    switches(current)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Details")
+                if let event = current.editing { EventLinks(model: model, event: event).padding(.top, Space.m) }
                 if let problem = current.error ?? (timeUnreadable ? "Type a time like 3pm, 15:30 or noon" : nil) {
                     Text(problem).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, Space.m)
                 }
-                footer(current).padding(.top, Space.l - Space.m)
+                footer(current).padding(.top, Space.l)
             }
             .floatingCard(width: EventCardFrame.width)
             .modifier(Shake(travel: shakes))
@@ -1669,43 +1682,51 @@ struct EventFormCard: View {
 
     // MARK: Title, when, length
 
-    /// The title, large, on the same hairline every typed value sits on, so it reads as the first blank to fill in rather than
-    /// a heading. It wraps to three lines and is never cut. Missing on Save, its placeholder and line turn red.
+    /// The title, the largest thing in the card. Empty, it says "New event" in regular `secondary` words, lighter than typed
+    /// words, so it never reads as a title already given. No line at rest: the accent line shows only while it has the
+    /// keyboard, a hairline under the pointer. It wraps to three lines and is never cut. Missing on Save, its placeholder and
+    /// line turn red.
     private func titleField(_ current: CalendarModel.Form) -> some View {
         let missing = current.error == CalendarModel.titleMissingWords && current.title.isEmpty
-        return LineField(label: "Title", text: titleBinding(current), placeholder: "Title", focus: $focus, field: .title, width: nil,
-                         style: .title, weight: .semibold, bad: missing, lines: 1...3)
+        return LineField(label: "Title", text: titleBinding(current), placeholder: Verb.newEvent, focus: $focus, field: .title, width: nil,
+                         style: .title, weight: .semibold, bad: missing, lines: 1...3, restLine: false, placeholderWeight: .regular)
             .onSubmit { save() }
     }
 
-    /// The day, then the start and end as typed times; or the first and last day when it is all day. One row either way, so the
-    /// card keeps its height when All day flips.
+    /// One row of filled wells: the day, then the start and end as typed times with an arrow between; or, all day, the first and
+    /// last day. The first day keeps its place and the row its height when All day flips, so the card does not jump.
     @ViewBuilder private func when(_ current: CalendarModel.Form) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+        HStack(spacing: Space.s) {
             dayWord(current.isAllDay ? "First day" : "Day", field: .day, date: current.start, from: nil) { calendar.setFormDay($0) }
-                // A wider gap after the day than around "to", so its line and the start's read as two blanks, not one.
-                .padding(.trailing, current.isAllDay ? 0 : Space.xs)
             if current.isAllDay {
-                Text("to").type(.note).foregroundStyle(ink.secondary).fixedSize()
-                dayWord("Last day", field: .lastDay, date: current.end, from: current.start) { calendar.setFormEnd($0) }
+                arrow
+                dayWord("Last day", field: .lastDay, date: current.end, from: current.start, fills: true) { calendar.setFormEnd($0) }
             } else {
-                LineField(label: "Starts", text: $startText, placeholder: "Start", focus: $focus, field: .start, width: 76, digits: true,
+                FilledField(label: "Starts", text: $startText, placeholder: "Start", focus: $focus, field: .start, digits: true,
                             bad: unreadable(startText))
                     .onSubmit { commitStart(); focus = .end }
-                Text("to").type(.note).foregroundStyle(ink.secondary).fixedSize()
-                LineField(label: "Ends", text: $endText, placeholder: "End", focus: $focus, field: .end, width: 76, digits: true,
+                arrow
+                FilledField(label: "Ends", text: $endText, placeholder: "End", focus: $focus, field: .end, digits: true,
                             bad: unreadable(endText))
                     .onSubmit { commitEnd(); save() }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("When")
     }
 
-    /// A day as an underlined word: "Thu 26 Nov", or "8 Jan 2027" in another year, where the year takes the weekday's room so
-    /// the times still fit beside it. A click opens a month to pick from.
-    private func dayWord(_ label: String, field: DayField, date: Date, from earliest: Date?, set: @escaping (Date) -> Void) -> some View {
+    /// "to", as a glyph between two wells.
+    private var arrow: some View {
+        Image(systemName: "arrow.right").icon(IconSize.inline).foregroundStyle(ink.secondary).accessibilityHidden(true)
+    }
+
+    /// A day in a filled well: "Thu 26 Nov", or "8 Jan 2027" in another year, where the year takes the weekday's room so the
+    /// times still fit beside it. A click opens a month to pick from.
+    private func dayWord(_ label: String, field: DayField, date: Date, from earliest: Date?, fills: Bool = false,
+                         set: @escaping (Date) -> Void) -> some View {
         let otherYear = Sydney.calendar.component(.year, from: date) != Sydney.calendar.component(.year, from: model.now)
         let words = otherYear ? Words.dayMonth(date, now: model.now) : "\(Words.weekday(date)) \(Words.dayMonth(date, now: model.now))"
-        return InlineWord(title: words, on: picking == field) {
+        return FilledWord(title: words, on: picking == field, fills: fills) {
             picking = picking == field ? nil : field
         }
         .help("Pick the day")
@@ -1725,32 +1746,41 @@ struct EventFormCard: View {
         }
     }
 
-    private static let chipLengths: [(TimeInterval, String)] = [(1800, "30 min"), (3600, "1 h"), (7200, "2 h")]
-
-    /// A new event's length chips and All day, the same row in both modes, so the card keeps its height when All day flips. A
-    /// length no chip says (a slot drawn from 5 to 6:30) lights no chip: the times above already say it, and a line of words
-    /// for it would come and go with All day. An opened event has no such row: its typed times say its length, and All day
-    /// leads its run of details.
+    /// A new event's length, as the app's one switch of a few (the same control as Day | Week | Month): 30 min, 1 h, 2 h, All
+    /// day. A length no preset says (a slot drawn from 5 to 6:30) picks none, and is said in words at the row's end instead.
+    /// The row is the same in both modes, so the card keeps its height when All day flips. An opened event has no such row: its
+    /// typed times say its length, and All day is one of its switches.
     private func lengths(_ current: CalendarModel.Form) -> some View {
-        let length = current.end.timeIntervalSince(current.start)
-        return HStack(spacing: Space.xl) {
-            ForEach(Self.chipLengths, id: \.0) { seconds, words in
-                Chip(kind: .choice, title: words, on: !current.isAllDay && abs(length - seconds) < 1) {
+        let options = CalendarModel.Form.presetLengths.map { preset in
+            Segmented<CalendarModel.Form.Length>.Option(value: preset.length, title: preset.words, help: "\(preset.words) long")
+        } + [Segmented<CalendarModel.Form.Length>.Option(value: .allDay, title: "All day", help: "All day")]
+        return HStack(spacing: Space.s) {
+            Segmented(selection: current.length, options: options, label: "Length") { picked in
+                guard calendar.form != nil else { return }
+                if picked == .allDay {
+                    calendar.setFormAllDay(true)
+                } else if let preset = CalendarModel.Form.presetLengths.first(where: { $0.length == picked }) {
                     if calendar.form?.isAllDay == true { calendar.setFormAllDay(false) }
-                    calendar.setFormLength(seconds)
+                    calendar.setFormLength(preset.seconds)
                 }
             }
-            Chip(kind: .choice, title: "All day", on: current.isAllDay) { calendar.setFormAllDay(!current.isAllDay) }
+            Spacer(minLength: 0)
+            if let words = current.lengthWords {
+                // Said only when no preset says it; dropped rather than cut if a very long one cannot fit.
+                ViewThatFits(in: .horizontal) {
+                    Text(words).type(.note).foregroundStyle(ink.secondary).monospacedDigit().lineLimit(1).fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .accessibilityLabel("Length, \(words)")
+            }
         }
-        .fixedSize()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Length, \(current.isAllDay ? "all day" : Words.length(from: current.start, to: current.end))")
     }
 
     // MARK: Calendar, details, add
 
-    /// "● Personal, just you": which calendar, and that nobody is invited. A menu when there is a choice; its chevron comes at
-    /// the end of the phrase, not in the middle of it.
+    /// "● Personal, just you": which calendar, and that nobody is invited. A dropdown the card's width when there is a choice;
+    /// plain words, the same height, when there is not (an opened event, or one calendar to write to), so nothing looks like a
+    /// control that opens nothing.
     private func calendarLine(_ current: CalendarModel.Form) -> some View {
         let info = calendar.calendars.first { $0.id == current.calendarID }
         let colour = Color(hex: info?.colorHex ?? "#888888")
@@ -1758,7 +1788,7 @@ struct EventFormCard: View {
         let tail = ", just you" + (current.editing?.isRecurring == true ? ", this time only" : "")
         return Group {
             if current.editing == nil, calendar.editable.count > 1 {
-                MenuWord(title: name, tail: tail, style: .note, colour: ink.primary, dot: colour, label: "Calendar") {
+                Dropdown(title: name, dot: colour, tail: tail, label: "Calendar") {
                     ForEach(calendar.editable) { choice in
                         // A hidden calendar is marked: adding to it turns it back on.
                         let name = calendar.isHidden(choice) ? "\(choice.title), hidden" : choice.title
@@ -1768,10 +1798,13 @@ struct EventFormCard: View {
                     }
                 }
             } else {
-                HStack(spacing: 6) {
-                    Dot(color: colour, size: 8)
-                    Text(name + tail).type(.note).foregroundStyle(ink.secondary)
+                HStack(spacing: Space.s) {
+                    Dot(color: colour)
+                    (Text(name).foregroundStyle(ink.primary) + Text(tail).foregroundStyle(ink.secondary))
+                        .type(.body).fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(minHeight: Height.compact)
+                .accessibilityElement(children: .combine)
             }
         }
         .help("Nobody is invited. Add guests in Google Calendar.")
@@ -1862,40 +1895,55 @@ struct EventFormCard: View {
         added.remove(detail)
     }
 
-    /// One run of chips: All day first for an opened event (a new one has it in its length row), an add chip for each detail
-    /// not shown yet (Place, Notes, Repeat, Alert), then the two details that are only on or off (Meet link, Show as free) as
-    /// toggles.
-    private func addLine(_ current: CalendarModel.Form) -> some View {
+    /// One row of filled chips, each a glyph and a word, for the details not shown yet: Place, Notes, Repeat (a new event only)
+    /// and Alert. A chip leaves the row once its detail is added; with none left the row goes.
+    @ViewBuilder private func addLine(_ current: CalendarModel.Form) -> some View {
         let shown = Set(shownDetails(current))
-        return Flow(spacing: Space.xl, lineSpacing: Space.s) {
+        let repeatLeft = current.offersRepeat && !shown.contains(.repeatRule)
+        if !shown.contains(.place) || !shown.contains(.notes) || repeatLeft || !shown.contains(.alert) {
+            HStack(spacing: Space.s) {
+                if !shown.contains(.place) {
+                    Chip(kind: .detail, title: "Place", icon: "mappin") { add(.place, focusing: .place) }
+                }
+                if !shown.contains(.notes) {
+                    Chip(kind: .detail, title: "Notes", icon: "text.alignleft") { add(.notes, focusing: .notes) }
+                }
+                if repeatLeft {
+                    ChipMenu(title: "Repeat", kind: .detail, icon: "repeat") {
+                        ForEach(RepeatRule.allCases, id: \.self) { rule in
+                            Button(rule.words) { if calendar.form != nil { calendar.form?.repeatRule = rule } }
+                        }
+                    }
+                }
+                if !shown.contains(.alert) {
+                    ChipMenu(title: "Alert", kind: .detail, icon: "bell") {
+                        ForEach(Reminder.allCases, id: \.self) { reminder in
+                            Button(reminder.words) { if calendar.form != nil { calendar.form?.reminder = reminder } }
+                        }
+                    }
+                }
+            }
+            .fixedSize()
+        }
+    }
+
+    /// The details that are only on or off, as switches on their own line: Meet link and Show as free for a new event; All day
+    /// and Show as free for an opened one, which keeps its call as it is.
+    private func switches(_ current: CalendarModel.Form) -> some View {
+        HStack(spacing: Space.xl) {
             if current.editing != nil {
-                Chip(kind: .toggle, title: "All day", on: current.isAllDay) { calendar.setFormAllDay(!current.isAllDay) }
-            }
-            if !shown.contains(.place) {
-                Chip(kind: .add, title: "Place") { add(.place, focusing: .place) }
-            }
-            if !shown.contains(.notes) {
-                Chip(kind: .add, title: "Notes") { add(.notes, focusing: .notes) }
-            }
-            if current.offersRepeat, !shown.contains(.repeatRule) {
-                ChipMenu(title: "Repeat") {
-                    ForEach(RepeatRule.allCases, id: \.self) { rule in
-                        Button(rule.words) { if calendar.form != nil { calendar.form?.repeatRule = rule } }
-                    }
-                }
-            }
-            if !shown.contains(.alert) {
-                ChipMenu(title: "Alert") {
-                    ForEach(Reminder.allCases, id: \.self) { reminder in
-                        Button(reminder.words) { if calendar.form != nil { calendar.form?.reminder = reminder } }
-                    }
-                }
+                SwitchToggle(title: "All day", on: current.isAllDay) { calendar.setFormAllDay(!current.isAllDay) }
             }
             if current.offersMeet {
-                Chip(kind: .toggle, title: "Meet link", on: current.withMeet) { if calendar.form != nil { calendar.form?.withMeet.toggle() } }
+                SwitchToggle(title: "Meet link", on: current.withMeet, help: "Add a Google Meet link") {
+                    if calendar.form != nil { calendar.form?.withMeet.toggle() }
+                }
             }
-            Chip(kind: .toggle, title: "Show as free", on: current.showAsFree) { if calendar.form != nil { calendar.form?.showAsFree.toggle() } }
+            SwitchToggle(title: "Show as free", on: current.showAsFree, help: "Others see this time as free") {
+                if calendar.form != nil { calendar.form?.showAsFree.toggle() }
+            }
         }
+        .fixedSize()
     }
 
     private func add(_ detail: Detail, focusing field: Field) {

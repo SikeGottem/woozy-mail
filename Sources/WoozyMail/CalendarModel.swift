@@ -47,6 +47,26 @@ final class CalendarModel {
         /// True once anything but the error line differs from how the form opened.
         var isDirty: Bool { opened.map { $0 != values } ?? false }
 
+        /// The lengths the form offers in one click, in order, with their words.
+        static let presetLengths: [(length: Length, seconds: TimeInterval, words: String)] =
+            [(.halfHour, 1800, "30 min"), (.hour, 3600, "1 h"), (.twoHours, 7200, "2 h")]
+
+        /// Which of the form's lengths it is: a preset, all day, or `.other` for a length no preset says (a slot drawn from 5
+        /// to 6:30), which picks none of them.
+        enum Length: Hashable { case halfHour, hour, twoHours, allDay, other }
+
+        var length: Length {
+            if isAllDay { return .allDay }
+            let seconds = end.timeIntervalSince(start)
+            return Self.presetLengths.first { abs($0.seconds - seconds) < 1 }?.length ?? .other
+        }
+
+        /// The length in words beside the length switch, only when no preset says it ("15 min", "1 h 30 min"), so the form
+        /// says it once. Nil for a preset or all day, where the switch and the two days already say it.
+        var lengthWords: String? {
+            length == .other ? Words.length(from: start, to: end) : nil
+        }
+
         init(editing: CalendarEvent? = nil, title: String = "", start: Date, end: Date, isAllDay: Bool = false, calendarID: String,
              location: String = "", notes: String = "", showAsFree: Bool = false, error: String? = nil) {
             self.editing = editing; self.title = title; self.start = start; self.end = end; self.isAllDay = isAllDay
