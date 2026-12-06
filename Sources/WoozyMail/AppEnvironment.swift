@@ -1,4 +1,4 @@
-// Where the app gets its MailService, calendar, tasks and projects: the sample ones for --demo, otherwise the live ones built from the Gmail and Outlook accounts on this Mac, Claude, the on-device model and Woozy Todo (or the app's own tasks.json without it).
+// Where the app gets its MailService, calendar, tasks and projects: the sample ones for --demo, otherwise the live ones built from the Gmail, Outlook and IMAP accounts on this Mac, Claude, the on-device model and Woozy Todo (or the app's own tasks.json without it).
 import Foundation
 import WoozyMailCalendar
 import WoozyMailClaude
@@ -6,6 +6,7 @@ import WoozyMailCore
 import WoozyMailEvents
 import WoozyMailLocal
 import WoozyMailGmail
+import WoozyMailIMAP
 import WoozyMailOutlook
 import WoozyMailService
 import WoozyMailTodo
@@ -104,7 +105,7 @@ enum MailHome {
     static func tasksFile(home: URL = url()) -> URL { home.appendingPathComponent(LocalProjects.fileName) }
 }
 
-/// The accounts this Mac has: Gmail from `gog auth list`, Outlook from accounts.json. Labels and colours can be overridden in
+/// The accounts this Mac has: Gmail from `gog auth list`, Outlook and IMAP from accounts.json. Labels and colours can be overridden in
 /// accounts.json under `"gmail": {"accounts": [{"email": "...", "label": "Freelance", "colorIndex": 0}]}`.
 enum MailAccounts {
     static func discover(home: URL = MailHome.url(), runner: CommandRunning = ProcessRunner()) async -> [MailAccount] {
@@ -117,7 +118,14 @@ enum MailAccounts {
             if entry?.colorIndex == nil { account.colorIndex = gmail.count + index }
             return account
         }
-        return gmail + outlook.filter { candidate in !gmail.contains { $0.id == candidate.id } }
+        let known = gmail + outlook.filter { candidate in !gmail.contains { $0.id == candidate.id } }
+        // Any other mailbox, over IMAP, from the "imap" key. No colour given: the next one after the others.
+        let imap = IMAPAccounts.load(home: home).enumerated().map { index, entry -> MailAccount in
+            var account = entry.account
+            if entry.colorIndex == nil { account.colorIndex = known.count + index }
+            return account
+        }
+        return known + imap.filter { candidate in !known.contains { $0.id == candidate.id } }
     }
 
     static func applyGmailOverrides(_ accounts: [MailAccount], home: URL) -> [MailAccount] {
@@ -140,6 +148,13 @@ enum MailAccounts {
             switch account.kind {
             case .gmail: return GmailGogProvider(account: account)
             case .outlook: return auth.map { OutlookGraphProvider(account: account, auth: $0) }
+            case .imap:
+                // The password is read from the Keychain only when the provider connects.
+                return IMAPAccounts.load(home: home).first { $0.email.lowercased() == account.id }.map { entry in
+                    var settings = entry
+                    settings.colorIndex = account.colorIndex
+                    return IMAPProvider(settings: settings)
+                }
             }
         }
     }

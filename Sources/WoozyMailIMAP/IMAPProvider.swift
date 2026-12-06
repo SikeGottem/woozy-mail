@@ -20,6 +20,7 @@ public struct IMAPProvider: MailProvider {
     private let fromName: @Sendable () -> String?
     private let newMessageID: @Sendable (String) -> String
     private let newBoundary: @Sendable () -> String
+    private let timeZone: TimeZone
 
     /// How many of the newest inbox messages are looked at per thread asked for, and the most ever looked at.
     static let windowPerThread = 3
@@ -38,7 +39,7 @@ public struct IMAPProvider: MailProvider {
          files: URL = GmailGogProvider.launchFiles, now: @escaping @Sendable () -> Date = { Date() },
          fromName: @escaping @Sendable () -> String? = { VoiceProfile.current.fullName },
          newMessageID: @escaping @Sendable (String) -> String = { OutgoingMessage.newMessageID(from: $0) },
-         newBoundary: @escaping @Sendable () -> String = { OutgoingMessage.newBoundary() }) {
+         newBoundary: @escaping @Sendable () -> String = { OutgoingMessage.newBoundary() }, timeZone: TimeZone = .current) {
         self.settings = settings
         self.account = settings.account
         self.passwords = passwords
@@ -49,6 +50,7 @@ public struct IMAPProvider: MailProvider {
         self.fromName = fromName
         self.newMessageID = newMessageID
         self.newBoundary = newBoundary
+        self.timeZone = timeZone
         session = IMAPSession(settings: settings, passwords: passwords, trust: trust, timeout: timeout)
     }
 
@@ -428,7 +430,7 @@ public struct IMAPProvider: MailProvider {
         if let id = target?.messageID { references.append(id) }
         let message = OutgoingMessage(from: sender, to: people.to, cc: people.cc, subject: Self.replySubject(base), body: body,
                                       inReplyTo: target?.messageID, references: Array(references.suffix(20)), files: fileData,
-                                      date: now(), messageID: newMessageID(account.email), boundary: newBoundary())
+                                      date: now(), messageID: newMessageID(account.email), boundary: newBoundary(), timeZone: timeZone)
         return try await deliver(message, envelope: (people.to + people.cc).map(\.email))
     }
 
@@ -438,7 +440,7 @@ public struct IMAPProvider: MailProvider {
         let fileData = try readFiles(attachments)
         let message = OutgoingMessage(from: sender, to: to.map { MailAddress(email: $0) }, cc: cc.map { MailAddress(email: $0) },
                                       subject: subject, body: body, inReplyTo: nil, references: [], files: fileData,
-                                      date: now(), messageID: newMessageID(account.email), boundary: newBoundary())
+                                      date: now(), messageID: newMessageID(account.email), boundary: newBoundary(), timeZone: timeZone)
         // Bcc goes only in the envelope: nobody sees it in the message.
         return try await deliver(message, envelope: to + cc + bcc)
     }

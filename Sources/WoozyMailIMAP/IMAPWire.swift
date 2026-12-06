@@ -66,11 +66,12 @@ enum IMAPWire {
                 var j = i + 1
                 var digits = ""
                 while j < b.count, b[j] != UInt8(ascii: "}") { if b[j] != UInt8(ascii: "+") { digits.append(Character(Unicode.Scalar(b[j]))) }; j += 1 }
-                let n = Int(digits) ?? 0
+                let n = min(Int(digits) ?? 0, b.count)
                 j += 1
                 if j < b.count, b[j] == 13 { j += 1 }
                 if j < b.count, b[j] == 10 { j += 1 }
-                let end = min(b.count, j + n)
+                j = min(j, b.count)
+                let end = min(b.count, j + max(0, n))
                 out.append(.string(Data(b[j..<end])))
                 i = end
                 continue

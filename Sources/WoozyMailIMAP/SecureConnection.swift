@@ -47,7 +47,7 @@ final class SecureConnection: @unchecked Sendable {
         if security == .tls { startTLSNow() }
     }
 
-    deinit { session.invalidateAndCancel() }
+    deinit { if !closed { session.invalidateAndCancel() } }
 
     /// True once TLS was started and the server's certificate passed the trust check.
     var isSecure: Bool { tlsRequested && checker.passed }
@@ -67,13 +67,15 @@ final class SecureConnection: @unchecked Sendable {
         task.startSecureConnection()
     }
 
-    /// Writes bytes. Refused unless the connection is secure, except for the few plain words of the STARTTLS handshake
-    /// (`beforeTLS`), which are themselves refused once TLS has been asked for.
+    /// Writes bytes. Refused unless TLS is on, except for the few plain words of the STARTTLS handshake (`beforeTLS`), which
+    /// are themselves refused once TLS has been asked for.
     func write(_ data: Data, beforeTLS: Bool = false) async throws {
         if beforeTLS {
             guard !tlsRequested else { throw MailError("Woozy Mail refused to send that outside the secure connection.") }
         } else {
-            guard isSecure else {
+            // Once TLS is asked for, the stream sends nothing more until the handshake has finished and the certificate
+            // passed; if it fails, nothing goes. Sign-in additionally waits for `isSecure`, which is only true after that.
+            guard tlsRequested, checker.failure == nil else {
                 throw MailError("The connection to \(host) isn't secure, so nothing was sent.")
             }
         }
@@ -111,8 +113,7 @@ final class SecureConnection: @unchecked Sendable {
     func close() {
         guard !closed else { return }
         closed = true
-        task.closeWrite()
-        task.closeRead()
+        task.cancel()
         session.invalidateAndCancel()
     }
 
@@ -138,6 +139,10 @@ final class SecureConnection: @unchecked Sendable {
         if let reason = checker.failure { return MailError("Couldn't connect securely to \(host): \(reason).") }
         if let mail = error as? MailError { return mail }
         let ns = error as NSError
+        // TLS was asked for and the server never got as far as showing a certificate: it doesn't speak TLS there.
+        if tlsRequested && !checker.passed && !(ns.domain == NSURLErrorDomain && [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost].contains(ns.code)) {
+            return MailError("Couldn't connect securely to \(host). It may not support TLS on port \(port).")
+        }
         if ns.domain == NSURLErrorDomain {
             switch ns.code {
             case NSURLErrorTimedOut:
