@@ -57,7 +57,7 @@ struct TodayStrip: View {
             }
         }
         .frame(maxHeight: 300, alignment: .top)
-        .background(ink.paper)
+        .background(SheetFill())
     }
 
     private func scroll(to hour: Double, animated: Bool) {

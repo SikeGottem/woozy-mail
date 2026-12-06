@@ -53,7 +53,7 @@ private struct RootBody: View {
                     // The same two surfaces as mail: the month and calendars on the ground, the week on the sheet.
                     if compact {
                         WeekSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .background(ink.paper.ignoresSafeArea())
+                            .background(SheetFill().ignoresSafeArea())
                             .overlay(alignment: .bottom) { toastLayer }
                     } else {
                         HStack(alignment: .top, spacing: 0) {
@@ -70,7 +70,7 @@ private struct RootBody: View {
                             .overlay(alignment: .bottom) { toastLayer }
                     } else {
                         ReadingPane(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .background(ink.paper.ignoresSafeArea())
+                            .background(SheetFill().ignoresSafeArea())
                             .overlay(alignment: .bottom) { toastLayer }
                     }
                 } else {
@@ -223,7 +223,7 @@ private struct RootBody: View {
     @ViewBuilder private func tasksScreen(width: CGFloat, compact: Bool) -> some View {
         if compact {
             TasksSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .background(ink.paper.ignoresSafeArea())
+                .background(SheetFill().ignoresSafeArea())
                 .overlay(alignment: .bottom) { toastLayer }
         } else {
             HStack(alignment: .top, spacing: 0) {
@@ -246,7 +246,7 @@ private struct RootBody: View {
             .overlay(alignment: .bottom) { if toasts { toastLayer } }
             .mask { sheet.fill(.black).padding(.top, Self.sheetGap).ignoresSafeArea(edges: .top) }
             .background {
-                sheet.fill(ink.paper)
+                sheet.fill(ink.sheet.glass ?? ink.paper)
                     .overlay(sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
                     .shadows(ink.sheet.shadows, shape: sheet)
                     .padding(.top, Self.sheetGap)

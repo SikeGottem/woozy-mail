@@ -212,3 +212,11 @@ A surface is never faded while it loads. Past and declined events fade their fil
 - Appearing (a row, a banner, a busy label, a floating card or toast): fade plus a 4 pt rise on `Moves.spring` (0.26, no bounce). Leaving: fade only, 120 ms. A row leaving a list: its neighbours close the gap on one spring.
 - The only loops: `ProgressDot` breathing, the send countdown ring, and the Tasks tree's step in progress: every 2 s a `Stroke.ring` accent ring leaves its marker and grows 10 pt past it on each side (its frame grows, so the line stays thin) as it fades from 0.6, and the step's raised card takes an accent edge at 0.45 that fades by mid-beat. None of them runs under Reduce Motion or in a still, and the tree's stops while the app is in the background.
 - Never animated: the first draw of a screen, text size, rows already on screen when a batch lands below them, a grid while it fetches, anything that bounces. Under Reduce Motion everything is opacity only, 120 ms.
+
+## Themes
+
+Everything above describes **Classic**, the default theme. Its rules are the app's rules; other themes are other looks for the same app, chosen in Settings (⌘,), View > Theme or the command bar, and built as described in [THEMES.md](THEMES.md).
+
+What a theme may change: every colour role in `MailInk` (including `sidebar`, `paper`, `selection`, `hover`, `card`, `accentText` and the eight dots), the window's ground (flat or a wash of colours from the corners), see-through glass sheets, the `RadiusScale`, the shadows under sheets, objects, floating cards and modals, the type face (family, title tracking, the weight of bold headings), the toast's own colours, and whether it is always dark.
+
+What a theme may never change: layout (sizes, gaps, paddings, the sheet gap, pane widths, which panes show), words, behaviour, keys, motion, or which control does which job. The roles keep their meaning in every theme: `accent` still means "do the thing" and focus, `red` faults, `amber` soon and the star, `green` done; the dots keep their slots so a project keeps its colour. Body text clears 4.5:1 on every ground in light, dark and Increase Contrast, and Increase Contrast flattens the ground, makes glass solid and firms every edge.

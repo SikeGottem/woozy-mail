@@ -29,7 +29,7 @@ struct Theme: Identifiable, Sendable {
     }
 
     /// Every theme, in the order Settings shows them. Classic first: it is the default.
-    static let all: [Theme] = [.classic, .bento]
+    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass]
 
     static func named(_ id: String?) -> Theme { all.first { $0.id == id } ?? .classic }
 
@@ -191,11 +191,13 @@ struct ShadowLayer: Equatable {
     var inset: CGFloat = 0
 }
 
-/// A sheet's edge and shadows.
+/// A sheet's edge and shadows, and its fill when it isn't `paper`: a see-through glass the ground shows through.
 struct SheetLook: Equatable {
     var edge: Color
     var edgeWidth: CGFloat
     var shadows: [ShadowLayer]
+    /// Nil: the sheet is `paper`. Otherwise drawn over the ground, so a theme can make its sheets glass.
+    var glass: Color? = nil
 }
 
 /// A theme's own toast: Classic leaves it nil and the toast is a floating card in the usual ink.
@@ -270,6 +272,23 @@ struct GroundFill: View {
             } else {
                 Wash(base: base, stops: stops)
             }
+        }
+    }
+}
+
+/// What a sheet is drawn in, for a strip on it that covers what scrolls under (a toolbar, the Today strip's list): `paper`,
+/// or over a glass sheet the same ground and glass lined up with the window, so the strip doesn't show as a solid band.
+struct SheetFill: View {
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        if let glass = ink.sheet.glass {
+            ZStack {
+                GroundFill(patch: true)
+                glass
+            }
+        } else {
+            ink.paper
         }
     }
 }
@@ -379,6 +398,23 @@ enum Contrast {
             pairs.append(Pair(name: "amber on \(name)", text: ink.amber, ground: ground, under: under))
         }
         pairs.append(Pair(name: "words on accent", text: ink.onAccent, ground: ink.accent, under: ink.paper))
+        // A glass sheet is checked over the ground's base and every wash stop under it: its lightest and darkest.
+        if let glass = ink.sheet.glass {
+            var unders: [(String, Color)] = [("base", ink.ground.base)]
+            if case .wash(let base, let stops) = ink.ground {
+                unders += stops.enumerated().map { ("wash \($0.offset + 1)", Color(nsColor: blend($0.element.color, over: base))) }
+            }
+            for (name, under) in unders {
+                let solid = Color(nsColor: blend(glass, over: under))
+                for (word, colour) in [("primary", ink.primary), ("secondary", ink.secondary), ("accent words", ink.accentText),
+                                       ("red", ink.red), ("amber", ink.amber)] {
+                    pairs.append(Pair(name: "\(word) on glass over \(name)", text: colour, ground: solid, under: solid))
+                }
+                let card = Color(nsColor: blend(ink.card, over: Color(nsColor: blend(glass, over: under))))
+                pairs.append(Pair(name: "primary on a card on glass over \(name)", text: ink.primary, ground: card, under: card))
+                pairs.append(Pair(name: "secondary on a card on glass over \(name)", text: ink.secondary, ground: card, under: card))
+            }
+        }
         if let toast = ink.toast {
             pairs.append(Pair(name: "toast words", text: toast.text, ground: toast.fill, under: toast.fill))
             pairs.append(Pair(name: "toast action", text: toast.action, ground: toast.fill, under: toast.fill))

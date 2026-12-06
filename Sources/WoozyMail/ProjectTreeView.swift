@@ -775,7 +775,7 @@ private struct NowLine: View {
                 Text(dropping ? "Drop to wait on nothing" : "You are here").type(.small, .semibold)
                     .foregroundStyle(dropping ? ink.accentText : ink.red).lineLimit(1).fixedSize()
                     .padding(.leading, Space.s)
-                    .background(ink.paper)
+                    .background(SheetFill())
                     .padding(.trailing, TrunkMetrics.margin)
             }
             .frame(width: min(width, visibleWidth))
