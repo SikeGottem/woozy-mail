@@ -1,0 +1,182 @@
+// Writes an outgoing email as RFC 5322 bytes: Date, Message-ID, In-Reply-To and References, UTF-8 headers as encoded words, the text as quoted-printable, and files as a multipart/mixed message.
+import Foundation
+import UniformTypeIdentifiers
+import WoozyMailCore
+
+struct OutgoingFile: Sendable, Hashable {
+    var name: String
+    var mimeType: String
+    var data: Data
+
+    /// Reads a file the user chose. The name is only the file's own name.
+    static func read(_ url: URL) throws -> OutgoingFile {
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch { throw SendFailure.notSent("Couldn't read \(url.lastPathComponent) to attach it.") }
+        let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        return OutgoingFile(name: url.lastPathComponent, mimeType: type, data: data)
+    }
+}
+
+struct OutgoingMessage: Sendable {
+    var from: MailAddress
+    var to: [MailAddress]
+    var cc: [MailAddress]
+    var subject: String
+    var body: String
+    var inReplyTo: String?
+    var references: [String]
+    var files: [OutgoingFile]
+    var date: Date
+    var messageID: String
+    var boundary: String
+    var timeZone: TimeZone = .current
+
+    /// Most servers refuse much more than this; better to say so before trying.
+    static let fileLimit = 20_000_000
+
+    /// A new Message-ID on the sender's own domain.
+    static func newMessageID(from email: String) -> String {
+        let domain = email.split(separator: "@").last.map(String.init) ?? "woozy.invalid"
+        let safe = domain.range(of: #"^[A-Za-z0-9.\-]+$"#, options: .regularExpression) != nil ? domain : "woozy.invalid"
+        return "<\(UUID().uuidString.lowercased())@\(safe)>"
+    }
+
+    static func newBoundary() -> String { "=_woozy_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))" }
+
+    /// The whole message, CRLF line ends, every line 998 bytes or under, ASCII only. Bcc is never written here: those
+    /// addresses only go in the envelope.
+    func bytes() -> Data {
+        var head: [String] = []
+        head.append("Date: " + MIME.formatDate(date, timeZone: timeZone))
+        head.append(Self.fold("From: " + Self.address(from)))
+        if !to.isEmpty { head.append(Self.fold("To: " + to.map(Self.address).joined(separator: ", "))) }
+        if !cc.isEmpty { head.append(Self.fold("Cc: " + cc.map(Self.address).joined(separator: ", "))) }
+        head.append(Self.fold("Subject: " + Self.encodeHeaderText(HeaderText.oneLine(subject))))
+        head.append("Message-ID: " + messageID)
+        if let inReplyTo, Self.isMessageID(inReplyTo) { head.append("In-Reply-To: " + inReplyTo) }
+        let refs = references.filter(Self.isMessageID)
+        if !refs.isEmpty { head.append(Self.fold("References: " + refs.joined(separator: " "))) }
+        head.append("MIME-Version: 1.0")
+        let text = Self.quotedPrintable(body)
+        var lines = head
+        if files.isEmpty {
+            lines += ["Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: quoted-printable", "", text]
+        } else {
+            lines += ["Content-Type: multipart/mixed; boundary=\"\(boundary)\"", "", "This is a multi-part message in MIME format.",
+                      "--\(boundary)", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: quoted-printable", "", text]
+            for file in files {
+                let name = Self.safeFileName(file.name)
+                lines += ["--\(boundary)",
+                          "Content-Type: \(Self.safeMIME(file.mimeType)); " + Self.nameParameter("name", name),
+                          "Content-Disposition: attachment; " + Self.nameParameter("filename", name),
+                          "Content-Transfer-Encoding: base64", "",
+                          file.data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])]
+            }
+            lines.append("--\(boundary)--")
+        }
+        return Data((lines.joined(separator: "\r\n") + "\r\n").utf8)
+    }
+
+    // MARK: Headers
+
+    static func isMessageID(_ id: String) -> Bool { id.range(of: #"^<[^<>\s]+>$"#, options: .regularExpression) != nil }
+
+    /// "Name <a@b>" with the name quoted or encoded as needed, or the bare address.
+    static func address(_ a: MailAddress) -> String {
+        let name = HeaderText.oneLine(a.name ?? "")
+        guard !name.isEmpty else { return a.email }
+        if name.unicodeScalars.allSatisfy({ $0.isASCII }) {
+            let escaped = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(escaped)\" <\(a.email)>"
+        }
+        return "\(encodedWords(name)) <\(a.email)>"
+    }
+
+    /// Plain ASCII text stays as it is; anything else becomes UTF-8 encoded words.
+    static func encodeHeaderText(_ text: String) -> String {
+        if text.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x20 }) && !text.contains("=?") { return text }
+        return encodedWords(text)
+    }
+
+    /// RFC 2047 B words, each under 76 characters, never splitting a character.
+    static func encodedWords(_ text: String) -> String {
+        var words: [String] = []
+        var chunk = ""
+        for character in text {
+            if (chunk + String(character)).utf8.count > 45 {
+                words.append("=?UTF-8?B?\(Data(chunk.utf8).base64EncodedString())?=")
+                chunk = ""
+            }
+            chunk.append(character)
+        }
+        if !chunk.isEmpty { words.append("=?UTF-8?B?\(Data(chunk.utf8).base64EncodedString())?=") }
+        return words.joined(separator: " ")
+    }
+
+    /// Folds a header at spaces so no line passes 78 characters where it can be helped.
+    static func fold(_ line: String) -> String {
+        guard line.count > 78 else { return line }
+        var out: [String] = []
+        var current = ""
+        for word in line.split(separator: " ", omittingEmptySubsequences: false) {
+            if !current.isEmpty, current.count + 1 + word.count > 78 {
+                out.append(current)
+                current = " " + word
+            } else {
+                current += current.isEmpty ? String(word) : " " + word
+            }
+        }
+        if !current.isEmpty { out.append(current) }
+        return out.joined(separator: "\r\n")
+    }
+
+    static func safeFileName(_ name: String) -> String {
+        let cleaned = AttachmentNames.safe(name)
+        return cleaned.isEmpty ? "attachment" : cleaned
+    }
+
+    static func safeMIME(_ type: String) -> String {
+        type.range(of: #"^[A-Za-z0-9.+\-]+/[A-Za-z0-9.+\-]+$"#, options: .regularExpression) != nil ? type.lowercased() : "application/octet-stream"
+    }
+
+    /// name="file.pdf", or name*=utf-8''... (RFC 2231) when the name is not plain ASCII.
+    static func nameParameter(_ key: String, _ name: String) -> String {
+        if name.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x20 && $0 != "\"" && $0 != "\\" }) { return "\(key)=\"\(name)\"" }
+        let encoded = Data(name.utf8).map { byte -> String in
+            let c = Character(Unicode.Scalar(byte))
+            return byte < 0x80 && (c.isLetter || c.isNumber || "-._~".contains(c)) ? String(c) : String(format: "%%%02X", byte)
+        }.joined()
+        return "\(key)*=utf-8''\(encoded)"
+    }
+
+    // MARK: Body
+
+    /// Quoted-printable (RFC 2045) of the UTF-8 text with CRLF line ends: "=" and bytes outside printable ASCII are escaped,
+    /// spaces at a line end are escaped, and long lines get soft breaks so none passes 76 characters.
+    static func quotedPrintable(_ text: String) -> String {
+        let normalised = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var out: [String] = []
+        for line in normalised.components(separatedBy: "\n") {
+            var encoded: [String] = []
+            let bytes = Array(line.utf8)
+            for (index, byte) in bytes.enumerated() {
+                let last = index == bytes.count - 1
+                if byte == UInt8(ascii: "=") || byte > 126 || (byte < 32 && byte != 9) || (last && (byte == 32 || byte == 9)) {
+                    encoded.append(String(format: "=%02X", byte))
+                } else {
+                    encoded.append(String(Character(Unicode.Scalar(byte))))
+                }
+            }
+            var current = ""
+            for piece in encoded {
+                if current.count + piece.count > 75 {
+                    out.append(current + "=")
+                    current = ""
+                }
+                current += piece
+            }
+            out.append(current)
+        }
+        return out.joined(separator: "\r\n")
+    }
+}

@@ -1,0 +1,194 @@
+// One TCP connection to a mail server that is always secured with TLS (from the start, or by a required STARTTLS), checked against the system trust store, with timeouts and line reading.
+import Foundation
+import Security
+import WoozyMailCore
+
+/// How a server's certificate is judged. The app only ever uses `system`: the macOS trust store and the host name it dialled.
+/// There is no "accept anyway". Tests build their own policy through `@testable`, trusting only the throwaway certificate they made.
+struct TrustPolicy: Sendable {
+    /// Returns nil when the certificate is trusted for `host`, else why not, in plain words.
+    let evaluate: @Sendable (SecTrust, String) -> String?
+
+    static let system = TrustPolicy { trust, host in
+        SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString))
+        var error: CFError?
+        if SecTrustEvaluateWithError(trust, &error) { return nil }
+        return "the certificate for \(host) isn't trusted by this Mac"
+    }
+}
+
+/// Bytes on one connection. The task is created plain, and TLS starts at once (`tls`) or after STARTTLS (`startTLS`); nothing
+/// may be written in the clear except what the caller marks as the pre-TLS handshake, and only before TLS has been asked for.
+final class SecureConnection: @unchecked Sendable {
+    let host: String
+    let port: Int
+    let timeout: TimeInterval
+    private let session: URLSession
+    private let task: URLSessionStreamTask
+    private let checker: TrustChecker
+    private var buffer = Data()
+    private var tlsRequested = false
+    private(set) var closed = false
+
+    /// Opens the TCP connection. With `.tls` the TLS handshake starts before any byte is read or written.
+    init(host: String, port: Int, security: ServerSecurity, timeout: TimeInterval, trust: TrustPolicy) {
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        checker = TrustChecker(host: host, policy: trust)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = max(timeout * 20, 600)
+        // A session per connection: nothing about one server's TLS is shared with another, and every handshake is judged.
+        session = URLSession(configuration: configuration, delegate: checker, delegateQueue: nil)
+        task = session.streamTask(withHostName: host, port: port)
+        task.resume()
+        if security == .tls { startTLSNow() }
+    }
+
+    deinit { session.invalidateAndCancel() }
+
+    /// True once TLS was started and the server's certificate passed the trust check.
+    var isSecure: Bool { tlsRequested && checker.passed }
+
+    /// Upgrades the connection after the server said yes to STARTTLS. Anything the server sent after that yes and before the
+    /// handshake would be plain text a third party could have injected, so it is refused rather than read.
+    func upgradeToTLS() throws {
+        guard buffer.isEmpty else {
+            close()
+            throw MailError("The mail server sent unexpected data before the secure connection started, so Woozy Mail stopped.")
+        }
+        startTLSNow()
+    }
+
+    private func startTLSNow() {
+        tlsRequested = true
+        task.startSecureConnection()
+    }
+
+    /// Writes bytes. Refused unless the connection is secure, except for the few plain words of the STARTTLS handshake
+    /// (`beforeTLS`), which are themselves refused once TLS has been asked for.
+    func write(_ data: Data, beforeTLS: Bool = false) async throws {
+        if beforeTLS {
+            guard !tlsRequested else { throw MailError("Woozy Mail refused to send that outside the secure connection.") }
+        } else {
+            guard isSecure else {
+                throw MailError("The connection to \(host) isn't secure, so nothing was sent.")
+            }
+        }
+        do {
+            try await task.write(data, timeout: timeout)
+        } catch {
+            throw mapped(error)
+        }
+    }
+
+    /// One line without its CRLF.
+    func readLine(maxLength: Int = 1_000_000) async throws -> Data {
+        while true {
+            if let range = buffer.firstRange(of: Data([13, 10])) {
+                let line = buffer[buffer.startIndex..<range.lowerBound]
+                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+                return Data(line)
+            }
+            guard buffer.count <= maxLength else { throw MailError("The mail server sent a line far too long to read.") }
+            try await fill()
+        }
+    }
+
+    /// Exactly `count` bytes.
+    func read(count: Int) async throws -> Data {
+        while buffer.count < count { try await fill() }
+        let out = buffer.prefix(count)
+        buffer.removeFirst(count)
+        return Data(out)
+    }
+
+    /// True when bytes the caller has not read yet are waiting.
+    var hasBufferedBytes: Bool { !buffer.isEmpty }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        task.closeWrite()
+        task.closeRead()
+        session.invalidateAndCancel()
+    }
+
+    private func fill() async throws {
+        guard !closed else { throw MailError("The connection to \(host) is closed.") }
+        let data: Data?
+        let atEOF: Bool
+        do {
+            (data, atEOF) = try await task.readData(ofMinLength: 1, maxLength: 65_536, timeout: timeout)
+        } catch {
+            throw mapped(error)
+        }
+        if let data, !data.isEmpty { buffer.append(data); return }
+        if atEOF {
+            close()
+            if let reason = checker.failure { throw MailError("Couldn't connect securely to \(host): \(reason).") }
+            throw MailError("\(host) closed the connection.", noAnswer: true)
+        }
+    }
+
+    /// The task's error in plain words. A refused certificate surfaces as "cancelled", so the trust checker's reason wins.
+    private func mapped(_ error: Error) -> MailError {
+        if let reason = checker.failure { return MailError("Couldn't connect securely to \(host): \(reason).") }
+        if let mail = error as? MailError { return mail }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorTimedOut:
+                return MailError("\(host) didn't answer in time.", noAnswer: true)
+            case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+                return MailError("Couldn't find the mail server \(host). Check its name.")
+            case NSURLErrorCannotConnectToHost:
+                return MailError("Couldn't connect to \(host) on port \(port). Check the server and port.")
+            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost:
+                return MailError("Lost the connection to \(host). Check the internet connection.", noAnswer: true)
+            case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+                 NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid, NSURLErrorCancelled:
+                return MailError("Couldn't connect securely to \(host). It may not support TLS on port \(port).")
+            default: break
+            }
+        }
+        if ns.domain == NSOSStatusErrorDomain || ns.domain == "kCFErrorDomainCFNetwork" {
+            return MailError("Couldn't connect securely to \(host). It may not support TLS on port \(port).")
+        }
+        return MailError("Lost the connection to \(host).", noAnswer: true)
+    }
+}
+
+/// Judges the server's certificate for one connection and remembers the outcome. Every other challenge is turned down: no
+/// client certificate is offered and no password is ever given to URLSession.
+private final class TrustChecker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let host: String
+    let policy: TrustPolicy
+    private let lock = NSLock()
+    private var _passed = false
+    private var _failure: String?
+
+    init(host: String, policy: TrustPolicy) { self.host = host; self.policy = policy }
+
+    var passed: Bool { lock.withLock { _passed } }
+    var failure: String? { lock.withLock { _failure } }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.rejectProtectionSpace, nil)
+            return
+        }
+        // Judged against the host this connection dialled, never a name the server offers.
+        if let reason = policy.evaluate(trust, host) {
+            lock.withLock { _failure = reason; _passed = false }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        } else {
+            lock.withLock { _passed = true }
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        }
+    }
+}
