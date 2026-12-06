@@ -298,7 +298,7 @@ struct TrunkFrame {
             let across = abs(x2 - x1)
             // The lower track turns tighter, so stacked corners stay apart.
             let count = gap < gapTracks.count ? gapTracks[gap] : 1
-            let radius = count > 1 && track > 0 ? Radius.control - TrunkMetrics.trackGap : Radius.control
+            let radius = count > 1 && track > 0 ? RadiusScale.classic.control - TrunkMetrics.trackGap : RadiusScale.classic.control
             let r1 = max(0, min(radius, turn - y1, across / 2))
             let r2 = max(0, min(radius, y2 - turn, across / 2))
             var first = Path()
@@ -405,12 +405,12 @@ enum TrunkWords {
 /// Counts the lines a step's words take at a width, the way the tree sets them: the title in body (semibold for the goal), the
 /// line under it in note. It measures a little narrower than the real column, so a guess errs toward one line too many.
 enum TrunkLines {
-    static func count(_ node: TrunkLayout.Node, width: CGFloat) -> TrunkFrame.Lines {
+    static func count(_ node: TrunkLayout.Node, width: CGFloat, face: TypeFace = .system) -> TrunkFrame.Lines {
         let title = min(TrunkMetrics.titleLines, lines(TrunkWords.display(node.step.title), size: TypeStyle.body.size,
-                                                       weight: node.isGoal ? .semibold : .regular, width: width))
+                                                       weight: node.isGoal ? .semibold : .regular, width: width, face: face))
         guard let meta = meta(node, width: width) else { return (title, 0) }
         let strong = node.state == .doingNow || node.state == .canStart
-        return (title, min(TrunkMetrics.metaLines, lines(meta, size: TypeStyle.note.size, weight: strong ? .semibold : .regular, width: width)))
+        return (title, min(TrunkMetrics.metaLines, lines(meta, size: TypeStyle.note.size, weight: strong ? .semibold : .regular, width: width, face: face)))
     }
 
     /// The line under a step, as drawn: the After line in full (it wraps; two names are always both named), "Can start", or
@@ -419,8 +419,8 @@ enum TrunkLines {
         node.meta.map { TrunkWords.display($0) }
     }
 
-    private static func lines(_ text: String, size: CGFloat, weight: NSFont.Weight, width: CGFloat) -> Int {
-        let font = NSFont.systemFont(ofSize: size, weight: weight)
+    static func lines(_ text: String, size: CGFloat, weight: NSFont.Weight, width: CGFloat, face: TypeFace = .system) -> Int {
+        let font = face.nsFont(size: size, weight: weight)
         let rect = (text as NSString).boundingRect(with: NSSize(width: max(width - 4, 10), height: .greatestFiniteMagnitude),
                                                    options: [.usesLineFragmentOrigin], attributes: [.font: font])
         let line = font.ascender - font.descender + font.leading
@@ -582,7 +582,7 @@ struct ProjectTreeView: View {
     static let cardID = "open-step-card"
 
     private func scene(_ shown: TrunkLayout, real: TrunkLayout, project: ProjectSummary, width: CGFloat, visibleHeight: CGFloat) -> some View {
-        let frame = TrunkFrame(layout: shown, availableWidth: width) { node, textWidth in TrunkLines.count(node, width: textWidth) }
+        let frame = TrunkFrame(layout: shown, availableWidth: width) { node, textWidth in TrunkLines.count(node, width: textWidth, face: ink.face) }
         // A still shows only the sheet's height; a scrolling tree has room to its end, and scrolls the card into view.
         let visibleBottom = isSnapshot ? visibleHeight : max(visibleHeight, frame.height + TrunkMetrics.bottomRoom)
         let previewing = model.proposal != nil
@@ -773,7 +773,7 @@ private struct NowLine: View {
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
                 Text(dropping ? "Drop to wait on nothing" : "You are here").type(.small, .semibold)
-                    .foregroundStyle(dropping ? ink.accent : ink.red).lineLimit(1).fixedSize()
+                    .foregroundStyle(dropping ? ink.accentText : ink.red).lineLimit(1).fixedSize()
                     .padding(.leading, Space.s)
                     .background(ink.paper)
                     .padding(.trailing, TrunkMetrics.margin)
@@ -857,7 +857,7 @@ private struct TrunkNodeView: View {
     }
 
     @ViewBuilder private var nodeButton: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
         let drop = verdict?.isAllowed == true
         let button = Button {
             if !isNew { selected ? model.closeStep() : model.openStep(node.id) }
@@ -872,7 +872,7 @@ private struct TrunkNodeView: View {
                 .background(shape.fill(selected || drop ? ink.accent.opacity(Self.selectedTint) : (hovering ? ink.hover : .clear)))
                 .background {
                     if node.state == .doingNow {
-                        shape.fill(Color.clear).elevation(.floating, radius: Radius.control)
+                        shape.fill(Color.clear).elevation(.floating, radius: ink.radius.control)
                     }
                 }
                 .overlay {
@@ -884,7 +884,7 @@ private struct TrunkNodeView: View {
                 }
                 .contentShape(shape)
         }
-        .buttonStyle(FaceStyle(radius: Radius.control, scales: false))
+        .buttonStyle(FaceStyle(radius: ink.radius.control, scales: false))
         .onHover { hovering = $0 }
         .overlay(alignment: .topLeading) { startHit }
         .help(node.step.title)
@@ -936,12 +936,12 @@ private struct TrunkNodeView: View {
         if let verdict {
             Text(verdict.refusal?.words ?? "After \(Self.hintTitle(node.step.title))")
                 .type(.note, .semibold)
-                .foregroundStyle(verdict.isAllowed ? ink.accent : ink.secondary)
+                .foregroundStyle(verdict.isAllowed ? ink.accentText : ink.secondary)
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, Space.s)
                 .frame(height: Self.hintHeight)
-                .elevation(.floating, radius: Radius.compact)
+                .elevation(.floating, radius: ink.radius.compact)
                 .padding(.leading, Space.m + TrunkMetrics.titleInset - Space.s)
                 // On the box's lower edge: in its own bottom padding and the air before the next row, so it covers neither this
                 // step's words nor the next row's.
@@ -1004,7 +1004,7 @@ private struct TrunkNodeView: View {
             if let meta {
                 Text(meta)
                     .type(.note, emphasised ? .semibold : .regular)
-                    .foregroundStyle(emphasised ? ink.accent : ink.secondary)
+                    .foregroundStyle(emphasised ? ink.accentText : ink.secondary)
                     .lineLimit(TrunkMetrics.metaLines)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1119,13 +1119,14 @@ private struct PulseEdge<S: InsettableShape>: View {
 /// The circle in front of a step: ticked green when done, a ringed dot while in progress (with its pulse), an accent ring when
 /// it can start, a dashed ring while it waits. The goal is a rounded square. Filled with the sheet so a wire ends behind it.
 private struct StepMarker: View {
+    @Environment(\.ink) private var ink
     var state: TrunkLayout.NodeState
     var isGoal: Bool
 
     var body: some View {
         Group {
             if isGoal {
-                MarkerFace(shape: RoundedRectangle(cornerRadius: Radius.compact - 2, style: .continuous), state: state)
+                MarkerFace(shape: RoundedRectangle(cornerRadius: ink.radius.compact - 2, style: .continuous), state: state)
             } else {
                 MarkerFace(shape: Circle(), state: state)
             }
@@ -1176,7 +1177,7 @@ private struct IdeaChip: View {
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let face = HStack(spacing: Space.s) {
             Circle().strokeBorder(ink.secondary, style: StrokeStyle(lineWidth: Stroke.focus, dash: [2, 2])).frame(width: 10, height: 10)
             Text(idea.title).type(.note).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.tail)
@@ -1216,7 +1217,7 @@ private struct TopDrop: View {
 
     var body: some View {
         let on = model.dropTarget == .top && model.dropVerdict(on: .top)?.isAllowed == true
-        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
             .fill(on ? ink.accent.opacity(TrunkNodeView.selectedTint) : .clear)
             .padding(.horizontal, TrunkMetrics.margin - Space.m)
             .frame(width: width, height: TrunkMetrics.nowGap)
@@ -1249,7 +1250,7 @@ private struct PlusLine: View {
         .padding(.horizontal, Space.m)
         .padding(.vertical, Space.s)
         .frame(width: width, alignment: .leading)
-        .elevation(.floating, radius: Radius.control)
+        .elevation(.floating, radius: ink.radius.control)
     }
 }
 

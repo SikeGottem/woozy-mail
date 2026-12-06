@@ -11,6 +11,8 @@ struct StageCase {
     var name: String
     var dark = false
     var contrast = false
+    /// The theme to wear, by id. Nil: `WOOZY_MAIL_THEME` if set (to picture every screen in one theme), else Classic.
+    var theme: String?
     var height: CGFloat?
     var width: CGFloat = 1180
     var scenario: SampleMailService.Scenario = .standard
@@ -27,12 +29,49 @@ struct StageCase {
 }
 
 
+/// `WOOZY_MAIL_SNAPSHOT_ONLY`: one name, or several split by commas, each may end in * to match a prefix ("bento-*").
+func stageCaseMatches(_ name: String, _ only: String?) -> Bool {
+    guard let only else { return true }
+    return only.split(separator: ",").contains { pattern in
+        pattern.hasSuffix("*") ? name.hasPrefix(pattern.dropLast()) : name == pattern
+    }
+}
+
+/// The theme a case wears: its own, else `WOOZY_MAIL_THEME`, else Classic. Nothing is kept: pictures have no defaults.
+@MainActor
+func stageTheme(_ test: StageCase) -> String {
+    test.theme ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_THEME"] ?? Theme.classic.id
+}
+
+/// Settings from the app menu, with the theme tiles; and a few key screens again in each theme that isn't Classic, named
+/// after it ("bento-inbox-light").
+@MainActor
+func themedCases(_ cases: [StageCase]) -> [StageCase] {
+    let picked = ["inbox-light", "inbox-dark", "email-brief", "email-brief-dark", "reply-waiting", "reply-waiting-dark", "compose",
+                  "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "tasks-tree", "tasks-tree-dark",
+                  "tasks-table", "tasks-board", "command-bar", "key-help-mail", "toast-stack", "setup-first-launch", "inbox-light-contrast"]
+    var settings = StageCase(name: "settings", height: 900) { model, _ in model.openSetup() }
+    var themed = [settings]
+    settings.dark = true
+    settings.name = "settings-dark"
+    themed.append(settings)
+    for theme in Theme.all where theme.id != Theme.classic.id {
+        for name in ["settings", "settings-dark"] + picked {
+            guard var test = (themed + cases).first(where: { $0.name == name }) else { continue }
+            test.name = "\(theme.id)-\(name)"
+            test.theme = theme.id
+            themed.append(test)
+        }
+    }
+    return themed
+}
+
 /// Every screen both picture modes stage. `--snapshot` skips the live-only ones.
 @MainActor
 func stageCases() -> [StageCase] {
     let nadia = "\(SampleMailService.freelance.id)/nadia"
     let maren = "\(SampleMailService.freelance.id)/fernhill"
-    return [
+    let cases = [
         StageCase(name: "inbox-light"),
         StageCase(name: "inbox-dark", dark: true),
         StageCase(name: "inbox-light-contrast", contrast: true) { model, _ in model.open(nadia) },
@@ -840,6 +879,7 @@ func stageCases() -> [StageCase] {
             model.projects.openSheet(.edit(id: 1))
         },
     ]
+    return cases + themedCases(cases)
 }
 
 /// The Tasks screen on the built-in store, in a new temporary folder each time (never the app's own folder). Seeded, it holds a
@@ -909,7 +949,7 @@ func runSnapshots(to directory: URL) async -> Int32 {
     let cases = stageCases().filter { !$0.liveOnly }
 
     let only = ProcessInfo.processInfo.environment["WOOZY_MAIL_SNAPSHOT_ONLY"]
-    for test in cases where only == nil || only == test.name {
+    for test in cases where stageCaseMatches(test.name, only) {
         let service = SampleMailService(scenario: test.scenario, now: snapshotNow, draftDelay: .zero, accountErrors: test.errors)
         let model = AppModel(service: service, calendar: CalendarModel(source: SampleCalendarSource(now: snapshotNow), clock: { snapshotNow }),
                              tasks: TasksModel(source: SampleTaskList(now: snapshotNow), clock: { snapshotNow }),
@@ -918,6 +958,7 @@ func runSnapshots(to directory: URL) async -> Int32 {
         await model.tasks.refresh()
         // Each case says when a draft is written, so the empty reply pane can still be shown.
         model.autoDraft = false
+        model.setTheme(stageTheme(test))
         model.apply(service.current)
         await test.drive(model, service)
         if !test.keepsSnapshot { model.apply(service.current) }

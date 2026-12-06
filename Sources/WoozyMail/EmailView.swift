@@ -669,7 +669,7 @@ struct MessagesView: View {
 
     private func plainBody(_ message: MailMessage) -> some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text(linked(message.bodyText, accent: ink.accent))
+            Text(linked(message.bodyText, accent: ink.accentText))
                 .type(.body)
                 .lineSpacing(5)
                 .foregroundStyle(ink.primary)

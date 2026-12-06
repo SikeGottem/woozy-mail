@@ -175,7 +175,7 @@ struct KeySheet: View {
             }
             .padding(Space.xl)
             .fixedSize(horizontal: true, vertical: false)
-            .elevation(.modal, radius: Radius.modal)
+            .elevation(.modal, radius: ink.radius.modal)
             .padding(Space.xl)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Keys")

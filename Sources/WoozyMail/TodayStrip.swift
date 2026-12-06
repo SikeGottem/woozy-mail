@@ -126,7 +126,7 @@ struct TodayStrip: View {
                     Text(event.title).type(.small, .medium).foregroundStyle(ink.primary).strikethrough(look.struck).lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(calendar.color(of: event).opacity(look.fill)))
+                        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(calendar.color(of: event).opacity(look.fill)))
                 }
                 if let stated, !model.emailFormOpen {
                     SlotButton(title: stated.title, time: nil, busy: adding, inline: true) { Task { await model.addToCalendarClick() } }
@@ -202,7 +202,7 @@ struct TodayStrip: View {
         Button { model.openCalendar(showing: event) } label: {
             EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < model.now, cascaded: cascaded)
         }
-        .buttonStyle(RowPressStyle(radius: Radius.compact))
+        .buttonStyle(RowPressStyle(radius: ink.radius.compact))
         .help("\(event.title), \(Words.span(event.start, event.end))\(event.location.map { ", \($0)" } ?? "")")
         .accessibilityLabel("\(event.title), \(Words.span(event.start, event.end))")
     }

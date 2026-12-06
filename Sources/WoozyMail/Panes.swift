@@ -171,7 +171,7 @@ struct WritingBox<F: Hashable>: View {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text)
                     .scrollContentBackground(.hidden)
-                    .font(TypeStyle.body.font())
+                    .font(ink.font(.body))
                     .lineSpacing(5)
                     .foregroundStyle(ink.primary)
                     .focused(focus, equals: field)
@@ -185,7 +185,7 @@ struct WritingBox<F: Hashable>: View {
             }
             .boxField(focused: focus.wrappedValue == field, multiline: true, minHeight: minHeight)
             // A click anywhere in the box, not only on a line of text, puts the cursor in it.
-            .contentShape(RoundedRectangle(cornerRadius: Radius.box, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: ink.radius.box, style: .continuous))
             .simultaneousGesture(TapGesture().onEnded { if !disabled { focus.wrappedValue = field } })
         }
     }

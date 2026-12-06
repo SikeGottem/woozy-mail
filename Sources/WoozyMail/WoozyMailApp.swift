@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, Check for updates… in the app menu, the Mail, Message, View, Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView, Check for updates… and Settings… in the app menu, the Mail, Message, View, Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -89,7 +89,7 @@ struct WoozyMailApp: App {
         .commands {
             UpdateCommands(updates: updates)
             CommandGroup(replacing: .appSettings) {
-                Button("Your Name and Sign-off…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
+                Button("Settings…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
                 // Command-N makes whatever the side on show makes; Command-Shift-N the other one.
@@ -165,6 +165,14 @@ struct WoozyMailApp: App {
                 ForEach([CalendarSpan.day, .week, .month], id: \.self) { span in
                     Toggle(span.label, isOn: Binding(get: { model.mode == .calendar && model.calendar.span == span },
                                                      set: { _ in model.show(.calendar); model.calendar.setSpan(span) }))
+                }
+                Divider()
+                Menu("Theme") {
+                    Picker("Theme", selection: Binding(get: { model.themeID }, set: { model.setTheme($0) })) {
+                        ForEach(Theme.all) { theme in Text(theme.name).tag(theme.id) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
                 Divider()
             }

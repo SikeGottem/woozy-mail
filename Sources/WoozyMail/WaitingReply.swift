@@ -12,7 +12,7 @@ struct WaitingReplyCard: View {
         if let waiting = model.waitingReply(for: row) {
             // In its own washed box, so it is never taken for a message in the chain: the pencil line the list marks a drafted
             // reply with, its heading, "Not sent" at the end, then the words and what can be done with them.
-            let shape = RoundedRectangle(cornerRadius: Radius.box, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: ink.radius.box, style: .continuous)
             VStack(alignment: .leading, spacing: Space.s) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                     Image(systemName: "pencil.line").icon(IconSize.inline, .semibold).foregroundStyle(ink.secondary).accessibilityHidden(true)
@@ -50,7 +50,7 @@ struct WaitingReplyCard: View {
             }
             .padding(Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(ink.wash))
+            .background(shape.fill(ink.card))
             .overlay { if ink.increaseContrast { shape.strokeBorder(ink.rule, lineWidth: ink.hairline) } }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(waiting.kept ? "Your draft" : "Draft reply\(waiting.saying.map { ", saying \($0)" } ?? "")")
@@ -69,10 +69,10 @@ extension WaitingReplyCard {
     /// "Your draft" for his own words. A reply written for him also says what it was written to say, in the stronger ink,
     /// because that is a choice the app made for him: "Draft reply, saying yes, Friday works".
     func heading(_ waiting: AppModel.WaitingReply) -> Text {
-        guard !waiting.kept else { return Text("Your draft").font(TypeStyle.note.font(.semibold)).foregroundStyle(ink.secondary) }
-        guard let saying = waiting.saying, !saying.isEmpty else { return Text("Draft reply").font(TypeStyle.note.font(.semibold)).foregroundStyle(ink.secondary) }
+        guard !waiting.kept else { return Text("Your draft").font(ink.font(.note, .semibold)).foregroundStyle(ink.secondary) }
+        guard let saying = waiting.saying, !saying.isEmpty else { return Text("Draft reply").font(ink.font(.note, .semibold)).foregroundStyle(ink.secondary) }
         return Text("\(Text("Draft reply, saying ").foregroundStyle(ink.secondary))\(Text(saying).foregroundStyle(ink.primary))")
-            .font(TypeStyle.note.font(.semibold))
+            .font(ink.font(.note, .semibold))
     }
 }
 
@@ -99,7 +99,7 @@ struct AdjustLine<F: Hashable>: View {
     private var blankWidth: CGFloat {
         let words = model.draft.adjustLine
         guard !words.isEmpty else { return Self.shortest }
-        let measured = (words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: TypeStyle.body.size)]).width
+        let measured = (words as NSString).size(withAttributes: [.font: ink.face.nsFont(size: TypeStyle.body.size, weight: .regular)]).width
         return max(Self.shortest, ceil(measured) + Self.verbWidth + Space.s)
     }
 

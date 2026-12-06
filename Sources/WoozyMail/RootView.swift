@@ -20,6 +20,9 @@ struct RootView: View {
         RootBody(model: model, panes: panes, snapshotWidth: snapshotWidth, reduceMotion: reduceMotion)
             .overlay { SetupCard(model: model) }
             .inked()
+            .environment(\.theme, model.themeID)
+            // A theme that is always dark asks the window for it too, so the Mac's own controls and menus match.
+            .preferredColorScheme(model.theme.alwaysDark ? .dark : nil)
             .focusEffectDisabled()
     }
 }
@@ -32,6 +35,8 @@ private struct RootBody: View {
     @Environment(\.ink) private var ink
     /// Under 760 points: one pane at a time, and no calendar column.
     @State private var narrow = false
+    /// Where the window's ground is, so a header's ground patch can line its wash up with it.
+    @State private var groundFrame: CGRect = .zero
 
     var body: some View {
         GeometryReader { geometry in
@@ -107,7 +112,9 @@ private struct RootBody: View {
         // Stills are cut to their width. The live window is not: the sheet runs up past the safe area into the title bar.
         .clipped(snapshotWidth != nil)
         .overlay { overlays }
-        .background(ink.sidebar.ignoresSafeArea())
+        .environment(\.groundFrame, groundFrame)
+        .background(GroundFill().ignoresSafeArea()
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: { groundFrame = $0 }))
         // Start the web view a designed email needs before one is opened. Stills never show one.
         .task { if snapshotWidth == nil { WebViews.warm() } }
     }
@@ -230,7 +237,7 @@ private struct RootBody: View {
 
     /// The room left around the sheet, and its corner: the window's own corner less that room, so the two curves stay parallel.
     private static let sheetGap: CGFloat = 8
-    private var sheet: RoundedRectangle { RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous) }
+    private var sheet: RoundedRectangle { RoundedRectangle(cornerRadius: ink.radius.sheet, style: .continuous) }
 
     /// Lays a pane on the white sheet: rounded, a hair of shadow, running up into the title bar, with the toast under it.
     private func onSheet(_ pane: some View, toasts: Bool = true) -> some View {
@@ -240,8 +247,8 @@ private struct RootBody: View {
             .mask { sheet.fill(.black).padding(.top, Self.sheetGap).ignoresSafeArea(edges: .top) }
             .background {
                 sheet.fill(ink.paper)
-                    .overlay(sheet.strokeBorder(ink.rim, lineWidth: ink.hairline))
-                    .shadow(color: ink.shadow.opacity(ink.isDark ? 0.35 : 0.07), radius: 5, y: 1)
+                    .overlay(sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
+                    .shadows(ink.sheet.shadows, shape: sheet)
                     .padding(.top, Self.sheetGap)
                     .ignoresSafeArea(edges: .top)
             }
@@ -300,6 +307,22 @@ enum ToastTone: Equatable {
 struct ToastView: View {
     var text: String
     var action: String?
+    var extra: String?
+    var countdown: Duration?
+    var runExtra: () -> Void = {}
+    var run: () -> Void = {}
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        ToastFace(text: text, action: action, extra: extra, countdown: countdown, runExtra: runExtra, run: run)
+            .environment(\.ink, ink.forToast)
+    }
+}
+
+/// The toast as drawn, in the toast's own ink (the theme's toast colours, or the window's ink in Classic).
+private struct ToastFace: View {
+    var text: String
+    var action: String?
     /// A second doing word before the first (Change).
     var extra: String?
     /// For a held send: how long until it goes, drawn as a ring that empties.
@@ -333,7 +356,7 @@ struct ToastView: View {
         .padding(.horizontal, Space.l)
         .padding(.vertical, Space.m)
         // Solid and floating: toasts are not glass.
-        .elevation(.floating, radius: Radius.box)
+        .elevation(.floating, radius: ink.radius.box)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.updatesFrequently)
         .onAppear { AccessibilityNotification.Announcement(text).post() }

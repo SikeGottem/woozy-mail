@@ -15,6 +15,8 @@ struct SetupState: Equatable {
     var formalTouched = false
     /// False the first time, when there is nothing to go back to.
     var canCancel = false
+    /// Opened as Settings (from the app menu): the theme tiles show above the name. Never on the first launch.
+    var showsThemes = false
 
     init(_ profile: VoiceProfile, canCancel: Bool) {
         fullName = profile.fullName
@@ -70,11 +72,12 @@ extension AppModel {
         setup = SetupState(guess, canCancel: false)
     }
 
-    /// From the app menu: the same card, with what is saved now.
+    /// From the app menu: the same card as Settings, the theme above what is saved now.
     func openSetup() {
         guard setup == nil else { return }
         let now = profileURL.flatMap { VoiceProfile.load(from: $0) } ?? currentProfile()
         setup = SetupState(now, canCancel: true)
+        setup?.showsThemes = true
     }
 
     func cancelSetup() {
