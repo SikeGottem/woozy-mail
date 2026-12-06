@@ -594,6 +594,11 @@ func stageCases() -> [StageCase] {
             model.show(.calendar)
             model.calendar.openNew()
         },
+        // A click in Friday's all-day row: the form opens as an all-day event on that day.
+        StageCase(name: "calendar-all-day-click", liveOnly: true) { model, _ in
+            model.show(.calendar)
+            if let day = model.calendar.days.dropFirst(4).first { model.calendar.clickAllDay(day: day) }
+        },
         StageCase(name: "calendar-form-all-day-narrow", width: 620, liveOnly: true) { model, _ in
             model.show(.calendar)
             model.calendar.openNew()

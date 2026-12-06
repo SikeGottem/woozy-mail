@@ -505,9 +505,17 @@ struct WeekSheet: View {
                     if shownHaveAllDay || calendar.scrollFraction != 0 || calendar.days.contains(day) {
                         AllDayStack(model: model, day: day).padding(.horizontal, 2)
                     }
+                    // Always there under a day on show: a click makes an all-day event on that day.
+                    if calendar.days.contains(day) { AllDayAdd(calendar: calendar, day: day).padding(.horizontal, 2) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+        // The row's name, in the hour gutter beside the place a click makes one.
+        .overlay(alignment: .bottomLeading) {
+            Text("all-day").type(.small).foregroundStyle(ink.secondary)
+                .frame(width: Self.gutter - 8, height: AllDayAdd.height, alignment: .trailing)
+                .accessibilityHidden(true)
         }
         .clipped()
         .padding(.bottom, Space.s)
@@ -976,6 +984,33 @@ enum Lanes {
         if a.start != b.start { return a.start < b.start }
         if a.end != b.end { return a.end > b.end }
         return a.id < b.id
+    }
+}
+
+/// The empty end of a day's all-day row: a click makes an all-day event on that day. A faint fill and a plus on hover.
+private struct AllDayAdd: View {
+    var calendar: CalendarModel
+    var day: Date
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+    static let height: CGFloat = 22
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        Button { calendar.clickAllDay(day: day) } label: {
+            shape.fill(hovering ? ink.hover : .clear)
+                .overlay(alignment: .leading) {
+                    Image(systemName: "plus").icon(IconSize.inline, .semibold).foregroundStyle(ink.secondary)
+                        .padding(.leading, 6).opacity(hovering ? 1 : 0)
+                }
+                .frame(maxWidth: .infinity).frame(height: Self.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Moves.hover, value: hovering)
+        .help("New all-day event")
+        .accessibilityLabel("New all-day event, \(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: calendar.now))")
     }
 }
 

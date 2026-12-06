@@ -1276,6 +1276,17 @@ final class CalendarModel {
         openNew(at: start ?? defaultStart(on: day))
     }
 
+    /// A click in a day's all-day row: a new all-day event on that day. Like a click on an empty slot, it only closes what
+    /// is open when something is.
+    func clickAllDay(day: Date) {
+        let wasOpen = selected != nil || form != nil
+        focus(day)
+        clickAway()
+        guard !wasOpen else { return }
+        let start = Sydney.calendar.startOfDay(for: day)
+        openNew(prefilling: Prefill(title: "", start: start, end: start, isAllDay: true))
+    }
+
     /// The keys act on the day an event is on, without closing a form that is on that event.
     private func noteFocus(on day: Date) {
         let start = Sydney.calendar.startOfDay(for: day)
