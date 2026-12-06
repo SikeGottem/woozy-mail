@@ -85,6 +85,7 @@ struct SetupCard: View {
 struct ConnectCard: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         InfoCard {
@@ -100,6 +101,9 @@ struct ConnectCard: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.top, Space.xs)
+                TextButton(title: "Add another mail account", tone: .accent, help: "iCloud, Fastmail, Yahoo or any IMAP mailbox") {
+                    openWindow(id: MailAccountsWindow.id)
+                }
             }
         }
     }

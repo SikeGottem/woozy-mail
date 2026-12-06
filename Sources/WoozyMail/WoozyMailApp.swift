@@ -90,6 +90,7 @@ struct WoozyMailApp: App {
             UpdateCommands(updates: updates)
             CommandGroup(replacing: .appSettings) {
                 Button("Your Name and Sign-off…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
+                MailAccountsCommand()
             }
             CommandGroup(replacing: .newItem) {
                 // Command-N makes whatever the side on show makes; Command-Shift-N the other one.
@@ -187,6 +188,11 @@ struct WoozyMailApp: App {
                 Button("Keyboard Shortcuts") { if !model.keysOpen { model.toggleKeys() } }
             }
         }
+        // IMAP accounts: add, test, remove. Its own small window, so nothing in the main window changes.
+        Window("Mail Accounts", id: MailAccountsWindow.id) {
+            MailAccountsView(model: MailAccountsModel(home: MailHome.url())).inked()
+        }
+        .windowResizability(.contentSize)
     }
 }
 

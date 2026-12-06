@@ -1,0 +1,37 @@
+<!-- Where Woozy Mail keeps mail passwords and tokens, what it never stores, and how its mail connections are secured. -->
+# Security notes
+
+## Where passwords and tokens live
+
+- **IMAP/SMTP app passwords** are kept only in your macOS login Keychain, as a generic password item with the service
+  name **Woozy Mail IMAP** and your email address as the account. You can see or delete it in Keychain Access.
+  Removing the account in **Mail Accounts** deletes that item.
+- **Outlook** refresh tokens are in the Keychain under `com.woozy.mail.outlook`.
+- **Gmail** sign-ins are held by the `gog` tool and Google; Woozy Mail never sees them.
+
+## What is never stored or written
+
+An IMAP password is never written to `accounts.json` (which holds only server names, ports, the TLS mode and the
+username), to the mail cache, to the log, to user defaults or to any other file, and it is never part of an error
+message. The app reads it from the Keychain only when it connects, and it is not kept in the account settings in memory.
+If a hand-edited `accounts.json` holds a `"password"` key, it is ignored and dropped the next time the file is saved.
+The tests use an in-memory stand-in for the Keychain and a made-up password, and never touch the real Keychain.
+
+## How mail connections are secured
+
+- **TLS always.** SSL/TLS from the first byte (IMAP 993, SMTP 465), or STARTTLS (IMAP 143, SMTP 587) where the upgrade
+  is required. There is no plain-text setting; an `accounts.json` entry asking for one is not loaded.
+- **Before TLS only the handshake words are sent** (`CAPABILITY`/`STARTTLS`, `EHLO`/`STARTTLS`). A server that does not
+  offer STARTTLS, refuses it, or sends anything after its yes and before the handshake is refused before any name or
+  password goes out. What the server said before TLS is thrown away and asked again over TLS.
+- **Certificates are checked by macOS** against the system trust store and the host name you entered. There is no
+  "accept anyway"; a certificate macOS doesn't trust ends the connection. TLS 1.2 is the oldest version accepted.
+- **Sign-in** is SASL PLAIN or LOGIN with an app password, only over the verified TLS connection. OAuth sign-in (which
+  Gmail and Microsoft require for IMAP) is not built; see [docs/IMAP.md](docs/IMAP.md).
+- **Nothing is deleted.** Archive is an IMAP move. Without the MOVE extension it copies, marks only the copied originals
+  deleted and expunges only those (UIDPLUS); a server with neither is refused rather than risking other deleted mail.
+- **A send is never retried.** If the server took the message and gave no clear answer, the app says it may have gone.
+
+## Reporting a problem
+
+Open an issue on the repository, or, for something that should not be public, contact the maintainer privately first.
