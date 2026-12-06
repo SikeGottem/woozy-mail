@@ -795,7 +795,7 @@ func stageCases() -> [StageCase] {
             await showProject(model, 1)
             await model.projects.sortWithAI().value
         },
-        StageCase(name: "tasks-tree-stub") { model, _ in await showProject(model, 4) },
+        StageCase(name: "tasks-tree-stub", width: 1550) { model, _ in await showProject(model, 4) },
         StageCase(name: "tasks-tree-fernhill") { model, _ in await showProject(model, 3) },
         StageCase(name: "tasks-tree-fernhill-dark", dark: true) { model, _ in await showProject(model, 3) },
         // Steps that share every link make one stage: six spreads, three shown with "3 more", then opened.

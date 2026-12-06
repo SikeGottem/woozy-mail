@@ -124,7 +124,8 @@ enum FlowMeasure {
             let words = width - FlowSizes.inset * 2 - FlowSizes.marker - FlowSizes.markerGap
             let titleLines = lines(FlowWords.display(outside.title), style: .note, width: words, limit: 2, face: face)
             let note = CGFloat(titleLines) * FlowSizes.line(.note, face) + CGFloat(titleLines - 1) * TypeStyle.note.lineSpacing
-            let project = outside.projectName == nil ? 0 : FlowSizes.line(.note, face)
+            // The second line names its project, or says it is in none.
+            let project = FlowSizes.line(.note, face)
             return FlowSizes.metrics(face).portOffset - FlowSizes.line(.note, face) / 2 + note + project + FlowSizes.inset
         }
         guard let id = card.stepIDs.first, let node = layout.node(id) else { return FlowSizes.inset * 2 + FlowSizes.line(.body, face) }
@@ -708,9 +709,7 @@ private struct OutsideCardView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(FlowWords.display(outside.title)).type(.note).foregroundStyle(ink.primary).lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                if let project = outside.projectName {
-                    Text(project).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
-                }
+                Text(outside.projectName ?? "Not in a project").type(.note).foregroundStyle(ink.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
