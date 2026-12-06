@@ -106,6 +106,21 @@ private func plainSettings(port: Int, security: ServerSecurity) -> ServerSetting
         #expect(h.smtpSync { $0.authUser } == "alex@mail.example.com")
     }
 
+    @Test func afterSTARTTLSNothingGoesUntilTheCertificatePasses() async throws {
+        let h = try Harness(imapSecurity: .startTLS, smtpSecurity: .startTLS)
+        await #expect(throws: MailError.self) {
+            _ = try await IMAPClient.connect(h.settings.imap, password: Secret(testPassword), timeout: 5, trust: .system)
+        }
+        await #expect(throws: MailError.self) {
+            _ = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: 5, trust: .system)
+        }
+        // The command written straight after the upgrade was held by the TLS layer and dropped when the certificate failed.
+        #expect(h.imap.clearText == "W1 CAPABILITY\r\nW2 STARTTLS\r\n")
+        #expect(h.imap.secureBytes.isEmpty)
+        #expect(h.smtp.clearText == "EHLO [127.0.0.1]\r\nSTARTTLS\r\n")
+        #expect(h.smtp.secureBytes.isEmpty)
+    }
+
     @Test func smtpWithoutSTARTTLSIsRefusedBeforeSigningIn() async throws {
         let h = try Harness(smtpSecurity: .startTLS) { _, smtp in smtp.offerStartTLS = false }
         await #expect {
