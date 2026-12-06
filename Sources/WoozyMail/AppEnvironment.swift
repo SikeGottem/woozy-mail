@@ -1,4 +1,4 @@
-// Where the app gets its MailService, calendar, tasks and projects: the sample ones for --demo, otherwise the live ones built from the Gmail and Outlook accounts on this Mac, Claude, the on-device model and Woozy Todo.
+// Where the app gets its MailService, calendar, tasks and projects: the sample ones for --demo, otherwise the live ones built from the Gmail and Outlook accounts on this Mac, Claude, the on-device model and Woozy Todo (or the app's own tasks.json without it).
 import Foundation
 import WoozyMailCalendar
 import WoozyMailClaude
@@ -32,22 +32,55 @@ func makeCalendar(arguments: [String]) -> CalendarModel {
     }, cache: CalendarCacheFile(url: home.appendingPathComponent("calendar.json")), defaults: .standard)
 }
 
-/// Today's tasks: made up for the demo, Woozy Todo's own list when its engine is on this Mac, else off.
+/// Today's tasks: made up for the demo, Woozy Todo's own list when its engine is on this Mac, else the open tasks in no project
+/// from the app's own tasks.json.
 @MainActor
-func makeTasks(arguments: [String]) -> TasksModel {
+func makeTasks(arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment) -> TasksModel {
     if arguments.contains("--demo") { return TasksModel(source: SampleTaskList(now: Date())) }
-    guard FileManager.default.fileExists(atPath: WoozyTodoBridge.defaultWoozyctl()) else { return TasksModel() }
-    return TasksModel(source: WoozyTodoBridge())
+    return TasksModel(source: TasksBackend.taskList(environment: environment))
 }
 
-/// The Tasks screen: made-up projects for the demo, Woozy Todo's own projects through its engine when it is on this Mac, else off.
-/// The on-device planner is always handed over: whether it can be used is asked each time, so a model that finishes downloading
-/// after launch still brings Sort with AI and Plan it with AI.
+/// The Tasks screen: made-up projects for the demo, Woozy Todo's own projects through its engine when it is on this Mac, else the
+/// app's own tasks.json. The on-device planner is always handed over: whether it can be used is asked each time, so a model that
+/// finishes downloading after launch still brings Sort with AI and Plan it with AI.
 @MainActor
-func makeProjects(arguments: [String]) -> ProjectsModel {
+func makeProjects(arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment) -> ProjectsModel {
     if arguments.contains("--demo") { return ProjectsModel(source: SampleProjects(), planner: SampleProjectPlanner()) }
-    guard FileManager.default.fileExists(atPath: WoozyTodoBridge.defaultWoozyctl()) else { return ProjectsModel() }
-    return ProjectsModel(source: WoozyTodoBridge(), planner: LocalProjectPlanner())
+    return ProjectsModel(source: TasksBackend.projectSource(environment: environment), planner: LocalProjectPlanner())
+}
+
+/// Where tasks and projects live: Woozy Todo's engine when `woozyctl` is on this Mac (exactly as before), else `tasks.json` in
+/// the app's folder. The Today list and the Tasks screen share one `LocalProjects` per file, so their writes and Undo never
+/// cross.
+@MainActor
+enum TasksBackend {
+    private static var stores: [URL: LocalProjects] = [:]
+
+    static func hasWoozyTodo(environment: [String: String]) -> Bool {
+        FileManager.default.fileExists(atPath: WoozyTodoBridge.defaultWoozyctl(environment: environment))
+    }
+
+    static func projectSource(environment: [String: String]) -> ProjectSource {
+        if hasWoozyTodo(environment: environment) { return bridge(environment: environment) }
+        return local(environment: environment)
+    }
+
+    static func taskList(environment: [String: String]) -> TaskListSource {
+        if hasWoozyTodo(environment: environment) { return bridge(environment: environment) }
+        return local(environment: environment)
+    }
+
+    private static func bridge(environment: [String: String]) -> WoozyTodoBridge {
+        WoozyTodoBridge(woozyctlPath: WoozyTodoBridge.defaultWoozyctl(environment: environment))
+    }
+
+    static func local(environment: [String: String]) -> LocalProjects {
+        let file = MailHome.tasksFile(home: MailHome.url(environment: environment))
+        if let store = stores[file] { return store }
+        let store = LocalProjects(file: file)
+        stores[file] = store
+        return store
+    }
 }
 
 /// Everything local: `$WOOZY_MAIL_HOME`, else `~/.woozy-mail`.
@@ -60,6 +93,9 @@ enum MailHome {
 
     /// The failure log: `woozy-mail.log` in the app's own folder, with the one before it kept as `woozy-mail.log.1`.
     static func logFile(home: URL = url()) -> URL { home.appendingPathComponent("woozy-mail.log") }
+
+    /// Projects and tasks when Woozy Todo isn't on this Mac: `tasks.json`, described in docs/TASKS-FILE.md.
+    static func tasksFile(home: URL = url()) -> URL { home.appendingPathComponent(LocalProjects.fileName) }
 }
 
 /// The accounts this Mac has: Gmail from `gog auth list`, Outlook from accounts.json. Labels and colours can be overridden in

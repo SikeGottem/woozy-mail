@@ -64,9 +64,8 @@ struct ProjectsColumn: View {
         }
         .padding(.horizontal, Edge.box)
         if rows.isEmpty, model.status == .ready {
-            EmptyState(title: model.projectFilter == .active ? "No active projects." : "Nothing \(model.projectFilter.label.lowercased()).",
-                       detail: model.projectFilter == .active ? "A project is a goal with steps, and what each step waits on." : nil,
-                       action: model.projectFilter == .active ? EmptyState.Action(title: Verb.newProject) { model.openSheet(.new) } : nil)
+            // New project sits just below as its own line, and with no projects at all the sheet offers it too.
+            EmptyState(title: model.projectFilter == .active ? "No active projects." : "Nothing \(model.projectFilter.label.lowercased()).")
                 .padding(.leading, Edge.text)
                 .padding(.trailing, Space.m)
                 .padding(.top, Space.xs)

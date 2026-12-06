@@ -37,7 +37,7 @@ struct TasksList: View {
             if case .unavailable(let why) = tasks.status {
                 VStack(alignment: .leading, spacing: Space.hair) {
                     Text(why).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-                    TextButton(title: Verb.tryAgain, tone: .accent, help: "Read Woozy Todo's list again") { Task { await tasks.refresh() } }
+                    TextButton(title: Verb.tryAgain, tone: .accent, help: "Read the list again") { Task { await tasks.refresh() } }
                 }
                 .padding(.leading, margin)
                 .padding(.trailing, Space.m)
@@ -128,7 +128,7 @@ struct TasksButton: View {
 
     var body: some View {
         let count = model.tasks.openCount
-        TextButton(title: count == 0 ? "Tasks" : (count == 1 ? "1 task" : "\(count) tasks"), tone: .quiet, help: "Today's tasks from Woozy Todo") {
+        TextButton(title: count == 0 ? "Tasks" : (count == 1 ? "1 task" : "\(count) tasks"), tone: .quiet, help: "Today's tasks") {
             open.toggle()
         }
         .popover(isPresented: $open, arrowEdge: .bottom) {

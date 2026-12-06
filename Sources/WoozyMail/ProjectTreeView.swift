@@ -451,6 +451,12 @@ struct ProjectTreeView: View {
                 } else {
                     notice("Getting \(project.name)", busy: true)
                 }
+            } else if model.status == .ready, model.projects.isEmpty {
+                // The first time: nothing to pick yet, so the way in is right here, in a narrow window too where the column is hidden.
+                EmptyState(title: "No projects yet.", detail: "A project is a goal with steps, and what each step waits on. Make one and its tree grows here.",
+                           action: EmptyState.Action(title: Verb.newProject) { model.openSheet(.new) })
+                    .padding(.horizontal, TrunkMetrics.margin)
+                    .padding(.top, Space.xl)
             } else {
                 notice(model.status == .idle ? "Getting your projects" : "Pick a project, or make a new one.", busy: model.status == .idle)
             }

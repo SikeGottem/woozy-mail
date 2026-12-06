@@ -19,6 +19,8 @@ struct StageCase {
     var liveOnly = false
     /// Keeps the snapshot the drive left, instead of laying the sample inbox over it again (the state before the first fetch).
     var keepsSnapshot = false
+    /// The Tasks screen's source when it isn't the made-up projects: the built-in tasks.json store in a fresh temporary folder.
+    var projects: (@MainActor () async -> ProjectsModel)?
     var drive: @MainActor (AppModel, SampleMailService) async -> Void = { _, _ in }
 }
 
@@ -794,11 +796,48 @@ func stageCases() -> [StageCase] {
             await model.projects.planSteps(name: "Tidepool game", goal: "A small tide-pool explorer for phones").value
             model.projects.sheet = .new
         },
+        // Without Woozy Todo: the built-in tasks.json store, empty on first use, then with a project made through it.
+        StageCase(name: "tasks-local-empty", projects: { await localProjectsModel(seeded: false) }) { model, _ in
+            model.show(.tasks)
+            await model.projects.refresh()
+        },
+        StageCase(name: "tasks-local-empty-narrow", width: 620, projects: { await localProjectsModel(seeded: false) }) { model, _ in
+            model.show(.tasks)
+            await model.projects.refresh()
+        },
+        StageCase(name: "tasks-local", projects: { await localProjectsModel(seeded: true) }) { model, _ in
+            model.show(.tasks)
+            await model.projects.refresh()
+            await model.projects.select(1).value
+        },
         StageCase(name: "tasks-sheet-edit", liveOnly: true) { model, _ in
             await showProject(model, 1)
             model.projects.openSheet(.edit(id: 1))
         },
     ]
+}
+
+/// The Tasks screen on the built-in store, in a new temporary folder each time (never the app's own folder). Seeded, it holds a
+/// small Robot arm made through the store itself, and one task in no project.
+@MainActor
+func localProjectsModel(seeded: Bool) async -> ProjectsModel {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-stills-tasks-\(UUID().uuidString)", isDirectory: true)
+    let store = LocalProjects(home: folder)
+    if seeded {
+        _ = try? await store.createProject(name: "Robot arm", icon: "cpu", color: ProjectPalette.hex(0), fromTask: nil)
+        let pick = try? await store.addStep(projectID: 1, title: "Pick the servos", after: [], idea: false)
+        let order = try? await store.addStep(projectID: 1, title: "Order parts", after: [pick?.id ?? 0], idea: false)
+        let print = try? await store.addStep(projectID: 1, title: "Print the base and shoulder", after: [order?.id ?? 0], idea: false)
+        let ik = try? await store.addStep(projectID: 1, title: "Write the inverse kinematics", after: [pick?.id ?? 0], idea: false)
+        let reach = try? await store.addStep(projectID: 1, title: "First reach test", after: [], idea: false)
+        _ = try? await store.addDependency(task: reach?.id ?? 0, after: print?.id ?? 0)
+        _ = try? await store.addDependency(task: reach?.id ?? 0, after: ik?.id ?? 0)
+        _ = try? await store.setStatus(task: pick?.id ?? 0, status: .done)
+        _ = try? await store.setStatus(task: order?.id ?? 0, status: .inProgress)
+        _ = try? await store.addStep(projectID: 1, title: "Mount a camera", after: [], idea: true)
+        _ = try? await store.add(title: "Water the plants")
+    }
+    return ProjectsModel(source: store, planner: SampleProjectPlanner(), clock: { snapshotNow })
 }
 
 /// Brings the Tasks screen forward on one project, read in full.
@@ -849,7 +888,7 @@ func runSnapshots(to directory: URL) async -> Int32 {
         let service = SampleMailService(scenario: test.scenario, now: snapshotNow, draftDelay: .zero, accountErrors: test.errors)
         let model = AppModel(service: service, calendar: CalendarModel(source: SampleCalendarSource(now: snapshotNow), clock: { snapshotNow }),
                              tasks: TasksModel(source: SampleTaskList(now: snapshotNow), clock: { snapshotNow }),
-                             projects: ProjectsModel(source: SampleProjects(now: snapshotNow), planner: SampleProjectPlanner(), clock: { snapshotNow }), clock: { snapshotNow })
+                             projects: await test.projects?() ?? ProjectsModel(source: SampleProjects(now: snapshotNow), planner: SampleProjectPlanner(), clock: { snapshotNow }), clock: { snapshotNow })
         await model.calendar.refresh()
         await model.tasks.refresh()
         // Each case says when a draft is written, so the empty reply pane can still be shown.

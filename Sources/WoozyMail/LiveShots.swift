@@ -20,7 +20,7 @@ func runLiveShots(to directory: URL) async -> Int32 {
         let service = SampleMailService(scenario: test.scenario, now: snapshotNow, draftDelay: .zero, accountErrors: test.errors)
         let model = AppModel(service: service, calendar: CalendarModel(source: SampleCalendarSource(now: snapshotNow), clock: { snapshotNow }),
                              tasks: TasksModel(source: SampleTaskList(now: snapshotNow), clock: { snapshotNow }),
-                             projects: ProjectsModel(source: SampleProjects(now: snapshotNow), planner: SampleProjectPlanner(), clock: { snapshotNow }), clock: { snapshotNow })
+                             projects: await test.projects?() ?? ProjectsModel(source: SampleProjects(now: snapshotNow), planner: SampleProjectPlanner(), clock: { snapshotNow }), clock: { snapshotNow })
         await model.calendar.refresh()
         await model.tasks.refresh()
         // Each case says when a draft is written, so the empty reply pane can still be shown.

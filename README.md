@@ -78,8 +78,9 @@ sees them.
   text and nothing else: no tools, no files. If it fails, the on-device model writes the draft.
 - **Outlook / Microsoft 365.** Needs a one-time app registration; see [docs/OUTLOOK-SETUP.md](docs/OUTLOOK-SETUP.md).
   It has not been tried against a real mailbox, and a work or university account may block it.
-- **Tasks.** The task list and the Make task button belong to a separate app, Woozy Todo, which is not part of this
-  download. Without it they stay off.
+- **Tasks.** The Tasks screen (projects, their steps and what each waits on) and the small Today list work out of the box,
+  kept in `tasks.json` (see [docs/TASKS-FILE.md](docs/TASKS-FILE.md)). If the separate Woozy Todo app is installed they
+  use its list instead. The Make task button on an email still needs Woozy Todo.
 
 ## Where your data lives
 
@@ -91,6 +92,7 @@ Everything is in `~/.woozy-mail/` on your Mac (set `WOOZY_MAIL_HOME` to use anot
 | `mail.db` | A cache of your inbox and the briefs. Safe to delete; mail is fetched again. |
 | `drafts.json` | Replies and emails you have typed and not sent. |
 | `calendar.json` | The last calendar seen, so it opens at once. |
+| `tasks.json` | Your projects and tasks, when Woozy Todo isn't installed. Plain JSON you (or a coding agent) can edit. |
 | `accounts.json` | Optional. Account labels and colours, and the Outlook client id. |
 | `woozy-mail.log` | A log of things that failed. Addresses are taken out and no subject or body is ever written. |
 
