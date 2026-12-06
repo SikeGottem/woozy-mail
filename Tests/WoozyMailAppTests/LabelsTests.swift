@@ -246,6 +246,23 @@ private func row(_ id: String, kind: BriefKind? = nil, bulk: Bool = false, repli
     #expect(read("") == nil)
 }
 
+@MainActor @Test func theEventFormNamesItsLengthOnceAndPicksAPresetOnlyWhenOneSaysIt() {
+    func form(_ minutes: Int, allDay: Bool = false) -> CalendarModel.Form {
+        CalendarModel.Form(start: sydney(26, 15, 0), end: sydney(26, 15, 0).addingTimeInterval(TimeInterval(minutes * 60)), isAllDay: allDay, calendarID: "c")
+    }
+    #expect(form(30).length == .halfHour)
+    #expect(form(60).length == .hour)
+    #expect(form(120).length == .twoHours)
+    #expect(form(30).lengthWords == nil, "a preset already says it")
+    #expect(form(15).length == .other)
+    #expect(form(15).lengthWords == "15 min", "a length no preset covers is still said")
+    #expect(form(90).lengthWords == "1 h 30 min")
+    #expect(form(0, allDay: true).length == .allDay)
+    #expect(form(60, allDay: true).length == .allDay, "all day wins over a length that happens to match")
+    #expect(form(0, allDay: true).lengthWords == nil, "the two days say an all-day event's length")
+    #expect(CalendarModel.Form.presetLengths.map(\.words) == ["30 min", "1 h", "2 h"])
+}
+
 @Test func lengthsAndRangesInWords() {
     #expect(Words.length(from: sydney(26, 9, 0), to: sydney(26, 9, 30)) == "30 min")
     #expect(Words.length(from: sydney(26, 9, 0), to: sydney(26, 10, 0)) == "1 h")
