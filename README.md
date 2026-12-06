@@ -27,7 +27,7 @@ on made-up mail. Quit and reopen it to come back.
 
 ## Updates
 
-Woozy Mail checks for a new version once a day and asks before installing it. To look straight away, use
+Woozy Mail checks for a new version each time it opens and every hour while it is open, and asks before installing it. To look straight away, use
 **Woozy Mail > Check for updates…**. Updates are signed, and the app refuses one that is not signed with the key it
 was built with.
 

@@ -11,7 +11,7 @@ struct WoozyMailApp: App {
     @State private var awaySince: Date?
     @State private var tasksWatch: Task<Void, Never>?
     /// Checks for a new version once a day. Nil in the demo and outside the packaged app.
-    @State private var updates = Updates.start()
+    @State private var updates: Updates?
 
     init() {
         let arguments = CommandLine.arguments
@@ -38,6 +38,10 @@ struct WoozyMailApp: App {
             model.loadProfile()
         }
         _model = State(initialValue: model)
+        let updates = Updates.start()
+        updates?.onOffer = { [weak model] version in model?.updateOffer = version }
+        model.showUpdate = { [weak updates] in updates?.checkNow() }
+        _updates = State(initialValue: updates)
         AppDelegate.model = model
         KeyMonitor.shared.install(model: model)
         SwipeMonitor.shared.install(model: model)

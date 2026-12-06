@@ -98,6 +98,10 @@ private struct RootBody: View {
                 // In a window too narrow for the list to sit beside mail or in the calendar's column, it is behind one word.
                 // The Tasks screen has its own list, so the Today button stays away from it.
                 if model.tasks.isOn, model.mode != .tasks, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
+                // A newer version found without being asked for: one accent word that opens the updater's own window.
+                if let version = model.updateOffer {
+                    TextButton(title: Updates.buttonTitle(version), tone: .accent, help: "Install Woozy Mail \(version) and reopen it") { model.showUpdate() }
+                }
             }
                 .padding(.leading, snapshotWidth == nil ? 82 : 20)
                 .padding(.top, snapshotWidth == nil ? 4 : 8)

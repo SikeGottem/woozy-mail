@@ -532,6 +532,10 @@ final class AppModel {
     var setsDockBadge = false
     /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when the app keeps its own tasks.json.
     var todoName = "Woozy Todo"
+    /// A newer version the updater found by itself and the person has not looked at yet: the title bar offers it.
+    var updateOffer: String?
+    /// Brings the updater's own window for that version to the front.
+    var showUpdate: () -> Void = {}
     /// Only the running app asks Gmail for the label lists ahead of the first click; tests and pictures never do.
     var preloadsLabels = false
     var preloadsImportant: Bool { get { preloadsLabels } set { preloadsLabels = newValue } }
