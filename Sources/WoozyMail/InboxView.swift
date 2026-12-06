@@ -684,7 +684,7 @@ struct InboxRowView: View {
         var words: [String] = []
         if model.hasKeptDraft(row.id) { words.append("Your draft is kept") } else if model.predraft(for: row) != nil { words.append("Reply drafted") }
         if replied { words.append("Replied") }
-        if let link = row.link { words.append(link.done ? "Done in Woozy Todo" : "In Woozy Todo") }
+        if let link = row.link { words.append(link.done ? "Done in \(model.todoName)" : "In \(model.todoName)") }
         return words
     }
 
@@ -723,7 +723,7 @@ struct InboxRowView: View {
         if style == .need || style == .fyi { parts.append("Subject: \(row.thread.subject)") }
         parts.append(row.account.accountWords)
         if replied { parts.append("replied") }
-        if let link = row.link { parts.append(link.done ? "task done in Woozy Todo" : "task in Woozy Todo") }
+        if let link = row.link { parts.append(link.done ? "task done in \(model.todoName)" : "task in \(model.todoName)") }
         if row.thread.hasAttachments { parts.append("has attachments") }
         parts.append(timeLabel(row.thread.lastDate, now: model.now))
         return parts.joined(separator: ", ")

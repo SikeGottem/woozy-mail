@@ -24,6 +24,8 @@ struct WoozyMailApp: App {
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
         model.releaseFocus = { NSApp.keyWindow?.makeFirstResponder(nil) }
         model.setsDockBadge = !demo
+        // Without Woozy Todo the app keeps its own tasks, and says so.
+        if !demo, !TasksBackend.hasWoozyTodo(environment: ProcessInfo.processInfo.environment) { model.todoName = "your tasks" }
         model.preloadsLabels = true
         model.searchesAsYouType = true
         // Replies to mail that needs him are written ahead, so they are there to read. Nothing is sent without a click on Send.

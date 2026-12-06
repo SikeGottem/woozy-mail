@@ -386,3 +386,39 @@ import Testing
         #expect(world.items[3]?.after == [2] && world.items[4]?.isIdea == true && world.items[5]?.projectID == nil)
     }
 }
+
+@Suite struct LocalMakeTaskTests {
+    private func store() -> (LocalProjects, URL) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-maketask-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(LocalProjects.fileName)
+        return (LocalProjects(file: file), file)
+    }
+
+    @Test func anEmailsTaskLandsInTheFileWithItsDueDateAndLink() async throws {
+        let (store, file) = store()
+        let project = try await store.createProject(name: "Fernhill rebrand", icon: nil, color: nil, fromTask: nil)
+        let made = try await store.addTask(NewTask(title: " Approve the signage proof ", project: "fernhill REBRAND", priority: .high,
+                                                   deadline: BriefDeadline(date: "2026-12-11", time: "17:00", quote: "by Friday 5pm"),
+                                                   threadURL: URL(string: "https://mail.example/thread/1"), senderLine: "Maren"))
+        #expect(made.title == "Approve the signage proof")
+        #expect(made.changeID != nil)
+        let step = try #require(try await store.project(id: project.id).steps.first)
+        #expect(step.dueDate == "2026-12-11" && step.dueTime == "17:00" && step.priority == "high")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.contains("https:") && text.contains("Maren"))
+        #expect(await store.projects() == ["Fernhill rebrand"])
+    }
+
+    @Test func aTaskWithNoSuchProjectIsLooseAndCanBeDoneAndUndone() async throws {
+        let (store, _) = store()
+        let made = try await store.addTask(NewTask(title: "Pick up dry cleaning", project: "Nowhere"))
+        #expect(try await store.looseTasks().map(\.id) == [made.id])
+        try await store.completeTask(id: made.id)
+        #expect(try await store.looseTasks().isEmpty)
+        let again = try await store.addTask(NewTask(title: "Water the plants"))
+        try await store.undoChange(id: try #require(again.changeID))
+        #expect(try await store.today().tasks.isEmpty)
+        #expect(await store.isAvailable())
+    }
+}

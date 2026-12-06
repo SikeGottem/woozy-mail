@@ -530,6 +530,8 @@ final class AppModel {
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     /// True in the live app only: the Dock icon shows how many unread emails need you.
     var setsDockBadge = false
+    /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when the app keeps its own tasks.json.
+    var todoName = "Woozy Todo"
     /// Only the running app asks Gmail for the label lists ahead of the first click; tests and pictures never do.
     var preloadsLabels = false
     var preloadsImportant: Bool { get { preloadsLabels } set { preloadsLabels = newValue } }
@@ -1385,7 +1387,7 @@ final class AppModel {
             recentLinks[key] = made
             // Only the task strip closes: by now Esc may have closed it and another pane (a draft being sent) may be open.
             if openKey == key && pane == .task { pane = .none; taskForm = nil; releaseFocus() }
-            showToast("Added to Woozy Todo")
+            showToast("Added to \(todoName)")
         } catch {
             // Esc may have closed the strip, or another email may be open: never show this failure on the wrong one.
             if let first {
@@ -1797,7 +1799,7 @@ final class AppModel {
                 recentLinks[key] = done
             }
             donePromptKey = nil
-            showToast("Marked done in Woozy Todo")
+            showToast("Marked done in \(todoName)")
         } catch {
             if openKey == key { actionError = "Not marked done: \(error.localizedDescription)" } else { showToast("Not marked done: \(error.localizedDescription)") }
         }

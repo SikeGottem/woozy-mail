@@ -70,6 +70,12 @@ enum TasksBackend {
         return local(environment: environment)
     }
 
+    /// Where an email's Make task writes: Woozy Todo when it is here, else the same tasks.json the Tasks screen shows.
+    static func todoBridge(environment: [String: String] = ProcessInfo.processInfo.environment) -> TodoBridge {
+        if hasWoozyTodo(environment: environment) { return bridge(environment: environment) }
+        return local(environment: environment)
+    }
+
     private static func bridge(environment: [String: String]) -> WoozyTodoBridge {
         WoozyTodoBridge(woozyctlPath: WoozyTodoBridge.defaultWoozyctl(environment: environment))
     }
@@ -155,7 +161,8 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
             let providers = MailAccounts.providers(for: accounts, home: home)
             // The on-device model reads and sorts; Claude drafts replies when it is signed in.
             let engine = PreferredEngine(local: LocalModelEngine(), claude: ClaudeCLIEngine())
-            let service = LiveMailService(providers: providers, engine: engine, todo: WoozyTodoBridge(),
+            let todo = await TasksBackend.todoBridge()
+            let service = LiveMailService(providers: providers, engine: engine, todo: todo,
                                           calendar: GogCalendarBridge(), pages: EventPageReader(), storePath: MailHome.storePath(home: home))
             if let problem = service.storeProblem {
                 FileHandle.standardError.write(Data("Woozy Mail: the mail cache couldn't be opened, so nothing is kept between launches: \(problem)\n".utf8))

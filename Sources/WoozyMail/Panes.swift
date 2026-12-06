@@ -32,7 +32,7 @@ struct TaskStrip: View {
 
     var body: some View {
         if let form = model.taskForm {
-            PaneFrame(title: "New task", note: freshBrief(row) == nil ? "For Woozy Todo. Change anything before adding it." : "For Woozy Todo, filled in from the email. Change anything before adding it.") {
+            PaneFrame(title: "New task", note: freshBrief(row) == nil ? "For \(model.todoName). Change anything before adding it." : "For \(model.todoName), filled in from the email. Change anything before adding it.") {
                 FactRow(label: "Task", alignment: .center) {
                     if isSnapshot {
                         Text(form.title).type(.body).boxField(focused: true)
@@ -77,9 +77,9 @@ struct TaskStrip: View {
                     Text(error).type(.note).foregroundStyle(ink.red)
                 }
                 HStack(spacing: Space.s) {
-                    MailButton(title: model.addingTask ? Verb.adding : "Add to Woozy Todo", role: .primary, busy: model.addingTask,
-                               help: "Add to Woozy Todo, Return") { Task { await model.addTask() } }
-                        .accessibilityLabel("Add to Woozy Todo")
+                    MailButton(title: model.addingTask ? Verb.adding : "Add to \(model.todoName)", role: .primary, busy: model.addingTask,
+                               help: "Add to \(model.todoName), Return") { Task { await model.addTask() } }
+                        .accessibilityLabel("Add to \(model.todoName)")
                     TextButton(title: Verb.cancel, tone: .quiet, size: .regular, help: "Cancel, Esc") { model.closePane() }
                 }
                 .padding(.top, Space.xs)

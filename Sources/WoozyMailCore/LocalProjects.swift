@@ -364,3 +364,46 @@ public actor LocalProjects: ProjectSource, TaskListSource {
                               nowTitle: now, canStartCount: canStart)
     }
 }
+
+// MARK: Make task from an email
+
+/// The email's Make task, Mark done and Undo, on the same file: so they work without Woozy Todo.
+extension LocalProjects: TodoBridge {
+    public func isAvailable() async -> Bool { true }
+
+    /// The task goes into the named project when there is one by that name, else into no project. The email's link and
+    /// sender are kept on the task as "link" and "from", so a person or an agent reading the file can get back to the email.
+    public func addTask(_ task: NewTask) async throws -> CreatedTask {
+        let made = try write { world -> TasksWorld.Item in
+            let title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { throw MailError("A task needs a title.") }
+            let projectID = task.project.flatMap { name in
+                world.projects.values.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.id
+            }
+            let id = (world.items.keys.max() ?? 0) + 1
+            let order = (world.items.values.filter { $0.projectID == projectID }.map(\.sortOrder).max() ?? -1) + 1
+            var item = TasksWorld.Item(id: id, title: title, sortOrder: order, projectID: projectID)
+            item.priority = task.priority.rawValue
+            item.dueDate = task.deadline?.date
+            item.dueTime = task.deadline?.time
+            if let link = task.threadURL { item.extra["link"] = .string(link.absoluteString) }
+            if !task.senderLine.isEmpty { item.extra["from"] = .string(task.senderLine) }
+            world.items[id] = item
+            return item
+        }
+        return CreatedTask(id: made.result.id, title: made.result.title, changeID: made.changeID)
+    }
+
+    public func completeTask(id: Int) async throws {
+        _ = try await setStatus(task: id, status: .done)
+    }
+
+    /// The names of the projects still in use, for the Make task picker.
+    public func projects() async -> [String] {
+        ((try? current())?.projects.values.filter { $0.status == .active }.map(\.name) ?? []).sorted()
+    }
+
+    public func undoChange(id: String) async throws {
+        try await undo(changeID: id)
+    }
+}
