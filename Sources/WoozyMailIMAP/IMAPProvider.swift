@@ -381,8 +381,8 @@ public struct IMAPProvider: MailProvider {
             try await session.perform(retry: retry) { client in
                 let (members, flags, boxes) = try await resolve(client, threadID: threadID)
                 guard !members.isEmpty else { throw MailError("That email isn't in the mailbox any more.") }
+                // The members stay remembered by Message-ID: a thread grouped by subject alone is found again only that way.
                 try await body(client, members, flags, boxes)
-                session.threadMembers[threadID] = nil
             }
         }
     }

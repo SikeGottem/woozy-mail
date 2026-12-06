@@ -110,6 +110,20 @@ import WoozyMailCore
         #expect(h.uids("Sent Messages") == [1])
     }
 
+    @Test func aThreadGroupedBySubjectKeepsAllItsMessagesThroughChanges() async throws {
+        let h = try Harness()
+        let provider = h.provider()
+        let lunch = try #require(thread(try await provider.fetchInbox(limit: 10), "Lunch"))
+        try await provider.markRead(threadID: lunch.id)
+        try await provider.markRead(threadID: lunch.id)
+        #expect(h.flags("INBOX", uid: 5).contains("\\Seen"))
+        #expect(try await provider.fetchThread(id: lunch.id).messages.count == 2)
+        try await provider.archive(threadID: lunch.id)
+        #expect(h.subjects("Old Mail") == ["Invoice 42", "Lunch", "Re: Lunch"])
+        try await provider.unarchive(threadID: lunch.id)
+        #expect(h.subjects("Old Mail") == ["Invoice 42"])
+    }
+
     @Test func archiveMovesToTheSpecialUseArchiveAndBack() async throws {
         let h = try Harness()
         let provider = h.provider()
