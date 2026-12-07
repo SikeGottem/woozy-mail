@@ -44,6 +44,7 @@ extension AppModel {
             }
         }
         items.append(CommandItem(id: "refresh-tasks", label: "Refresh tasks", hint: "⌘R", action: .refresh, search: "sync fetch projects"))
+        items.append(showHomeItem)
         items.append(CommandItem(id: "show-mail", label: "Show mail", hint: "⌘1", action: .showMail, search: "inbox email switch"))
         items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
         items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))

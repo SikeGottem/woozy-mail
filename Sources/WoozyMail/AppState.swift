@@ -1,4 +1,4 @@
-// Where the user was, remembered between launches: Mail or Calendar, the list's filter, the receipts fold, and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
+// Where the user was, remembered between launches: the side last on show (saved, but a launch always opens on Home), the list's filter, the receipts fold, and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
 import AppKit
 import Foundation
 import SwiftUI
@@ -35,7 +35,7 @@ struct AppState: Codable, Equatable {
 extension AppModel {
     /// The state as it is now, to be saved.
     var currentState: AppState {
-        AppState(mode: mode == .calendar ? "calendar" : mode == .tasks ? "tasks" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
+        AppState(mode: mode == .home ? "home" : mode == .calendar ? "calendar" : mode == .tasks ? "tasks" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
                  span: calendar.chosenSpan.rawValue, periodStart: calendar.periodStart, savedAt: now)
     }
 
@@ -45,7 +45,8 @@ extension AppModel {
         currentState.save(to: defaults)
     }
 
-    /// Puts back what was saved: the side, the filter, the fold, and the calendar's span and (if recent) its period.
+    /// Puts back what was saved: the filter, the fold, and the calendar's span and (if recent) its period. Never the side: the
+    /// app opens on Home (or what the launch asked for), whatever was on show when it quit.
     func restoreState() {
         guard let defaults = stateDefaults, let saved = AppState.load(from: defaults) else { return }
         restoring = true
@@ -54,8 +55,6 @@ extension AppModel {
         bulkOpen = saved.bulkOpen
         if let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
         if let period = saved.period(now: now) { calendar.show(period) }
-        // The Tasks screen comes back only while Woozy Todo is there to fill it.
-        show(saved.mode == "calendar" ? .calendar : saved.mode == "tasks" && projects.isOn ? .tasks : .mail)
     }
 }
 

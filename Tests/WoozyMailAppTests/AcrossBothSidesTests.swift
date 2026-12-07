@@ -187,6 +187,7 @@ private func day(_ d: Int, _ m: Int, _ y: Int = 2026) -> Date { Sydney.calendar.
             for key in AppModel.Key.allCases {
                 let (model, _, _) = await makeModel()
                 switch context {
+                case .home: model.show(.home)
                 case .mailList: model.moveSelection(by: 1)
                 case .openEmail: model.open(nadia)
                 case .replyPane: model.open(nadia); model.startDraft(); model.draft.text = "Hi Nadia, yes."
@@ -292,7 +293,8 @@ private func tempStore() -> DraftStore {
 
 @MainActor
 @Suite struct RememberedState {
-    @Test func theSideFilterFoldAndPeriodComeBack() async {
+    /// The side is saved but no longer comes back: the owner wants every launch to open on Home.
+    @Test func theFilterFoldAndPeriodComeBackButNotTheSide() async {
         let defaults = freshDefaults()
         defer { forget(defaults) }
         let (first, _, _) = await makeModel(defaults: defaults)
@@ -307,7 +309,7 @@ private func tempStore() -> DraftStore {
 
         let (second, _, _) = await makeModel(defaults: defaults)
         second.restoreState()
-        #expect(second.mode == .calendar)
+        #expect(second.mode == .mail, "restoring never changes the side; the launch puts it on Home")
         #expect(second.filter == .starred)
         #expect(second.bulkOpen)
         #expect(second.calendar.span == .month)
@@ -327,7 +329,7 @@ private func tempStore() -> DraftStore {
         let later = snapshotNow.addingTimeInterval(13 * 3600)
         let (second, _, _) = await makeModel(defaults: defaults, clock: { later })
         second.restoreState()
-        #expect(second.mode == .calendar, "the side still comes back")
+        #expect(second.mode != .calendar, "the side no longer comes back")
         #expect(second.calendar.showsToday)
     }
 

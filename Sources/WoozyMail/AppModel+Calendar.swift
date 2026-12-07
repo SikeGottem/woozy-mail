@@ -106,6 +106,7 @@ extension AppModel {
                                      action: .toggleCalendar(info.id), search: "calendar toggle"))
         }
         items.append(CommandItem(id: "refresh-calendar", label: "Refresh calendar", hint: "⌘R", action: .refreshCalendar, search: "sync fetch"))
+        items.append(showHomeItem)
         items.append(CommandItem(id: "show-mail", label: "Show mail", hint: "⌘1", action: .showMail, search: "inbox email switch"))
         if projects.isOn { items.append(showTasksItem) }
         items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))
