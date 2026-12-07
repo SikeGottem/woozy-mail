@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, Check for updates… in the app menu, the Mail, Message, View, Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView, Check for updates… in the app menu, the Mail, Message, View (with Show the To-Do Bar), Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -171,6 +171,10 @@ struct WoozyMailApp: App {
                                                      set: { _ in model.show(.calendar); model.calendar.setSpan(span) }))
                 }
                 Divider()
+                // The pill at the top of the screen. Remembered; off quits it until switched on again.
+                Toggle("Show the To-Do Bar", isOn: Binding(get: { TodoBarLauncher.shared.isOn }, set: { TodoBarLauncher.shared.setOn($0) }))
+                    .disabled(!TodoBarLauncher.shared.helperPresent)
+                Divider()
             }
             CommandMenu("Calendar") {
                 Button("New Event") { model.newEvent() }
@@ -204,6 +208,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Run straight from the build folder it isn't a bundle, so it has to ask to be a regular app with a Dock icon.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        // The to-do bar comes with the app: started here unless it is switched off, a stand-alone Woozy Todo owns the pill, or this is
+        // the demo or a test. A copy left running from before an update is replaced.
+        MainActor.assumeIsolated { TodoBarLauncher.shared.apply() }
     }
 
     /// Closing the window keeps the app running, so a held send, an archive's Undo time and the drafts all carry on. A click on

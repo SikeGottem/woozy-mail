@@ -1,0 +1,30 @@
+{
+ "schema_version": 1,
+ "generated_at": "2026-11-10T12:00:00+11:00",
+ "timezone": "Australia/Sydney",
+ "calendar_known": false,
+ "unverified_calendars": [],
+ "next_up": {"current_event": null, "next_event": null, "free_now": null, "free_until": null, "item": null, "calendar_stale": false, "not_connected": true},
+ "today_picks": [],
+ "due_soon": [],
+ "overdue": [],
+ "free_today": {"known": false, "blocks": [], "not_connected": true},
+ "free_week": {"known": false, "days": [], "not_connected": true},
+ "events_today": [],
+ "events_week": [],
+ "conflicts": [],
+ "missed_blocks": [],
+ "looks_done": [],
+ "pending_confirmations": [],
+ "repo_issues": [],
+ "config": {"overdue_grace_days": 14},
+ "sources": {
+  "tasks": {"verified_at": "2026-11-10T12:00:00+11:00", "stale": false, "error": null},
+  "calendar": {"verified_at": null, "stale": false, "error": null, "not_connected": true, "status": "not_connected", "message": "Google Calendar isn't connected. Tasks work without it, but free time isn't shown.", "fix": null},
+  "github": {"verified_at": null, "stale": false, "error": null, "not_connected": true, "status": "not_connected", "message": "GitHub isn't connected. Nothing is missing from your list.", "fix": null},
+  "intake": {"last_run": null, "last_ok": null, "ok": null, "stale": false, "error": null, "not_connected": true, "status": "not_connected", "message": "Chat and email suggestions aren't connected. That's optional.", "fix": null}
+ },
+ "intake": {"last_run": null, "last_ok": null, "ok": null, "stale": false, "error": null, "not_connected": true, "status": "not_connected", "message": "Chat and email suggestions aren't connected. That's optional.", "fix": null},
+ "stale_sources": [],
+ "not_connected_sources": ["calendar", "github", "intake"]
+}

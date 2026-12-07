@@ -1,0 +1,76 @@
+{
+ "schema_version": 1,
+ "generated_at": "2026-11-10T12:00:00+11:00",
+ "timezone": "Australia/Sydney",
+ "calendar_known": true,
+ "unverified_calendars": [],
+ "next_up": {
+  "current_event": null,
+  "next_event": {
+   "id": "e1",
+   "title": "Studio",
+   "start": "2026-11-10T14:00:00+11:00",
+   "end": "2026-11-10T16:00:00+11:00",
+   "all_day": false,
+   "busy": true
+  },
+  "free_now": null,
+  "free_until": null,
+  "item": null,
+  "calendar_stale": true
+ },
+ "today_picks": [],
+ "due_soon": [],
+ "overdue": [],
+ "free_today": {
+  "known": true,
+  "blocks": []
+ },
+ "free_week": {
+  "known": true,
+  "days": []
+ },
+ "events_today": [],
+ "events_week": [],
+ "conflicts": [],
+ "missed_blocks": [],
+ "looks_done": [],
+ "pending_confirmations": [],
+ "repo_issues": [],
+ "config": {
+  "overdue_grace_days": 14
+ },
+ "sources": {
+  "tasks": {
+   "verified_at": "2026-11-10T12:00:00+11:00",
+   "stale": false,
+   "error": null
+  },
+  "calendar": {
+   "verified_at": "2026-11-10T09:00:00+11:00",
+   "stale": true,
+   "error": "gog: token expired"
+  },
+  "github": {
+   "verified_at": "2026-11-10T09:00:00+11:00",
+   "stale": true,
+   "error": "gh failed"
+  },
+  "intake": {
+   "last_run": "2026-11-10T11:00:00+11:00",
+   "last_ok": "2026-11-10T11:00:00+11:00",
+   "ok": true,
+   "stale": false
+  }
+ },
+ "intake": {
+  "last_run": "2026-11-10T11:00:00+11:00",
+  "last_ok": "2026-11-10T11:00:00+11:00",
+  "ok": true,
+  "stale": false
+ },
+ "stale_sources": [
+  "calendar",
+  "github"
+ ]
+}

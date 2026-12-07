@@ -71,6 +71,26 @@ the one part that takes a few minutes, and it is done in Terminal.
 A second address is another `gog auth add`. Your Google password and tokens stay with gog and Google; Woozy Mail never
 sees them.
 
+## The to-do bar
+
+Woozy Mail comes with a to-do bar: a small pill at the top of the screen that opens into your task list, from any app.
+It is Woozy Todo's floating panel, and it is inside the app you downloaded, so there is nothing else to install.
+
+- **Option-Space** shows or hides the list. If another app already uses that shortcut, click the checklist icon in the
+  menu bar and choose Show.
+- Type a task and press Return. Dates and repeats are read from what you type ("essay fri 5pm", "gym every mon"), and the
+  field shows what it understood before you save.
+- Tick a task to finish it; Undo is offered straight after. Drag one task onto another to make it a subtask.
+- The sticky note keeps a short note for each day.
+
+It starts when Woozy Mail opens and stays up when Mail quits. It comes back the next time you open Mail, not on its own
+at login. To turn it off, untick **View > Show the To-Do Bar**; tick it again to bring it back. If the separate Woozy Todo
+app is installed, that one keeps the pill and the copy inside Woozy Mail stays out of its way.
+
+Its list is kept in `~/.openclaw/workspace/woozy.db` (the folder name is historic), which it makes the first time it
+runs, and it opens on a short tutorial. Some extras (suggestions from chats and mail, calendar blocks, Start in Claude)
+need the separate Woozy Todo engine and are simply not shown without it. Details: [docs/TODO-PANEL.md](docs/TODO-PANEL.md).
+
 ## Optional extras
 
 - **Better-written drafts with Claude.** If the `claude` command-line tool is installed and signed in
