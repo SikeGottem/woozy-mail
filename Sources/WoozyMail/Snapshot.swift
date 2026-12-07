@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import WoozyMailCore
+import WoozyMailTodo
 
 /// Thursday 26 November 2026, 2:10 pm in Sydney: the prototype's day, so every render is the same.
 let snapshotNow: Date = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 14, minute: 10))!
@@ -23,7 +24,7 @@ struct StageCase {
     var liveOnly = false
     /// Keeps the snapshot the drive left, instead of laying the sample inbox over it again (the state before the first fetch).
     var keepsSnapshot = false
-    /// The Tasks screen's source when it isn't the made-up projects: the built-in tasks.json store in a fresh temporary folder.
+    /// The Tasks screen's source when it isn't the made-up projects: the shared task database, new in a fresh temporary folder.
     var projects: (@MainActor () async -> ProjectsModel)?
     /// Live captures only: panes already dragged to these widths, with their handle hints drawn so the places can be checked.
     var paneWidths: [PaneBoundary: CGFloat] = [:]
@@ -894,7 +895,7 @@ func stageCases() -> [StageCase] {
             await model.projects.planSteps(name: "Tidepool game", goal: "A small tide-pool explorer for phones").value
             model.projects.sheet = .new
         },
-        // Without Woozy Todo: the built-in tasks.json store, empty on first use, then with a project made through it.
+        // Without Woozy Todo's engine: the task database shared with the to-do bar, empty on first use, then with a project made through it.
         StageCase(name: "tasks-local-empty", projects: { await localProjectsModel(seeded: false) }) { model, _ in
             model.show(.tasks)
             await model.projects.refresh()
@@ -922,12 +923,12 @@ func stageCases() -> [StageCase] {
     return cases + themedCases(cases)
 }
 
-/// The Tasks screen on the built-in store, in a new temporary folder each time (never the app's own folder). Seeded, it holds a
-/// small Robot arm made through the store itself, and one task in no project.
+/// The Tasks screen on the shared task database, made new in a temporary folder each time (never the app's own folder or the
+/// real database). Seeded, it holds a small Robot arm made through the store itself, and one task in no project.
 @MainActor
 func localProjectsModel(seeded: Bool) async -> ProjectsModel {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-stills-tasks-\(UUID().uuidString)", isDirectory: true)
-    let store = LocalProjects(home: folder)
+    let store = DatabaseProjects(database: folder.appendingPathComponent("woozy.db"), home: folder, mayCreate: true)
     if seeded {
         _ = try? await store.createProject(name: "Robot arm", icon: "cpu", color: ProjectPalette.hex(0), fromTask: nil)
         let pick = try? await store.addStep(projectID: 1, title: "Pick the servos", after: [], idea: false)

@@ -59,6 +59,25 @@ On a Mac with no database the app makes one (`DatabaseCreation.swift`, from `Dat
 short tutorial. It does so only where no `WOOZY_TODO_DB` is set and the engine has never run (no `state.json`), so it
 never stands in for a database another tool is putting back.
 
+## One list with Woozy Mail
+
+Without Woozy Todo's engine, Woozy Mail's Tasks screen, Today list and Make task read and write this same database, so
+the bar and Mail show one list (docs/TASKS-FILE.md). Both get the path from `TodoDatabase.defaultURL`, `WOOZY_TODO_DB`
+included, and Mail makes the database by the same rule as the bar when the bar hasn't yet.
+
+- A step added in Mail is a task in `this_week` with a `project_id`. It shows on the bar at its next refresh (the
+  fingerprint of the database and its WAL changes on every write), except that a step waiting on an open task
+  (`task_dependencies`) stays off the bar until that task is done, as the snapshot query already rules.
+- What the bar adds or ticks shows in Mail's Tasks screen and Today list at Mail's next read, every few seconds. Mail's
+  Today list is the bar's Today lane, worked out by the same `loadSnapshot` query.
+- Done from Mail goes through the bar's completion path (`markDone`, open subtasks with it, the next repeat), so repeats
+  and logs behave the same. Mail's writes are `ProjectStore` in WoozyTodoCore: one BEGIN IMMEDIATE transaction each,
+  task_logs rows, and Undo from row images kept in memory.
+- Two processes now write one file. Every connection waits up to 3 s for a lock (`busy_timeout`) and every write takes the
+  write lock up front (`BEGIN IMMEDIATE`), so the two queue instead of failing; reads in Mail run in one read transaction.
+  A database made here is WAL; one in rollback-journal mode is left in it and still works, with readers waiting out a
+  commit. A lock held past 3 s is refused whole and said as "The task list is busy with another change."
+
 ## Storage
 
 - Database: `~/.openclaw/workspace/woozy.db`. The folder name is historic and kept for compatibility with the engine.

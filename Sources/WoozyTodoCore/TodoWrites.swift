@@ -62,7 +62,7 @@ extension TodoDatabase {
         }
     }
 
-    private func markDone(_ connection: SQLiteConnection, taskID: Int64, from status: String, note: String) throws {
+    func markDone(_ connection: SQLiteConnection, taskID: Int64, from status: String, note: String) throws {
         try writeLog(connection, taskID: taskID, action: "completed", from: status, to: "done", note: note)
         try connection.run(
             """
@@ -74,7 +74,7 @@ extension TodoDatabase {
         )
     }
 
-    private func openSubtasks(_ connection: SQLiteConnection, of taskID: Int64) throws -> [CompletedSubtask] {
+    func openSubtasks(_ connection: SQLiteConnection, of taskID: Int64) throws -> [CompletedSubtask] {
         try connection.rows("SELECT id, status FROM tasks WHERE parent_id = ? AND id != ? AND status IN \(Self.openStatuses) ORDER BY id",
                             [.int(taskID), .int(taskID)]) {
             CompletedSubtask(id: $0.int(0), previousStatus: $0.text(1) ?? "todo")
@@ -404,7 +404,7 @@ extension TodoDatabase {
 
     // MARK: Helpers
 
-    static func cleanTitle(_ raw: String) -> String {
+    public static func cleanTitle(_ raw: String) -> String {
         let collapsed = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
         return String(collapsed.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
     }
@@ -414,13 +414,13 @@ extension TodoDatabase {
     }
 
     /// The same title, or one slip of the keyboard away from it (docs/TODO-PANEL.md, Near-duplicate titles).
-    private func duplicateOpenTask(_ connection: SQLiteConnection, title: String) throws -> Int64? {
+    func duplicateOpenTask(_ connection: SQLiteConnection, title: String) throws -> Int64? {
         try connection.rows("SELECT id, title FROM tasks WHERE status IN \(Self.openStatuses) ORDER BY id") {
             (id: $0.int(0), title: $0.text(1) ?? "")
         }.first { titlesAreNearDuplicates($0.title, title) }?.id
     }
 
-    private func taskStatus(_ connection: SQLiteConnection, taskID: Int64) throws -> String? {
+    func taskStatus(_ connection: SQLiteConnection, taskID: Int64) throws -> String? {
         try connection.rows("SELECT status FROM tasks WHERE id = ?", [.int(taskID)]) { $0.text(0) }.first ?? nil
     }
 
@@ -430,7 +430,7 @@ extension TodoDatabase {
         try connection.run("UPDATE tasks SET section = ?, updated_at = datetime('now') WHERE id = ?", [.text(to), .int(taskID)])
     }
 
-    private func writeLog(_ connection: SQLiteConnection, taskID: Int64, action: String, from: String?, to: String?,
+    func writeLog(_ connection: SQLiteConnection, taskID: Int64, action: String, from: String?, to: String?,
                           note: String) throws {
         try connection.run(
             "INSERT INTO task_logs (task_id, action, from_status, to_status, note) VALUES (?, ?, ?, ?, ?)",

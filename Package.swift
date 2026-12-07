@@ -23,7 +23,7 @@ let package = Package(
         .target(name: "WoozyMailLocal", dependencies: ["WoozyMailCore", "WoozyMailClaude"]),
         .target(name: "WoozyMailCalendar", dependencies: ["WoozyMailCore"]),
         .target(name: "WoozyMailEvents", dependencies: ["WoozyMailCore"]),
-        .target(name: "WoozyMailTodo", dependencies: ["WoozyMailCore"]),
+        .target(name: "WoozyMailTodo", dependencies: ["WoozyMailCore", "WoozyTodoCore"]),
         .target(name: "WoozyMailService", dependencies: ["WoozyMailCore"], linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(
             name: "WoozyMail",
@@ -41,7 +41,7 @@ let package = Package(
         .testTarget(name: "WoozyMailLocalTests", dependencies: ["WoozyMailLocal", "WoozyMailClaude", "WoozyMailCore"]),
         .testTarget(name: "WoozyMailCalendarTests", dependencies: ["WoozyMailCalendar"]),
         .testTarget(name: "WoozyMailEventsTests", dependencies: ["WoozyMailEvents"]),
-        .testTarget(name: "WoozyMailTodoTests", dependencies: ["WoozyMailTodo"]),
+        .testTarget(name: "WoozyMailTodoTests", dependencies: ["WoozyMailTodo", "WoozyMailCore", "WoozyTodoCore"]),
         .testTarget(name: "WoozyMailServiceTests", dependencies: ["WoozyMailService"]),
         .testTarget(name: "WoozyMailAppTests", dependencies: ["WoozyMail"]),
         .testTarget(name: "WoozyTodoCoreTests", dependencies: ["WoozyTodoCore"]),

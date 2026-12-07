@@ -36,6 +36,7 @@ public enum TodoError: LocalizedError, Equatable {
 enum SQLValue {
     case null
     case int(Int64)
+    case real(Double)
     case text(String)
 
     init(_ value: String?) { self = value.map(SQLValue.text) ?? .null }
@@ -160,6 +161,7 @@ final class SQLiteConnection {
             switch value {
             case .null: bound = sqlite3_bind_null(statement, index)
             case .int(let number): bound = sqlite3_bind_int64(statement, index, number)
+            case .real(let number): bound = sqlite3_bind_double(statement, index, number)
             case .text(let string): bound = sqlite3_bind_text(statement, index, string, -1, transient)
             }
             guard bound == SQLITE_OK else {

@@ -23,12 +23,14 @@ public struct TodoDatabase: Sendable {
         try SQLiteConnection(url: url, readOnly: readOnly, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
     }
 
-    /// WOOZY_TODO_DB when set, otherwise the canonical database.
-    public static func defaultURL() -> URL {
-        if let override = ProcessInfo.processInfo.environment["WOOZY_TODO_DB"], !override.isEmpty {
+    /// WOOZY_TODO_DB when set, otherwise the canonical database. The one place the to-do bar and Woozy Mail both get the path from,
+    /// so they always open the same file; tests hand in their own environment.
+    public static func defaultURL(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                  homeDirectory: String = NSHomeDirectory()) -> URL {
+        if let override = environment["WOOZY_TODO_DB"], !override.isEmpty {
             return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
         }
-        return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".openclaw/workspace/woozy.db")
+        return URL(fileURLWithPath: homeDirectory).appendingPathComponent(".openclaw/workspace/woozy.db")
     }
 
     /// Cheap change detector: size and mtime of the database and its WAL, so triage rows show up without a restart.

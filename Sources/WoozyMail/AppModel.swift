@@ -532,7 +532,7 @@ final class AppModel {
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     /// True in the live app only: the Dock icon shows how many unread emails need you.
     var setsDockBadge = false
-    /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when the app keeps its own tasks.json.
+    /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when it is the task list shared with the to-do bar.
     var todoName = "Woozy Todo"
     /// A newer version the updater found by itself and the person has not looked at yet: the title bar offers it.
     var updateOffer: String?

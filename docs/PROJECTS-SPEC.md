@@ -47,6 +47,17 @@ Shared types are fixed in `Sources/WoozyMailCore/Projects.swift` (written first;
   - Projects column and management: `Sources/WoozyMail/ProjectsColumn.swift`, `Sources/WoozyMail/ProjectIcon.swift`, `Sources/WoozyMail/ProjectSheet.swift`: the left column (Projects heading, each with an icon tile in its colour and the "where it's at" line, a status filter: Active, On hold, Done; "Not in a project" loose tasks), New project (name, icon picker of ~24 curated SF Symbols, colour from the calendar dot palette, optional goal sentence with "Plan it with AI" that fills steps from `proposeSteps` for review before creating), project menu (Rename, Icon and colour, Status: Active/On hold/Done/Archived, Not a project). On a loose task: "Make it a project" (createProject fromTask). Drag a loose task onto a project in the column to move it; drag a step onto another project too.
   - Wiring: the same agent adds `.tasks` to `AppModel.Mode` with ⌘3, the Segmented option "Tasks" in the title bar (CalendarView.swift's title bar switch, and wherever Mode is switched), RootView placement, Labels/`Verb` words, KeyHelp entries, `--demo` sample data (`Sources/WoozyMail/SampleProjects.swift` implementing ProjectSource in memory with the prototype's robot arm, Tidepool game, Fernhill rebrand, Site studio and the loose errands), and real wiring in `AppEnvironment.swift` (WoozyTodoBridge as ProjectSource, LocalProjectPlanner when available).
 
+## One list (without the engine)
+Without `woozyctl`, `TasksBackend` hands the screens `DatabaseProjects` (`Sources/WoozyMailTodo/DatabaseProjects.swift`),
+which is ProjectSource, TaskListSource and TodoBridge on the to-do bar's own database through `ProjectStore`
+(`Sources/WoozyTodoCore/ProjectStore.swift`). It keeps the rules in the table above, with the same refusal sentences:
+unique names ignoring case, `--from-task` taking the task's open subtasks in as steps it waits on, self links and loops
+refused ("That would make a loop: B already waits on A."), ideas as `section='someday'`, dissolve sending open tasks back
+with their links, apply-plan checked whole and written as one change. Each write is one transaction with task_logs rows
+and returns a change id; Undo restores exactly the rows that change touched and refuses if any changed since (last 50,
+in memory). The old `tasks.json` store is gone: its file is moved into the database once (docs/TASKS-FILE.md). With
+`woozyctl` installed everything above still goes through the engine, unchanged.
+
 ## Not in v1
 Milestones (the `milestones` table) are left untouched.
 

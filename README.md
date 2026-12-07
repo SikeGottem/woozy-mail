@@ -87,8 +87,9 @@ It starts when Woozy Mail opens and stays up when Mail quits. It comes back the 
 at login. To turn it off, untick **View > Show the To-Do Bar**; tick it again to bring it back. If the separate Woozy Todo
 app is installed, that one keeps the pill and the copy inside Woozy Mail stays out of its way.
 
-Its list is kept in `~/.openclaw/workspace/woozy.db` (the folder name is historic), which it makes the first time it
-runs, and it opens on a short tutorial. Some extras (suggestions from chats and mail, calendar blocks, Start in Claude)
+Its list is kept in `~/.openclaw/workspace/woozy.db` (the folder name is historic), which it (or Mail) makes the first
+time it runs, and it opens on a short tutorial. It is the same list as Mail's Tasks screen and Today list: a task added
+or ticked in one shows in the other within a few seconds. Some extras (suggestions from chats and mail, calendar blocks, Start in Claude)
 need the separate Woozy Todo engine and are simply not shown without it. Details: [docs/TODO-PANEL.md](docs/TODO-PANEL.md).
 
 ## Optional extras
@@ -98,9 +99,10 @@ need the separate Woozy Todo engine and are simply not shown without it. Details
   text and nothing else: no tools, no files. If it fails, the on-device model writes the draft.
 - **Outlook / Microsoft 365.** Needs a one-time app registration; see [docs/OUTLOOK-SETUP.md](docs/OUTLOOK-SETUP.md).
   It has not been tried against a real mailbox, and a work or university account may block it.
-- **Tasks.** The Tasks screen (projects, their steps and what each waits on) and the small Today list work out of the box,
-  kept in `tasks.json` (see [docs/TASKS-FILE.md](docs/TASKS-FILE.md)). If the separate Woozy Todo app is installed they
-  use its list instead. The Make task button on an email still needs Woozy Todo.
+- **Tasks.** The Tasks screen (projects, their steps and what each waits on), the small Today list and Make task on an
+  email work out of the box, on the same list as the to-do bar (see [docs/TASKS-FILE.md](docs/TASKS-FILE.md)). A step
+  that waits on another stays off the bar until that one is done. If the separate Woozy Todo engine is installed they use
+  it instead. An old `tasks.json` from an earlier version is moved in once and kept, renamed.
 
 ## Where your data lives
 
@@ -112,9 +114,13 @@ Everything is in `~/.woozy-mail/` on your Mac (set `WOOZY_MAIL_HOME` to use anot
 | `mail.db` | A cache of your inbox and the briefs. Safe to delete; mail is fetched again. |
 | `drafts.json` | Replies and emails you have typed and not sent. |
 | `calendar.json` | The last calendar seen, so it opens at once. |
-| `tasks.json` | Your projects and tasks, when Woozy Todo isn't installed. Plain JSON you (or a coding agent) can edit. |
+| `tasks-export.json` | A read-only copy of your projects and tasks as JSON, for you or a coding agent to read. Edits to it are not read back. |
+| `tasks.imported-<date>.json` | Your old `tasks.json`, kept after it was moved into the shared task list. |
 | `accounts.json` | Optional. Account labels and colours, and the Outlook client id. |
 | `woozy-mail.log` | A log of things that failed. Addresses are taken out and no subject or body is ever written. |
+
+Your projects and tasks themselves are not in this folder: they are in the to-do bar's database,
+`~/.openclaw/workspace/woozy.db` (`WOOZY_TODO_DB` moves it), shared by the bar and Mail.
 
 `profile.json` has two settings the card does not show, for anyone who wants to tune drafts by hand: `likeness` (a few
 words after "sounds like", used by the small on-device model) and the full `style` text.
