@@ -61,11 +61,17 @@ private func flatImage(_ white: CGFloat, in folder: URL, name: String) throws ->
     @Test func theFigureIsNowNextOrClear() {
         let now = at(14, 10)
         let running = HomeContent.next(now: now, coming: [event("Shoot", at(13), at(15)), event("Call", at(16))])
-        #expect(running == .init(label: "Now · until 3 pm", figure: "Now", pill: "Shoot"))
+        #expect(running == .init(label: "On now, ends", figure: "3 pm", title: "Shoot"))
         let next = HomeContent.next(now: now, coming: [event("Call", at(16, 30), at(17))])
-        #expect(next == .init(label: "Next", figure: "4:30 pm", pill: "Call"))
+        #expect(next == .init(label: "Next", figure: "4:30 pm", title: "Call"))
         #expect(HomeContent.next(now: now, coming: [event("Call", at(16), at(17))]).figure == "4 pm")
-        #expect(HomeContent.next(now: now, coming: []) == .init(label: "Next", figure: "Clear", pill: "Nothing more today"))
+        #expect(HomeContent.next(now: now, coming: []) == .init(label: "Today", figure: "Clear", title: "Nothing more on."))
+        // Each state says each word once.
+        for state in [running, next, HomeContent.next(now: now, coming: [])] {
+            let words = "\(state.label) \(state.figure) \(state.title)".lowercased().split(separator: " ").map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            #expect(!words.contains("now") || words.filter { $0 == "now" }.count == 1, "\(state)")
+            #expect(words.filter { $0 == state.figure.lowercased() }.count <= 1, "\(state)")
+        }
     }
 
     @Test func shortClockLeavesOutZeroMinutes() {
@@ -84,17 +90,19 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
         let model = await makeModel()
         let home = model.homeContent
         #expect(home.month == "November" && home.day == "26" && home.dateLine == "Thursday, 2026")
-        #expect(home.needCount == 3 && home.needPill == "3 need you")
+        #expect(home.needCount == 3)
         #expect(home.cards.map(\.id) == model.homeNeed.map(\.id), "the cards are the Needs you rows, in the list's order")
         #expect(home.cards.first?.title == "Draft the 4 December posts")
         #expect(home.cards.first?.meta == "Nadia · Freelance · 2:02 pm")
         #expect(home.cards.first?.pill == .init(words: "Due Fri", filled: false))
         #expect(home.sentence.hasPrefix("3 people need you. 2 events left today."), "one count drives the pill, the cards and the sentence")
         #expect(home.reading.isEmpty, "reading rows only when nothing needs him")
-        #expect(home.next.figure == "Now")
-        #expect(home.events.first?.now == true)
+        #expect(home.next == .init(label: "On now, ends", figure: "3 pm", title: "Draft Juniper posts"))
+        #expect(home.events.first?.now == true && home.events.first?.mark == .time("now"))
+        #expect(home.events.dropFirst().first?.mark == .time("4 pm"), "the calendar list reads as a schedule")
         #expect(!home.projects.isEmpty && home.projects.count <= HomeContent.projectCap)
-        #expect(home.projects.allSatisfy { $0.meta.contains("Doing now") || $0.meta.contains("can start") || $0.meta.contains("Can start") })
+        #expect(home.todos.allSatisfy { $0.mark == .todo && $0.opens == .tasks }, "a to-do opens Tasks; it is never ticked from Home")
+        #expect(home.projects.allSatisfy { ($0.meta ?? "").contains("Doing now") || ($0.meta ?? "").contains("can start") || ($0.meta ?? "").contains("Can start") })
     }
 
     @Test func cardsStopAtSixAndSayHowManyMore() async {
@@ -108,7 +116,7 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
         let home = HomeContent.make(now: snapshotNow, need: rows, reading: [], drafted: { _ in false }, allDay: [], coming: [], projects: [], todos: [])
         #expect(home.cards.count == 6)
         #expect(home.more == 2)
-        #expect(home.needPill == "8 need you")
+        #expect(home.needCount == 8 && home.sentence == "8 people need you.", "the count is said once, in the sentence")
         #expect(home.cards.map(\.id) == Array(rows.prefix(6)).map(\.id))
     }
 
@@ -129,8 +137,15 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
         for row in model.homeNeed { model.markHandled(row.id) }
         let home = model.homeContent
         #expect(home.cards.isEmpty && home.needCount == 0)
-        #expect(home.needPill == "All clear")
         #expect(!home.reading.isEmpty && home.reading.count <= HomeContent.readingCap)
+        // Handled and just-for-reading mail is named by who wrote and what about, never by an ask.
+        let asks = Set(model.allGroups.main.compactMap { $0.brief?.ask } + model.allGroups.fyi.compactMap { $0.brief?.ask })
+        for row in home.reading {
+            #expect(!asks.contains(row.title) && !(row.meta.map { asks.contains(where: $0.contains) } ?? false), "\(row.title) reads as an ask")
+            guard case .account = row.mark else { Issue.record("reading rows lead with the account's square"); continue }
+        }
+        #expect(home.reading.first?.title == "Nadia")
+        #expect(home.reading.first?.meta?.hasSuffix("· 2:02 pm") == true)
         #expect(!home.sentence.contains("need you"))
     }
 
@@ -230,10 +245,10 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
         let model = AppModel(service: sample, calendar: calendar, clock: { clock.now })
         await calendar.refresh()
         model.apply(sample.current)
-        #expect(model.homeContent.next.figure == "Now")
+        #expect(model.homeContent.next.label == "On now, ends")
         clock.now = at(15, 1)
         calendar.tick()
-        #expect(model.homeContent.next == .init(label: "Next", figure: "4 pm", pill: "Tidepool playtest with Kofi and Marek"))
+        #expect(model.homeContent.next == .init(label: "Next", figure: "4 pm", title: "Tidepool playtest with Kofi and Marek"))
         #expect(model.homeContent.sentence.contains("1 event left today."))
     }
 
@@ -268,7 +283,7 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
                 for ic in [false, true] {
                     for accent in Self.accents {
                         let ink = theme.ink(dark: dark, increaseContrast: ic, accent: AccentColour.parse(accent), installed: { _ in false })
-                        let look = HomeLook.make(ink: ink)
+                        let look = HomeLook.make(ink: ink, picked: AccentColour.parse(accent))
                         for pair in HomeLook.pairs(ink: ink, look: look) where pair.ratio < 4.5 {
                             failures.append("\(theme.id) \(dark ? "dark" : "light")\(ic ? " IC" : "") \(accent ?? "own"): \(pair.name) \(String(format: "%.2f", pair.ratio))")
                         }
@@ -277,6 +292,24 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
             }
         }
         #expect(failures.isEmpty, "\(failures.prefix(20).joined(separator: "\n"))")
+    }
+
+    /// One flat colour from the theme: Classic's navy keeps its accent's hue; a picked accent keeps its hue and only goes deep.
+    @Test func thePanelIsOneDeepColourFromTheThemeOrThePick() {
+        let classic = Theme.classic.ink(dark: false, increaseContrast: false)
+        let navy = HomeLook.make(ink: classic).ground
+        #expect(abs(HomeLook.hsl(navy).0 - HomeLook.hsl(Contrast.RGBA(classic.accent)).0) < 0.02)
+        #expect(navy.luminance < 0.06, "deep, not a mid tone")
+        for hex in ["#C2410C", "#FFFF00", "#7CFC00", "#FF2D95"] {
+            let pick = AccentColour.parse(hex)!
+            let ground = HomeLook.make(ink: classic, picked: pick).ground
+            #expect(abs(HomeLook.hsl(ground).0 - HomeLook.hsl(pick).0) < 0.02, "\(hex) keeps its hue")
+            #expect(Contrast.ratio(Contrast.RGBA(1, 1, 1, HomeLook.quiet), on: ground) >= 4.5)
+        }
+        for theme in Theme.all {
+            let look = HomeLook.make(ink: theme.ink(dark: true, increaseContrast: false))
+            #expect(look.brightest == look.darkest && look.veilOpacity == 0, "\(theme.id): no gradient, no veil without a picture")
+        }
     }
 
     @Test func theVeilThickensOverABrightPicture() throws {

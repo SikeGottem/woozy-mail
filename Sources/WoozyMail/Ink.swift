@@ -260,8 +260,7 @@ extension View {
 
 // MARK: - Shape, space and depth tokens (Todo's ThemeShape values)
 
-/// Home's own sizes, after the reference the owner picked: a huge date, a big figure, tiny tracked labels and small pills.
-/// Only Home uses these (DESIGN.md, Home).
+/// Home's two figure sizes, the only sizes outside the type scale (DESIGN.md, Home): the date and the next event's time.
 enum HomeType {
     /// The month and day, heavy, in two tight lines.
     static let date: CGFloat = 64
@@ -269,18 +268,6 @@ enum HomeType {
     static let dateNarrow: CGFloat = 44
     /// The next event's time, heavy.
     static let figure: CGFloat = 36
-    /// A card's title; the sentence and the line under the date.
-    static let cardTitle: CGFloat = 15
-    /// A quiet list item's title.
-    static let listTitle: CGFloat = 13
-    /// Meta lines under titles.
-    static let meta: CGFloat = 12
-    /// The tracked uppercase labels.
-    static let label: CGFloat = 11
-    static let labelTracking: CGFloat = 1.4
-    /// Words in a pill, uppercase.
-    static let pill: CGFloat = 10
-    static let pillTracking: CGFloat = 0.6
 }
 
 /// Home's spacing and shapes.
@@ -296,6 +283,10 @@ enum HomeSpace {
     /// The square bullet in the quiet lists.
     static let bullet: CGFloat = 6
     static let pillHeight: CGFloat = 20
+    /// The leading column an event's time sits in, so the calendar list reads as a schedule.
+    static let timeColumn: CGFloat = 52
+    /// A to-do's hollow circle.
+    static let todoCircle: CGFloat = 10
     /// How long the date's two lines sit apart: tight, as one block.
     static let dateLeading: CGFloat = -0.24
 }

@@ -1,4 +1,4 @@
-// The Home screen: one rounded panel laid on a soft picture under a theme-tinted veil, in three columns split by hairlines: the date, a sentence and the next event at the left; the emails that need him as frosted cards in the middle; today's events and the projects' next steps as quiet lists at the right. In a narrow window the three stack and scroll.
+// The Home screen: one rounded panel in one flat, deep colour from the theme (or the owner's darkened picture under a flat veil of it), in three columns split by hairlines: the date, a sentence and the next event at the left; the emails that need him as cards in the middle; today's schedule and the projects' next steps as quiet lists at the right. In a narrow window the three stack and scroll.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -7,6 +7,7 @@ struct HomeScreen: View {
     @Bindable var model: AppModel
     var compact: Bool
     @Environment(\.ink) private var ink
+    @Environment(\.accentHex) private var accentHex
     @Environment(\.isSnapshot) private var isSnapshot
 
     /// The panel starts under the title bar's switch.
@@ -15,12 +16,12 @@ struct HomeScreen: View {
 
     var body: some View {
         let content = model.homeContent
-        let look = HomeLook.make(ink: ink, picture: model.homePicture.map { ($0.bright, $0.dark) })
+        let look = HomeLook.make(ink: ink, picked: AccentColour.parse(accentHex), picture: model.homePicture.map { ($0.bright, $0.dark) })
         let shape = RoundedRectangle(cornerRadius: ink.radius.sheet, style: .continuous)
         ZStack {
             HomeBackdrop(look: look, picture: model.homePicture)
             Group {
-                if compact { narrow(content, look: look) } else { wide(content, look: look) }
+                if compact { narrow(content) } else { wide(content) }
             }
             .environment(\.homeLook, look)
         }
@@ -35,7 +36,7 @@ struct HomeScreen: View {
 
     // MARK: Wide: three columns
 
-    private func wide(_ content: HomeContent, look: HomeLook) -> some View {
+    private func wide(_ content: HomeContent) -> some View {
         GeometryReader { proxy in
             let inner = proxy.size.width - HomeSpace.panel * 2
             HStack(alignment: .top, spacing: 0) {
@@ -59,7 +60,7 @@ struct HomeScreen: View {
 
     // MARK: Narrow: stacked, scrolling
 
-    @ViewBuilder private func narrow(_ content: HomeContent, look: HomeLook) -> some View {
+    @ViewBuilder private func narrow(_ content: HomeContent) -> some View {
         let stack = VStack(alignment: .leading, spacing: Space.xxl) {
             leftColumn(content, narrow: true)
             HomeHairline(vertical: false)
@@ -95,13 +96,12 @@ struct HomeScreen: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(content.month) \(content.day)")
             Text(content.dateLine)
-                .font(ink.face.font(size: HomeType.cardTitle, weight: .regular))
+                .type(.body)
                 .foregroundStyle(.white.opacity(HomeLook.quiet))
                 .padding(.top, Space.s)
             Text(content.sentence)
-                .font(ink.face.font(size: HomeType.cardTitle, weight: .regular))
+                .type(.body)
                 .foregroundStyle(.white)
-                .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Space.xl)
             if narrow {
@@ -115,25 +115,31 @@ struct HomeScreen: View {
         .accessibilityLabel("Today")
     }
 
+    /// The label, the figure and the title, each saying something the others don't.
     private func nextBlock(_ next: HomeContent.Next) -> some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            HomeLabel(text: next.label)
-            Text(next.figure)
-                .font(ink.face.font(size: HomeType.figure, weight: .heavy))
-                .tracking(-0.5)
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            Button {
-                model.show(.calendar)
-                model.calendar.showToday()
-            } label: {
-                HomeWhitePill(text: next.pill)
+        Button {
+            model.show(.calendar)
+            model.calendar.showToday()
+        } label: {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HomeLabel(text: next.label)
+                Text(next.figure)
+                    .font(ink.face.font(size: HomeType.figure, weight: .heavy))
+                    .tracking(-0.5)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(next.title)
+                    .type(.body)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
             }
-            .buttonStyle(.plain)
-            .modifier(HomeFocusRing(radius: HomeSpace.pillHeight / 2 + 2))
-            .help(next.figure == "Clear" ? "Open the calendar" : "\(next.pill). Open the calendar on today")
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .modifier(HomeFocusRing(radius: ink.radius.compact))
+        .help("Open the calendar on today")
         .accessibilityElement(children: .combine)
     }
 
@@ -159,18 +165,12 @@ private struct NeedsColumn: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: HomeSpace.cardGap) {
-            HStack(alignment: .center) {
-                HomeLabel(text: "Needs you")
-                Spacer(minLength: Space.s)
-                // Kept out of the line's height, so this label sits level with the other columns'.
-                HomeCountPill(text: content.needPill).padding(.vertical, -8)
-            }
-            .padding(.bottom, Space.m - HomeSpace.cardGap + Space.s)
+            // No count here: the sentence at the left says how many, and the cards show them.
+            HomeLabel(text: "Needs you").padding(.bottom, Space.s)
             if content.cards.isEmpty {
                 Text("Nobody is waiting on you.")
-                    .font(ink.face.font(size: HomeType.cardTitle, weight: .regular))
+                    .type(.body)
                     .foregroundStyle(.white)
-                    .padding(.top, Space.xs)
                 if !content.reading.isEmpty {
                     HomeLabel(text: "Just for reading").padding(.top, Space.xl)
                     HomeList(rows: content.reading) { model.openHome($0) }
@@ -182,7 +182,7 @@ private struct NeedsColumn: View {
                 if content.more > 0 {
                     Button { model.openMoreNeeding() } label: {
                         Text("\(content.more) more")
-                            .font(ink.face.font(size: HomeType.meta, weight: .semibold))
+                            .type(.note, .semibold)
                             .foregroundStyle(.white.opacity(HomeLook.quiet))
                             .padding(.vertical, Space.xs)
                             .contentShape(Rectangle())
@@ -204,7 +204,6 @@ private struct NeedsColumn: View {
 private struct SideLists: View {
     @Bindable var model: AppModel
     var content: HomeContent
-    @Environment(\.ink) private var ink
 
     var body: some View {
         // The loose to-dos come only when there is room for them under the projects.
@@ -218,7 +217,7 @@ private struct SideLists: View {
 
     private func lists(todos: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HomeLabel(text: "Calendar · today")
+            HomeLabel(text: "Calendar today")
             if content.events.isEmpty {
                 quiet("Nothing on today.")
             } else {
@@ -242,7 +241,7 @@ private struct SideLists: View {
 
     private func quiet(_ words: String) -> some View {
         Text(words)
-            .font(ink.face.font(size: HomeType.listTitle, weight: .regular))
+            .type(.note)
             .foregroundStyle(.white.opacity(HomeLook.quiet))
             .padding(.top, Space.m)
     }
@@ -250,18 +249,15 @@ private struct SideLists: View {
 
 // MARK: - Pieces
 
-/// A tiny tracked uppercase label in quiet white, read as a heading.
+/// A label in the app's own section style: note, semibold, sentence case, in quiet white, read as a heading.
 struct HomeLabel: View {
     var text: String
-    @Environment(\.ink) private var ink
 
     var body: some View {
-        Text(text.uppercased())
-            .font(ink.face.font(size: HomeType.label, weight: .semibold))
-            .tracking(HomeType.labelTracking)
+        Text(text)
+            .type(.note, .semibold)
             .foregroundStyle(.white.opacity(HomeLook.quiet))
             .lineLimit(1)
-            .accessibilityLabel(text)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -278,67 +274,29 @@ private struct HomeHairline: View {
     }
 }
 
-/// The count beside "Needs you": white words in a see-through white pill.
-private struct HomeCountPill: View {
-    var text: String
-    @Environment(\.ink) private var ink
-
-    var body: some View {
-        Text(text)
-            .font(ink.face.font(size: HomeType.meta, weight: .medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, Space.m - Space.xs)
-            .frame(height: HomeSpace.pillHeight + 4)
-            .background(Capsule().fill(.white.opacity(HomeLook.countPill)))
-    }
-}
-
-/// The left column's pill: white, with a dot in the veil's colour and the event's title in small uppercase.
-private struct HomeWhitePill: View {
-    var text: String
-    @Environment(\.ink) private var ink
-    @Environment(\.homeLook) private var look
-
-    var body: some View {
-        HStack(spacing: Space.s - 2) {
-            Circle().fill(look.veil.color).frame(width: 6, height: 6)
-            Text(text.uppercased())
-                .font(ink.face.font(size: HomeType.pill, weight: .bold))
-                .tracking(HomeType.pillTracking)
-                .foregroundStyle(look.veil.color)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .padding(.horizontal, Space.m - 2)
-        .frame(height: HomeSpace.pillHeight + 4)
-        .background(Capsule().fill(.white.opacity(HomeLook.whitePill)))
-        .accessibilityLabel(text)
-    }
-}
-
-/// One email that needs him: a frosted card with the account's bar, the ask, who and when, and a pill for what is pressing.
+/// One email that needs him: a plain card with the account's bar, the ask, who and when, and a pill for what is pressing.
 private struct HomeCard: View {
     var card: HomeContent.Card
     var picked: Bool
     var open: () -> Void
     @Environment(\.ink) private var ink
     @Environment(\.homeLook) private var look
-    @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.homeHoverOff) private var hoverOff
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: ink.radius.box, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
         Button(action: open) {
             HStack(spacing: Space.m) {
                 Capsule().fill(ink.accountDot(card.account))
                     .frame(width: HomeSpace.bar.width, height: HomeSpace.bar.height)
-                VStack(alignment: .leading, spacing: Space.hair) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(card.title)
-                        .font(ink.face.font(size: HomeType.cardTitle, weight: .medium))
+                        .type(.body, .medium)
                         .foregroundStyle(ink.primary)
                         .lineLimit(1)
                     Text(card.meta)
-                        .font(ink.face.font(size: HomeType.meta, weight: .regular))
+                        .type(.note)
                         .foregroundStyle(ink.secondary)
                         .lineLimit(1)
                 }
@@ -348,20 +306,15 @@ private struct HomeCard: View {
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.s)
             .frame(minHeight: HomeSpace.card)
-            .background {
-                ZStack {
-                    if !isSnapshot, !ink.increaseContrast { shape.fill(.ultraThinMaterial) }
-                    shape.fill(look.card.with(alpha: min(1, look.card.a + (hovering ? 0.08 : 0))).color)
-                }
-            }
+            .background(shape.fill(look.card.with(alpha: min(1, look.card.a + (hovering ? 0.06 : 0))).color))
             .overlay {
                 if picked { shape.inset(by: -3).strokeBorder(.white.opacity(0.9), lineWidth: Stroke.ring) }
             }
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .modifier(HomeFocusRing(radius: ink.radius.box))
-        .onHover { hovering = $0 }
+        .modifier(HomeFocusRing(radius: ink.radius.card))
+        .onHover { hovering = $0 && !hoverOff }
         .animation(Moves.hover, value: hovering)
         .help("Open in Mail")
         .accessibilityElement(children: .ignore)
@@ -370,25 +323,24 @@ private struct HomeCard: View {
     }
 }
 
-/// A card's trailing pill: filled in the accent when pressing, pale otherwise; small uppercase words.
+/// A card's trailing pill, only for a fact nothing else on the card says: filled in the accent when pressing, pale otherwise.
 private struct HomeCardPill: View {
     var pill: HomeContent.Pill
     @Environment(\.ink) private var ink
 
     var body: some View {
-        Text(pill.words.uppercased())
-            .font(ink.face.font(size: HomeType.pill, weight: .bold))
-            .tracking(HomeType.pillTracking)
+        Text(pill.words)
+            .type(.small, .semibold)
             .foregroundStyle(pill.filled ? ink.onAccent : ink.primary)
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, Space.s)
             .frame(height: HomeSpace.pillHeight)
-            .background(Capsule().fill(pill.filled ? ink.accent : ink.selection))
+            .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(pill.filled ? ink.accent : ink.selection))
     }
 }
 
-/// A quiet list straight on the veil: a square bullet, a white title of up to two lines, a quiet meta line, hairlines between.
+/// A quiet list straight on the panel: its mark, a white title of up to two lines, a quiet meta line, hairlines between.
 private struct HomeList: View {
     var rows: [HomeContent.Row]
     var open: (HomeContent.Row.Opens) -> Void
@@ -410,23 +362,26 @@ private struct HomeListRow: View {
     var row: HomeContent.Row
     var open: () -> Void
     @Environment(\.ink) private var ink
+    @Environment(\.homeHoverOff) private var hoverOff
     @State private var hovering = false
 
     var body: some View {
         Button(action: open) {
             HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                bullet.alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                lead
                 VStack(alignment: .leading, spacing: Space.hair) {
                     Text(row.title)
-                        .font(ink.face.font(size: HomeType.listTitle, weight: row.now ? .semibold : .regular))
+                        .type(.note, row.now ? .semibold : .regular)
                         .foregroundStyle(.white)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(row.meta)
-                        .font(ink.face.font(size: HomeType.meta, weight: .regular))
-                        .foregroundStyle(.white.opacity(HomeLook.quiet))
-                        .lineLimit(1)
+                    if let meta = row.meta {
+                        Text(meta)
+                            .type(.small)
+                            .foregroundStyle(.white.opacity(HomeLook.quiet))
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -440,78 +395,90 @@ private struct HomeListRow: View {
         }
         .buttonStyle(.plain)
         .modifier(HomeFocusRing(radius: ink.radius.compact))
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0 && !hoverOff }
         .animation(Moves.hover, value: hovering)
+        .help(help)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(row.now ? "Now. " : "")\(row.title), \(row.meta)")
+        .accessibilityLabel(spoken)
         .accessibilityAddTraits(.isButton)
     }
 
-    @ViewBuilder private var bullet: some View {
-        if row.now {
-            Circle().fill(.white).frame(width: HomeSpace.bullet + 2, height: HomeSpace.bullet + 2)
-                .overlay(Circle().strokeBorder(.white.opacity(0.4), lineWidth: 3).padding(-3))
-        } else if let project = row.project {
-            Rectangle().fill(ink.projectColour(project)).frame(width: HomeSpace.bullet, height: HomeSpace.bullet)
-                .overlay(Rectangle().strokeBorder(.white.opacity(0.6), lineWidth: 0.5))
-        } else {
-            Rectangle().fill(.white).frame(width: HomeSpace.bullet, height: HomeSpace.bullet)
+    @ViewBuilder private var lead: some View {
+        switch row.mark {
+        case .time(let time):
+            Text(time)
+                .type(.small, row.now ? .semibold : .regular)
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(row.now ? 1 : HomeLook.quiet))
+                .lineLimit(1)
+                .frame(width: HomeSpace.timeColumn, alignment: .leading)
+        case .project(let project):
+            square(ink.projectColour(project))
+        case .account(let account):
+            square(ink.accountDot(account))
+        case .todo:
+            // The app's own to-do circle. A click here opens Tasks; it never ticks the task.
+            Circle().strokeBorder(.white.opacity(HomeLook.quiet), lineWidth: Stroke.outline)
+                .frame(width: HomeSpace.todoCircle, height: HomeSpace.todoCircle)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
         }
+    }
+
+    private func square(_ colour: Color) -> some View {
+        Rectangle().fill(colour).frame(width: HomeSpace.bullet, height: HomeSpace.bullet)
+            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+    }
+
+    private var help: String {
+        switch row.opens {
+        case .email: "Open in Mail"
+        case .event: "Open in the calendar"
+        case .project: "Open the project"
+        case .tasks: "Open Tasks"
+        }
+    }
+
+    private var spoken: String {
+        var parts: [String] = []
+        if case .time(let time) = row.mark { parts.append(time) }
+        parts.append(row.title)
+        if let meta = row.meta { parts.append(meta) }
+        return parts.joined(separator: ", ")
     }
 }
 
 // MARK: - The backdrop
 
-/// His picture, softly blurred, or large blurred fields of the theme's colours, under the veil.
+/// One flat colour; or his picture, darkened and softly blurred, under a flat veil of that colour.
 private struct HomeBackdrop: View {
     var look: HomeLook
     var picture: HomePicture?
-    @Environment(\.ink) private var ink
-
-    /// Where the fields sit and how big they are, as parts of the panel: never busy, always the same.
-    private static let spots: [(x: CGFloat, y: CGFloat, size: CGFloat)] = [(0.12, 0.18, 0.75), (0.88, 0.12, 0.6), (0.62, 0.92, 0.8), (0.05, 0.95, 0.5)]
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
             ZStack {
+                look.ground.color
                 if let picture {
                     Image(decorative: picture.image, scale: 1)
                         .resizable()
                         .scaledToFill()
                         .frame(width: size.width, height: size.height)
-                        .blur(radius: 10, opaque: true)
+                        .blur(radius: 6, opaque: true)
                         .clipped()
-                } else if ink.increaseContrast {
-                    // Increase Contrast flattens the ground: the base alone.
-                    look.base.color
-                } else {
-                    look.base.color
-                    ForEach(Array(zip(look.fields, Self.spots).enumerated()), id: \.offset) { _, pair in
-                        let (field, spot) = pair
-                        let diameter = max(size.width, size.height) * spot.size
-                        Circle().fill(field.color)
-                            .frame(width: diameter, height: diameter)
-                            .position(x: size.width * spot.x, y: size.height * spot.y)
-                    }
-                    .blur(radius: max(size.width, size.height) * 0.12)
+                    // Darken the picture itself first, so the veil can stay light.
+                    Color(white: look.darken).blendMode(.multiply)
+                    look.ground.with(alpha: look.veilOpacity).color
                 }
-                look.veil.with(alpha: look.veilOpacity).color
             }
-            .drawingGroup()
+            .compositingGroup()
         }
         .accessibilityHidden(true)
     }
 }
 
-extension EnvironmentValues {
-    /// Home's colours, for the pieces drawn on its veil.
-    @Entry var homeLook: HomeLook = HomeLook(base: .init(0, 0, 0), fields: [], veil: .init(0, 0, 0), veilOpacity: 1,
-                                            brightest: .init(0, 0, 0), darkest: .init(0, 0, 0), card: .init(1, 1, 1, 0.8))
-}
-
-/// The keyboard focus ring on Home: white, since the accent may not read on the veil; drawn only with keyboard navigation on,
-/// as `FocusRing` is.
+/// The keyboard focus ring on Home: white, since the accent may not read on the panel; drawn only with keyboard navigation
+/// on, as `FocusRing` is.
 private struct HomeFocusRing: ViewModifier {
     var radius: CGFloat
     @Environment(\.isFocused) private var focused
@@ -526,4 +493,12 @@ private struct HomeFocusRing: ViewModifier {
             }
         }
     }
+}
+
+extension EnvironmentValues {
+    /// Live pictures only: the pointer over the screen while they are taken is not his, so nothing lights under it.
+    @Entry var homeHoverOff = false
+    /// Home's colours, for the pieces drawn on its panel.
+    @Entry var homeLook: HomeLook = HomeLook(ground: .init(0, 0, 0), darken: 1, veilOpacity: 0, brightest: .init(0, 0, 0),
+                                            darkest: .init(0, 0, 0), card: .init(1, 1, 1, 0.88))
 }
