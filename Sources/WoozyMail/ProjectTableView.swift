@@ -209,7 +209,7 @@ private struct TableSectionHeader: View {
                 Spacer(minLength: 0)
             }
             .frame(minHeight: Height.compact)
-            .background(RoundedRectangle(cornerRadius: Radius.compact, style: .continuous).fill(targeted ? ink.hover : .clear).padding(.horizontal, -Edge.word))
+            .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(targeted ? ink.hover : .clear).padding(.horizontal, -Edge.word))
             .padding(.top, Space.xl)
             .padding(.bottom, Space.xs)
             .liveOnly {
@@ -253,7 +253,7 @@ private struct TableRowView: View {
         }
         .frame(minHeight: Height.regular)
         .padding(.vertical, Space.xs)
-        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? ink.hover : .clear).padding(.horizontal, -Space.s))
+        .background(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous).fill(hovering ? ink.hover : .clear).padding(.horizontal, -Space.s))
         .overlay(alignment: .bottom) { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
         .onHover { hovering = $0 }
         .liveOnly {

@@ -131,7 +131,7 @@ struct Well: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         content
             .padding(.horizontal, Space.s)
             .frame(minHeight: Height.compact)
@@ -204,6 +204,7 @@ struct FilledWord: View {
     var on = false
     var fills = false
     var action: () -> Void
+    @Environment(\.ink) private var ink
 
     var body: some View {
         Button(action: action) {
@@ -216,7 +217,7 @@ struct FilledWord: View {
                 .well(focused: on)
         }
         // A field never scales.
-        .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
         .fixedSize(horizontal: !fills, vertical: false)
     }
 }
@@ -247,7 +248,7 @@ struct ChipFace<Trailing: View>: View {
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let hot = hovering && enabled
         let filled = kind == .file || kind == .detail
         HStack(spacing: kind == .file ? Space.s : (kind == .detail ? Space.xs : 6)) {
@@ -304,6 +305,7 @@ extension ChipFace where Trailing == EmptyView {
 
 /// A chip as a button: a choice among a few (reply directions), a thing to add, or a detail to add to a form.
 struct Chip: View {
+    @Environment(\.ink) private var ink
     var kind: ChipKind = .choice
     var title: String
     /// A detail chip's glyph.
@@ -318,7 +320,7 @@ struct Chip: View {
 
     var body: some View {
         Button(action: action) { ChipFace(kind: kind, title: title, on: on, hovering: hovering, busy: busy, icon: icon) }
-            .buttonStyle(FaceStyle(radius: Radius.compact))
+            .buttonStyle(FaceStyle(radius: ink.radius.compact))
             .fixedSize()
             .onHover { hovering = $0 }
             // Like a text button, a face of words hangs past them so they sit on the text edge; a filled one sits on it.
@@ -331,6 +333,7 @@ struct Chip: View {
 /// An add or detail chip that opens a menu of choices: picking one adds it ("+ Add", a bell and Alert). Drawn as its face in
 /// pictures.
 struct ChipMenu<Items: View>: View {
+    @Environment(\.ink) private var ink
     var title: String
     var kind: ChipKind = .add
     /// A detail chip's glyph.
@@ -346,7 +349,7 @@ struct ChipMenu<Items: View>: View {
         } else {
             Menu { items } label: { ChipFace(kind: kind, title: title, hovering: hovering, icon: icon) }
                 .menuStyle(.button)
-                .buttonStyle(FaceStyle(radius: Radius.compact))
+                .buttonStyle(FaceStyle(radius: ink.radius.compact))
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .onHover { hovering = $0 }
@@ -385,7 +388,7 @@ struct SwitchToggle: View {
             .frame(minHeight: Height.compact)
             .contentShape(Rectangle())
         }
-        .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
         .fixedSize()
         .onHover { hovering = $0 }
         .modifier(OptionalHelp(help: help))
@@ -402,8 +405,9 @@ struct SwitchToggle: View {
             .overlay { if ink.increaseContrast && !on { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
             .overlay {
                 Circle()
-                    // In dark mode `raised` would sink into the track, so the knob is the light secondary ink.
-                    .fill(ink.isDark ? ink.secondary : ink.raised)
+                    // On, the knob is the ink drawn on the accent (black or white, whichever reads on it in this theme and with any
+                    // picked accent). Off, in dark mode `raised` would sink into the track, so it is the light secondary ink.
+                    .fill(on ? ink.onAccent : (ink.isDark ? ink.secondary : ink.raised))
                     .overlay(Circle().strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
                     .frame(width: Self.knob, height: Self.knob)
                     .offset(x: on ? travel : -travel)
@@ -429,7 +433,7 @@ private struct MenuWordFace: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         HStack(spacing: 6) {
             if let dot { Dot(color: dot, size: 8) }
             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -476,7 +480,7 @@ struct MenuWord<Items: View>: View {
             } else {
                 Menu { items } label: { face }
                     .menuStyle(.button)
-                    .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+                    .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .onHover { hovering = $0 }
@@ -618,7 +622,7 @@ struct Dropdown<Items: View>: View {
         } else {
             Menu { items } label: { face }
                 .menuStyle(.button)
-                .buttonStyle(FaceStyle(radius: Radius.control, scales: false))
+                .buttonStyle(FaceStyle(radius: ink.radius.control, scales: false))
                 .menuIndicator(.hidden)
                 .accessibilityLabel(label)
                 .accessibilityValue(title + (tail ?? ""))
@@ -638,7 +642,7 @@ struct BoxField: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: multiline ? Radius.box : Radius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: multiline ? ink.radius.box : ink.radius.control, style: .continuous)
         content
             .padding(.horizontal, Space.m)
             .padding(.vertical, Space.s)

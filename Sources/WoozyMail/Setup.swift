@@ -1,10 +1,11 @@
-// The setup card (your name, the two sign-offs, how you write) shown over the window on first launch and from the app menu, and the card in the reading pane that says how to connect a mail account when there is none.
+// The setup card (your name, the two sign-offs, how you write) shown over the window on first launch, and as Settings (the theme above it) from the app menu, and the card in the reading pane that says how to connect a mail account when there is none.
 import SwiftUI
 import WoozyMailCore
 
 struct SetupCard: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
     @FocusState private var focus: Field?
 
     enum Field: Hashable { case name, casual, formal, style }
@@ -16,9 +17,27 @@ struct SetupCard: View {
                 ink.sidebar.opacity(0.94).ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {}
-                card
-                    .frame(maxWidth: 520)
-                    .padding(Space.l)
+                if isSnapshot {
+                    card
+                        .frame(maxWidth: 520)
+                        .padding(Space.l)
+                } else {
+                    // Settings is taller than a short window: it scrolls there, and sits in the middle where it fits.
+                    GeometryReader { proxy in
+                        ScrollViewReader { reader in
+                            ScrollView(.vertical) {
+                                card
+                                    .frame(maxWidth: 520)
+                                    .padding(Space.l)
+                                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .scrollIndicators(.automatic)
+                            // From the command bar's Accent colour…: that row in view.
+                            .onAppear { if model.setup?.atAccent == true { reader.scrollTo(AccentRow.id, anchor: .center) } }
+                        }
+                    }
+                }
             }
             .onAppear { focus = .name }
         }
@@ -26,10 +45,22 @@ struct SetupCard: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text("Whose mail is this?").type(.title, .bold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
-                Text("Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click.")
-                    .type(.body).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.setup?.showsThemes == true {
+                // Settings: the theme first, worn at once, outside Save and Cancel; then whose mail this is.
+                Text("Settings").type(.title, .bold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
+                ThemePicker(model: model)
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text("Whose mail is this?").type(.body, .semibold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
+                    Text("Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click.")
+                        .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, Space.s)
+            } else {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text("Whose mail is this?").type(.title, .bold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
+                    Text("Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click.")
+                        .type(.body).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             field("Your name", text: name, placeholder: "First and last name", field: .name)
             field("Sign-off for people you know", text: casual, placeholder: "Cheers, Alex C", field: .casual)
@@ -55,9 +86,9 @@ struct SetupCard: View {
             .padding(.top, Space.xs)
         }
         .padding(Space.l)
-        .background(RoundedRectangle(cornerRadius: Radius.modal, style: .continuous).fill(ink.paper))
+        .background(RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous).fill(ink.paper))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Whose mail is this?")
+        .accessibilityLabel(model.setup?.showsThemes == true ? "Settings" : "Whose mail is this?")
     }
 
     private func field(_ label: String, text: Binding<String>, placeholder: String, field: Field) -> some View {

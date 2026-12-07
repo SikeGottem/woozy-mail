@@ -1,4 +1,4 @@
-// Throwaway smoke test: feeds saved real get-project JSON through TrunkLayout when WOOZY_SMOKE_DIR is set, and reports per project.
+// Throwaway smoke test: feeds saved real get-project JSON through FlowLayout when WOOZY_SMOKE_DIR is set, and reports per project.
 import Foundation
 import Testing
 import WoozyMailCore
@@ -41,22 +41,19 @@ import WoozyMailCore
     }
 
     static func check(_ name: String, _ detail: ProjectDetail, _ out: inout [String]) {
-        let l = TrunkLayout(detail: detail)
+        let l = FlowLayout(detail: detail)
         let drawn = detail.steps.filter { !$0.isIdea && $0.status != .skipped }
         var odd: [String] = []
-        let cells = l.nodes.map { [$0.lane, $0.row] }
-        if Set(cells).count != cells.count { odd.append("SHARED CELL") }
         if l.nodes.count != drawn.count { odd.append("nodes \(l.nodes.count) != drawn \(drawn.count)") }
-        if l.wires.contains(where: { $0.toRow <= $0.fromRow }) { odd.append("WIRE NOT DOWNWARD") }
-        if l.nodes.contains(where: { $0.lane < 0 || $0.lane >= 4 }) { odd.append("LANE OUT OF RANGE") }
+        if l.links.contains(where: { l.card($0.from)!.column >= l.card($0.to)!.column }) { odd.append("LINK NOT RIGHTWARD") }
         let loops = Self.loopIDs(detail.steps)
         if !loops.isEmpty && l.ignoredLinks.isEmpty { odd.append("loop in data but no link ignored") }
         if loops.isEmpty && !l.ignoredLinks.isEmpty { odd.append("link ignored without a loop") }
         let titleless = detail.steps.filter { $0.title.trimmingCharacters(in: .whitespaces).isEmpty }.count
         if titleless > 0 { odd.append("\(titleless) empty titles") }
         let long = detail.steps.map(\.title.count).max() ?? 0
-        let lanes = Set(l.nodes.map(\.lane)).sorted()
-        out.append("\(name): steps=\(detail.steps.count) drawn=\(drawn.count) ideas=\(detail.steps.filter(\.isIdea).count) skipped=\(detail.steps.filter { $0.status == .skipped }.count) ext=\(detail.external.count) stubs=\(l.stubs.count) wires=\(l.wires.count) lanes=\(lanes) laneCount=\(l.laneCount) rows=\(l.rowCount) labels=\(l.laneLabels.count) goal=\(l.goalID.map(String.init) ?? "nil") nowLine=\(l.nowLineAfterRow.map(String.init) ?? "nil") done=\(l.doneCount) canStart=\(l.canStartCount) ignored=\(l.ignoredLinks.count) maxTitle=\(long) odd=\(odd.isEmpty ? "none" : odd.joined(separator: "; "))")
+        let stages = l.cards.filter { $0.kind == .stage }.map(\.stepIDs.count)
+        out.append("\(name): steps=\(detail.steps.count) drawn=\(drawn.count) ideas=\(detail.steps.filter(\.isIdea).count) skipped=\(detail.steps.filter { $0.status == .skipped }.count) ext=\(detail.external.count) links=\(l.links.count) columns=\(l.columnCount) stages=\(stages) goal=\(l.goalID.map(String.init) ?? "nil") done=\(l.doneCount) canStart=\(l.canStartCount) ignored=\(l.ignoredLinks.count) maxTitle=\(long) odd=\(odd.isEmpty ? "none" : odd.joined(separator: "; "))")
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WOOZY_SMOKE_DIR"] != nil))

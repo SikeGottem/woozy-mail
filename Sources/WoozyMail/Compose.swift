@@ -635,7 +635,7 @@ struct ComposeView: View {
                         }
                         .padding(.horizontal, Edge.word)
                         .frame(minHeight: Height.regular)
-                        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(index == 0 ? ink.wash : .clear))
+                        .background(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous).fill(index == 0 ? ink.wash : .clear))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(RowPressStyle())

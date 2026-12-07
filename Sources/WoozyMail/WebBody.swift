@@ -25,8 +25,8 @@ struct HTMLBody: View {
             .frame(height: height)
             .frame(maxWidth: .infinity)
             .background(Color.white)
-            .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(ink.rule, lineWidth: Stroke.edge(ink)))
+            .clipShape(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous).strokeBorder(ink.rule, lineWidth: Stroke.edge(ink)))
             .accessibilityLabel("Email in the sender's layout")
     }
 }

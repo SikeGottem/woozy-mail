@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, Check for updates… in the app menu, the Mail, Message, View (with Show the To-Do Bar), Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView, Check for updates… and Settings… in the app menu, the Mail, Message, View (with Show the To-Do Bar), Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -93,7 +93,7 @@ struct WoozyMailApp: App {
         .commands {
             UpdateCommands(updates: updates)
             CommandGroup(replacing: .appSettings) {
-                Button("Your Name and Sign-off…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
+                Button("Settings…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
                 // Command-N makes whatever the side on show makes; Command-Shift-N the other one.
@@ -174,6 +174,13 @@ struct WoozyMailApp: App {
                 // The pill at the top of the screen. Remembered; off quits it until switched on again.
                 Toggle("Show the To-Do Bar", isOn: Binding(get: { TodoBarLauncher.shared.isOn }, set: { TodoBarLauncher.shared.setOn($0) }))
                     .disabled(!TodoBarLauncher.shared.helperPresent)
+                Menu("Theme") {
+                    Picker("Theme", selection: Binding(get: { model.themeID }, set: { model.setTheme($0) })) {
+                        ForEach(Theme.all) { theme in Text(theme.name).tag(theme.id) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
                 Divider()
             }
             CommandMenu("Calendar") {
