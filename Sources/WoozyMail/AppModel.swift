@@ -158,6 +158,10 @@ final class AppModel {
         case newEvent, today, stepPeriod(Int), span(CalendarSpan), toggleCalendar(String), refreshCalendar
         case showMail, showCalendar, goTo(Date), openEvent(String), keys, resumeReply(String)
         case showTasks, openProject(Int)
+        /// The open project's flow runs this way.
+        case treeDirection(FlowAxis)
+        case theme(String)
+        case accentColour
 
         /// True for what acts on the calendar, so running it from the mail side brings the calendar forward first.
         var isCalendar: Bool {
@@ -170,7 +174,7 @@ final class AppModel {
         /// True for what acts on the Tasks screen, which comes forward first.
         var isTasks: Bool {
             switch self {
-            case .showTasks, .openProject: true
+            case .showTasks, .openProject, .treeDirection: true
             default: false
             }
         }
@@ -532,6 +536,10 @@ final class AppModel {
     var setsDockBadge = false
     /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when the app keeps its own tasks.json.
     var todoName = "Woozy Todo"
+    /// A newer version the updater found by itself and the person has not looked at yet: the title bar offers it.
+    var updateOffer: String?
+    /// Brings the updater's own window for that version to the front.
+    var showUpdate: () -> Void = {}
     /// Only the running app asks Gmail for the label lists ahead of the first click; tests and pictures never do.
     var preloadsLabels = false
     var preloadsImportant: Bool { get { preloadsLabels } set { preloadsLabels = newValue } }
@@ -557,6 +565,10 @@ final class AppModel {
 
     /// Where the side, filter and calendar period are remembered. Nil in tests and pictures.
     let stateDefaults: UserDefaults?
+    /// The theme the app wears. Read from `stateDefaults` at once, so a launch never shows Classic first.
+    var themeID: String = Theme.classic.id
+    /// A picked accent colour ("#RRGGBB") worn on every theme, or nil for the theme's own. Read from `stateDefaults` at once.
+    var accentHex: String?
     /// True while `restoreState` puts things back, so it doesn't save half-restored state over what it is reading.
     var restoring = false
     /// Where unsent writing is kept across a quit. Nil in demo, tests and pictures.
@@ -620,8 +632,11 @@ final class AppModel {
         self.handledMarks = handled?.load() ?? [:]
         self.tasks = tasks ?? TasksModel(clock: clock)
         self.projects = projects ?? ProjectsModel()
+        self.projects.useDefaults(defaults)
         self.clock = clock
         self.stateDefaults = defaults
+        self.themeID = Self.savedTheme(defaults)
+        self.accentHex = Self.savedAccent(defaults)
         self.draftStore = drafts
         self.calendar = calendar ?? CalendarModel(clock: clock)
         self.compose = ComposeModel(service: service)
@@ -2085,11 +2100,15 @@ final class AppModel {
     /// What the command bar offers: on the calendar side its own actions, dates and events; on the mail side the open email's
     /// actions, the emails, the filters and the rest. Typed words narrow the list.
     var commandItems: [CommandItem] {
-        switch mode {
+        var items: [CommandItem] = switch mode {
         case .calendar: calendarCommandItems
         case .tasks: tasksCommandItems
         case .mail: mailCommandItems
         }
+        // Theme entries go before the last "Search all mail for…", which always comes last.
+        let themes = themeCommandItems(query: commandQuery)
+        if case .searchAll = items.last?.action { items.insert(contentsOf: themes, at: items.count - 1) } else { items += themes }
+        return items
     }
 
     private var mailCommandItems: [CommandItem] {
@@ -2174,7 +2193,7 @@ final class AppModel {
         closeCommandBar()
         // Each item acts on its own side, which comes forward first so the change is in sight. Refresh and Keys stay put.
         switch item.action {
-        case .refresh, .keys, .showMail, .showCalendar, .showTasks: break
+        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .theme, .accentColour: break
         default:
             if item.action.isCalendar { show(.calendar) } else if item.action.isTasks { show(.tasks) } else if mode != .mail { show(.mail) }
         }
@@ -2213,7 +2232,12 @@ final class AppModel {
         case .showMail: show(.mail)
         case .showCalendar: show(.calendar)
         case .showTasks: show(.tasks)
+        case .theme(let id): setTheme(id)
+        case .accentColour: openSetup(atAccent: true)
         case .openProject(let id): openProject(id)
+        case .treeDirection(let axis):
+            projects.screen = .tree
+            projects.setDirection(axis)
         case .goTo(let day): calendar.show(day)
         case .openEvent(let id): openEvent(id)
         case .keys: toggleKeys()

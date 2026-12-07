@@ -126,7 +126,7 @@ private struct MailButtonBody: View {
     @State private var hovering = false
 
     var body: some View {
-        let radius = size == .regular ? Radius.control : Radius.compact
+        let radius = size == .regular ? ink.radius.control : ink.radius.compact
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let pressed = configuration.isPressed && enabled
         let hot = hovering && enabled
@@ -207,7 +207,7 @@ struct TextButton: View {
     @State private var hovering = false
 
     var body: some View {
-        let radius = size == .compact ? Radius.compact : Radius.control
+        let radius = size == .compact ? ink.radius.compact : ink.radius.control
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let hot = hovering && enabled && !busy
         Button { if !busy { action() } } label: {
@@ -240,7 +240,7 @@ struct TextButton: View {
     private var colour: Color {
         switch tone {
         case .quiet: ink.secondary
-        case .accent: ink.accent
+        case .accent: ink.accentText
         case .destructive: ink.red
         }
     }
@@ -286,9 +286,9 @@ struct IconButton: View {
 
     var body: some View {
         Button { if !busy { action() } } label: {
-            IconFace(icon: icon, size: size, colour: on ? (onColour ?? ink.accent) : glyph, hovering: hovering, busy: busy)
+            IconFace(icon: icon, size: size, colour: on ? (onColour ?? ink.accentText) : glyph, hovering: hovering, busy: busy)
         }
-        .buttonStyle(FaceStyle(radius: size == .compact ? Radius.compact : Radius.control))
+        .buttonStyle(FaceStyle(radius: size == .compact ? ink.radius.compact : ink.radius.control))
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(label)
@@ -307,7 +307,7 @@ struct IconFace: View {
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        let radius = size == .compact ? Radius.compact : Radius.control
+        let radius = size == .compact ? ink.radius.compact : ink.radius.control
         let side = size == .compact ? Height.compact : Height.regular
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         ZStack {
@@ -328,6 +328,7 @@ struct IconFace: View {
 
 /// An icon button that opens a menu (the reading toolbar's More). Drawn as its face in pictures.
 struct IconMenu<Items: View>: View {
+    @Environment(\.ink) private var ink
     var icon: String
     var label: String
     var help: String
@@ -342,7 +343,7 @@ struct IconMenu<Items: View>: View {
         } else {
             Menu { items } label: { IconFace(icon: icon, size: size, hovering: hovering) }
                 .menuStyle(.button)
-                .buttonStyle(FaceStyle(radius: size == .compact ? Radius.compact : Radius.control))
+                .buttonStyle(FaceStyle(radius: size == .compact ? ink.radius.compact : ink.radius.control))
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .onHover { hovering = $0 }
@@ -397,7 +398,7 @@ struct ToolButton: View {
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
         Button(action: { if !busy { action() } }) {
             HStack(spacing: 7) {
                 if busy {
@@ -414,7 +415,7 @@ struct ToolButton: View {
             .contentShape(shape)
             .animation(Moves.hover, value: hovering)
         }
-        .buttonStyle(FaceStyle(radius: Radius.control))
+        .buttonStyle(FaceStyle(radius: ink.radius.control))
         .onHover { hovering = $0 }
         .fixedSize()
         .help(help ?? key.map { "\(title), \($0)" } ?? title)
@@ -430,17 +431,19 @@ struct ToolGroup<Content: View>: View {
     var body: some View {
         HStack(spacing: 0) { content }
             .padding(Space.hair)
-            .glass(RoundedRectangle(cornerRadius: Radius.card, style: .continuous), fallback: ink.raised)
+            .glass(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous), fallback: ink.raised)
     }
 }
 
 /// A whole list row or grid cell as a button: it never fades or shrinks while pressed, it darkens to the wash instead.
 struct RowPressStyle: ButtonStyle {
-    var radius: CGFloat = Radius.control
+    /// Nil: the theme's control radius.
+    var radius: CGFloat?
     @Environment(\.ink) private var ink
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let radius = radius ?? ink.radius.control
+        return configuration.label
             .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(configuration.isPressed ? ink.wash : .clear))
             .focusRing(radius: radius)
             .animation(Moves.press, value: configuration.isPressed)
@@ -462,6 +465,8 @@ struct Segmented<Value: Hashable>: View {
         var dot: String? = nil
         /// The dot is red: what waits there failed.
         var dotFailed = false
+        /// A glyph shown in place of the words; the words are then what VoiceOver says.
+        var icon: String? = nil
     }
 
     var selection: Value
@@ -477,7 +482,7 @@ struct Segmented<Value: Hashable>: View {
     var body: some View {
         HStack(spacing: 0) {
             ForEach(options, id: \.value) { option in
-                SegmentButton(title: option.title, on: option.value == selection, dot: option.dot, dotFailed: option.dotFailed,
+                SegmentButton(title: option.title, icon: option.icon, on: option.value == selection, dot: option.dot, dotFailed: option.dotFailed,
                               height: (size == .compact ? Height.compact : Height.regular) - 2 * Space.hair, thumb: thumb) { pick(option.value) }
                     .help(option.help)
             }
@@ -494,6 +499,7 @@ struct Segmented<Value: Hashable>: View {
 
 private struct SegmentButton: View {
     var title: String
+    var icon: String?
     var on: Bool
     var dot: String?
     var dotFailed = false
@@ -506,16 +512,21 @@ private struct SegmentButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                ZStack {
-                    Text(title).type(.note, .semibold).hidden()
-                    Text(title).type(.note, on ? .semibold : .regular)
+                if let icon {
+                    Image(systemName: icon).icon(IconSize.inline, .semibold)
+                        .frame(width: IconSize.control + Space.xs)
+                } else {
+                    ZStack {
+                        Text(title).type(.note, .semibold).hidden()
+                        Text(title).type(.note, on ? .semibold : .regular)
+                    }
                 }
                 if dot != nil { Dot(color: dotFailed ? ink.red : ink.accent, size: 8).transition(.opacity).accessibilityHidden(true) }
             }
             .foregroundStyle(on || hovering ? ink.primary : ink.secondary)
             // 10, not the rules' 12: at 12 the span switch no longer fits beside Today in a calendar sheet that shares the
             // window with an email, and it is the one control that must not drop out.
-            .padding(.horizontal, Space.s + Space.hair)
+            .padding(.horizontal, icon == nil ? Space.s + Space.hair : Space.xs)
             .frame(height: height)
             .background {
                 if on {
@@ -546,7 +557,7 @@ struct TabFace: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         HStack(spacing: Space.xs) {
             ZStack {
                 Text(title).type(.note, .semibold).hidden()
@@ -571,6 +582,7 @@ struct TabFace: View {
 
 /// One list filter as a button.
 struct Tab: View {
+    @Environment(\.ink) private var ink
     var title: String
     var on: Bool
     var help: String
@@ -580,7 +592,7 @@ struct Tab: View {
 
     var body: some View {
         Button(action: action) { TabFace(title: title, on: on, hovering: hovering, busy: busy) }
-            .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+            .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
             .onHover { hovering = $0 }
             .help(help)
             .accessibilityLabel(title)
@@ -590,6 +602,7 @@ struct Tab: View {
 
 /// A tab that opens a menu (More). Drawn as its face in pictures.
 struct TabMenu<Items: View>: View {
+    @Environment(\.ink) private var ink
     var title: String
     var on: Bool
     var label: String
@@ -604,7 +617,7 @@ struct TabMenu<Items: View>: View {
         } else {
             Menu { items } label: { TabFace(title: title, on: on, hovering: hovering, chevron: true, busy: busy) }
                 .menuStyle(.button)
-                .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+                .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .onHover { hovering = $0 }
@@ -658,7 +671,7 @@ struct InfoCard<Content: View>: View {
         .padding(.leading, inMargin ? margin : Space.m)
         .padding(.trailing, Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .elevation(elevation, radius: Radius.card, fill: elevation == .flat ? ink.wash : nil)
+        .elevation(elevation, radius: ink.radius.card, fill: elevation == .flat ? ink.card : nil)
         .padding(.leading, inMargin ? -margin : -Edge.hang)
         .padding(.trailing, inMargin ? 0 : -Edge.hang)
     }
@@ -702,12 +715,13 @@ struct Banner: View {
 /// A card that floats over a sheet: `raised` at the box radius with 16 padding and the floating shadow.
 struct FloatingCard: ViewModifier {
     var width: CGFloat?
+    @Environment(\.ink) private var ink
 
     func body(content: Content) -> some View {
         content
             .padding(Space.l)
             .frame(width: width, alignment: .leading)
-            .elevation(.floating, radius: Radius.box)
+            .elevation(.floating, radius: ink.radius.box)
     }
 }
 
@@ -752,7 +766,7 @@ struct SectionHeader<Trailing: View>: View {
                         .contentShape(Rectangle())
                         .padding(.leading, -(Edge.text - Edge.box))
                 }
-                .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+                .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
                 .onHover { hovering = $0 }
                 .accessibilityValue(fold.open ? "Shown" : "Hidden")
             } else {
@@ -831,7 +845,7 @@ struct SlotButton: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Group {
             if inline || time == nil {
                 HStack(spacing: Space.s) {
@@ -931,15 +945,15 @@ struct SidebarRow<Leading: View, Trailing: View>: View {
                 .frame(minHeight: Height.regular)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(RowPressStyle(radius: Radius.control))
+            .buttonStyle(RowPressStyle(radius: ink.radius.control))
             .modifier(OptionalHelp(help: help))
             trailing
         }
         .padding(.trailing, Space.m)
         .background {
-            let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
             if selected {
-                Color.clear.elevation(.object, radius: Radius.control, fill: ink.paper)
+                Color.clear.elevation(.object, radius: ink.radius.control, fill: ink.paper)
             } else {
                 shape.fill(hovering ? ink.hover : .clear)
             }
@@ -1134,11 +1148,11 @@ struct SnoozeMenu: View {
                     }
                     .padding(.horizontal, 10)
                     .frame(minHeight: Height.regular)
-                    .background(RoundedRectangle(cornerRadius: Radius.control - 2, style: .continuous)
+                    .background(RoundedRectangle(cornerRadius: ink.radius.control - 2, style: .continuous)
                         .fill(index == model.snoozeSelection && !model.snoozePicking ? ink.wash : .clear))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(RowPressStyle(radius: Radius.control - 2))
+                .buttonStyle(RowPressStyle(radius: ink.radius.control - 2))
                 .accessibilityLabel("\(option.label), \(SnoozeTimes.words(option.date, now: model.now))")
             }
             Rectangle().fill(ink.rule).frame(height: ink.hairline).padding(.vertical, 6).padding(.horizontal, 10)
@@ -1150,7 +1164,7 @@ struct SnoozeMenu: View {
                         .padding(.horizontal, 10).frame(minHeight: Height.regular)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(RowPressStyle(radius: Radius.control - 2))
+                .buttonStyle(RowPressStyle(radius: ink.radius.control - 2))
             }
             Text("Hidden here until then. Gmail still shows it.")
                 .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1160,7 +1174,7 @@ struct SnoozeMenu: View {
         .padding(.vertical, 10)
         .padding(.horizontal, 6)
         .frame(width: Self.width, alignment: .leading)
-        .elevation(.floating, radius: Radius.box)
+        .elevation(.floating, radius: ink.radius.box)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Snooze until")
     }
@@ -1237,7 +1251,7 @@ struct AttachmentChip: View {
                      icon: FileKinds.symbol(mimeType: attachment.mimeType, name: attachment.name), detail: AttachmentNames.size(attachment.size))
                 .frame(maxWidth: 300, alignment: .leading)
         }
-        .buttonStyle(FaceStyle(radius: Radius.compact))
+        .buttonStyle(FaceStyle(radius: ink.radius.compact))
         .disabled(fetching)
         .onHover { hovering = $0 }
         .help("Preview \(attachment.name)")
@@ -1276,7 +1290,7 @@ struct FileChip: View {
                 Image(systemName: "xmark").icon(IconSize.inline, .semibold).foregroundStyle(ink.secondary)
                     .frame(width: 20, height: 20).contentShape(Rectangle())
             }
-            .buttonStyle(FaceStyle(radius: Radius.compact))
+            .buttonStyle(FaceStyle(radius: ink.radius.compact))
             .padding(.trailing, -Space.xs)
             .help("Take this file off")
             .accessibilityLabel("Remove \(file.name)")

@@ -45,7 +45,7 @@ struct TasksSheet: View {
     /// The title sits on the text edge of what is below it: the tree's margin, or the table and board's gutter.
     private var leading: CGFloat {
         if compact { return Edge.gutterCompact }
-        return projects.screen == .tree ? TrunkMetrics.margin : Edge.gutter
+        return projects.screen == .tree ? FlowSizes.margin : Edge.gutter
     }
 
     // MARK: Toolbar

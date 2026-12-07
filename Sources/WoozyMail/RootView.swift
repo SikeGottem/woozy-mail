@@ -20,6 +20,11 @@ struct RootView: View {
         RootBody(model: model, panes: panes, snapshotWidth: snapshotWidth, reduceMotion: reduceMotion)
             .overlay { SetupCard(model: model) }
             .inked()
+            .environment(\.theme, model.themeID)
+            .environment(\.accentHex, model.accentHex)
+            // A theme that is always dark asks the window for it too, so the Mac's own controls and menus match; leaving it gives
+            // the window back the appearance it had.
+            .background(ThemeWindowAppearance(dark: model.theme.alwaysDark))
             .focusEffectDisabled()
     }
 }
@@ -32,6 +37,8 @@ private struct RootBody: View {
     @Environment(\.ink) private var ink
     /// Under 760 points: one pane at a time, and no calendar column.
     @State private var narrow = false
+    /// Where the window's ground is, so a header's ground patch can line its wash up with it.
+    @State private var groundFrame: CGRect = .zero
 
     var body: some View {
         GeometryReader { geometry in
@@ -48,7 +55,7 @@ private struct RootBody: View {
                     // The same two surfaces as mail: the month and calendars on the ground, the week on the sheet.
                     if compact {
                         WeekSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .background(ink.paper.ignoresSafeArea())
+                            .background(SheetFill().ignoresSafeArea())
                             .overlay(alignment: .bottom) { toastLayer }
                     } else {
                         HStack(alignment: .top, spacing: 0) {
@@ -65,7 +72,7 @@ private struct RootBody: View {
                             .overlay(alignment: .bottom) { toastLayer }
                     } else {
                         ReadingPane(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .background(ink.paper.ignoresSafeArea())
+                            .background(SheetFill().ignoresSafeArea())
                             .overlay(alignment: .bottom) { toastLayer }
                     }
                 } else {
@@ -98,6 +105,10 @@ private struct RootBody: View {
                 // In a window too narrow for the list to sit beside mail or in the calendar's column, it is behind one word.
                 // The Tasks screen has its own list, so the Today button stays away from it.
                 if model.tasks.isOn, model.mode != .tasks, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
+                // A newer version found without being asked for: one accent word that opens the updater's own window.
+                if let version = model.updateOffer {
+                    TextButton(title: Updates.buttonTitle(version), tone: .accent, help: "Install Woozy Mail \(version) and reopen it") { model.showUpdate() }
+                }
             }
                 .padding(.leading, snapshotWidth == nil ? 82 : 20)
                 .padding(.top, snapshotWidth == nil ? 4 : 8)
@@ -107,7 +118,9 @@ private struct RootBody: View {
         // Stills are cut to their width. The live window is not: the sheet runs up past the safe area into the title bar.
         .clipped(snapshotWidth != nil)
         .overlay { overlays }
-        .background(ink.sidebar.ignoresSafeArea())
+        .environment(\.groundFrame, groundFrame)
+        .background(GroundFill().ignoresSafeArea()
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: { groundFrame = $0 }))
         // Start the web view a designed email needs before one is opened. Stills never show one.
         .task { if snapshotWidth == nil { WebViews.warm() } }
     }
@@ -216,7 +229,7 @@ private struct RootBody: View {
     @ViewBuilder private func tasksScreen(width: CGFloat, compact: Bool) -> some View {
         if compact {
             TasksSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .background(ink.paper.ignoresSafeArea())
+                .background(SheetFill().ignoresSafeArea())
                 .overlay(alignment: .bottom) { toastLayer }
         } else {
             HStack(alignment: .top, spacing: 0) {
@@ -230,7 +243,7 @@ private struct RootBody: View {
 
     /// The room left around the sheet, and its corner: the window's own corner less that room, so the two curves stay parallel.
     private static let sheetGap: CGFloat = 8
-    private var sheet: RoundedRectangle { RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous) }
+    private var sheet: RoundedRectangle { RoundedRectangle(cornerRadius: ink.radius.sheet, style: .continuous) }
 
     /// Lays a pane on the white sheet: rounded, a hair of shadow, running up into the title bar, with the toast under it.
     private func onSheet(_ pane: some View, toasts: Bool = true) -> some View {
@@ -239,9 +252,9 @@ private struct RootBody: View {
             .overlay(alignment: .bottom) { if toasts { toastLayer } }
             .mask { sheet.fill(.black).padding(.top, Self.sheetGap).ignoresSafeArea(edges: .top) }
             .background {
-                sheet.fill(ink.paper)
-                    .overlay(sheet.strokeBorder(ink.rim, lineWidth: ink.hairline))
-                    .shadow(color: ink.shadow.opacity(ink.isDark ? 0.35 : 0.07), radius: 5, y: 1)
+                sheet.fill(ink.sheet.glass ?? ink.paper)
+                    .overlay(sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
+                    .shadows(ink.sheet.shadows, shape: sheet)
                     .padding(.top, Self.sheetGap)
                     .ignoresSafeArea(edges: .top)
             }
@@ -300,6 +313,22 @@ enum ToastTone: Equatable {
 struct ToastView: View {
     var text: String
     var action: String?
+    var extra: String?
+    var countdown: Duration?
+    var runExtra: () -> Void = {}
+    var run: () -> Void = {}
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        ToastFace(text: text, action: action, extra: extra, countdown: countdown, runExtra: runExtra, run: run)
+            .environment(\.ink, ink.forToast)
+    }
+}
+
+/// The toast as drawn, in the toast's own ink (the theme's toast colours, or the window's ink in Classic).
+private struct ToastFace: View {
+    var text: String
+    var action: String?
     /// A second doing word before the first (Change).
     var extra: String?
     /// For a held send: how long until it goes, drawn as a ring that empties.
@@ -333,7 +362,7 @@ struct ToastView: View {
         .padding(.horizontal, Space.l)
         .padding(.vertical, Space.m)
         // Solid and floating: toasts are not glass.
-        .elevation(.floating, radius: Radius.box)
+        .elevation(.floating, radius: ink.radius.box)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.updatesFrequently)
         .onAppear { AccessibilityNotification.Announcement(text).post() }

@@ -250,8 +250,8 @@ struct ProjectSheet: View {
 
     /// "After the CAD and the wiring", from a proposed step's links to earlier proposed steps.
     private func afterWords(_ step: ProposedStep) -> String? {
-        let shorts = step.after.compactMap { model.proposedSteps.indices.contains($0) ? TrunkLayout.shortTitle(model.proposedSteps[$0].title) : nil }
-        return shorts.isEmpty ? nil : TrunkLayout.afterText(shorts)
+        let shorts = step.after.compactMap { model.proposedSteps.indices.contains($0) ? StepWords.shortTitle(model.proposedSteps[$0].title) : nil }
+        return shorts.isEmpty ? nil : StepWords.afterText(shorts)
     }
 
     static func word(_ status: ProjectStatus) -> String {
@@ -275,7 +275,7 @@ private struct PickCell<Face: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.compact, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button(action: action) {
             face
                 .frame(width: Height.compact, height: Height.compact)
@@ -284,7 +284,7 @@ private struct PickCell<Face: View>: View {
                 .contentShape(shape)
                 .animation(Moves.hover, value: hovering)
         }
-        .buttonStyle(FaceStyle(radius: Radius.compact))
+        .buttonStyle(FaceStyle(radius: ink.radius.compact))
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(label)

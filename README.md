@@ -27,7 +27,7 @@ on made-up mail. Quit and reopen it to come back.
 
 ## Updates
 
-Woozy Mail checks for a new version once a day and asks before installing it. To look straight away, use
+Woozy Mail checks for a new version each time it opens and every hour while it is open, and asks before installing it. To look straight away, use
 **Woozy Mail > Check for updates…**. Updates are signed, and the app refuses one that is not signed with the key it
 was built with.
 
@@ -38,7 +38,7 @@ on updates come by themselves.
 
 The app asks **whose mail this is**: your name, how you sign off to people you know and to formal contacts, and a few
 lines on how you write. Drafts are written to sound like that and signed that way. Change it any time from
-**Woozy Mail > Your Name and Sign-off…** (Command-comma). It is kept in `~/.woozy-mail/profile.json`.
+**Woozy Mail > Settings…** (Command-comma), where the theme is picked too. It is kept in `~/.woozy-mail/profile.json`.
 
 ## Connect your Gmail
 

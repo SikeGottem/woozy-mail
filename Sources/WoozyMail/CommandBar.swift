@@ -52,9 +52,9 @@ struct CommandBar: View {
             Rectangle().fill(ink.rule).frame(height: ink.hairline)
             list(items, maxHeight: maxListHeight)
         }
-        .clipShape(RoundedRectangle(cornerRadius: Radius.modal, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous))
         // Solid, at modal depth: the veil is light, so the card lifts itself off the window.
-        .elevation(.modal, radius: Radius.modal)
+        .elevation(.modal, radius: ink.radius.modal)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Command bar")
         .accessibilityAddTraits(.isModal)
@@ -115,7 +115,7 @@ private struct CommandRow: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
         Button(action: run) {
             HStack(spacing: Space.m) {
                 Image(systemName: item.icon).icon(IconSize.control).foregroundStyle(ink.secondary)
@@ -132,7 +132,7 @@ private struct CommandRow: View {
             .background(shape.fill(selected ? ink.selection : .clear))
             .contentShape(shape)
         }
-        .buttonStyle(RowPressStyle(radius: Radius.control))
+        .buttonStyle(RowPressStyle(radius: ink.radius.control))
         .onHover { if $0 { hover() } }
         .accessibilityLabel(item.label)
         .accessibilityValue(item.hint)
@@ -184,6 +184,9 @@ extension AppModel.CommandItem {
         case .keys: "keyboard"
         case .showTasks: "checklist"
         case .openProject: "folder"
+        case .treeDirection(let axis): axis.glyph
+        case .theme: "paintpalette"
+        case .accentColour: "eyedropper"
         }
     }
 }

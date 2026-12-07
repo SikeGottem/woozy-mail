@@ -83,7 +83,9 @@ final class SecureConnection: @unchecked Sendable {
         }
         do {
             let task = self.task, timeout = self.timeout
-            try await bounded(timeout) { try await task.write(data, timeout: timeout) }
+            try await bounded(timeout) { (done: @escaping @Sendable (Result<Void, Error>) -> Void) in
+                task.write(data, timeout: timeout) { error in done(error.map { .failure($0) } ?? .success(())) }
+            }
         } catch {
             throw mapped(error)
         }
@@ -146,7 +148,11 @@ final class SecureConnection: @unchecked Sendable {
         let atEOF: Bool
         do {
             let task = self.task
-            (data, atEOF) = try await bounded(wait) { try await task.readData(ofMinLength: 1, maxLength: 65_536, timeout: wait) }
+            (data, atEOF) = try await bounded(wait) { (done: @escaping @Sendable (Result<(Data?, Bool), Error>) -> Void) in
+                task.readData(ofMinLength: 1, maxLength: 65_536, timeout: wait) { data, eof, error in
+                    done(error.map { .failure($0) } ?? .success((data, eof)))
+                }
+            }
         } catch {
             if let deadline, deadline.timeIntervalSinceNow <= 0 {
                 close()
@@ -164,31 +170,31 @@ final class SecureConnection: @unchecked Sendable {
 
     private struct Expired: Error {}
 
-    /// Runs one read or write with a hard limit of its own. URLSession's timeout does not always fire while a TLS handshake is
-    /// stuck (a server answering the handshake with plain text, say), so past `seconds` the connection is closed, which ends
-    /// the stuck call.
-    private func bounded<T: Sendable>(_ seconds: TimeInterval, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
-        let expired = ExpiryFlag()
-        let watchdog = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0.05, seconds + 0.5) * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            expired.set()
-            self?.closeFromWatchdog()
-        }
-        defer { watchdog.cancel() }
+    /// Runs one read or write through URLSession's completion handler, resumed exactly once: by the handler, or by a
+    /// watchdog when `seconds` (plus a little) pass first. URLSession's own timeout does not always fire while a TLS handshake
+    /// is stuck, and a cancelled stream task may call back more than once; this covers both. On expiry the task is cancelled.
+    private func bounded<T: Sendable>(_ seconds: TimeInterval,
+                                      _ start: (@escaping @Sendable (Result<T, Error>) -> Void) -> Void) async throws -> T {
+        let once = Once()
         do {
-            return try await operation()
-        } catch {
-            if expired.isSet {
-                close()
-                throw MailError("\(host) didn't answer in time.", noAnswer: true)
+            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                DispatchQueue.global().asyncAfter(deadline: .now() + max(0.05, seconds + 0.5)) { [weak self] in
+                    guard once.claim() else { return }
+                    self?.cancelTask()
+                    continuation.resume(throwing: Expired())
+                }
+                start { result in
+                    guard once.claim() else { return }
+                    continuation.resume(with: result)
+                }
             }
-            throw error
+        } catch is Expired {
+            close()
+            throw MailError("\(host) didn't answer in time.", noAnswer: true)
         }
     }
 
-    private let closeLock = NSLock()
-    private func closeFromWatchdog() { closeLock.withLock { task.cancel() } }
+    private func cancelTask() { task.cancel() }
 
     /// The task's error in plain words. A refused certificate surfaces as "cancelled", so the trust checker's reason wins.
     private func mapped(_ error: Error) -> MailError {
@@ -222,11 +228,11 @@ final class SecureConnection: @unchecked Sendable {
     }
 }
 
-private final class ExpiryFlag: @unchecked Sendable {
+/// True for the first caller only.
+private final class Once: @unchecked Sendable {
     private let lock = NSLock()
-    private var value = false
-    func set() { lock.withLock { value = true } }
-    var isSet: Bool { lock.withLock { value } }
+    private var taken = false
+    func claim() -> Bool { lock.withLock { if taken { return false }; taken = true; return true } }
 }
 
 /// Judges the server's certificate for one connection and remembers the outcome. Every other challenge is turned down: no

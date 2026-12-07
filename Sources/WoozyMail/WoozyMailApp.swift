@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, Check for updates… in the app menu, the Mail, Message, View, Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView, Check for updates… and Settings… in the app menu, the Mail, Message, View, Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -11,7 +11,7 @@ struct WoozyMailApp: App {
     @State private var awaySince: Date?
     @State private var tasksWatch: Task<Void, Never>?
     /// Checks for a new version once a day. Nil in the demo and outside the packaged app.
-    @State private var updates = Updates.start()
+    @State private var updates: Updates?
 
     init() {
         let arguments = CommandLine.arguments
@@ -38,6 +38,10 @@ struct WoozyMailApp: App {
             model.loadProfile()
         }
         _model = State(initialValue: model)
+        let updates = Updates.start()
+        updates?.onOffer = { [weak model] version in model?.updateOffer = version }
+        model.showUpdate = { [weak updates] in updates?.checkNow() }
+        _updates = State(initialValue: updates)
         AppDelegate.model = model
         KeyMonitor.shared.install(model: model)
         SwipeMonitor.shared.install(model: model)
@@ -89,7 +93,7 @@ struct WoozyMailApp: App {
         .commands {
             UpdateCommands(updates: updates)
             CommandGroup(replacing: .appSettings) {
-                Button("Your Name and Sign-off…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
+                Button("Settings…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
                 MailAccountsCommand()
             }
             CommandGroup(replacing: .newItem) {
@@ -168,6 +172,23 @@ struct WoozyMailApp: App {
                                                      set: { _ in model.show(.calendar); model.calendar.setSpan(span) }))
                 }
                 Divider()
+                ForEach(FlowAxis.allCases, id: \.self) { axis in
+                    Toggle(axis.commandLabel, isOn: Binding(get: { model.mode == .tasks && model.projects.screen == .tree && model.projects.direction == axis },
+                                                            set: { _ in
+                                                                model.show(.tasks)
+                                                                model.projects.screen = .tree
+                                                                model.projects.setDirection(axis)
+                                                            }))
+                }
+                Divider()
+                Menu("Theme") {
+                    Picker("Theme", selection: Binding(get: { model.themeID }, set: { model.setTheme($0) })) {
+                        ForEach(Theme.all) { theme in Text(theme.name).tag(theme.id) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+                Divider()
             }
             CommandMenu("Calendar") {
                 Button("New Event") { model.newEvent() }
@@ -190,7 +211,11 @@ struct WoozyMailApp: App {
         }
         // IMAP accounts: add, test, remove. Its own small window, so nothing in the main window changes.
         Window("Mail Accounts", id: MailAccountsWindow.id) {
-            MailAccountsView(model: MailAccountsModel(home: MailHome.url())).inked()
+            MailAccountsView(model: MailAccountsModel(home: MailHome.url()))
+                .inked()
+                .environment(\.theme, model.themeID)
+                .environment(\.accentHex, model.accentHex)
+                .background(ThemeWindowAppearance(dark: model.theme.alwaysDark))
         }
         .windowResizability(.contentSize)
     }

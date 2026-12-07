@@ -4,7 +4,7 @@ import SwiftUI
 import WoozyMailCore
 
 /// Unlike `--snapshot`, this needs a logged-in screen and Screen Recording permission for whatever launched it. Windows open one
-/// at a time behind every other window and never take focus, so they don't interrupt whoever is using the Mac. `WOOZY_MAIL_SNAPSHOT_ONLY=<name>` stages just one.
+/// at a time behind every other window and never take focus, so they don't interrupt whoever is using the Mac. `WOOZY_MAIL_SNAPSHOT_ONLY=<names>` stages just those (commas, and a trailing * for a prefix).
 @MainActor
 func runLiveShots(to directory: URL) async -> Int32 {
     do {
@@ -16,7 +16,7 @@ func runLiveShots(to directory: URL) async -> Int32 {
     NSApp.setActivationPolicy(.accessory)
     let only = ProcessInfo.processInfo.environment["WOOZY_MAIL_SNAPSHOT_ONLY"]
     var written = 0
-    for test in stageCases() where only == nil || only == test.name {
+    for test in stageCases() where stageCaseMatches(test.name, only) {
         let service = SampleMailService(scenario: test.scenario, now: snapshotNow, draftDelay: .zero, accountErrors: test.errors)
         let model = AppModel(service: service, calendar: CalendarModel(source: SampleCalendarSource(now: snapshotNow), clock: { snapshotNow }),
                              tasks: TasksModel(source: SampleTaskList(now: snapshotNow), clock: { snapshotNow }),
@@ -25,6 +25,8 @@ func runLiveShots(to directory: URL) async -> Int32 {
         await model.tasks.refresh()
         // Each case says when a draft is written, so the empty reply pane can still be shown.
         model.autoDraft = false
+        model.setTheme(stageTheme(test))
+        model.setAccent(test.accent ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_ACCENT"])
         model.apply(service.current)
 
         let size = NSSize(width: test.width, height: test.height ?? 800)
@@ -67,6 +69,7 @@ func runLiveShots(to directory: URL) async -> Int32 {
             FileHandle.standardError.write(Data("no capture for \(test.name)\n".utf8))
         }
     }
+    written += await liveShotMailAccounts(to: directory, only: only)
     print("captured \(written) live windows to \(directory.path)")
     return written > 0 ? 0 : 1
 }

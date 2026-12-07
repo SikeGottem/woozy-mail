@@ -115,7 +115,7 @@ struct ProjectsColumn: View {
         .padding(.horizontal, 0)
         .background {
             // A task dragged here comes out of its project.
-            RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
                 .fill(looseTargeted ? ink.selection : .clear)
                 .padding(.horizontal, Edge.box)
         }
@@ -141,7 +141,7 @@ private struct ProjectRow: View {
     @State private var targeted = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
         HStack(alignment: .center, spacing: 0) {
             Button { model.select(project.id) } label: {
                 HStack(alignment: .center, spacing: Space.s) {
@@ -150,9 +150,9 @@ private struct ProjectRow: View {
                         Text(project.name).type(.body).foregroundStyle(ink.primary).lineLimit(1)
                         // Where it's at in full when it fits; otherwise only what is in progress, never cut mid-phrase.
                         ViewThatFits(in: .horizontal) {
-                            Text(TrunkLayout.whereItsAt(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
-                            Text(TrunkLayout.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
-                            Text(TrunkLayout.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
+                            Text(StepWords.whereItsAt(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                            Text(StepWords.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                            Text(StepWords.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
                                 .truncationMode(.tail)
                         }
                     }
@@ -163,8 +163,8 @@ private struct ProjectRow: View {
                 .frame(minHeight: Height.regular)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(RowPressStyle(radius: Radius.control))
-            .accessibilityLabel("\(project.name), \(TrunkLayout.whereItsAt(project))")
+            .buttonStyle(RowPressStyle(radius: ink.radius.control))
+            .accessibilityLabel("\(project.name), \(StepWords.whereItsAt(project))")
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             if hovering || selected {
                 menu.padding(.trailing, Space.xs).transition(.opacity)
@@ -174,7 +174,7 @@ private struct ProjectRow: View {
             if targeted {
                 shape.fill(ink.selection).overlay(shape.strokeBorder(ink.accent, lineWidth: Stroke.focus))
             } else if selected {
-                Color.clear.elevation(.object, radius: Radius.control, fill: ink.paper)
+                Color.clear.elevation(.object, radius: ink.radius.control, fill: ink.paper)
             } else {
                 shape.fill(hovering ? ink.hover : .clear)
             }
@@ -236,7 +236,7 @@ private struct LooseRow: View {
         .frame(minHeight: Height.compact)
         .padding(.trailing, Edge.box)
         .background {
-            RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
                 .fill(hovering ? ink.hover : .clear)
                 .padding(.horizontal, Edge.box)
         }
@@ -278,7 +278,7 @@ private struct NewProjectLine: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(FaceStyle(radius: Radius.compact, scales: false))
+        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .help("Make a project")

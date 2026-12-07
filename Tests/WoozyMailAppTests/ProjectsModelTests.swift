@@ -421,41 +421,95 @@ private final class Notes {
         ProjectStep(id: 465, title: "Train a policy and let the arm do the task itself", sortOrder: 15, after: [464]),
     ]
 
-    @Test(arguments: [1000.0, 1180.0, 1270.0])
-    func aStepsCardNeverCoversTheStepInProgressAndEndsAboveTheEdge(width: Double) {
-        let lanes = TrunkFrame.laneCap(availableWidth: width)
-        let layout = TrunkLayout(steps: Self.armUnderWay, maxLanes: lanes)
-        let frame = TrunkFrame(layout: layout, availableWidth: width)
-        let doing = layout.nodes.first { $0.state == .doingNow }!
-        let card = CGSize(width: ProjectStepCard.width, height: 300)
-        let bottom: CGFloat = 860
-        for node in layout.nodes where node.id != doing.id && node.state != .done {
-            let origin = frame.cardOrigin(for: node, in: layout, card: card, bottom: bottom)
-            let rect = CGRect(origin: origin, size: card)
-            #expect(!rect.intersects(frame.box(of: doing, in: layout)), "the card for \(node.id) covers the step in progress")
-            #expect(!rect.intersects(frame.box(of: node, in: layout)), "the card for \(node.id) covers its own step")
-            #expect(rect.maxY <= bottom, "the card for \(node.id) runs past the sheet's edge")
-            #expect(rect.minX >= 0 && rect.maxX <= frame.width)
+    @Test(arguments: [1000.0, 1180.0, 1500.0])
+    func aStepsCardNeverCoversTheStepInProgressAndStaysOnTheSheet(width: Double) {
+        let layout = FlowLayout(steps: Self.armUnderWay)
+        let geometry = FlowGeometry(layout: layout, availableWidth: width, metrics: FlowSizes.metrics(.system)) { card, w in
+            FlowMeasure.height(card, in: layout, width: w, face: .system)
+        }
+        let doing = geometry.frame(layout.node(451)!.cardID)!
+        let size = CGSize(width: ProjectStepCard.width, height: 300)
+        let bottom = max(860, geometry.size.height + FlowSizes.bottomRoom)
+        let bounds = CGRect(x: Space.s, y: 0, width: geometry.size.width - Space.s * 2, height: bottom)
+        for node in layout.nodes where node.id != 451 {
+            let target = geometry.frame(node.cardID)!
+            let origin = FlowGeometry.popoverOrigin(beside: target, size: size, bounds: bounds, bottom: bottom, keepClear: [doing],
+                                                    others: geometry.frames.values.filter { $0 != target })
+            let rect = CGRect(origin: origin, size: size)
+            #expect(!rect.intersects(doing), "the card for \(node.id) covers the step in progress")
+            #expect(!rect.intersects(target), "the card for \(node.id) covers its own step")
+            #expect(rect.maxY <= bottom && rect.minX >= 0 && rect.maxX <= geometry.size.width)
         }
     }
 
-    @Test func aDoneRowAboveTheLineRunsOnToTheNextStepInItsRow() {
-        let layout = TrunkLayout(steps: Self.armUnderWay, maxLanes: 4)
-        let frame = TrunkFrame(layout: layout, availableWidth: 1180)
-        let done = layout.node(450)!
-        #expect(done.isCompressed)
-        #expect(frame.width(of: done, in: layout) > frame.nodeWidth, "nothing else is in its row, so it runs on to the edge")
-        #expect(frame.width(of: layout.node(451)!, in: layout) == frame.nodeWidth)
+    @Test func aCardIsAsTallAsItsWordsAndItsPortsSitOnItsFirstLine() {
+        let layout = FlowLayout(steps: [
+            ProjectStep(id: 1, title: "Order boards", sortOrder: 0),
+            ProjectStep(id: 2, title: "Buy power supplies, USB-C cables, clamps and screwdrivers", sortOrder: 1),
+            ProjectStep(id: 3, title: "Print parts", status: .inProgress, sortOrder: 2),
+        ])
+        let short = layout.card(of: 1)!, long = layout.card(of: 2)!, doing = layout.card(of: 3)!
+        let one = FlowMeasure.height(short, in: layout, width: 240, face: .system)
+        #expect(FlowMeasure.height(long, in: layout, width: 240, face: .system) > one, "a long title takes a second line")
+        #expect(FlowMeasure.height(doing, in: layout, width: 240, face: .system) > one, "Doing now sits under the title")
+        #expect(FlowSizes.metrics(.system).portOffset == FlowSizes.inset + FlowSizes.line(.body, .system) / 2)
+    }
+
+    @Test func theFlowOpensOnTheStepInProgressOrTheFirstThatCanStart() {
+        #expect(ProjectTreeView.focusCard(FlowLayout(steps: Self.armUnderWay)) == "step-451")
+        let fresh = Self.armUnderWay.map { var s = $0; s.status = .todo; return s }
+        #expect(ProjectTreeView.focusCard(FlowLayout(steps: fresh)) == "step-450")
     }
 
     @Test func aHyphenInsideAWordNeverBreaks() {
-        #expect(TrunkWords.display("Buy USB-C cables") == "Buy USB\u{2011}C cables")
-        #expect(TrunkWords.display("Plan it - then go") == "Plan it - then go", "a dash between words still breaks")
+        #expect(FlowWords.display("Buy USB-C cables") == "Buy USB\u{2011}C cables")
+        #expect(FlowWords.display("Plan it - then go") == "Plan it - then go", "a dash between words still breaks")
     }
 
     @Test func thePulseFadesAsItGrowsAndTheCardEdgeFadesByMidBeat() {
         #expect(Pulse.ringOpacity(0) > Pulse.ringOpacity(0.5) && Pulse.ringOpacity(1) == 0)
         #expect(Pulse.edgeOpacity(0) > 0 && Pulse.edgeOpacity(0.5) == 0)
+    }
+
+    @Test func theFlowsDirectionIsKeptPerProjectAndTheLastChoiceIsTheDefault() async {
+        let suite = "woozy-mail-tests-direction-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (model, _) = await make()
+        model.useDefaults(defaults)
+        #expect(model.direction == .horizontal, "nothing kept: left to right")
+        await model.select(1).value
+        model.setDirection(.vertical)
+        #expect(model.direction == .vertical && model.direction(for: 1) == .vertical)
+        await model.select(2).value
+        #expect(model.direction == .vertical, "a project never set takes the last choice")
+        model.setDirection(.horizontal)
+        #expect(model.direction(for: 1) == .vertical, "each project keeps its own")
+        // Read back by a new model from the same defaults.
+        let (again, _) = await make()
+        again.useDefaults(defaults)
+        #expect(again.direction(for: 1) == .vertical && again.direction(for: 2) == .horizontal)
+        #expect(again.direction(for: 99) == .horizontal, "the default is the last choice made")
+        // Without defaults (the demo, pictures) nothing is kept.
+        let (bare, _) = await make()
+        bare.setDirection(.vertical)
+        #expect(ProjectsModel(source: FakeProjects()).direction == .horizontal)
+    }
+
+    @Test func theFlowOpensScrolledToShowItsFocusWhicheverWayItRuns() {
+        let layout = FlowLayout(steps: Self.armUnderWay.map { var s = $0; if s.id == 451 { s.status = .done }; if s.id == 462 { s.status = .inProgress }; return s })
+        for axis in FlowAxis.allCases {
+            let geometry = FlowGeometry(layout: layout, availableWidth: 1000, axis: axis, metrics: FlowSizes.metrics(.system)) { card, w in
+                FlowMeasure.height(card, in: layout, width: w, face: .system)
+            }
+            let viewport = CGSize(width: 1000, height: 700)
+            let focus = geometry.frame(ProjectTreeView.focusCard(layout)!)!
+            let to = ProjectTreeView.openOffset(focus, geometry: geometry, viewport: viewport)
+            let seen = CGRect(origin: to, size: viewport)
+            #expect(seen.contains(focus), "\(axis): the step in progress is in view")
+        }
+        #expect(ProjectTreeView.openOffset(nil, geometry: FlowGeometry(layout: layout, availableWidth: 1000) { _, _ in 60 },
+                                           viewport: CGSize(width: 1000, height: 700)) == .zero)
     }
 
     @Test func boardDropsSetStatus() async {

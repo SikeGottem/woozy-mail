@@ -144,9 +144,9 @@ private func forget(_ defaults: UserDefaults) {
         let detail = try await source.project(id: 1)
         #expect(detail.project.canStartCount == 2, "the step in progress is not one that can start")
         #expect(detail.project.nowTitle == "Wire the servo driver to the Pi")
-        let layout = TrunkLayout(detail: detail)
+        let layout = FlowLayout(detail: detail)
         #expect(layout.whereItsAt == "Wiring the servo driver, 2 more can start")
-        #expect(layout.node(5)?.lane == 1 && layout.node(9)?.lane == 2)
+        #expect(layout.node(5)?.column == 1 && layout.node(9)?.column == 0 && layout.goalID == 10)
         #expect(detail.steps.filter(\.isIdea).count == 3)
     }
 

@@ -36,7 +36,7 @@ struct ReadingPane: View {
                 .padding(.top, Space.l)
                 .padding(.bottom, Space.m)
                 .frame(maxWidth: .infinity)
-                .background(ink.paper.ignoresSafeArea(edges: .top))
+                .background(SheetFill().ignoresSafeArea(edges: .top))
                 // The bar sits outside the email's own animation: it steps back and comes back with the pane on one spring.
                 .animation(Moves.spring(reduce: reduceMotion), value: model.pane)
                 if isSnapshot {
@@ -669,7 +669,7 @@ struct MessagesView: View {
 
     private func plainBody(_ message: MailMessage) -> some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text(linked(message.bodyText, accent: ink.accent))
+            Text(linked(message.bodyText, accent: ink.accentText))
                 .type(.body)
                 .lineSpacing(5)
                 .foregroundStyle(ink.primary)

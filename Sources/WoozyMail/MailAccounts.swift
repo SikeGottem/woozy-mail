@@ -210,7 +210,9 @@ struct MailAccountsView: View {
             if model.isOAuthOnly {
                 note("Gmail and Outlook connect their own way, not with a password here. The setup guide has the steps.", problem: true)
             } else if let found = model.found {
+                // While the guess note above is asking, only the app-password hint is added here.
                 note(found.isKnown ? "\(found.name) settings filled in. \(found.appPasswordHint)"
+                                   : model.needsConfirm ? found.appPasswordHint
                                    : "Servers guessed from your address. Check them under Advanced. \(found.appPasswordHint)", problem: false)
             }
             labelled("Name in the inbox") {

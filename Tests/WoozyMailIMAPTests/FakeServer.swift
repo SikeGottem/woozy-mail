@@ -15,7 +15,7 @@ protocol FakeSession: AnyObject {
 /// What a session uses to answer, and to upgrade.
 final class FakeLink {
     fileprivate var connection: NWConnection
-    fileprivate unowned let server: FakeServer
+    fileprivate weak var server: FakeServer?
     fileprivate var secure: Bool
     init(connection: NWConnection, server: FakeServer, secure: Bool) {
         self.connection = connection; self.server = server; self.secure = secure
@@ -30,10 +30,12 @@ final class FakeLink {
     /// `thenInClear` is sent in a packet of its own after the reply, before the relay starts, as an attacker would.
     func startTLS(reply: String, session: FakeSession, thenInClear: String? = nil) {
         let front = connection
-        front.send(content: Data(reply.utf8), completion: .contentProcessed { [server] _ in
+        // The server may be gone by the time these run (the test ended): then nothing happens.
+        front.send(content: Data(reply.utf8), completion: .contentProcessed { [weak server] _ in
+            guard let server else { return }
             guard let thenInClear else { server.relay(front, session: session); return }
-            server.queue.asyncAfter(deadline: .now() + 0.05) {
-                front.send(content: Data(thenInClear.utf8), completion: .contentProcessed { _ in server.relay(front, session: session) })
+            server.queue.asyncAfter(deadline: .now() + 0.05) { [weak server] in
+                front.send(content: Data(thenInClear.utf8), completion: .contentProcessed { [weak server] _ in server?.relay(front, session: session) })
             }
         })
     }
@@ -149,7 +151,8 @@ final class FakeServer: @unchecked Sendable {
 
     /// After STARTTLS: bytes from the client go to the TLS listener, and back.
     fileprivate func relay(_ front: NWConnection, session: FakeSession) {
-        let inner = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(tlsListener!.port!.rawValue))!, using: .tcp)
+        guard !stopping, let tlsListener, tlsListener.port != nil else { front.cancel(); return }
+        let inner = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(tlsListener.port!.rawValue))!, using: .tcp)
         pendingTLS.append(session)
         relays[ObjectIdentifier(front)] = inner
         inner.start(queue: queue)
