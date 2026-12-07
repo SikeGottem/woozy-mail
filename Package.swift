@@ -1,4 +1,4 @@
-// Defines Woozy Mail: shared core types, the Gmail and Outlook providers, the Claude and on-device engines, the calendar bridge, the event page reader, the Woozy Todo bridge, the mail service, the SwiftUI app (which updates itself with Sparkle), and the to-do bar (Woozy Todo's floating panel, shipped inside the app as a helper).
+// Defines Woozy Mail: shared core types, the Gmail, Outlook and IMAP providers, the Claude and on-device engines, the calendar bridge, the event page reader, the Woozy Todo bridge, the mail service, the SwiftUI app (which updates itself with Sparkle), and the to-do bar (Woozy Todo's floating panel, shipped inside the app as a helper).
 // swift-tools-version: 6.2
 
 import PackageDescription
@@ -19,6 +19,7 @@ let package = Package(
         .target(name: "WoozyMailCore"),
         .target(name: "WoozyMailGmail", dependencies: ["WoozyMailCore"]),
         .target(name: "WoozyMailOutlook", dependencies: ["WoozyMailCore"]),
+        .target(name: "WoozyMailIMAP", dependencies: ["WoozyMailCore", "WoozyMailGmail"]),
         .target(name: "WoozyMailClaude", dependencies: ["WoozyMailCore"]),
         .target(name: "WoozyMailLocal", dependencies: ["WoozyMailCore", "WoozyMailClaude"]),
         .target(name: "WoozyMailCalendar", dependencies: ["WoozyMailCore"]),
@@ -27,7 +28,7 @@ let package = Package(
         .target(name: "WoozyMailService", dependencies: ["WoozyMailCore"], linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(
             name: "WoozyMail",
-            dependencies: ["WoozyMailCore", "WoozyMailGmail", "WoozyMailOutlook", "WoozyMailClaude", "WoozyMailLocal", "WoozyMailCalendar",
+            dependencies: ["WoozyMailCore", "WoozyMailGmail", "WoozyMailOutlook", "WoozyMailIMAP", "WoozyMailClaude", "WoozyMailLocal", "WoozyMailCalendar",
                            "WoozyMailEvents", "WoozyMailTodo", "WoozyMailService", "WoozyTodoCore",
                            .product(name: "Sparkle", package: "Sparkle")]
         ),
@@ -37,6 +38,7 @@ let package = Package(
         .testTarget(name: "WoozyMailCoreTests", dependencies: ["WoozyMailCore"]),
         .testTarget(name: "WoozyMailGmailTests", dependencies: ["WoozyMailGmail"]),
         .testTarget(name: "WoozyMailOutlookTests", dependencies: ["WoozyMailOutlook"]),
+        .testTarget(name: "WoozyMailIMAPTests", dependencies: ["WoozyMailIMAP"]),
         .testTarget(name: "WoozyMailClaudeTests", dependencies: ["WoozyMailClaude"]),
         .testTarget(name: "WoozyMailLocalTests", dependencies: ["WoozyMailLocal", "WoozyMailClaude", "WoozyMailCore"]),
         .testTarget(name: "WoozyMailCalendarTests", dependencies: ["WoozyMailCalendar"]),

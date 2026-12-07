@@ -2,12 +2,13 @@
 import Foundation
 import WoozyMailCore
 
-enum GmailBodyCleaner {
-    static let limit = BodyText.limit
+/// Public so the IMAP provider cleans bodies with exactly the same rules.
+public enum GmailBodyCleaner {
+    public static let limit = BodyText.limit
     private static let rawCap = 400_000
 
     /// Cleans a decoded body. `isHTML` says whether it came from a text/html part.
-    static func clean(_ raw: String, isHTML: Bool, limit: Int = GmailBodyCleaner.limit) -> String {
+    public static func clean(_ raw: String, isHTML: Bool, limit: Int = GmailBodyCleaner.limit) -> String {
         var text = String(raw.prefix(rawCap))
         let html = isHTML || looksLikeHTML(text)
         if html { text = htmlToText(text) }

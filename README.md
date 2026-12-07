@@ -104,6 +104,32 @@ time it runs, and it opens on a short tutorial. It is the same list as Mail's Ta
 or ticked in one shows in the other within a few seconds. Some extras (suggestions from chats and mail, calendar blocks, Start in Claude)
 need the separate Woozy Todo engine and are simply not shown without it. Details: [docs/TODO-PANEL.md](docs/TODO-PANEL.md).
 
+## Connect another mail account (IMAP)
+
+iCloud Mail, Fastmail, Yahoo and most other mail services (a company or school server, a custom domain) work over IMAP
+for reading and SMTP for sending. Open **Woozy Mail > Mail Accounts…** (or **Add another mail account** on the card shown
+when nothing is connected), type your address and an **app password**, and click **Add account**. For iCloud, Fastmail
+and Yahoo the servers are filled in for you; for any other address they are guessed (`imap.` and `smtp.` in front of your
+domain), so check them under **Advanced**. **Test** signs in to both servers and signs out without sending anything.
+Reopen Woozy Mail to start reading the new account.
+
+An **app password** is a separate password your mail service makes for one app, so your real password is never typed into
+it, and you can take it back on its own. Most services with two-factor sign-in require one for IMAP:
+
+- **iCloud:** sign in at [account.apple.com](https://account.apple.com), then **Sign-In and Security > App-Specific
+  Passwords**. iCloud's IMAP username is the part of your address before the @; Woozy Mail fills that in.
+- **Fastmail:** in **Settings**, under **Privacy & Security**, make a new app password that can use IMAP and SMTP.
+- **Yahoo:** in your Yahoo account's **Account Security** page, **Generate app password**.
+
+Every connection uses TLS (SSL/TLS on 993 and 465, or STARTTLS on 143 and 587 with the upgrade required). A server that
+won't do TLS, or whose certificate macOS doesn't trust, is refused; there is no "connect anyway". Archive moves mail to
+the account's Archive mailbox (made if there is none), star sets the IMAP flag, and no mail is deleted (on a server without MOVE, archiving removes only the originals it has just copied). Sent mail
+goes through SMTP with a copy saved in Sent. Gmail and Outlook are not added here: they sign in their own way (above and
+[docs/OUTLOOK-SETUP.md](docs/OUTLOOK-SETUP.md)). Where the password is kept: [SECURITY.md](SECURITY.md). Why there is
+no POP and no import from Apple Mail: [docs/IMAP.md](docs/IMAP.md).
+
+**IMAP has only been tried against a test server made for the tests, never a real mailbox.**
+
 ## Optional extras
 
 - **Better-written drafts with Claude.** If the `claude` command-line tool is installed and signed in
@@ -129,7 +155,7 @@ Everything is in `~/.woozy-mail/` on your Mac (set `WOOZY_MAIL_HOME` to use anot
 | `tasks-export.json` | A read-only copy of your projects and tasks as JSON, for you or a coding agent to read. Edits to it are not read back. |
 | `tasks.imported-<date>.json` | Your old `tasks.json`, kept after it was moved into the shared task list. |
 | `home-picture.*` | Optional. Your Home picture, a copy of the file you picked. |
-| `accounts.json` | Optional. Account labels and colours, and the Outlook client id. |
+| `accounts.json` | Optional. Account labels and colours, the Outlook client id, and IMAP server settings (never a password). |
 | `woozy-mail.log` | A log of things that failed. Addresses are taken out and no subject or body is ever written. |
 
 Your projects and tasks themselves are not in this folder: they are in the to-do bar's database,
@@ -148,8 +174,8 @@ words after "sounds like", used by the small on-device model) and the full `styl
   what it was written to say.
 - **A send that ends unclear says so.** If Gmail gives no clear answer, the app says the email may have gone and asks you
   to check Sent before sending again.
-- **Accounts are found once, at launch.** After adding one with gog, reopen the app.
-- **Claude's drafts and Outlook have not been tried on real mail.** Everything else has only been used on one person's Gmail.
+- **Accounts are found once, at launch.** After adding one with gog or in Mail Accounts, reopen the app.
+- **Claude's drafts, Outlook and IMAP have not been tried on real mail.** Everything else has only been used on one person's Gmail.
 
 ## Build it yourself
 

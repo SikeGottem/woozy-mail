@@ -55,6 +55,8 @@ struct MailByHandProviderTests {
         let url = try await gmail.attachment(messageID: "m1", attachmentID: "ANGjdJ8long", name: "../../proof v2.pdf")
         #expect(url.lastPathComponent == "proof v2.pdf")
         #expect(url.path.hasPrefix(folder.path))
+        // Marked as downloaded, so Gatekeeper checks it before it opens.
+        #expect(Quarantine.isMarked(url))
         #expect(runner.calls.count == 1)
         // The ids come last, after "--": an attachment id can start with a dash.
         #expect(runner.calls[0].arguments == ["gmail", "attachment", "--out=\(url.path)"] + Self.tail + ["--", "m1", "ANGjdJ8long"])

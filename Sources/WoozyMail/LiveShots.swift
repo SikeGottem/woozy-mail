@@ -69,6 +69,7 @@ func runLiveShots(to directory: URL) async -> Int32 {
             FileHandle.standardError.write(Data("no capture for \(test.name)\n".utf8))
         }
     }
+    written += await liveShotMailAccounts(to: directory, only: only)
     print("captured \(written) live windows to \(directory.path)")
     return written > 0 ? 0 : 1
 }

@@ -1,7 +1,8 @@
 // The value types every part of Woozy Mail shares: accounts, threads, messages, Claude's brief, task links and the inbox snapshot the app draws.
 import Foundation
 
-public enum MailAccountKind: String, Codable, Sendable { case gmail, outlook }
+/// `imap` is any other mailbox, read over IMAP and sent through SMTP.
+public enum MailAccountKind: String, Codable, Sendable { case gmail, outlook, imap }
 
 /// One mailbox. `id` is the email address, lowercased.
 public struct MailAccount: Codable, Hashable, Identifiable, Sendable {
