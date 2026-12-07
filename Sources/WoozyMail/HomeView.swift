@@ -449,7 +449,8 @@ private struct HomeListRow: View {
 
 // MARK: - The backdrop
 
-/// One flat colour; or his picture, darkened and softly blurred, under a flat veil of that colour.
+/// One colour fading from its lightest at the top leading corner to a deeper shade of itself at the bottom trailing one; or
+/// his picture, darkened and softly blurred, under a flat veil of that colour.
 private struct HomeBackdrop: View {
     var look: HomeLook
     var picture: HomePicture?
@@ -458,7 +459,7 @@ private struct HomeBackdrop: View {
         GeometryReader { proxy in
             let size = proxy.size
             ZStack {
-                look.ground.color
+                LinearGradient(colors: [look.ground.color, look.deep.color], startPoint: .topLeading, endPoint: .bottomTrailing)
                 if let picture {
                     Image(decorative: picture.image, scale: 1)
                         .resizable()
@@ -499,6 +500,6 @@ extension EnvironmentValues {
     /// Live pictures only: the pointer over the screen while they are taken is not his, so nothing lights under it.
     @Entry var homeHoverOff = false
     /// Home's colours, for the pieces drawn on its panel.
-    @Entry var homeLook: HomeLook = HomeLook(ground: .init(0, 0, 0), darken: 1, veilOpacity: 0, brightest: .init(0, 0, 0),
+    @Entry var homeLook: HomeLook = HomeLook(ground: .init(0, 0, 0), deep: .init(0, 0, 0), darken: 1, veilOpacity: 0, brightest: .init(0, 0, 0),
                                             darkest: .init(0, 0, 0), card: .init(1, 1, 1, 0.88))
 }

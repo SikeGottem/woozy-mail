@@ -8,8 +8,10 @@ import SwiftUI
 struct HomeLook: Equatable {
     typealias RGBA = Contrast.RGBA
 
-    /// The panel's one flat colour. Over a picture it is the veil's colour too.
+    /// The panel's colour at its lightest, the top leading corner. Over a picture it is the veil's colour too.
     var ground: RGBA
+    /// The same colour taken deeper, at the bottom trailing corner: the panel fades from `ground` to this. One hue, no second colour.
+    var deep: RGBA
     /// How far the picture is darkened (multiplied) before the veil, and how strong the veil is. Both unused with no picture.
     var darken: Double
     var veilOpacity: Double
@@ -55,7 +57,10 @@ struct HomeLook: Equatable {
         // Light: the theme's raised fill, nearly solid. Dark: plain white at a tenth, so a card still reads as a card on a dark
         // panel, with the theme's own light words on it.
         let card = ink.isDark ? RGBA(1, 1, 1, 0.1) : RGBA(ink.raised).with(alpha: 0.88)
-        return HomeLook(ground: ground, darken: picture == nil ? 1 : pictureDarken, veilOpacity: opacity,
+        let deep = Self.deeper(ground)
+        // With no picture the panel runs from the ground to its deeper end, so that is the darkest a word or card sits on.
+        if picture == nil { low = deep }
+        return HomeLook(ground: ground, deep: deep, darken: picture == nil ? 1 : pictureDarken, veilOpacity: opacity,
                         brightest: bright, darkest: low, card: card)
     }
 
@@ -81,6 +86,13 @@ struct HomeLook: Equatable {
             tone = fromHSL(h, min(s, 0.55), light ? 0.22 : 0.16)
         }
         return deepened(tone)
+    }
+
+    /// The far end of the panel's fade: the same hue, a little richer, at about half the lightness. Darker than `ground`, so
+    /// every word that reads on the ground reads here too.
+    static func deeper(_ colour: RGBA) -> RGBA {
+        let (h, s, l) = hsl(colour)
+        return fromHSL(h, min(1, s * 1.08), l * 0.48)
     }
 
     /// The colour with its lightness stepped down until quiet white clears the floor on it; unchanged if it already does.

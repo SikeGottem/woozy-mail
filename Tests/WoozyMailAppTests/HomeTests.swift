@@ -308,7 +308,12 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
         }
         for theme in Theme.all {
             let look = HomeLook.make(ink: theme.ink(dark: true, increaseContrast: false))
-            #expect(look.brightest == look.darkest && look.veilOpacity == 0, "\(theme.id): no gradient, no veil without a picture")
+            // The panel fades from its colour to a deeper shade of the same hue: one colour, never a second one.
+            #expect(look.brightest == look.ground && look.darkest == look.deep && look.veilOpacity == 0, "\(theme.id): no veil without a picture")
+            #expect(look.deep.luminance < look.ground.luminance, "\(theme.id): the far end is deeper")
+            let (h0, s0, _) = HomeLook.hsl(look.ground), (h1, _, _) = HomeLook.hsl(look.deep)
+            #expect(s0 < 0.05 || abs(h0 - h1) < 0.02, "\(theme.id): the same hue at both ends")
+            #expect(Contrast.ratio(Contrast.RGBA(1, 1, 1, HomeLook.quiet), on: look.deep) >= 4.5)
         }
     }
 
