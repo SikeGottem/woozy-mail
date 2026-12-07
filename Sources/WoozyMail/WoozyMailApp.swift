@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import WoozyMailCore
+import WoozyMailIMAP
 
 struct WoozyMailApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -216,15 +217,28 @@ struct WoozyMailApp: App {
                 Button("Keyboard Shortcuts") { if !model.keysOpen { model.toggleKeys() } }
             }
         }
-        // IMAP accounts: add, test, remove. Its own small window, so nothing in the main window changes.
+        // Every account: list, rename, colour, remove, and add Gmail, Outlook or IMAP. Its own small window; what changes here reaches
+        // the main window without a relaunch. The demo's window reaches nothing outside the app.
         Window("Mail Accounts", id: MailAccountsWindow.id) {
-            MailAccountsView(model: MailAccountsModel(home: MailHome.url()))
+            MailAccountsView(model: Self.accountsModel(app: model))
                 .inked()
                 .environment(\.theme, model.themeID)
                 .environment(\.accentHex, model.accentHex)
                 .background(ThemeWindowAppearance(dark: model.theme.alwaysDark))
         }
         .windowResizability(.contentSize)
+    }
+}
+
+extension WoozyMailApp {
+    /// The live window works on ~/.woozy-mail; the demo's on a folder of its own that nothing else reads.
+    @MainActor
+    static func accountsModel(app: AppModel) -> MailAccountsModel {
+        guard CommandLine.arguments.contains("--demo") else {
+            return MailAccountsModel(home: MailHome.url(), services: .live(home: MailHome.url(), app: app))
+        }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-demo-accounts", isDirectory: true)
+        return MailAccountsModel(home: home, passwords: InMemoryPasswordStore(), services: .offline(home: home))
     }
 }
 

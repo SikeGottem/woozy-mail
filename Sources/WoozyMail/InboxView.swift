@@ -732,13 +732,40 @@ struct InboxRowView: View {
 }
 
 /// The quiet line of filters under the date: text tabs, the chosen one in black with a short accent rule under it. Short of room,
-/// Snoozed, Sent and Archived fold into More, which names the chosen one when it is one of them.
+/// Snoozed, Sent and Archived fold into More, which names the chosen one when it is one of them. With two or more accounts, the
+/// line ends in a menu that narrows the list to one account ("All accounts", then each label with its dot).
 struct FilterLine: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+            tabs
+            if model.offersAccountFilter { accountMenu }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Which account the list shows: "All accounts", or one by its label and dot. Only with two or more accounts.
+    private var accountMenu: some View {
+        let picked = model.accounts.first { $0.id == model.shownAccountFilter }
+        return MenuWord(title: picked?.label ?? "All accounts", dot: picked.map(ink.accountDot), label: "Account") {
+            Button { model.accountFilter = nil } label: {
+                if picked == nil { Label("All accounts", systemImage: "checkmark") } else { Text("All accounts") }
+            }
+            Divider()
+            ForEach(model.accounts) { account in
+                Button { model.accountFilter = account.id } label: {
+                    if picked?.id == account.id { Label(account.label, systemImage: "checkmark") } else { Text(account.label) }
+                }
+            }
+        }
+        .layoutPriority(1)
+        .help("Show mail from one account")
+    }
+
+    private var tabs: some View {
         ViewThatFits(in: .horizontal) {
             TabRow(spacing: 0) {
                 ForEach(AppModel.ListFilter.allCases, id: \.self) { tab($0) }

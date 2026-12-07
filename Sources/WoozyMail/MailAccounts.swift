@@ -1,8 +1,10 @@
-// The Mail Accounts window: lists the IMAP accounts on this Mac, adds another (email and app password first, servers filled in from a built-in table, Advanced for the rest, a Test that signs in), and removes one with its Keychain password.
+// The Mail Accounts window, the one place for accounts: every connected account of every kind (label, colour, whether it is working, Remove), and adding a Gmail, an Outlook or an IMAP account (email and app password first, servers filled in from a built-in table, Advanced for the rest, a Test that signs in). Changes reach the running app without a relaunch.
 import AppKit
 import SwiftUI
 import WoozyMailCore
+import WoozyMailGmail
 import WoozyMailIMAP
+import WoozyMailOutlook
 
 /// What the window holds while it is open. The password lives here only while it is being typed, and goes to the Keychain on Add.
 @MainActor @Observable
@@ -26,19 +28,53 @@ final class MailAccountsModel {
     var statusIsProblem = false
     var busy = false
 
-    private let home: URL
+    /// Every account of every kind, hidden Gmail ones too, as Mail Accounts lists them.
+    private(set) var listed: [MailAccounts.Listed] = []
+    /// Which add form shows.
+    var adding: AccountKindChoice = .gmail
+    /// The account whose Remove was clicked once and is asking to be sure.
+    var confirmingRemoval: String?
+    /// What the last Remove said, by account: for Gmail, the gog command that signs it out everywhere.
+    var removalNote: (text: String, command: String?)?
+    let gmailAdd: AddGmailModel
+    let outlookAdd: AddOutlookModel
+
+    let home: URL
     private let passwords: PasswordStore
     private let tester: @Sendable (IMAPAccountSettings, String) async throws -> Void
+    let services: AccountServices
 
     init(home: URL, passwords: PasswordStore = KeychainPasswordStore(),
-         tester: @escaping @Sendable (IMAPAccountSettings, String) async throws -> Void = { try await IMAPProvider.test(settings: $0, password: $1) }) {
+         tester: @escaping @Sendable (IMAPAccountSettings, String) async throws -> Void = { try await IMAPProvider.test(settings: $0, password: $1) },
+         services: AccountServices? = nil) {
+        let services = services ?? .offline(home: home)
         self.home = home
         self.passwords = passwords
         self.tester = tester
+        self.services = services
+        gmailAdd = AddGmailModel(signIn: services.gmail, unhide: { try MailAccounts.setGmail($0, hidden: false, home: home) }, open: services.open)
+        outlookAdd = AddOutlookModel(home: home, makeAuth: services.makeAuth, open: services.open)
         reload()
+        listed = MailAccounts.listed(gmail: [], home: home)
+        // The add forms report back through this model.
+        gmailAdd.listed = { [weak self] in self?.listed ?? [] }
+        gmailAdd.changed = { [weak self] renew in await self?.changed(renew: renew) }
+        outlookAdd.changed = { [weak self] renew in await self?.changed(renew: renew) }
     }
 
     func reload() { accounts = IMAPAccounts.load(home: home) }
+
+    /// Reads every account again: gog's list (in the live app), then accounts.json.
+    func refreshList() async {
+        listed = await services.listAccounts()
+        reload()
+    }
+
+    /// Tells the running app, then lists the accounts as they are now.
+    func changed(renew: Set<String> = [], forget: Set<String> = []) async {
+        await services.changed(renew, forget)
+        await refreshList()
+    }
 
     /// Gmail and Outlook are connected their own way; their IMAP needs OAuth, which this window doesn't do.
     var isOAuthOnly: Bool { ProviderTable.isOAuthOnly(email: email) }
@@ -127,7 +163,8 @@ final class MailAccountsModel {
             }
             self.password = ""
             reload()
-            show("Added \(settings.email). Reopen Woozy Mail to start reading it.", problem: false)
+            show("Added \(settings.email). Its mail is being read now.", problem: false)
+            await changed(renew: [settings.email.lowercased()])
         }
     }
 
@@ -141,10 +178,11 @@ final class MailAccountsModel {
             return
         }
         reload()
-        show("Removed \(account.email) and its saved password. Reopen Woozy Mail to stop reading it.", problem: false)
+        show("Removed \(account.email) and its saved password. Its mail has left this Mac's inbox.", problem: false)
+        Task { await changed(forget: [account.email.lowercased()]) }
     }
 
-    private func show(_ text: String, problem: Bool) {
+    func show(_ text: String, problem: Bool) {
         status = text
         statusIsProblem = problem
     }
@@ -157,44 +195,65 @@ struct MailAccountsView: View {
     @Environment(\.ink) private var ink
     @FocusState private var focus: Field?
 
-    enum Field: Hashable { case email, label, imapHost, imapUser, smtpHost, smtpUser }
+    enum Field: Hashable { case email, label, imapHost, imapUser, smtpHost, smtpUser, gmail, outlookLabel, clientID, domain }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 Text("Mail accounts").type(.title, .bold).accessibilityAddTraits(.isHeader)
-                if !model.accounts.isEmpty { list }
-                form
+                Text("Every account here feeds the one inbox. Each row's dot is the dot its mail carries in the list.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                if !model.listed.isEmpty { list }
+                if let note = model.removalNote { removal(note) }
+                adding
             }
             .padding(Space.xl)
-            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: 600, alignment: .leading)
         }
-        .frame(minWidth: 480, minHeight: 520)
+        .frame(minWidth: 520, minHeight: 600)
         .background(ink.paper.ignoresSafeArea())
-        .onAppear { focus = .email }
+        .task { await model.refreshList() }
         .onDisappear { model.forgetPassword() }
     }
 
     private var list: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            ForEach(model.accounts, id: \.email) { account in
-                HStack(spacing: Space.m) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(account.label).type(.body, .semibold)
-                        Text("\(account.email) · \(account.imap.host)").type(.note).foregroundStyle(ink.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    TextButton(title: "Remove", tone: .destructive, help: "Removes the account and its saved password from this Mac") {
-                        model.remove(account)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(model.listed.enumerated()), id: \.element.account.id) { index, entry in
+                if index > 0 { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
+                AccountRow(model: model, entry: entry)
+            }
+        }
+    }
+
+    private func removal(_ note: (text: String, command: String?)) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text(note.text).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if let command = note.command { TerminalCommand(text: command) }
+        }
+    }
+
+    private var adding: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            Text("Add an account").type(.body, .semibold).accessibilityAddTraits(.isHeader)
+                .padding(.top, Space.s)
+            Picker("Kind of account", selection: $model.adding) {
+                ForEach(AccountKindChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            switch model.adding {
+            case .gmail: AddGmailView(model: model.gmailAdd, focus: $focus)
+            case .outlook: AddOutlookView(model: model.outlookAdd, focus: $focus)
+            case .other: form
             }
         }
     }
 
     private var form: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text("Add another mail account").type(.body, .semibold).accessibilityAddTraits(.isHeader)
+            Text("iCloud, Fastmail, Yahoo or any other mailbox that has IMAP, with an app password.")
+                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
             labelled("Email") {
                 LineField(label: "Email", text: $model.email, placeholder: "you@example.com", focus: $focus, field: Field.email, width: nil)
             }
@@ -213,7 +272,7 @@ struct MailAccountsView: View {
                 }
             }
             if model.isOAuthOnly {
-                note("Gmail and Outlook connect their own way, not with a password here. The setup guide has the steps.", problem: true)
+                note("Gmail and Outlook sign in their own way, not with a password: use the Gmail or Outlook choice above.", problem: true)
             } else if let found = model.found {
                 // While the guess note above is asking, only the app-password hint is added here.
                 note(found.isKnown ? "\(found.name) settings filled in. \(found.appPasswordHint)"
