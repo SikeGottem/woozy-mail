@@ -1,4 +1,4 @@
-// Made-up projects for --demo, the stills and tests: the prototype's robot arm with its ideas, a real-sized arm build, more made-up projects and loose errands, every write kept in memory with loop refusal and Undo, and a planner that answers the same way every time.
+// Made-up projects for --demo, the stills and tests: the prototype's robot arm with its ideas, a real-sized arm build, a zine with a six-step stage, more made-up projects and loose errands, every write kept in memory with loop refusal and Undo, and a planner that answers the same way every time.
 import Foundation
 import WoozyMailCore
 
@@ -54,6 +54,7 @@ final class SampleProjects: ProjectSource, @unchecked Sendable {
             Project(id: 5, name: "Kitchen shelves", icon: "house", color: ProjectPalette.hex(4), status: .onHold),
             Project(id: 6, name: "Saltline photos", icon: "camera", color: ProjectPalette.hex(6), status: .done),
             Project(id: 7, name: "Arm build", icon: "cpu", color: ProjectPalette.hex(7), status: .active),
+            Project(id: 8, name: "Zine fair", icon: "book", color: ProjectPalette.hex(5), status: .active),
         ]
         let items: [Item] = [
             // The prototype's robot arm, ids and links as drawn there.
@@ -118,6 +119,16 @@ final class SampleProjects: ProjectSource, @unchecked Sendable {
             Item(id: 466, title: "Feel-through gripper with touch feedback", sortOrder: 16, isIdea: true, projectID: 7),
             Item(id: 467, title: "Camera hand tracking as a second way to drive it", sortOrder: 17, isIdea: true, projectID: 7),
             Item(id: 468, title: "Handheld gripper for recording demos (UMI style)", sortOrder: 18, isIdea: true, projectID: 7),
+            // Zine fair: six spreads drawn side by side, one stage on the flow, between the theme and the printing.
+            Item(id: 480, title: "Pick the zine's theme", status: .done, sortOrder: 0, projectID: 8),
+            Item(id: 481, title: "Draw the cover spread", status: .done, sortOrder: 1, projectID: 8, after: [480]),
+            Item(id: 482, title: "Draw the tide map spread", status: .inProgress, sortOrder: 2, projectID: 8, after: [480]),
+            Item(id: 483, title: "Draw the recipe spread", sortOrder: 3, projectID: 8, after: [480]),
+            Item(id: 484, title: "Draw the comic spread", sortOrder: 4, projectID: 8, after: [480]),
+            Item(id: 485, title: "Draw the interview spread", sortOrder: 5, projectID: 8, after: [480]),
+            Item(id: 486, title: "Draw the back page", sortOrder: 6, projectID: 8, after: [480]),
+            Item(id: 487, title: "Print and fold 50 copies", dueDate: day(10), sortOrder: 7, projectID: 8, after: [481, 482, 483, 484, 485, 486]),
+            Item(id: 488, title: "Sell them at the zine fair", dueDate: day(14), sortOrder: 8, projectID: 8, after: [487]),
             // Not in a project.
             Item(id: 50, title: "Pick up dry cleaning", dueDate: day(0), sortOrder: 0),
             Item(id: 52, title: "Renew the library card", sortOrder: 1),

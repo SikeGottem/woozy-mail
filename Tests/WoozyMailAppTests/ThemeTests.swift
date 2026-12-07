@@ -234,7 +234,7 @@ import WoozyMailCore
     }
 
     @Test func textIsMeasuredInTheFaceItIsDrawnIn() {
-        // The tree counts lines with the theme's face, so a face of another width can't mis-wrap a step.
+        // The flow counts lines with the theme's face, so a face of another width can't mis-wrap a step.
         let system = TypeFace.system.nsFont(size: 16, weight: .regular)
         #expect(system == NSFont.systemFont(ofSize: 16, weight: .regular))
         let installed = NSFontManager.shared.availableFontFamilies.first { $0 == "Helvetica" || $0 == "Times" }
@@ -243,8 +243,8 @@ import WoozyMailCore
         face.family = installed
         #expect(face.nsFont(size: 16, weight: .regular).familyName == installed)
         let long = String(repeating: "wide words that wrap ", count: 6)
-        let a = TrunkLines.lines(long, size: 16, weight: .regular, width: 200, face: .system)
-        let b = TrunkLines.lines(long, size: 16, weight: .regular, width: 200, face: face)
+        let a = FlowMeasure.lines(long, style: .body, width: 200, limit: 9, face: .system)
+        let b = FlowMeasure.lines(long, style: .body, width: 200, limit: 9, face: face)
         #expect(a > 1 && b > 1)
     }
 }

@@ -250,8 +250,8 @@ struct ProjectSheet: View {
 
     /// "After the CAD and the wiring", from a proposed step's links to earlier proposed steps.
     private func afterWords(_ step: ProposedStep) -> String? {
-        let shorts = step.after.compactMap { model.proposedSteps.indices.contains($0) ? TrunkLayout.shortTitle(model.proposedSteps[$0].title) : nil }
-        return shorts.isEmpty ? nil : TrunkLayout.afterText(shorts)
+        let shorts = step.after.compactMap { model.proposedSteps.indices.contains($0) ? StepWords.shortTitle(model.proposedSteps[$0].title) : nil }
+        return shorts.isEmpty ? nil : StepWords.afterText(shorts)
     }
 
     static func word(_ status: ProjectStatus) -> String {

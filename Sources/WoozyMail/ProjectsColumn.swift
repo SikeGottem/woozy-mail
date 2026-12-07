@@ -150,9 +150,9 @@ private struct ProjectRow: View {
                         Text(project.name).type(.body).foregroundStyle(ink.primary).lineLimit(1)
                         // Where it's at in full when it fits; otherwise only what is in progress, never cut mid-phrase.
                         ViewThatFits(in: .horizontal) {
-                            Text(TrunkLayout.whereItsAt(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
-                            Text(TrunkLayout.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
-                            Text(TrunkLayout.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
+                            Text(StepWords.whereItsAt(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                            Text(StepWords.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                            Text(StepWords.whereItsAtShort(project)).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
                                 .truncationMode(.tail)
                         }
                     }
@@ -164,7 +164,7 @@ private struct ProjectRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(RowPressStyle(radius: ink.radius.control))
-            .accessibilityLabel("\(project.name), \(TrunkLayout.whereItsAt(project))")
+            .accessibilityLabel("\(project.name), \(StepWords.whereItsAt(project))")
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             if hovering || selected {
                 menu.padding(.trailing, Space.xs).transition(.opacity)
