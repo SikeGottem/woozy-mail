@@ -137,7 +137,7 @@ public final class ProjectStore: @unchecked Sendable {
 
     /// The bar's Today lane, worked out by the bar's own snapshot query, so the two lists can't disagree.
     public func today(now: Date = Date()) throws -> [TodoTask] {
-        try database.loadSnapshot(now: now).today
+        try SQLiteConnection.retryingBusy(budgetMilliseconds: database.busyTimeoutMilliseconds) { try database.loadSnapshot(now: now).today }
     }
 
     // MARK: Writing projects
@@ -550,12 +550,15 @@ public final class ProjectStore: @unchecked Sendable {
 
     // MARK: Reads, shared
 
+    /// One read transaction, so a write from the bar can't land half-way through a multi-query read. Run again whole when the
+    /// database is busy, within the busy-timeout budget.
     func reading<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
-        let connection = try database.connect(readOnly: true)
-        // One read transaction, so a write from the bar can't land half-way through a multi-query read.
-        try connection.execute("BEGIN")
-        defer { try? connection.execute("COMMIT") }
-        return try body(connection)
+        try SQLiteConnection.retryingBusy(budgetMilliseconds: database.busyTimeoutMilliseconds) {
+            let connection = try database.connect(readOnly: true)
+            try connection.execute("BEGIN")
+            defer { try? connection.execute("COMMIT") }
+            return try body(connection)
+        }
     }
 
     static func summaries(_ connection: SQLiteConnection, only id: Int64? = nil) throws -> [StoreProject] {

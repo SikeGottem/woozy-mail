@@ -59,7 +59,11 @@ struct SQLRow {
 final class SQLiteConnection {
     private var handle: OpaquePointer?
 
+    /// The whole time a transaction may keep trying, retries included: the same budget as the busy timeout.
+    let busyTimeoutMilliseconds: Int32
+
     init(url: URL, readOnly: Bool, busyTimeoutMilliseconds: Int32 = 3000) throws {
+        self.busyTimeoutMilliseconds = busyTimeoutMilliseconds
         guard FileManager.default.fileExists(atPath: url.path) else { throw TodoError.unavailable }
         let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX
         do {
@@ -135,15 +139,35 @@ final class SQLiteConnection {
         }
     }
 
+    /// One write transaction. When the lock can't be had (busy, locked, or the lock call itself failing, which a database in
+    /// rollback-journal mode does under contention without waiting), the whole transaction is rolled back and run again from the
+    /// start after a short pause, until the busy-timeout budget is spent; then `.busy` is thrown. Nothing it did is kept from a
+    /// failed try, so a retried write is applied once.
     func transaction<T>(_ body: () throws -> T) throws -> T {
-        try execute("BEGIN IMMEDIATE")
-        do {
-            let value = try body()
-            try execute("COMMIT")
-            return value
-        } catch {
-            try? execute("ROLLBACK")
-            throw error
+        try Self.retryingBusy(budgetMilliseconds: busyTimeoutMilliseconds) {
+            try execute("BEGIN IMMEDIATE")
+            do {
+                let value = try body()
+                try execute("COMMIT")
+                return value
+            } catch {
+                try? execute("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    /// Runs `attempt` again on `.busy`, with a growing pause (5 ms to 100 ms), while the budget lasts.
+    static func retryingBusy<T>(budgetMilliseconds: Int32, _ attempt: () throws -> T) throws -> T {
+        let deadline = Date().addingTimeInterval(Double(max(budgetMilliseconds, 0)) / 1000)
+        var pause = 0.005
+        while true {
+            do {
+                return try attempt()
+            } catch TodoError.busy where Date().addingTimeInterval(pause) < deadline {
+                Thread.sleep(forTimeInterval: pause)
+                pause = min(pause * 2, 0.1)
+            }
         }
     }
 
@@ -188,9 +212,13 @@ final class SQLiteConnection {
         }
     }
 
+    /// SQLITE_IOERR_LOCK (SQLITE_IOERR | 15 << 8), which the C macro gives but Swift does not import.
+    static let ioErrorLock: Int32 = SQLITE_IOERR | (15 << 8)
+
     static func map(_ code: Int32) -> TodoError {
         let primary = code & 0xff
-        if primary == SQLITE_BUSY || primary == SQLITE_LOCKED { return .busy }
+        // SQLITE_IOERR_LOCK: the lock call failed while another connection held or wanted the lock. Nothing was written.
+        if primary == SQLITE_BUSY || primary == SQLITE_LOCKED || code == ioErrorLock { return .busy }
         if primary == SQLITE_CANTOPEN || primary == SQLITE_NOTADB { return .unavailable }
         return .writeFailed
     }

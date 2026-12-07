@@ -99,6 +99,42 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertEqual(try count("SELECT COUNT(*) FROM task_logs"), 0)
     }
 
+    /// A try that hits a busy lock half-way is rolled back whole and run again: what it wrote before failing is never kept twice.
+    func testABusyTransactionIsRolledBackAndRunOnceMore() throws {
+        let connection = try TodoDatabase(url: url).connect(readOnly: false)
+        var tries = 0
+        try connection.transaction {
+            tries += 1
+            try connection.run("INSERT INTO tasks (title, status) VALUES ('Water the plants', 'todo')")
+            if tries < 3 { throw TodoError.busy }
+        }
+        XCTAssertEqual(tries, 3)
+        XCTAssertEqual(try count("SELECT COUNT(*) FROM tasks"), 1)
+    }
+
+    func testBusyIsGivenUpOnlyOnceTheBudgetIsSpent() {
+        let started = Date()
+        var tries = 0
+        XCTAssertThrowsError(try SQLiteConnection.retryingBusy(budgetMilliseconds: 200) { () throws -> Void in
+            tries += 1
+            throw TodoError.busy
+        }) { XCTAssertEqual($0 as? TodoError, .busy) }
+        XCTAssertGreaterThan(tries, 2)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.6)
+        var other = 0
+        XCTAssertThrowsError(try SQLiteConnection.retryingBusy(budgetMilliseconds: 200) { () throws -> Void in
+            other += 1
+            throw TodoError.writeFailed
+        })
+        XCTAssertEqual(other, 1, "only a busy lock is tried again")
+    }
+
+    func testALockCallFailingCountsAsBusy() {
+        XCTAssertEqual(SQLiteConnection.ioErrorLock, 3850)
+        XCTAssertEqual(SQLiteConnection.map(SQLiteConnection.ioErrorLock), .busy)
+        XCTAssertEqual(SQLiteConnection.map(SQLITE_IOERR), .writeFailed)
+    }
+
     func testUndoOfANewProjectTakesItOutUnlessSomethingWasPutInIt() throws {
         let mail = ProjectStore(database: TodoDatabase(url: url))
         let task = try mail.addStep(projectID: nil, title: "Build a bird box", after: [], idea: false)
