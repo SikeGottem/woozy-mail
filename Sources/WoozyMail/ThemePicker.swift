@@ -9,7 +9,7 @@ struct ThemePicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Text("Theme").type(.note, .semibold).foregroundStyle(ink.secondary).accessibilityAddTraits(.isHeader)
+            Text("Theme").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary).accessibilityAddTraits(.isHeader)
             HStack(alignment: .top, spacing: Space.m) {
                 ForEach(Theme.all) { theme in
                     ThemeTile(theme: theme, on: theme.id == model.themeID) { model.setTheme(theme.id) }
@@ -36,7 +36,7 @@ struct AccentRow: View {
 
     var body: some View {
         HStack(spacing: Space.m) {
-            Text("Accent colour").type(.note, .semibold).foregroundStyle(ink.secondary)
+            Text("Accent colour").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             if isSnapshot {
                 // Pictures can't draw the AppKit well: the colour in a small round swatch.
                 Circle().fill(shown).frame(width: 22, height: 22)
@@ -104,6 +104,31 @@ private struct ThemePreview: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
+        if ink.style.cards == .ruled { ruled } else { filled }
+    }
+
+    /// A ruled style's own preview: thin capital lines on its ground, a hairline, and its one accent dot.
+    private var ruled: some View {
+        ZStack(alignment: .topLeading) {
+            GroundFill()
+            VStack(alignment: .leading, spacing: 3) {
+                Rectangle().fill(ink.primary).frame(width: 46, height: 1.5)
+                Rectangle().fill(ink.primary).frame(width: 30, height: 1.5).padding(.leading, 14)
+                Rectangle().fill(ink.primary).frame(width: 38, height: 1.5).padding(.leading, 6)
+                Rectangle().fill(ink.rule).frame(height: 0.5).padding(.top, 6)
+                Rectangle().fill(ink.secondary).frame(width: 24, height: 1)
+                Rectangle().fill(ink.rule).frame(height: 0.5)
+            }
+            .padding(.top, 12)
+            .padding(.horizontal, 8)
+            Circle().fill(ink.accent).frame(width: 14, height: 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(8)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var filled: some View {
         ZStack(alignment: .topLeading) {
             GroundFill()
             HStack(alignment: .top, spacing: 6) {
@@ -139,7 +164,7 @@ struct HomePictureRow: View {
 
     var body: some View {
         HStack(spacing: Space.m) {
-            Text("Home picture").type(.note, .semibold).foregroundStyle(ink.secondary)
+            Text("Home picture").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             TextButton(title: model.homePicture == nil ? "Home picture…" : "Change picture…", tone: .accent,
                        help: "Lay Home on a picture of your own. It is copied into Woozy Mail's folder.") { pick() }
             if model.homePicture != nil {

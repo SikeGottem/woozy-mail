@@ -1,0 +1,343 @@
+// What a style theme changes beyond colour: type roles (face weight, size, letter case, tracking, leading), how controls, cards, selection, links, icons, dots and pictures are drawn; with Classic's defaults, and the small view helpers that apply them in one place.
+import SwiftUI
+
+/// How a theme draws, as opposed to what colours it draws in. Every value's default is Classic's, so a theme that only sets
+/// colours draws exactly as Classic does. Layout, spacing, words and behaviour never change, and no hit target shrinks.
+struct ThemeStyle: Equatable {
+    /// What a piece of text is for. The `.type` modifier takes it from the style (`.title` is display, the rest body) unless the
+    /// call site says (labels: section headers, tabs, chips, button words).
+    enum Role { case display, label, body }
+
+    /// One role's type. Nil keeps what the call site asks for.
+    struct RoleType: Equatable {
+        /// Replaces the call site's weight (a display set light whatever the heading asks).
+        var weight: Font.Weight?
+        /// Multiplies the style's size.
+        var scale: CGFloat = 1
+        /// Drawn in capitals. Only the drawing changes: the string, VoiceOver, search and copy keep the words as written.
+        var uppercase = false
+        /// Tracking in ems of the drawn size. Nil keeps the style's own.
+        var tracking: CGFloat?
+        /// Line spacing in points. Nil keeps the style's own.
+        var lineSpacing: CGFloat?
+    }
+
+    var display = RoleType()
+    var label = RoleType()
+    var body = RoleType()
+
+    /// Segmented switches, fields (wells, boxes, dropdowns), detail and file chips and switches: a filled shape (Classic), or
+    /// lines only (an outline where a box must read as one, a bottom rule for a field, an underline under the picked word).
+    enum Controls { case filled, lined }
+    var controls: Controls = .filled
+
+    /// The one primary action of a view: a filled rounded rectangle, or a solid accent dot the control's height with its words
+    /// beside it in ink (compact primaries stay a filled rectangle).
+    enum Primary { case filled, dot }
+    var primary: Primary = .filled
+
+    /// In-flow cards (the brief, banners, notes): a fill, or an area between a hairline above and below. A box that must read
+    /// as a box (the waiting draft) is outlined instead.
+    enum Cards { case filled, ruled }
+    var cards: Cards = .filled
+
+    /// A full-width hairline between list rows.
+    var rowRules = false
+
+    /// The open row and a picked chip: Classic's raised fill (or selection wash), an inverted block (ink fill, the words in
+    /// the ground's colour), or a bar at the leading edge.
+    enum Selection { case wash, inverted, bar }
+    var selection: Selection = .wash
+
+    /// Keyboard focus: an accent ring outside the control, or a 1 pt ink outline.
+    enum Focus { case ring, outline }
+    var focus: Focus = .ring
+
+    /// SF Symbols drawn at this weight whatever the call site asks. Nil keeps the call site's.
+    var iconWeight: Font.Weight?
+
+    /// Accent words (text buttons, links in mail): accent-coloured, or underlined in ink.
+    enum Links { case accent, underlinedInk }
+    var links: Links = .accent
+
+    /// Pictures the app draws itself (Home's picture, project icons): as they are, or in greys. `grain` lays a static film
+    /// grain over Home's picture at this strength (0 is none); it is never drawn under Increase Contrast or Reduce Transparency.
+    var greyscale = false
+    var grain: Double = 0
+
+    /// Account, project and calendar-list dots: their hues, or ink squares told apart by tone.
+    enum Dots { case hues, ink }
+    var dots: Dots = .hues
+
+    /// Home's panel: one deep colour from the theme (Classic), or the theme's own ground with its ink, ruled like the rest.
+    enum HomePanel { case deepColour, ground }
+    var homePanel: HomePanel = .deepColour
+
+    /// Classic: every default.
+    static let classic = ThemeStyle()
+
+    func type(_ role: Role) -> RoleType {
+        switch role {
+        case .display: display
+        case .label: label
+        case .body: body
+        }
+    }
+
+    /// True when anything other than colour differs from Classic, so a theme reads as a style theme in the docs and tests.
+    var isStyled: Bool { self != .classic }
+}
+
+extension TypeStyle {
+    /// The role a style plays unless the call site says: titles are display, the rest body.
+    var role: ThemeStyle.Role { self == .title ? .display : .body }
+}
+
+extension MailInk {
+    /// Text of a style in a role: the face, size, weight, tracking and line spacing this theme draws it with.
+    func font(_ style: TypeStyle, _ weight: Font.Weight = .regular, role: ThemeStyle.Role) -> Font {
+        let type = self.style.type(role)
+        return face.font(size: style.size * type.scale, weight: type.weight ?? weight)
+    }
+
+    func tracking(_ style: TypeStyle, role: ThemeStyle.Role) -> CGFloat {
+        let type = self.style.type(role)
+        guard let em = type.tracking else { return tracking(style) }
+        return em * style.size * type.scale
+    }
+
+    func lineSpacing(_ style: TypeStyle, role: ThemeStyle.Role) -> CGFloat { self.style.type(role).lineSpacing ?? style.lineSpacing }
+
+    /// A free-sized figure (Home's date and next time) in the display role.
+    func displayFont(size: CGFloat, weight: Font.Weight) -> Font {
+        face.font(size: size * style.display.scale, weight: style.display.weight ?? weight)
+    }
+
+    /// This ink drawn on an inverted block: the words take the ground's colour, the block is the ink. Red stays red only if it
+    /// still reads there; otherwise it becomes the ground colour too.
+    var inverted: MailInk {
+        var ink = self
+        ink.primary = paper
+        ink.secondary = paper.opacity(0.78)
+        ink.accentText = paper
+        ink.rule = paper.opacity(0.4)
+        ink.hover = paper.opacity(0.1)
+        ink.isDark.toggle()
+        return ink
+    }
+
+    /// A glyph that says "make something new" (New email): accent words' colour, or ink where links are ink.
+    var accentGlyph: Color { style.links == .underlinedInk ? primary : accentText }
+
+    /// What done is marked in (a done step's port and its wires): green, or ink in a style that keeps its marks to ink.
+    var doneMark: Color { style.dots == .ink ? primary : green }
+
+    /// The colour words and lines of a choice take (a tab's bar, a picked segment's underline): accent in Classic, ink when
+    /// links are ink.
+    var choiceMark: Color { style.links == .underlinedInk ? primary : accent }
+}
+
+/// Text in a role's letter case, in one place: `.textCase` changes only the drawing.
+struct RoleCase: ViewModifier {
+    var role: ThemeStyle.Role
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        if ink.style.type(role).uppercase { content.textCase(.uppercase) } else { content }
+    }
+}
+
+/// For a control whose words a theme draws in capitals: VoiceOver is given the words as written. Nothing at all in a theme
+/// that draws them as written, so a caller's own label is never fought there.
+struct SpokenAsWritten: ViewModifier {
+    var words: String
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        if ink.style.label.uppercase { content.accessibilityLabel(words) } else { content }
+    }
+}
+
+// MARK: - Cards, rows and selection
+
+/// An in-flow card's surface: Classic's fill; in a ruled style a hairline above and below (or a 1 pt outline for a `box`).
+struct InFlowCardSurface: ViewModifier {
+    var radius: CGFloat
+    var fill: Color
+    /// Must read as a box (a draft): outlined, not ruled.
+    var box = false
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        switch ink.style.cards {
+        case .filled:
+            content.background(shape.fill(fill))
+        case .ruled:
+            if box {
+                content.overlay(shape.strokeBorder(ink.rule, lineWidth: max(ink.hairline, Stroke.outline)))
+            } else {
+                content
+                    .overlay(alignment: .top) { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
+                    .overlay(alignment: .bottom) { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
+            }
+        }
+    }
+}
+
+extension View {
+    func cardSurface(radius: CGFloat, fill: Color, box: Bool = false) -> some View {
+        modifier(InFlowCardSurface(radius: radius, fill: fill, box: box))
+    }
+
+    /// Words in a role's letter case.
+    func roleCase(_ role: ThemeStyle.Role) -> some View { modifier(RoleCase(role: role)) }
+}
+
+/// A list row's surface for its state: open, marked by the keyboard, under the pointer. Classic: the raised object for the
+/// open row, the wash for the keyboard's, the hover fill. Inverted: an ink block with the words in the ground's colour, a 1 pt
+/// outline for the keyboard's. Bar: a 2 pt bar at the leading edge.
+struct RowSurface: ViewModifier {
+    var open: Bool
+    var marked: Bool
+    var hovering: Bool
+    var radius: CGFloat
+    /// The open row's fill in Classic (paper).
+    var openFill: Color
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        switch ink.style.selection {
+        case .wash:
+            content.background {
+                if open {
+                    Color.clear.elevation(.object, radius: radius, fill: openFill)
+                } else {
+                    shape.fill(marked ? ink.wash : (hovering ? ink.hover : .clear))
+                }
+            }
+        case .inverted:
+            if open {
+                // The row's own words are drawn in the outer ink, so the block inverts what it draws, in greys: ink words
+                // read in the ground's colour on it, and nothing coloured is left in the block.
+                content.colorInvert().saturation(0).background(shape.fill(ink.primary))
+            } else {
+                content.background {
+                    shape.fill(hovering ? ink.hover : .clear)
+                        .overlay { if marked { shape.strokeBorder(ink.primary, lineWidth: Stroke.outline) } }
+                }
+            }
+        case .bar:
+            content.background(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    shape.fill(open ? ink.selection : (marked ? ink.wash : (hovering ? ink.hover : .clear)))
+                    if open { Rectangle().fill(ink.primary).frame(width: 2) }
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    func rowSurface(open: Bool, marked: Bool, hovering: Bool, radius: CGFloat, openFill: Color) -> some View {
+        modifier(RowSurface(open: open, marked: marked, hovering: hovering, radius: radius, openFill: openFill))
+    }
+
+    /// A full-width hairline under a list row, in a style with row rules.
+    func rowRule() -> some View { modifier(RowRule()) }
+}
+
+struct RowRule: ViewModifier {
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        if ink.style.rowRules {
+            content.overlay(alignment: .bottom) { Rectangle().fill(ink.rule).frame(height: ink.hairline).allowsHitTesting(false) }
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - Pictures
+
+/// A static film grain: one 128-point tile of light and dark specks, made once and drawn tiled. Never animated.
+struct FilmGrain: View {
+    var strength: Double
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.forceIncreaseContrast) private var forceContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if strength > 0, contrast != .increased, !forceContrast, !reduceTransparency, let tile = Self.tile {
+            Image(decorative: tile, scale: 1)
+                .resizable(resizingMode: .tile)
+                .opacity(min(1, strength / Self.tileStrength))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// The strength the tile is drawn at; a theme's own strength fades it from there.
+    private static let tileStrength = 0.12
+
+    /// The one tile, made the first time it is asked for: a fixed scatter, so every picture of it is the same.
+    private static let tile: CGImage? = {
+        let side = 128
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func next() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double(seed >> 11) / Double(1 << 53)
+        }
+        for index in 0..<(side * side) where next() < 0.5 {
+            let light = next() > 0.5
+            let alpha = next() * tileStrength
+            let value = UInt8(light ? 255 * alpha : 0)
+            pixels[index * 4] = value
+            pixels[index * 4 + 1] = value
+            pixels[index * 4 + 2] = value
+            pixels[index * 4 + 3] = UInt8(255 * alpha)
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }()
+}
+
+extension View {
+    /// A picture the app draws itself, in the theme's treatment (greys, in a style that asks for them).
+    @ViewBuilder func pictureTreatment(_ style: ThemeStyle) -> some View {
+        if style.greyscale { grayscale(1) } else { self }
+    }
+}
+
+// MARK: - Events
+
+extension MailInk {
+    /// How much of an event's calendar colour fills its block: all of `EventLook`'s tint, or none in a ruled style, where the
+    /// colour is kept only as a leading rule (the person's calendar colours are their data, so one hint stays).
+    var eventFill: Double { style.cards == .ruled ? 0 : 1 }
+}
+
+/// In a ruled style, an event block is outlined in a hairline with its calendar's colour as a 2 pt rule at the leading edge.
+struct EventRules: ViewModifier {
+    var colour: Color
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        if ink.style.cards == .ruled {
+            content
+                .overlay(Rectangle().strokeBorder(ink.rule, lineWidth: ink.hairline))
+                .overlay(alignment: .leading) { Rectangle().fill(colour).frame(width: 2) }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func eventRules(_ colour: Color) -> some View { modifier(EventRules(colour: colour)) }
+}

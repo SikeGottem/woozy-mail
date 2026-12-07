@@ -98,6 +98,8 @@ extension MailInk {
     /// dot Woozy Todo derives from its name (the same one the email's project field shows), else secondary.
     func projectColour(_ project: ProjectSummary) -> Color {
         if let index = ProjectPalette.index(of: project.color) { return dots[index] }
+        // A style that draws its marks in ink keeps a colour of the person's own out too: the name's tone instead.
+        if style.dots == .ink { return projectDot(project.name) ?? secondary }
         if let hex = project.color, let rgb = ProjectPalette.components(hex) {
             return Color(red: Double(rgb.0) / 255, green: Double(rgb.1) / 255, blue: Double(rgb.2) / 255)
         }
@@ -155,6 +157,7 @@ struct ProjectIcon: View {
             }
         }
         .foregroundStyle(tint)
+        .pictureTreatment(ink.style)
         .frame(width: size.side, height: size.side)
         .background(shape.fill(tint.opacity(ink.isDark ? 0.22 : 0.14)))
         .overlay { if ink.increaseContrast { shape.strokeBorder(tint, lineWidth: ink.hairline) } }

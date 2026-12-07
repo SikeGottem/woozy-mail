@@ -1,4 +1,4 @@
-// The --liveshot pictures of the Mail Accounts window, in Classic and Graphite, with a made-up address in a temporary home, so the window is checked in each theme as it really draws.
+// The --liveshot pictures of the Mail Accounts window, in Classic, Graphite and Noir, with a made-up address in a temporary home, so the window is checked in each theme as it really draws.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -7,8 +7,8 @@ import WoozyMailIMAP
 @MainActor
 func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
     var written = 0
-    for theme in ["classic", "graphite"] {
-        let name = "mail-accounts-\(theme)"
+    for (theme, darkWindow) in [("classic", false), ("graphite", true), ("noir", false), ("noir", true)] {
+        let name = "mail-accounts-\(theme)" + (darkWindow && !Theme.named(theme).alwaysDark ? "-dark" : "")
         guard stageCaseMatches(name, only) else { continue }
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-liveshot-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -24,7 +24,7 @@ func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
         let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: 80, y: 80), size: size),
                               styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let dark = Theme.named(theme).alwaysDark
+        let dark = darkWindow || Theme.named(theme).alwaysDark
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = NSHostingView(rootView: MailAccountsView(model: model).inked().environment(\.theme, theme))
         window.setContentSize(size)

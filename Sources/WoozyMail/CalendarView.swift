@@ -381,7 +381,7 @@ struct WeekSheet: View {
                 if title && (compact || calendar.span != .month) {
                     Text(CalendarPeriod.title(start: calendar.periodStart, span: calendar.span, now: model.now, short: true))
                         // In a narrow window the left column is hidden, so this is the screen's one title.
-                        .type(compact ? .title : .body, compact ? .bold : .semibold)
+                        .type(compact ? .title : .body, compact ? .bold : .semibold, role: .display)
                         .foregroundStyle(ink.primary).lineLimit(1).fixedSize()
                         .accessibilityAddTraits(.isHeader)
                 }
@@ -784,7 +784,7 @@ private struct EmptyTime: View {
         let hour = WeekSheet.hourHeight
         ZStack(alignment: .topLeading) {
             Rectangle()
-                .fill(isToday ? ink.accent.opacity(ink.isDark ? 0.07 : 0.035) : .clear)
+                .fill(isToday ? ink.accent.opacity((ink.isDark ? 0.07 : 0.035) * ink.eventFill) : .clear)
                 .contentShape(Rectangle())
                 .onTapGesture(coordinateSpace: .local) { point in
                     // One click: to the nearest half hour above it. A card or form already open only closes.
@@ -1239,7 +1239,8 @@ struct EventBlockFace: View {
         .padding(.horizontal, 6)
         .padding(.vertical, height > 26 ? Space.xs : 1)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1))).background(shape.fill(ink.paper)))
+        .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1) * ink.eventFill)).background(shape.fill(ink.paper)))
+        .eventRules(color)
         .overlay {
             if look.dashed && !open {
                 shape.strokeBorder(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
@@ -1343,7 +1344,8 @@ private struct EventChip: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1))))
+                .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1) * ink.eventFill)))
+                .eventRules(color)
                 .overlay {
                     if look.dashed && !open {
                         RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.outline, radius: ink.radius.compact)

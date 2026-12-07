@@ -306,7 +306,8 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
             #expect(abs(HomeLook.hsl(ground).0 - HomeLook.hsl(pick).0) < 0.02, "\(hex) keeps its hue")
             #expect(Contrast.ratio(Contrast.RGBA(1, 1, 1, HomeLook.quiet), on: ground) >= 4.5)
         }
-        for theme in Theme.all {
+        // A style theme whose Home lies on its own ground (Noir) has no deep panel: StyleThemeTests holds it.
+        for theme in Theme.all where theme.ink(dark: true, increaseContrast: false).style.homePanel == .deepColour {
             let look = HomeLook.make(ink: theme.ink(dark: true, increaseContrast: false))
             // The panel fades from its colour to a deeper shade of the same hue: one colour, never a second one.
             #expect(look.brightest == look.ground && look.darkest == look.deep && look.veilOpacity == 0, "\(theme.id): no veil without a picture")

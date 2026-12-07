@@ -29,7 +29,7 @@ struct Theme: Identifiable, Sendable {
     }
 
     /// Every theme, in the order Settings shows them. Classic first: it is the default.
-    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass]
+    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass, .noir]
 
     static func named(_ id: String?) -> Theme { all.first { $0.id == id } ?? .classic }
 
@@ -436,6 +436,15 @@ enum Contrast {
             pairs.append(Pair(name: "amber on \(name)", text: ink.amber, ground: ground, under: under))
         }
         pairs.append(Pair(name: "words on accent", text: ink.onAccent, ground: ink.accent, under: ink.paper))
+        // An inverted block (the open row in a style that inverts it) draws its words inverted on the ink.
+        if ink.style.selection == .inverted {
+            let block = Color(nsColor: blend(ink.primary, over: ink.paper))
+            for (name, words) in [("words", ink.primary), ("notes", ink.secondary)] {
+                let c = Contrast.RGBA(words)
+                let flipped = Color(red: 1 - c.r, green: 1 - c.g, blue: 1 - c.b).opacity(c.a)
+                pairs.append(Pair(name: "\(name) on an inverted block", text: flipped, ground: block, under: block))
+            }
+        }
         // A glass sheet is checked over the ground's base and every wash stop under it: its lightest and darkest.
         if let glass = ink.sheet.glass {
             var unders: [(String, Color)] = [("base", ink.ground.base)]

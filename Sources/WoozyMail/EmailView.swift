@@ -669,7 +669,7 @@ struct MessagesView: View {
 
     private func plainBody(_ message: MailMessage) -> some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text(linked(message.bodyText, accent: ink.accentText))
+            Text(linked(message.bodyText, accent: ink.style.links == .underlinedInk ? ink.primary : ink.accentText, underlined: ink.style.links == .underlinedInk))
                 .type(.body)
                 .lineSpacing(5)
                 .foregroundStyle(ink.primary)
@@ -688,7 +688,7 @@ struct MessagesView: View {
 
 /// The message text for reading: a link shows as its words, or as its site name when it was a bare address, in the accent colour.
 /// Only http, https and mailto links are made clickable.
-func linked(_ text: String, accent: Color) -> AttributedString {
+func linked(_ text: String, accent: Color, underlined: Bool = false) -> AttributedString {
     var out = AttributedString()
     for piece in BodyText.pieces(text) {
         switch piece {
@@ -699,6 +699,7 @@ func linked(_ text: String, accent: Color) -> AttributedString {
             if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
                 run.link = url
                 run.foregroundColor = accent
+                if underlined { run.underlineStyle = .single }
             }
             out += run
         }

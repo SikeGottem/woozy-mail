@@ -813,6 +813,27 @@ func stageCases() -> [StageCase] {
             if let source = makeTestHomePicture(in: FileManager.default.temporaryDirectory) { model.setHomePicture(from: source) }
             await showHome(model)
         },
+        // Noir's Home lies on its own ground: plain, on a picture (drawn in greys with grain), and all clear.
+        StageCase(name: "home-noir", theme: Theme.noir.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-noir-dark", dark: true, theme: Theme.noir.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-noir-picture", theme: Theme.noir.id, height: 820) { model, _ in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-home-\(UUID().uuidString)")
+            model.homePictures = HomePictureStore(folder: folder)
+            if let source = makeTestHomePicture(in: FileManager.default.temporaryDirectory) { model.setHomePicture(from: source) }
+            await showHome(model)
+        },
+        StageCase(name: "home-noir-picture-dark", dark: true, theme: Theme.noir.id, height: 820) { model, _ in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-home-\(UUID().uuidString)")
+            model.homePictures = HomePictureStore(folder: folder)
+            if let source = makeTestHomePicture(in: FileManager.default.temporaryDirectory) { model.setHomePicture(from: source) }
+            await showHome(model)
+        },
+        StageCase(name: "home-noir-all-clear-dark", dark: true, theme: Theme.noir.id, height: 820) { model, _ in
+            for row in model.homeNeed { model.markHandled(row.id) }
+            await showHome(model)
+            try? await Task.sleep(for: .milliseconds(100))
+            for toast in model.toasts { model.dropToast(toast.id) }
+        },
         // The Tasks screen: the robot arm's flow, its card, the Sort with AI preview, an outside card, the table, the board, narrow.
         StageCase(name: "tasks-tree") { model, _ in await showProject(model, 1) },
         StageCase(name: "tasks-tree-dark", dark: true) { model, _ in await showProject(model, 1) },

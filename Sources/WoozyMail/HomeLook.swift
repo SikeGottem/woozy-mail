@@ -20,6 +20,10 @@ struct HomeLook: Equatable {
     var darkest: RGBA
     /// A card's fill, slightly see-through.
     var card: RGBA
+    /// The words' colour on the panel: white on the deep panel; the theme's ink on a panel of its own ground.
+    var words = RGBA(1, 1, 1)
+    /// What a picture is veiled with: black under white words; the ground's colour under ink words.
+    var veil = RGBA(0, 0, 0)
 
     /// Words on the panel: full white for the date, titles and figures; quiet white for labels and meta.
     static let loud = 1.0
@@ -35,6 +39,7 @@ struct HomeLook: Equatable {
 
     /// The look for one ink. `picked` is the accent he picked, if any; `picture` his Home picture's lightest and darkest samples.
     static func make(ink: MailInk, picked: RGBA? = nil, picture: (bright: RGBA, dark: RGBA)? = nil) -> HomeLook {
+        if ink.style.homePanel == .ground { return onGround(ink: ink, picture: picture) }
         // The colour goes deeper still, hue kept, until every word Home draws (on the cards too) clears 4.5:1.
         var ground = Self.ground(ink: ink, picked: picked)
         var look = build(ink: ink, ground: ground, picture: picture)
@@ -65,6 +70,29 @@ struct HomeLook: Equatable {
         if picture == nil { low = deep }
         return HomeLook(ground: ground, deep: deep, darken: picture == nil ? 1 : pictureDarken, veilOpacity: opacity,
                         brightest: bright, darkest: low, card: card)
+    }
+
+    /// A panel of the theme's own ground with its ink, ruled like the rest: no tinted colour, no card fills. A picture lies
+    /// under a veil of the ground's colour (darkened first on a dark ground), as strong as the words need.
+    static func onGround(ink: MailInk, picture: (bright: RGBA, dark: RGBA)?) -> HomeLook {
+        let ground = RGBA(ink.paper).over(RGBA(ink.isDark ? 0 : 1, ink.isDark ? 0 : 1, ink.isDark ? 0 : 1))
+        let words = RGBA(ink.primary)
+        var look = HomeLook(ground: ground, deep: ground, darken: 1, veilOpacity: 0, brightest: ground, darkest: ground,
+                            card: RGBA(0, 0, 0, 0), words: words, veil: ground)
+        guard let picture else { return look }
+        look.darken = ink.isDark ? pictureDarken : 1
+        let lit = scale(picture.bright, look.darken), dim = scale(picture.dark, look.darken)
+        let quietWords = words.with(alpha: words.a * quiet)
+        var opacity = 0.0
+        while opacity < 1 {
+            let a = ground.with(alpha: opacity).over(lit), b = ground.with(alpha: opacity).over(dim)
+            if Contrast.ratio(quietWords, on: a) >= floor && Contrast.ratio(quietWords, on: b) >= floor { break }
+            opacity += 0.01
+        }
+        look.veilOpacity = min(1, opacity)
+        look.brightest = ground.with(alpha: look.veilOpacity).over(lit)
+        look.darkest = ground.with(alpha: look.veilOpacity).over(dim)
+        return look
     }
 
     /// The panel's flat colour: the theme's own deep tone, or a picked accent with its lightness taken down, hue and saturation
@@ -161,8 +189,8 @@ struct HomeLook: Equatable {
     static func pairs(ink: MailInk, look: HomeLook) -> [(name: String, ratio: Double)] {
         var out: [(String, Double)] = []
         for (where_, ground) in [("bright", look.brightest), ("dark", look.darkest)] {
-            out.append(("white on the panel, \(where_)", Contrast.ratio(RGBA(1, 1, 1, loud), on: ground)))
-            out.append(("quiet white on the panel, \(where_)", Contrast.ratio(RGBA(1, 1, 1, quiet), on: ground)))
+            out.append(("words on the panel, \(where_)", Contrast.ratio(look.words.with(alpha: look.words.a * loud), on: ground)))
+            out.append(("quiet words on the panel, \(where_)", Contrast.ratio(look.words.with(alpha: look.words.a * quiet), on: ground)))
             let card = look.card.over(ground)
             out.append(("title on a card, \(where_)", Contrast.ratio(RGBA(ink.primary), on: card)))
             out.append(("meta on a card, \(where_)", Contrast.ratio(RGBA(ink.secondary), on: card)))
@@ -267,4 +295,13 @@ struct HomePictureStore: Sendable {
     func remove() throws {
         while let kept = current { try FileManager.default.removeItem(at: kept) }
     }
+}
+
+extension HomeLook {
+    /// Full-strength words on the panel (the date, titles, figures).
+    var loudWords: Color { words.with(alpha: words.a * Self.loud).color }
+    /// Quiet words (labels, meta).
+    var quietWords: Color { words.with(alpha: words.a * Self.quiet).color }
+    /// The hairlines between columns and list items.
+    var hairlineColour: Color { words.with(alpha: words.a * Self.hairline).color }
 }

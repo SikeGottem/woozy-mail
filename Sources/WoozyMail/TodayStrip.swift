@@ -126,7 +126,8 @@ struct TodayStrip: View {
                     Text(event.title).type(.small, .medium).foregroundStyle(ink.primary).strikethrough(look.struck).lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(calendar.color(of: event).opacity(look.fill)))
+                        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(calendar.color(of: event).opacity(look.fill * ink.eventFill)))
+                        .eventRules(calendar.color(of: event))
                 }
                 if let stated, !model.emailFormOpen {
                     SlotButton(title: stated.title, time: nil, busy: adding, inline: true) { Task { await model.addToCalendarClick() } }
