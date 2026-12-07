@@ -23,9 +23,9 @@ private func plainSettings(port: Int, security: ServerSecurity) -> ServerSetting
 
     @Test func productionTrustRefusesTheTestCertificateOnSMTP() async throws {
         let h = try Harness()
-        await #expect(throws: MailError.self) {
+        await #expect {
             _ = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: 5, trust: .system)
-        }
+        } throws: { untrusted($0) }
         #expect(h.smtp.secureBytes.isEmpty)
         #expect(h.smtpSync { $0.authUser } == nil)
     }
@@ -34,7 +34,7 @@ private func plainSettings(port: Int, security: ServerSecurity) -> ServerSetting
         let h = try Harness()
         // The public initialiser: the only one the app can call.
         let provider = IMAPProvider(settings: h.settings, passwords: h.passwords)
-        await #expect(throws: MailError.self) { _ = try await provider.fetchInbox(limit: 5) }
+        await #expect { _ = try await provider.fetchInbox(limit: 5) } throws: { untrusted($0) }
         #expect(h.imap.secureBytes.isEmpty)
     }
 
@@ -108,17 +108,23 @@ private func plainSettings(port: Int, security: ServerSecurity) -> ServerSetting
 
     @Test func afterSTARTTLSNothingGoesUntilTheCertificatePasses() async throws {
         let h = try Harness(imapSecurity: .startTLS, smtpSecurity: .startTLS)
-        await #expect(throws: MailError.self) {
+        await #expect {
             _ = try await IMAPClient.connect(h.settings.imap, password: Secret(testPassword), timeout: 5, trust: .system)
-        }
-        await #expect(throws: MailError.self) {
+        } throws: { untrusted($0) }
+        await #expect {
             _ = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: 5, trust: .system)
-        }
+        } throws: { untrusted($0) }
         // The command written straight after the upgrade was held by the TLS layer and dropped when the certificate failed.
         #expect(h.imap.clearText == "W1 CAPABILITY\r\nW2 STARTTLS\r\n")
         #expect(h.imap.secureBytes.isEmpty)
         #expect(h.smtp.clearText == "EHLO [127.0.0.1]\r\nSTARTTLS\r\n")
         #expect(h.smtp.secureBytes.isEmpty)
+        // What did travel after the upgrade was the TLS handshake only: records starting 16 03, no words, no password.
+        for relayed in [h.imap.relayedBytes, h.smtp.relayedBytes] {
+            #expect(relayed.count > 5)
+            #expect(Array(relayed.prefix(2)) == [0x16, 0x03])
+            #expect(isOpaque(relayed))
+        }
     }
 
     @Test func smtpWithoutSTARTTLSIsRefusedBeforeSigningIn() async throws {
@@ -215,6 +221,18 @@ private func plainSettings(port: Int, security: ServerSecurity) -> ServerSetting
             _ = try await IMAPClient.connect(settings, password: Secret("x"), timeout: 3, trust: .test)
         }
     }
+}
+
+/// The reason a refused certificate gives, as the user reads it.
+func untrusted(_ error: Error) -> Bool {
+    (error as? MailError)?.message.contains("isn't trusted") == true
+}
+
+/// No command word, no address and no password anywhere in these bytes.
+func isOpaque(_ data: Data) -> Bool {
+    let text = String(decoding: data, as: UTF8.self)
+    let base64 = Data("\0alex@mail.example.com\0\(testPassword)".utf8).base64EncodedString()
+    return !["CAPABILITY", "AUTH", "LOGIN", "EHLO", "alex@mail.example.com", testPassword, base64].contains { text.contains($0) }
 }
 
 final class LockedLines: @unchecked Sendable {

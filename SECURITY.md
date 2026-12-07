@@ -25,11 +25,19 @@ The tests use an in-memory stand-in for the Keychain and a made-up password, and
   offer STARTTLS, refuses it, or sends anything after its yes and before the handshake is refused before any name or
   password goes out. What the server said before TLS is thrown away and asked again over TLS.
 - **Certificates are checked by macOS** against the system trust store and the host name you entered. There is no
-  "accept anyway"; a certificate macOS doesn't trust ends the connection. TLS 1.2 is the oldest version accepted.
+  "accept anyway"; a certificate macOS doesn't trust ends the connection. TLS 1.2 is the oldest version accepted (a test server limited to TLS 1.1 is refused, while a client allowing TLS 1.0 reaches it).
 - **Sign-in** is SASL PLAIN or LOGIN with an app password, only over the verified TLS connection. OAuth sign-in (which
   Gmail and Microsoft require for IMAP) is not built; see [docs/IMAP.md](docs/IMAP.md).
-- **Nothing is deleted.** Archive is an IMAP move. Without the MOVE extension it copies, marks only the copied originals
-  deleted and expunges only those (UIDPLUS); a server with neither is refused rather than risking other deleted mail.
+- **No mail is lost.** Archive is an IMAP `UID MOVE`. Without the MOVE extension it copies the messages to Archive, marks
+  only those originals `\Deleted` and expunges only those UIDs (`UID EXPUNGE`, UIDPLUS); that expunge is the one place the
+  app removes anything, and only after the copy succeeded. A copy left by an earlier interrupted archive is found by
+  Message-ID and finished instead of copied twice. A server with neither extension is refused.
+- **Guessed servers get no password unasked.** For an address not in the built-in table the servers are only a guess,
+  and the window shows them and asks before Test or Add sends the password anywhere.
+- **Bounded reading.** Before TLS only a few short lines are read; after it every answer has size, line and count caps,
+  and every exchange an overall deadline, so a hostile or broken server can't exhaust memory or hold the connection.
+- **Attachments are quarantined.** Every file fetched from an email (Gmail and IMAP) carries the `com.apple.quarantine`
+  flag, so macOS checks it with Gatekeeper before it opens.
 - **A send is never retried.** If the server took the message and gave no clear answer, the app says it may have gone.
 
 ## Reporting a problem

@@ -71,21 +71,32 @@ import WoozyMailCore
         #expect(moved.messages.map(\.id) == site.messages.map(\.id))
     }
 
-    @Test func theServersThreadAnswerIsUsedWhenOffered() async throws {
-        // The server says Lunch and Out of office belong together (as it may for its own reasons): its answer is used.
+    @Test func whatIsShownIsWhatIsActedOnEvenWhenTheServerThreadsBySubject() async throws {
+        // A server whose THREAD answer joins Jo's lunch thread with Sam's out-of-office (RFC 5256 allows subject merging).
         let h = try Harness { imap, _ in
             imap.capabilities.append("THREAD=REFERENCES")
             imap.threadGroups = [[1, 3], [2], [4, 5, 6]]
+            imap.mailbox("INBOX")!.messages[5].flags = []
         }
-        let threads = try await h.provider().fetchInbox(limit: 10)
-        #expect(threads.count == 3)
-        #expect(h.imapSync { $0.log.contains("UID THREAD") })
-        let lunch = try #require(thread(threads, "Lunch"))
-        #expect(lunch.messages.count == 3)
-
-        let plain = try Harness { imap, _ in imap.threadGroups = [[1, 3], [2], [4, 5, 6]] }
-        #expect(try await plain.provider().fetchInbox(limit: 10).count == 4)
-        #expect(!plain.imapSync { $0.log.contains("UID THREAD") })
+        // Sent after the mail it answers, as a real reply is.
+        let provider = h.provider(now: Date(timeIntervalSince1970: 1_797_000_000))
+        let shown = try #require(thread(try await provider.fetchInbox(limit: 10), "Lunch"))
+        #expect(!h.imapSync { $0.log.contains("UID THREAD") })
+        #expect(shown.messages.map(\.id) == ["<b1@example.org>", "<b2@example.org>"])
+        // fetchThread agrees with the inbox.
+        let opened = try await provider.fetchThread(id: shown.id)
+        #expect(opened.messages.map(\.id) == shown.messages.map(\.id))
+        // A reply to what was shown goes to Jo, not Sam, and is not held back.
+        _ = try await provider.sendReply(threadID: shown.id, body: "Thursday works.", replyAll: false, attachments: [],
+                                         answering: try #require(shown.lastIncoming?.id))
+        #expect(h.smtpSync { $0.received.first?.recipients } == ["jo@example.org"])
+        // Mark read and archive touch exactly those two messages.
+        try await provider.markRead(threadID: shown.id)
+        #expect(h.flags("INBOX", uid: 5).contains("\\Seen"))
+        #expect(!h.flags("INBOX", uid: 6).contains("\\Seen"))
+        try await provider.archive(threadID: shown.id)
+        #expect(h.subjects("Old Mail") == ["Invoice 42", "Lunch", "Re: Lunch"])
+        #expect(h.subjects("INBOX").contains("Out of office"))
     }
 
     @Test func readUnreadAndStarAreFlags() async throws {
@@ -363,6 +374,6 @@ import WoozyMailCore
             try await IMAPProvider.test(settings: h.settings, password: "wrong", trust: .test, timeout: 5)
         }
         // The app's own Test uses the system trust store, so this made-up certificate is refused.
-        await #expect(throws: MailError.self) { try await IMAPProvider.test(settings: h.settings, password: testPassword) }
+        await #expect { try await IMAPProvider.test(settings: h.settings, password: testPassword) } throws: { untrusted($0) }
     }
 }

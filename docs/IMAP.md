@@ -19,7 +19,7 @@ SwiftNIO (swift-nio-imap with swift-nio-ssl):
 
 The cost is a hand-written client. It is small and covers only what the provider uses: CAPABILITY, STARTTLS,
 AUTHENTICATE PLAIN (with or without SASL-IR), LOGIN, LIST, SELECT/EXAMINE, NOOP, UID SEARCH, FETCH/UID FETCH, UID STORE,
-UID MOVE, or UID COPY with UID EXPUNGE, CREATE, APPEND and UID THREAD. On the SMTP side it covers EHLO, STARTTLS,
+UID MOVE, or UID COPY with UID EXPUNGE, CREATE and APPEND. On the SMTP side it covers EHLO, STARTTLS,
 AUTH PLAIN/LOGIN, MAIL, RCPT, DATA, RSET and QUIT. Responses with literals, synchronising and `LITERAL+` literals,
 modified UTF-7 mailbox names and BODYSTRUCTURE are handled.
 
@@ -32,7 +32,7 @@ read and write has a 30-second timeout.
 | Woozy Mail | IMAP |
 |---|---|
 | Inbox | the newest messages of INBOX (opened read-only with EXAMINE; bodies read with `BODY.PEEK`, so looking never marks anything read), grouped into threads |
-| Thread | IMAP has no thread ids. Messages are grouped by Message-ID, In-Reply-To and References. The server's `THREAD=REFERENCES` answer is used too when it offers one. A reply with neither header is matched by its subject and the same people. The user's own replies are joined in from the Sent mailbox. A thread's id comes from the first message its References name, so it stays the same across syncs, launches and moves. |
+| Thread | IMAP has no thread ids. Messages are grouped by Message-ID, In-Reply-To and References. The server's `THREAD` answer is deliberately not used: RFC 5256 lets it join unrelated mail by subject, and every action (open, reply, archive, mark read) must act on exactly what the inbox showed, so one grouping rule is used everywhere. A reply with neither header is matched by its subject and the same people. The user's own replies are joined in from the Sent mailbox. A thread's id comes from the first message its References name, so it stays the same across syncs, launches and moves. |
 | Message id | its Message-ID, which survives a move (else where it is) |
 | Body | the text/plain part, cleaned by the same cleaner as Gmail; the text/html part is kept for the web view |
 | Attachments | listed from BODYSTRUCTURE, fetched by section only when clicked |

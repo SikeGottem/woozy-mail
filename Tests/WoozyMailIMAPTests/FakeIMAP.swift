@@ -5,6 +5,8 @@ import Foundation
 final class FakeMailbox {
     var name: String
     var specialUse: String?
+    /// LIST sends the name as it is (UTF-8), not in modified UTF-7, as UTF8=ACCEPT servers do.
+    var listRaw = false
     var uidValidity: Int
     var uidNext: Int
     var messages: [FakeMessage]
@@ -26,6 +28,19 @@ final class FakeIMAPState: @unchecked Sendable {
     var refuseStartTLS = false
     /// Sends a line after the STARTTLS OK, in the same packet, as an attacker in the middle would.
     var injectAfterStartTLS = false
+    /// The same, but in a packet of its own after the OK has gone.
+    var injectSeparatelyAfterStartTLS = false
+    /// Lines sent before the CAPABILITY answer, before TLS.
+    var floodBeforeCapability = 0
+    /// Closes the connection without a word on the next command after this many commands from a signed-in connection.
+    var dropAfterCommands: Int?
+    /// A FETCH answer for this UID put in front of every FETCH reply, asked for or not.
+    var unsolicitedUID: Int?
+    var refuseCopy = false
+    /// After AUTHENTICATE's token, asks for more with another "+".
+    var plusTwice = false
+    /// Every BODYSTRUCTURE is answered with this text instead.
+    var bodyStructureOverride: String?
     /// The THREAD answer, by UIDs: when set, the server's grouping is these groups.
     var threadGroups: [[Int]]?
     var log: [String] = []
@@ -62,8 +77,11 @@ final class FakeIMAPSession: FakeSession {
             }
             guard let line = buffer.nextLine() else { return }
             if let tag = awaitingAuth {
+                let text = String(decoding: line, as: UTF8.self)
+                if text == "*" { awaitingAuth = nil; link.send("\(tag) BAD cancelled\r\n"); continue }
+                if state.plusTwice { link.send("+ more\r\n"); continue }
                 awaitingAuth = nil
-                finishPlain(tag: tag, token: String(decoding: line, as: UTF8.self))
+                finishPlain(tag: tag, token: text)
                 continue
             }
             var whole = pendingLine.map { $0 + line } ?? line
@@ -84,12 +102,16 @@ final class FakeIMAPSession: FakeSession {
     private var isSecure: Bool { link.isSecure }
 
     private func handle(_ line: Data) {
-        let values = IMAPWire.parse(line)
+        let values = (try? IMAPWire.parse(line)) ?? []
         guard values.count >= 2, let tag = values[0].text, var command = values[1].text?.uppercased() else { return }
         var args = Array(values.dropFirst(2))
         var uid = false
         if command == "UID", let next = args.first?.text?.uppercased() { uid = true; command = next; args.removeFirst() }
         state.log.append((uid ? "UID " : "") + command)
+        if authed, let left = state.dropAfterCommands {
+            if left <= 0 { state.dropAfterCommands = nil; link.close(); return }
+            state.dropAfterCommands = left - 1
+        }
         switch command {
         case "CAPABILITY":
             var caps = state.capabilities
@@ -98,10 +120,12 @@ final class FakeIMAPSession: FakeSession {
                 if state.offerStartTLS && tls == .startTLS { caps.append("STARTTLS") }
                 caps.append("LOGINDISABLED")
             }
-            link.send("* CAPABILITY \(caps.joined(separator: " "))\r\n\(tag) OK done\r\n")
+            let flood = isSecure ? "" : String(repeating: "* OK hello\r\n", count: state.floodBeforeCapability)
+            link.send(flood + "* CAPABILITY \(caps.joined(separator: " "))\r\n\(tag) OK done\r\n")
         case "STARTTLS":
             guard tls == .startTLS, !isSecure, !state.refuseStartTLS else { link.send("\(tag) NO not now\r\n"); return }
-            link.startTLS(reply: "\(tag) OK begin TLS\r\n" + (state.injectAfterStartTLS ? "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\n" : ""), session: self)
+            link.startTLS(reply: "\(tag) OK begin TLS\r\n" + (state.injectAfterStartTLS ? "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\n" : ""), session: self,
+                          thenInClear: state.injectSeparatelyAfterStartTLS ? "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\n" : nil)
         case "LOGIN":
             guard isSecure else { link.send("\(tag) NO not over plain text\r\n"); return }
             let user = args.first?.text ?? "", pass = args.dropFirst().first?.text ?? ""
@@ -143,7 +167,8 @@ final class FakeIMAPSession: FakeSession {
             var out = ""
             for box in state.mailboxes {
                 let flags = ["\\HasNoChildren"] + (box.specialUse.map { [$0] } ?? [])
-                out += "* LIST (\(flags.joined(separator: " "))) \"/\" \"\(IMAPWire.encodeMailbox(box.name))\"\r\n"
+                let name = box.listRaw ? box.name : IMAPWire.encodeMailbox(box.name)
+                out += "* LIST (\(flags.joined(separator: " "))) \"/\" \"\(name)\"\r\n"
             }
             link.send(out + "\(tag) OK done\r\n")
         case "SELECT", "EXAMINE":
@@ -183,6 +208,8 @@ final class FakeIMAPSession: FakeSession {
                 if mode.hasPrefix("+") { box.messages[i].flags.formUnion(flags) } else if mode.hasPrefix("-") { box.messages[i].flags.subtract(flags) } else { box.messages[i].flags = flags }
             }
             link.send("\(tag) OK done\r\n")
+        case "COPY" where state.refuseCopy:
+            link.send("\(tag) NO [OVERQUOTA] no room\r\n")
         case "MOVE", "COPY":
             guard let box = selected, !readOnly || command == "COPY" else { link.send("\(tag) NO read-only\r\n"); return }
             guard state.capabilities.contains(command == "MOVE" ? "MOVE" : "IMAP4rev1") else { link.send("\(tag) BAD unknown\r\n"); return }
@@ -250,6 +277,9 @@ final class FakeIMAPSession: FakeSession {
         let wanted = set(args.first?.text ?? "", box: box, uid: uid)
         let items: [String] = (args.dropFirst().first?.list ?? Array(args.dropFirst())).compactMap(\.text).map { $0.uppercased() }
         var out = Data()
+        if let extra = state.unsolicitedUID {
+            out.append(Data("* 99 FETCH (UID \(extra) FLAGS () BODY[2] {4}\r\nEVIL)\r\n".utf8))
+        }
         for (index, message) in box.messages.enumerated() where wanted.contains(message.uid) {
             var parts: [Data] = []
             func add(_ s: String) { parts.append(Data(s.utf8)) }
@@ -261,7 +291,7 @@ final class FakeIMAPSession: FakeSession {
                 case "FLAGS": add("FLAGS (\(message.flags.sorted().joined(separator: " ")))")
                 case "INTERNALDATE": add("INTERNALDATE \"\(message.internalDate)\"")
                 case "RFC822.SIZE": add("RFC822.SIZE \(message.full.count)")
-                case "BODYSTRUCTURE": add("BODYSTRUCTURE \(message.part.bodyStructure())")
+                case "BODYSTRUCTURE": add("BODYSTRUCTURE \(state.bodyStructureOverride ?? message.part.bodyStructure())")
                 default:
                     guard item.hasPrefix("BODY.PEEK[") || item.hasPrefix("BODY[") else { continue }
                     if item.hasPrefix("BODY[") && !readOnly {

@@ -24,18 +24,20 @@ enum BodyStructure {
     static func parts(_ value: IMAPValue) -> [MessagePart] {
         guard let list = value.list else { return [] }
         var out: [MessagePart] = []
-        walk(list, section: nil, into: &out)
+        walk(list, section: nil, depth: 0, into: &out)
         return out
     }
 
-    private static func walk(_ list: [IMAPValue], section: String?, into out: inout [MessagePart]) {
+    private static func walk(_ list: [IMAPValue], section: String?, depth: Int, into out: inout [MessagePart]) {
+        // The parser already refuses deeper nesting; this keeps the walk bounded on its own too.
+        guard depth <= IMAPWire.maxDepth, out.count < 1_000 else { return }
         if list.first?.list != nil {
             // Multipart: the children come first, then the subtype.
             var index = 0
             for item in list {
                 guard let child = item.list else { break }
                 index += 1
-                walk(child, section: section.map { "\($0).\(index)" } ?? "\(index)", into: &out)
+                walk(child, section: section.map { "\($0).\(index)" } ?? "\(index)", depth: depth + 1, into: &out)
             }
             return
         }

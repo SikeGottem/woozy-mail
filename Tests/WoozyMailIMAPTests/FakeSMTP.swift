@@ -17,6 +17,8 @@ final class FakeSMTPState: @unchecked Sendable {
     var refuseRecipient: String?
     /// Closes the connection after the message's final "." instead of answering.
     var vanishAfterData = false
+    /// Extra "250-" lines in the EHLO answer, before or after TLS.
+    var extraEhloLines = 0
     var received: [ReceivedMail] = []
     var authUser: String?
 }
@@ -64,7 +66,7 @@ final class FakeSMTPSession: FakeSession {
             }
             let upper = line.uppercased()
             if upper.hasPrefix("EHLO") {
-                var lines = ["250-smtp.mail.example.com"]
+                var lines = ["250-smtp.mail.example.com"] + Array(repeating: "250-X-PADDING", count: state.extraEhloLines)
                 if link.isSecure { lines.append("250-AUTH " + state.mechanisms.joined(separator: " ")) }
                 else if state.offerStartTLS && tls == .startTLS { lines.append("250-STARTTLS") }
                 lines.append("250 8BITMIME")

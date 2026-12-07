@@ -268,6 +268,11 @@ public struct GmailGogProvider: MailProvider {
         // The ids go after "--": an attachment id is base64 and can start with a dash, which would read as a flag.
         _ = try await run(["gmail", "attachment", "--out=\(file.path)"] + flags + ["--", messageID, attachmentID])
         guard FileManager.default.fileExists(atPath: file.path) else { throw MailError("Gmail didn't hand the file over.") }
+        // Marked as downloaded, so opening it goes through Gatekeeper like any file from the internet.
+        do { try Quarantine.mark(file) } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw MailError("Couldn't save the file safely: \(error.localizedDescription)")
+        }
         return file
     }
 

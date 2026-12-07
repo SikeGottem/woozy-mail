@@ -36,8 +36,8 @@ final class Harness {
         try? FileManager.default.removeItem(at: files)
     }
 
-    func provider(trust: TrustPolicy = .test) -> IMAPProvider {
-        IMAPProvider(settings: settings, passwords: passwords, trust: trust, timeout: 5, files: files, now: { Harness.sendDate },
+    func provider(trust: TrustPolicy = .test, now: Date = Harness.sendDate) -> IMAPProvider {
+        IMAPProvider(settings: settings, passwords: passwords, trust: trust, timeout: 5, files: files, now: { now },
                      fromName: { "Alex Chen" }, newMessageID: { _ in "<sent-1@mail.example.com>" }, newBoundary: { "=_woozy_TEST" },
                      timeZone: TimeZone(identifier: "Australia/Sydney")!)
     }

@@ -29,6 +29,8 @@ final class SecureConnection: @unchecked Sendable {
     private var buffer = Data()
     private var tlsRequested = false
     private(set) var closed = false
+    /// When the current exchange must be over, however slowly the server dribbles bytes. Nil: only the per-read timeout.
+    private var deadline: Date?
 
     /// Opens the TCP connection. With `.tls` the TLS handshake starts before any byte is read or written.
     init(host: String, port: Int, security: ServerSecurity, timeout: TimeInterval, trust: TrustPolicy) {
@@ -80,14 +82,15 @@ final class SecureConnection: @unchecked Sendable {
             }
         }
         do {
-            try await task.write(data, timeout: timeout)
+            let task = self.task, timeout = self.timeout
+            try await bounded(timeout) { try await task.write(data, timeout: timeout) }
         } catch {
             throw mapped(error)
         }
     }
 
     /// One line without its CRLF.
-    func readLine(maxLength: Int = 1_000_000) async throws -> Data {
+    func readLine(maxLength: Int = 100_000) async throws -> Data {
         while true {
             if let range = buffer.firstRange(of: Data([13, 10])) {
                 let line = buffer[buffer.startIndex..<range.lowerBound]
@@ -99,12 +102,23 @@ final class SecureConnection: @unchecked Sendable {
         }
     }
 
-    /// Exactly `count` bytes.
+    /// Exactly `count` bytes. A negative count is the server's mistake, refused rather than trusted.
     func read(count: Int) async throws -> Data {
+        guard count >= 0 else { throw MailError("The mail server sent something Woozy Mail can't read.") }
         while buffer.count < count { try await fill() }
         let out = buffer.prefix(count)
         buffer.removeFirst(count)
         return Data(out)
+    }
+
+    /// Runs one exchange (a command and its whole answer) under an overall deadline, so a server sending a byte at a time,
+    /// each inside the read timeout, can't keep the connection busy for ever.
+    func within<T>(_ seconds: TimeInterval, _ body: () async throws -> T) async throws -> T {
+        let outer = deadline
+        let mine = Date().addingTimeInterval(seconds)
+        deadline = outer.map { min($0, mine) } ?? mine
+        defer { deadline = outer }
+        return try await body()
     }
 
     /// True when bytes the caller has not read yet are waiting.
@@ -119,11 +133,25 @@ final class SecureConnection: @unchecked Sendable {
 
     private func fill() async throws {
         guard !closed else { throw MailError("The connection to \(host) is closed.") }
+        var wait = timeout
+        if let deadline {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0 else {
+                close()
+                throw MailError("\(host) took too long to answer.", noAnswer: true)
+            }
+            wait = min(wait, left)
+        }
         let data: Data?
         let atEOF: Bool
         do {
-            (data, atEOF) = try await task.readData(ofMinLength: 1, maxLength: 65_536, timeout: timeout)
+            let task = self.task
+            (data, atEOF) = try await bounded(wait) { try await task.readData(ofMinLength: 1, maxLength: 65_536, timeout: wait) }
         } catch {
+            if let deadline, deadline.timeIntervalSinceNow <= 0 {
+                close()
+                throw MailError("\(host) took too long to answer.", noAnswer: true)
+            }
             throw mapped(error)
         }
         if let data, !data.isEmpty { buffer.append(data); return }
@@ -133,6 +161,34 @@ final class SecureConnection: @unchecked Sendable {
             throw MailError("\(host) closed the connection.", noAnswer: true)
         }
     }
+
+    private struct Expired: Error {}
+
+    /// Runs one read or write with a hard limit of its own. URLSession's timeout does not always fire while a TLS handshake is
+    /// stuck (a server answering the handshake with plain text, say), so past `seconds` the connection is closed, which ends
+    /// the stuck call.
+    private func bounded<T: Sendable>(_ seconds: TimeInterval, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        let expired = ExpiryFlag()
+        let watchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.05, seconds + 0.5) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            expired.set()
+            self?.closeFromWatchdog()
+        }
+        defer { watchdog.cancel() }
+        do {
+            return try await operation()
+        } catch {
+            if expired.isSet {
+                close()
+                throw MailError("\(host) didn't answer in time.", noAnswer: true)
+            }
+            throw error
+        }
+    }
+
+    private let closeLock = NSLock()
+    private func closeFromWatchdog() { closeLock.withLock { task.cancel() } }
 
     /// The task's error in plain words. A refused certificate surfaces as "cancelled", so the trust checker's reason wins.
     private func mapped(_ error: Error) -> MailError {
@@ -164,6 +220,13 @@ final class SecureConnection: @unchecked Sendable {
         }
         return MailError("Lost the connection to \(host).", noAnswer: true)
     }
+}
+
+private final class ExpiryFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
 }
 
 /// Judges the server's certificate for one connection and remembers the outcome. Every other challenge is turned down: no

@@ -27,10 +27,14 @@ final class FakeLink {
     func send(_ data: Data) { connection.send(content: data, completion: .contentProcessed { _ in }) }
 
     /// Sends `reply` in the clear, then turns this connection into a relay to the TLS listener, so the next bytes are the handshake.
-    func startTLS(reply: String, session: FakeSession) {
+    /// `thenInClear` is sent in a packet of its own after the reply, before the relay starts, as an attacker would.
+    func startTLS(reply: String, session: FakeSession, thenInClear: String? = nil) {
         let front = connection
         front.send(content: Data(reply.utf8), completion: .contentProcessed { [server] _ in
-            server.relay(front, session: session)
+            guard let thenInClear else { server.relay(front, session: session); return }
+            server.queue.asyncAfter(deadline: .now() + 0.05) {
+                front.send(content: Data(thenInClear.utf8), completion: .contentProcessed { _ in server.relay(front, session: session) })
+            }
         })
     }
 
@@ -48,17 +52,25 @@ final class FakeServer: @unchecked Sendable {
     private let makeSession: () -> FakeSession
     private var _clear = Data()
     private var _secure = Data()
+    private var _relayed = Data()
 
     /// Everything received before TLS, and after.
     var clearBytes: Data { queue.sync { _clear } }
     var secureBytes: Data { queue.sync { _secure } }
     var clearText: String { String(decoding: clearBytes, as: UTF8.self) }
+    /// What the client sent on a STARTTLS connection after the upgrade, as it travelled: TLS records, never plain words.
+    var relayedBytes: Data { queue.sync { _relayed } }
     var secureText: String { String(decoding: secureBytes, as: UTF8.self) }
 
-    init(_ security: FakeSecurity, makeSession: @escaping () -> FakeSession) throws {
+    init(_ security: FakeSecurity, certificate: TestCertificate = .shared, maxTLS: tls_protocol_version_t? = nil,
+         makeSession: @escaping () -> FakeSession) throws {
         self.makeSession = makeSession
         let tls = NWProtocolTLS.Options()
-        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sec_identity_create(TestCertificate.shared.identity)!)
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sec_identity_create(certificate.identity)!)
+        if let maxTLS {
+            sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv10)
+            sec_protocol_options_set_max_tls_protocol_version(tls.securityProtocolOptions, maxTLS)
+        }
         switch security {
         case .tls:
             front = try NWListener(using: NWParameters(tls: tls), on: .any)
@@ -118,7 +130,10 @@ final class FakeServer: @unchecked Sendable {
             guard let self else { return }
             if let target = relays[ObjectIdentifier(connection)] {
                 // A front turned relay: these bytes are the TLS handshake and records, passed on untouched.
-                if let data, !data.isEmpty { target.send(content: data, completion: .contentProcessed { _ in }) }
+                if let data, !data.isEmpty {
+                    _relayed.append(data)
+                    target.send(content: data, completion: .contentProcessed { _ in })
+                }
                 if done || error != nil { target.cancel(); return }
                 receive(connection, session: session, secure: secure)
                 return

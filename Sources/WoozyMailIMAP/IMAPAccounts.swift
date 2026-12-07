@@ -74,30 +74,69 @@ public enum IMAPAccounts {
         }
     }
 
-    /// Adds or replaces the entry for `settings.email`, keeping every other key in the file as it was.
+    /// Adds or replaces the entry for `settings.email`, keeping every other key in the file as it was, and every other entry,
+    /// even one this version can't read.
     public static func upsert(_ settings: IMAPAccountSettings, home: URL) throws {
-        var all = load(home: home).filter { $0.email.lowercased() != settings.email.lowercased() }
-        all.append(settings)
-        try save(all, home: home)
+        try edit(home: home) { entries in
+            entries.removeAll { matches($0, settings.email) }
+            entries.append(try encode(settings))
+        }
     }
 
-    /// Takes the entry for `email` out of the file. Other keys stay.
+    /// Takes the entry for `email` out of the file. Other keys and entries stay.
     public static func remove(email: String, home: URL) throws {
-        try save(load(home: home).filter { $0.email.lowercased() != email.lowercased() }, home: home)
+        try edit(home: home) { entries in entries.removeAll { matches($0, email) } }
     }
 
-    /// Writes only the "imap" key, as a private file in one step.
+    /// Writes exactly these accounts as the "imap" list. Other top-level keys stay.
     public static func save(_ accounts: [IMAPAccountSettings], home: URL) throws {
+        try edit(home: home) { entries in entries = try accounts.map(encode) }
+    }
+
+    private static func matches(_ entry: [String: Any], _ email: String) -> Bool {
+        (entry["email"] as? String)?.lowercased() == email.lowercased()
+    }
+
+    private static func encode(_ settings: IMAPAccountSettings) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any] ?? [:]
+    }
+
+    /// Reads the "imap" entries, lets `change` edit them, drops any stray password key, and writes the file back: as a new
+    /// file created private (0600) from the start, then moved over the old one in one step.
+    private static func edit(home: URL, _ change: (inout [[String: Any]]) throws -> Void) throws {
         let url = file(home: home)
         var root = try readRoot(url)
-        let encoder = JSONEncoder()
-        let list = try accounts.map { try JSONSerialization.jsonObject(with: encoder.encode($0)) }
         var imap = root["imap"] as? [String: Any] ?? [:]
-        imap["accounts"] = list
+        var entries = imap["accounts"] as? [[String: Any]] ?? []
+        try change(&entries)
+        imap["accounts"] = entries.map { entry -> [String: Any] in var e = entry; e["password"] = nil; return e }
         root["imap"] = imap
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: url, options: .atomic)
+        try writePrivately(data, to: url)
+    }
+
+    /// Writes `data` to a new 0600 file beside `url` and swaps it in, so the contents are never readable by others, even briefly.
+    static func writePrivately(_ data: Data, to url: URL) throws {
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        // open(2) with the mode given at creation: no moment where the file exists with wider permissions.
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else { throw MailError("Couldn't write accounts.json.") }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do { try handle.write(contentsOf: data); try handle.close() } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
+        do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+            } else {
+                try FileManager.default.moveItem(at: temp, to: url)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 

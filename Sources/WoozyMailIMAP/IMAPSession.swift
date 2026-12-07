@@ -68,8 +68,22 @@ final class IMAPSession: @unchecked Sendable {
     }
 
     private func attempt<T>(retry: Bool, _ body: (IMAPClient) async throws -> T) async throws -> T {
-        let reused = client.map { !$0.isClosed } ?? false
-        let connection = try await connected()
+        var reused = client.map { !$0.isClosed } ?? false
+        var connection = try await connected()
+        if reused && !retry {
+            // Work that must not be repeated starts on a connection known to be alive: a NOOP first, and a fresh connection
+            // if the server dropped this one while it sat idle. Nothing has been written yet, so this is safe to redo.
+            do {
+                try await connection.command([.text("NOOP")])
+            } catch is IMAPRefusal {
+                // Answered, so alive.
+            } catch {
+                connection.closeQuietly()
+                client = nil
+                connection = try await connected()
+                reused = false
+            }
+        }
         do {
             return try await body(connection)
         } catch let refusal as IMAPRefusal {

@@ -29,14 +29,23 @@ indirect enum IMAPValue: Equatable, Sendable {
 }
 
 enum IMAPWire {
-    /// Parses values from `bytes` starting at `index`, up to the end or a closing parenthesis at depth zero.
-    static func parse(_ bytes: Data) -> [IMAPValue] {
-        let array = [UInt8](bytes)
-        var i = 0
-        return parseList(array, &i, nested: false)
+    /// Lists nested deeper than this are refused: real answers (BODYSTRUCTURE included) stay far below it, and a run of
+    /// "(" from a hostile server would otherwise recurse until the stack runs out.
+    static let maxDepth = 64
+
+    struct TooDeep: Error, LocalizedError {
+        var errorDescription: String? { "The mail server sent something nested too deeply to read." }
     }
 
-    private static func parseList(_ b: [UInt8], _ i: inout Int, nested: Bool) -> [IMAPValue] {
+    /// Parses values from `bytes`, up to the end. Throws when lists nest deeper than `maxDepth`.
+    static func parse(_ bytes: Data) throws -> [IMAPValue] {
+        let array = [UInt8](bytes)
+        var i = 0
+        return try parseList(array, &i, nested: false, depth: 0)
+    }
+
+    private static func parseList(_ b: [UInt8], _ i: inout Int, nested: Bool, depth: Int) throws -> [IMAPValue] {
+        guard depth <= maxDepth else { throw TooDeep() }
         var out: [IMAPValue] = []
         while i < b.count {
             let c = b[i]
@@ -47,7 +56,7 @@ enum IMAPWire {
             }
             if c == UInt8(ascii: "(") {
                 i += 1
-                out.append(.list(parseList(b, &i, nested: true)))
+                out.append(.list(try parseList(b, &i, nested: true, depth: depth + 1)))
                 continue
             }
             if c == UInt8(ascii: "\"") {

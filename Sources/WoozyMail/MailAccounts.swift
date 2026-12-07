@@ -8,7 +8,9 @@ import WoozyMailIMAP
 @MainActor @Observable
 final class MailAccountsModel {
     var accounts: [IMAPAccountSettings] = []
-    var email = "" { didSet { if email != oldValue { fillServers() } } }
+    var email = "" { didSet { if email != oldValue { guessConfirmed = false; fillServers() } } }
+    /// Set when the user said the guessed servers are theirs. Until then nothing carrying the password connects to a guess.
+    var guessConfirmed = false
     var password = ""
     var label = ""
     var imap = ServerSettings(host: "", port: 993, security: .tls, username: "")
@@ -51,11 +53,20 @@ final class MailAccountsModel {
                        username: s.username.trimmingCharacters(in: .whitespaces))
     }
 
+    /// True while the servers are only guessed from the address (not from the built-in table, not typed by hand) and the user
+    /// hasn't said they are right: the password must not be sent to a host nobody confirmed.
+    var needsConfirm: Bool { !(found?.isKnown ?? false) && !serversTouched && !guessConfirmed }
+
+    func confirmGuess() { guessConfirmed = true }
+
     var canSubmit: Bool {
         let address = email.trimmingCharacters(in: .whitespaces)
-        return !busy && !password.isEmpty && !isOAuthOnly && Recipients.read(address).valid == [address]
+        return !busy && !password.isEmpty && !isOAuthOnly && !needsConfirm && Recipients.read(address).valid == [address]
             && settings.imap.isUsable && settings.smtp.isUsable
     }
+
+    /// The typed password is not kept once the window closes.
+    func forgetPassword() { password = "" }
 
     func serversChanged() { serversTouched = true }
 
@@ -78,6 +89,8 @@ final class MailAccountsModel {
                 show("Signed in to both servers. Nothing was sent.", problem: false)
             } catch {
                 show(Self.words(error), problem: true)
+                // A failed try doesn't leave the password sitting in memory.
+                self.password = ""
             }
             busy = false
         }
@@ -95,6 +108,7 @@ final class MailAccountsModel {
                 try await tester(settings, password)
             } catch {
                 show(Self.words(error), problem: true)
+                self.password = ""
                 return
             }
             do {
@@ -103,6 +117,7 @@ final class MailAccountsModel {
             } catch {
                 Log.failure("accounts", "an IMAP account was not saved", error)
                 show("Couldn't save the account: \(Self.words(error))", problem: true)
+                self.password = ""
                 return
             }
             self.password = ""
@@ -152,6 +167,7 @@ struct MailAccountsView: View {
         .frame(minWidth: 480, minHeight: 520)
         .background(ink.paper.ignoresSafeArea())
         .onAppear { focus = .email }
+        .onDisappear { model.forgetPassword() }
     }
 
     private var list: some View {
@@ -183,6 +199,12 @@ struct MailAccountsView: View {
                         .textFieldStyle(.plain)
                         .type(.body)
                     Rectangle().fill(ink.rim).frame(height: 1)
+                }
+            }
+            if model.needsConfirm && model.found != nil && !model.isOAuthOnly {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    note("These servers are only a guess from your address. Your password will be sent to \(model.imap.host) and \(model.smtp.host) when you test or add. Are they your mail servers?", problem: false)
+                    TextButton(title: "Yes, use these servers", tone: .accent, help: "Confirms the two servers above") { model.confirmGuess() }
                 }
             }
             if model.isOAuthOnly {

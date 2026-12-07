@@ -48,6 +48,7 @@ private final class Calls: @unchecked Sendable {
         let model = MailAccountsModel(home: home, passwords: store, tester: { settings, _ in calls.add(settings.imap.host) })
         model.email = "kim@studio.example.com"
         model.password = "sentinel-app-password"
+        model.confirmGuess()
         #expect(model.canSubmit)
         model.add()
         await settle(model)
@@ -71,11 +72,45 @@ private final class Calls: @unchecked Sendable {
         let model = MailAccountsModel(home: home, passwords: store, tester: { _, _ in throw MailError("imap.studio.example.com didn't accept the username or app password.") })
         model.email = "kim@studio.example.com"
         model.password = "wrong"
+        model.confirmGuess()
         model.add()
         await settle(model)
         #expect(model.statusIsProblem)
         #expect(model.status?.contains("didn't accept") == true)
         #expect(try store.password(for: "kim@studio.example.com") == nil)
         #expect(IMAPAccounts.load(home: home).isEmpty)
+        // The failed password doesn't stay in memory.
+        #expect(model.password.isEmpty)
+    }
+
+    @Test func guessedServersGetNoPasswordUntilConfirmed() async throws {
+        let calls = Calls()
+        let model = MailAccountsModel(home: tempHome(), passwords: InMemoryPasswordStore(), tester: { s, _ in calls.add(s.imap.host) })
+        model.email = "kim@studio.example.com"
+        model.password = "secret"
+        #expect(model.needsConfirm)
+        #expect(!model.canSubmit)
+        model.test()
+        model.add()
+        await settle(model)
+        #expect(calls.all.isEmpty)
+        model.confirmGuess()
+        #expect(model.canSubmit)
+        // A new address is a new guess, to be confirmed again.
+        model.email = "kim@other.example.org"
+        #expect(model.needsConfirm)
+        // Known providers and servers typed by hand need no extra step.
+        model.email = "kim@icloud.com"
+        #expect(!model.needsConfirm)
+        model.email = "kim@third.example.net"
+        model.serversChanged()
+        #expect(!model.needsConfirm)
+    }
+
+    @Test func closingTheWindowForgetsTheTypedPassword() {
+        let model = MailAccountsModel(home: tempHome(), passwords: InMemoryPasswordStore(), tester: { _, _ in })
+        model.password = "typed"
+        model.forgetPassword()
+        #expect(model.password.isEmpty)
     }
 }

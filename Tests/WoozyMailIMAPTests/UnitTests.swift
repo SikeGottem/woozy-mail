@@ -111,9 +111,9 @@ struct MIMETests {
 }
 
 struct WireTests {
-    @Test func responsesParseWithLiteralsAndBrackets() {
+    @Test func responsesParseWithLiteralsAndBrackets() throws {
         let raw = Data("* 3 FETCH (UID 9 FLAGS (\\Seen \\Flagged) BODY[HEADER.FIELDS (SUBJECT)] {12}\r\nSubject: x\r\n BODY[1]<0> NIL)".utf8)
-        let values = IMAPWire.parse(raw.dropFirst(2))
+        let values = try IMAPWire.parse(raw.dropFirst(2))
         #expect(values[0].int == 3)
         let items = FetchItems(values[2].list ?? [])
         #expect(items.uid == 9)
@@ -122,10 +122,10 @@ struct WireTests {
     }
 
     @Test func aLiteralThatLiesAboutItsLengthIsHarmless() {
-        _ = IMAPWire.parse(Data("(a {999999}\r\nshort".utf8))
-        _ = IMAPWire.parse(Data("{".utf8))
-        _ = IMAPWire.parse(Data("{12".utf8))
-        _ = IMAPWire.parse(Data([0x16, 0x03, 0x01, 0x7b, 0x28, 0x22]))
+        _ = try? IMAPWire.parse(Data("(a {999999}\r\nshort".utf8))
+        _ = try? IMAPWire.parse(Data("{".utf8))
+        _ = try? IMAPWire.parse(Data("{12".utf8))
+        _ = try? IMAPWire.parse(Data([0x16, 0x03, 0x01, 0x7b, 0x28, 0x22]))
     }
 
     @Test func argumentsAreQuotedAndNeverCarryALineBreak() throws {
@@ -144,9 +144,9 @@ struct WireTests {
         #expect(IMAPWire.decodeMailbox("A&-B") == "A&B")
     }
 
-    @Test func bodyStructurePartsAndLayout() {
+    @Test func bodyStructurePartsAndLayout() throws {
         let text = #"((("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "QUOTED-PRINTABLE" 20 2 NIL NIL NIL NIL)("TEXT" "HTML" ("CHARSET" "utf-8") NIL NIL "7BIT" 40 1 NIL NIL NIL NIL) "ALTERNATIVE" NIL NIL NIL NIL)("IMAGE" "PNG" ("NAME" "logo.png") "<logo@x>" NIL "BASE64" 100 NIL ("INLINE" NIL) NIL NIL)("APPLICATION" "PDF" ("NAME" "=?UTF-8?B?UGzDpG4ucGRm?=") NIL NIL "BASE64" 300 NIL ("ATTACHMENT" ("FILENAME*" "utf-8''Pl%C3%A4n.pdf")) NIL NIL) "MIXED" NIL NIL NIL NIL)"#
-        let parts = BodyStructure.parts(IMAPWire.parse(Data(text.utf8))[0])
+        let parts = BodyStructure.parts(try IMAPWire.parse(Data(text.utf8))[0])
         #expect(parts.map(\.section) == ["1.1", "1.2", "2", "3"])
         let layout = BodyStructure.layout(parts)
         #expect(layout.plain?.section == "1.1")
@@ -154,7 +154,7 @@ struct WireTests {
         #expect(layout.html?.section == "1.2")
         #expect(layout.files.map(\.section) == ["3"])
         #expect(layout.files.first?.filename == "Plän.pdf")
-        let single = BodyStructure.parts(IMAPWire.parse(Data(#"("TEXT" "PLAIN" NIL NIL NIL "7BIT" 5 1 NIL NIL NIL NIL)"#.utf8))[0])
+        let single = BodyStructure.parts(try IMAPWire.parse(Data(#"("TEXT" "PLAIN" NIL NIL NIL "7BIT" 5 1 NIL NIL NIL NIL)"#.utf8))[0])
         #expect(single.map(\.section) == ["1"])
     }
 

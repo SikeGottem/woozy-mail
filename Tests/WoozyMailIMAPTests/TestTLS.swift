@@ -13,7 +13,12 @@ struct TestCertificate: @unchecked Sendable {
         do { return try make() } catch { fatalError("Couldn't make the test certificate: \(error)") }
     }()
 
-    static func make() throws -> TestCertificate {
+    /// A second certificate, for a host name the tests never dial.
+    static let wrongHost: TestCertificate = {
+        do { return try make(name: "mail.wrong-host.example.com") } catch { fatalError("Couldn't make the test certificate: \(error)") }
+    }()
+
+    static func make(name: String = "localhost") throws -> TestCertificate {
         let openssl = "/usr/bin/openssl"
         guard FileManager.default.isExecutableFile(atPath: openssl) else {
             throw TestFailure("/usr/bin/openssl is missing: the TLS tests need it to make a throwaway certificate.")
@@ -34,7 +39,7 @@ struct TestCertificate: @unchecked Sendable {
             guard p.terminationStatus == 0 else { throw TestFailure("openssl \(args.first ?? "") failed") }
         }
         try run(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.pem", "-out", "c.pem", "-days", "2",
-                 "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-addext", "extendedKeyUsage=serverAuth"])
+                 "-subj", "/CN=\(name)", "-addext", name == "localhost" ? "subjectAltName=DNS:localhost,IP:127.0.0.1" : "subjectAltName=DNS:\(name)", "-addext", "extendedKeyUsage=serverAuth"])
         try run(["pkcs12", "-export", "-inkey", "k.pem", "-in", "c.pem", "-out", "id.p12", "-passout", "pass:\(pass)"])
         try run(["x509", "-in", "c.pem", "-outform", "DER", "-out", "c.der"])
         let p12 = try Data(contentsOf: dir.appendingPathComponent("id.p12"))

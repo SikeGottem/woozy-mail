@@ -1,4 +1,4 @@
-// Groups IMAP messages into conversations, since IMAP has no thread ids: by Message-ID, In-Reply-To and References, by the server's own THREAD answer when it gives one, and by subject and the same people as a last resort; each group gets an id that stays the same across syncs and moves.
+// Groups IMAP messages into conversations, since IMAP has no thread ids: by Message-ID, In-Reply-To and References, and by subject and the same people as a last resort; each group gets an id that stays the same across syncs and moves.
 import Foundation
 import WoozyMailCore
 
@@ -48,9 +48,9 @@ struct StoredMessage: Sendable, Hashable {
 }
 
 enum Threading {
-    /// Groups messages. `serverGroups` are sets of messages the server's THREAD command put together. `me` is the user's own
-    /// addresses, left out when comparing who a conversation is between. Each group comes with its id; groups are newest first.
-    static func group(_ messages: [StoredMessage], serverGroups: [[MessageLocation]] = [], me: Set<String>) -> [(id: String, messages: [StoredMessage])] {
+    /// Groups messages. `me` is the user's own addresses, left out when comparing who a conversation is between. Each group
+    /// comes with its id; groups are newest first. The server's THREAD answer is never used: see IMAPProvider.fetchInbox.
+    static func group(_ messages: [StoredMessage], me: Set<String>) -> [(id: String, messages: [StoredMessage])] {
         guard !messages.isEmpty else { return [] }
         var parent = Array(messages.indices)
         func find(_ i: Int) -> Int {
@@ -70,11 +70,6 @@ enum Threading {
                 if let j = byID[ref] { union(i, j) }
                 if let j = mentioned[ref] { union(i, j) } else { mentioned[ref] = i }
             }
-        }
-        let index = Dictionary(messages.enumerated().map { ($0.element.location, $0.offset) }, uniquingKeysWith: { a, _ in a })
-        for group in serverGroups {
-            let members = group.compactMap { index[$0] }
-            for member in members.dropFirst() { union(members[0], member) }
         }
         // Last resort, for a reply whose mail app wrote no References or In-Reply-To: the same subject between the same people.
         var bySubject: [String: Int] = [:]

@@ -30,6 +30,8 @@ struct OutgoingMessage: Sendable {
     var messageID: String
     var boundary: String
     var timeZone: TimeZone = .current
+    /// Written only into the copy kept in Sent (`includingBcc`), never into what goes to the server for delivery.
+    var bcc: [MailAddress] = []
 
     /// Most servers refuse much more than this; better to say so before trying.
     static let fileLimit = 20_000_000
@@ -43,14 +45,15 @@ struct OutgoingMessage: Sendable {
 
     static func newBoundary() -> String { "=_woozy_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))" }
 
-    /// The whole message, CRLF line ends, every line 998 bytes or under, ASCII only. Bcc is never written here: those
-    /// addresses only go in the envelope.
-    func bytes() -> Data {
+    /// The whole message, CRLF line ends, every line 998 bytes or under, ASCII only. Bcc is written only when
+    /// `includingBcc` (the user's own Sent copy); for delivery those addresses go in the envelope alone.
+    func bytes(includingBcc: Bool = false) -> Data {
         var head: [String] = []
         head.append("Date: " + MIME.formatDate(date, timeZone: timeZone))
         head.append(Self.fold("From: " + Self.address(from)))
         if !to.isEmpty { head.append(Self.fold("To: " + to.map(Self.address).joined(separator: ", "))) }
         if !cc.isEmpty { head.append(Self.fold("Cc: " + cc.map(Self.address).joined(separator: ", "))) }
+        if includingBcc && !bcc.isEmpty { head.append(Self.fold("Bcc: " + bcc.map(Self.address).joined(separator: ", "))) }
         head.append(Self.fold("Subject: " + Self.encodeHeaderText(HeaderText.oneLine(subject))))
         head.append("Message-ID: " + messageID)
         if let inReplyTo, Self.isMessageID(inReplyTo) { head.append("In-Reply-To: " + inReplyTo) }

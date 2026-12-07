@@ -90,7 +90,7 @@ it, and you can take it back on its own. Most services with two-factor sign-in r
 
 Every connection uses TLS (SSL/TLS on 993 and 465, or STARTTLS on 143 and 587 with the upgrade required). A server that
 won't do TLS, or whose certificate macOS doesn't trust, is refused; there is no "connect anyway". Archive moves mail to
-the account's Archive mailbox (made if there is none), star sets the IMAP flag, and nothing is ever deleted. Sent mail
+the account's Archive mailbox (made if there is none), star sets the IMAP flag, and no mail is deleted (on a server without MOVE, archiving removes only the originals it has just copied). Sent mail
 goes through SMTP with a copy saved in Sent. Gmail and Outlook are not added here: they sign in their own way (above and
 [docs/OUTLOOK-SETUP.md](docs/OUTLOOK-SETUP.md)). Where the password is kept: [SECURITY.md](SECURITY.md). Why there is
 no POP and no import from Apple Mail: [docs/IMAP.md](docs/IMAP.md).

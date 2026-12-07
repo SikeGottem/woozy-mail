@@ -1,4 +1,4 @@
-// Any IMAP mailbox (iCloud, Fastmail, Yahoo, a company server) as a MailProvider: reads and searches over IMAP, sends over SMTP with a copy saved to Sent, and archives, stars and marks read with IMAP flags and moves. Never deletes.
+// Any IMAP mailbox (iCloud, Fastmail, Yahoo, a company server) as a MailProvider: reads and searches over IMAP, sends over SMTP with a copy saved to Sent, and archives, stars and marks read with IMAP flags and moves. The only expunge is of the originals of messages just copied to Archive, on servers without MOVE.
 import Foundation
 import WoozyMailCore
 import WoozyMailGmail
@@ -66,16 +66,13 @@ public struct IMAPProvider: MailProvider {
             try await session.perform { client in
                 let boxes = try await session.discoverMailboxes(client)
                 let inbox = try await session.window(client, mailbox: boxes.inbox, count: min(Self.windowCap, max(limit * Self.windowPerThread, 60)))
-                var serverGroups: [[MessageLocation]] = []
-                if client.capabilities.contains("THREAD=REFERENCES"), let validity = inbox.first?.0.location.uidValidity {
-                    let set = IMAPClient.set(inbox.map(\.0.location.uid))
-                    let groups = (try? await client.threads(set)) ?? []
-                    serverGroups = groups.map { $0.map { MessageLocation(mailbox: boxes.inbox, uidValidity: validity, uid: $0) } }
-                }
+                // The server's THREAD answer is deliberately not used: RFC 5256 lets it join unrelated mail by subject, and every
+                // other step (fetchThread, send, archive, mark read) finds a thread by its own References grouping. One rule
+                // everywhere keeps what is shown and what is acted on the same.
                 var sent: [(StoredMessage, [String])] = []
                 if let sentBox = boxes.sent { sent = try await session.window(client, mailbox: sentBox, count: Self.sentWindow) }
                 let flags = Dictionary((inbox + sent).map { ($0.0.location, Set($0.1.map { $0.lowercased() })) }, uniquingKeysWith: { a, _ in a })
-                let groups = Threading.group(inbox.map(\.0) + sent.map(\.0), serverGroups: serverGroups, me: me)
+                let groups = Threading.group(inbox.map(\.0) + sent.map(\.0), me: me)
                     .filter { group in group.messages.contains { $0.location.mailbox == boxes.inbox } }
                 let chosen = Array(groups.prefix(limit))
                 var threads: [MailThread] = []
@@ -125,7 +122,9 @@ public struct IMAPProvider: MailProvider {
                 uids.append(location.uid)
             }
             guard !uids.isEmpty else { continue }
-            let items = try await client.fetch(IMAPClient.set(uids), items: "UID FLAGS")
+            let asked = Set(uids)
+            // Only the UIDs asked for: a server may volunteer FETCH answers for others.
+            let items = try await client.fetch(IMAPClient.set(uids), items: "UID FLAGS").filter { $0.uid.map(asked.contains) ?? false }
             let present = items.compactMap(\.uid)
             try await session.loadHeaders(client, mailbox: mailbox, uidValidity: info.uidValidity, uids: present)
             for item in items {
@@ -134,25 +133,44 @@ public struct IMAPProvider: MailProvider {
                 if let stored = session.headers[location] { found.append(stored); flags[location] = Set(item.flags.map { $0.lowercased() }) }
             }
         }
-        // Keep the group that carries this id; a search by References can bring in a neighbour that only quotes it.
+        // Only the group that carries this id; a search by References can bring in a neighbour that only quotes it. No group
+        // with this id means the thread is not there: nothing else is acted on in its place.
         let groups = Threading.group(found, me: me)
-        let members = groups.first { $0.id == threadID }?.messages ?? (groups.count == 1 ? groups[0].messages : found.sorted { $0.date < $1.date })
+        let members = groups.first { $0.id == threadID }?.messages ?? []
         if !members.isEmpty { session.threadMembers[threadID] = members }
         return (members, flags, boxes)
     }
 
     /// One conversation as the app shows it. Bodies are read here, one message at a time, from the mailbox each is in.
     private func build(_ client: IMAPClient, id: String, messages: [StoredMessage], flags: [MessageLocation: Set<String>], boxes: Mailboxes) async throws -> MailThread {
-        // The same message in two mailboxes is shown once, the Inbox copy first.
-        var seen: Set<String> = []
-        let unique = messages.sorted { ($0.location.mailbox == boxes.inbox ? 0 : 1) < ($1.location.mailbox == boxes.inbox ? 0 : 1) }
-            .filter { m in m.messageID.map { seen.insert($0.lowercased()).inserted } ?? true }
-            .sorted { $0.date < $1.date }
+        try await buildWithSources(client, id: id, messages: messages, flags: flags, boxes: boxes).thread
+    }
+
+    /// The app's id for each message: its Message-ID, except a second message claiming an id already used, which is named by
+    /// where it is. Every copy is shown, so a message with a borrowed Message-ID can neither hide nor replace another.
+    static func appIDs(_ sorted: [StoredMessage]) -> [String] {
+        var used: Set<String> = []
+        return sorted.map { m in
+            let id = m.appID
+            if used.insert(id.lowercased()).inserted { return id }
+            return "u:" + m.location.token
+        }
+    }
+
+    /// The thread, and for each of its message ids the message it was built from.
+    private func buildWithSources(_ client: IMAPClient, id: String, messages: [StoredMessage], flags: [MessageLocation: Set<String>],
+                                  boxes: Mailboxes) async throws -> (thread: MailThread, sources: [String: StoredMessage]) {
+        let unique = messages.sorted { $0.date < $1.date }
+        let ids = Self.appIDs(unique)
+        var sources: [String: StoredMessage] = [:]
         var built: [MailMessage] = []
         var unread = false, starred = false
-        for stored in unique {
-            _ = try await client.open(stored.location.mailbox, readOnly: true)
+        for (index, stored) in unique.enumerated() {
+            let info = try await client.open(stored.location.mailbox, readOnly: true)
+            // The mailbox was renumbered since this message was found: its UID may now be another message.
+            guard info.uidValidity == stored.location.uidValidity else { throw MailError("That email changed on the server. Refresh and try again.") }
             let body = try await session.body(client, for: stored)
+            sources[ids[index]] = stored
             let from = stored.from ?? MailAddress(email: "unknown")
             let mine = me.contains(from.email.lowercased()) || stored.location.mailbox == boxes.sent
             let set = flags[stored.location] ?? []
@@ -160,20 +178,21 @@ public struct IMAPProvider: MailProvider {
             if set.contains("\\flagged") { starred = true }
             let layout = BodyStructure.layout(stored.parts)
             built.append(MailMessage(
-                id: stored.appID, threadID: id, from: from, to: stored.to, cc: stored.cc,
+                id: ids[index], threadID: id, from: from, to: stored.to, cc: stored.cc,
                 subject: stored.subject, date: stored.date, bodyText: body.text,
                 snippet: String(body.text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).prefix(200)),
                 isFromMe: mine, bodyHTML: body.html,
                 attachments: layout.files.map { part in
                     MailAttachment(id: AttachmentRef(location: stored.location, section: part.section, encoding: part.encoding).token,
-                                   messageID: stored.appID, name: part.filename ?? (part.type == "message" ? "message.eml" : "attachment"),
+                                   messageID: ids[index], name: part.filename ?? (part.type == "message" ? "message.eml" : "attachment"),
                                    size: part.size, mimeType: part.mimeType)
                 },
                 replyTo: MIME.addresses(stored.headers.first("Reply-To")).filter { $0.email.lowercased() != from.email.lowercased() },
                 isAutomated: Self.isAutomated(stored.headers)))
         }
-        return MailThread(id: id, accountID: account.id, subject: built.first { !$0.subject.isEmpty }?.subject ?? "(no subject)",
-                          messages: built, isUnread: unread, isBulk: Self.isBulk(unique, messages: built), webURL: nil, isStarred: starred)
+        let thread = MailThread(id: id, accountID: account.id, subject: built.first { !$0.subject.isEmpty }?.subject ?? "(no subject)",
+                                messages: built, isUnread: unread, isBulk: Self.isBulk(sources, messages: built), webURL: nil, isStarred: starred)
+        return (thread, sources)
     }
 
     static func isAutomated(_ headers: MailHeaders) -> Bool {
@@ -183,9 +202,8 @@ public struct IMAPProvider: MailProvider {
 
     /// A thread the user wrote in is never bulk. Otherwise its newest incoming message decides: list headers, a bulk
     /// Precedence, or a no-reply sender.
-    static func isBulk(_ stored: [StoredMessage], messages: [MailMessage]) -> Bool {
-        guard !messages.contains(where: \.isFromMe), let last = messages.last,
-              let raw = stored.first(where: { $0.appID == last.id }) else { return false }
+    static func isBulk(_ sources: [String: StoredMessage], messages: [MailMessage]) -> Bool {
+        guard !messages.contains(where: \.isFromMe), let last = messages.last, let raw = sources[last.id] else { return false }
         let h = raw.headers
         if !(h.first("List-Unsubscribe") ?? "").isEmpty || !(h.first("List-Id") ?? "").isEmpty { return true }
         if ["bulk", "list", "junk"].contains((h.first("Precedence") ?? "").trimmingCharacters(in: .whitespaces).lowercased()) { return true }
@@ -251,7 +269,8 @@ public struct IMAPProvider: MailProvider {
             var flags: [MessageLocation: Set<String>] = [:]
             func load(_ mailbox: String, _ uids: [Int], validity: Int) async throws {
                 guard !uids.isEmpty else { return }
-                let items = try await client.fetch(IMAPClient.set(uids), items: "UID FLAGS")
+                let asked = Set(uids)
+                let items = try await client.fetch(IMAPClient.set(uids), items: "UID FLAGS").filter { $0.uid.map(asked.contains) ?? false }
                 try await session.loadHeaders(client, mailbox: mailbox, uidValidity: validity, uids: items.compactMap(\.uid))
                 for item in items {
                     guard let uid = item.uid else { continue }
@@ -295,7 +314,7 @@ public struct IMAPProvider: MailProvider {
                 if info.uidValidity != location.uidValidity { location.uidValidity = -1 }
                 var bytes: Data?
                 if location.uidValidity >= 0 {
-                    let items = try await client.fetch(String(location.uid), items: "UID BODY.PEEK[\(ref.section)]")
+                    let items = try await client.fetch(String(location.uid), items: "UID BODY.PEEK[\(ref.section)]", maxBytes: IMAPClient.fetchCap)
                     bytes = items.first { $0.uid == location.uid }?.section(ref.section)
                 }
                 if bytes == nil, OutgoingMessage.isMessageID(messageID) {
@@ -305,7 +324,8 @@ public struct IMAPProvider: MailProvider {
                         _ = try await client.open(mailbox, readOnly: true)
                         let uids = try await client.uidSearch([.text("HEADER Message-ID ")] + (try client.argument(messageID)))
                         if let uid = uids.first {
-                            bytes = try await client.fetch(String(uid), items: "UID BODY.PEEK[\(ref.section)]").first?.section(ref.section)
+                            bytes = try await client.fetch(String(uid), items: "UID BODY.PEEK[\(ref.section)]", maxBytes: IMAPClient.fetchCap)
+                                .first { $0.uid == uid }?.section(ref.section)
                         }
                     }
                 }
@@ -316,7 +336,10 @@ public struct IMAPProvider: MailProvider {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
+            // Marked as downloaded, so opening it goes through Gatekeeper like any file from the internet.
+            try Quarantine.mark(file)
         } catch {
+            try? FileManager.default.removeItem(at: file)
             throw MailError("Couldn't save the file: \(error.localizedDescription)")
         }
         return file
@@ -357,7 +380,8 @@ public struct IMAPProvider: MailProvider {
         }
     }
 
-    /// Moves the thread's Inbox messages to Archive (found by its SPECIAL-USE flag, else by name, else made). Never deletes.
+    /// Moves the thread's Inbox messages to Archive (found by its SPECIAL-USE flag, else by name, else made). With MOVE nothing is
+    /// expunged; without it, only the originals of the messages just copied, by UID.
     public func archive(threadID: String) async throws {
         try await change("archive it", threadID: threadID, retry: false) { client, members, _, boxes in
             let inInbox = members.filter { $0.location.mailbox == boxes.inbox }
@@ -396,9 +420,22 @@ public struct IMAPProvider: MailProvider {
 
     private func move(_ client: IMAPClient, _ messages: [StoredMessage], to target: String) async throws {
         for (mailbox, group) in Dictionary(grouping: messages, by: \.location.mailbox) where mailbox != target {
+            // Without MOVE, a copy may already be in the target from a move that stopped before its expunge: find those by
+            // Message-ID, so they are finished rather than copied a second time.
+            var alreadyCopied: Set<Int> = []
+            if !client.capabilities.contains("MOVE") {
+                _ = try await client.open(target, readOnly: true)
+                for message in group {
+                    guard let id = message.messageID else { continue }
+                    let there = try await client.uidSearch([.text("HEADER Message-ID ")] + (try client.argument(id)))
+                    if !there.isEmpty { alreadyCopied.insert(message.location.uid) }
+                }
+            }
             let info = try await client.open(mailbox, readOnly: false)
+            // Messages found under another UIDVALIDITY are not touched: their UIDs may now name other messages.
             let uids = group.filter { $0.location.uidValidity == info.uidValidity }.map(\.location.uid)
-            try await client.move(uids, to: target)
+            guard !uids.isEmpty else { throw MailError("That email changed on the server. Refresh and try again.") }
+            try await client.move(uids, to: target, alreadyCopied: alreadyCopied)
             for message in group { session.headers[message.location] = nil; session.bodies[message.location] = nil }
         }
     }
@@ -410,20 +447,17 @@ public struct IMAPProvider: MailProvider {
     public func sendReply(threadID: String, body: String, replyAll: Bool, attachments: [URL], answering: String?) async throws -> String {
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SendFailure.notSent("The reply is empty.") }
         let fileData = try readFiles(attachments)
-        let (thread, raws): (MailThread, [StoredMessage]) = try await mapped("read that email") {
+        let (whole, sources): (MailThread, [String: StoredMessage]) = try await mapped("read that email") {
             try await session.perform { client in
                 let (members, flags, boxes) = try await resolve(client, threadID: threadID)
                 guard !members.isEmpty else { throw MailError("That email isn't in the mailbox any more.") }
-                return (try await build(client, id: threadID, messages: members, flags: flags, boxes: boxes), members)
+                return try await buildWithSources(client, id: threadID, messages: members, flags: flags, boxes: boxes)
             }
         }
-        // Someone wrote after the reply was written: it would go to a message, and maybe to people, the pane never showed.
-        if let answering, let newest = thread.lastIncoming, newest.id != answering {
-            throw SendFailure.newerMessage(id: newest.id, from: newest.from.name ?? newest.from.email)
-        }
+        let thread = try Self.answeredPart(of: whole, answering: answering)
         let people = ReplyRecipients.compute(thread: thread, me: Array(me), replyAll: replyAll)
         guard !people.to.isEmpty else { throw SendFailure.notSent("There is nobody to reply to on this email.") }
-        let target = thread.lastIncoming.flatMap { incoming in raws.first { $0.appID == incoming.id } }
+        let target = thread.lastIncoming.flatMap { sources[$0.id] }
         let base = thread.lastIncoming.flatMap { $0.subject.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0.subject } ?? thread.subject
         var references = target?.references ?? []
         if references.isEmpty, let parent = target?.inReplyTo.first { references = [parent] }
@@ -434,13 +468,35 @@ public struct IMAPProvider: MailProvider {
         return try await deliver(message, envelope: (people.to + people.cc).map(\.email))
     }
 
+    /// The thread as it stood for the reply: up to and including the message being answered. Someone else writing after that
+    /// message holds the reply back (`newerMessage`); an answered message that isn't in the thread at all refuses the send,
+    /// since nobody can say who it would reach. A message that is not newer (one delivered late, or the user's own) changes
+    /// nothing. Nil `answering` keeps the whole thread.
+    static func answeredPart(of thread: MailThread, answering: String?) throws -> MailThread {
+        guard let answering else { return thread }
+        guard let index = thread.messages.firstIndex(where: { $0.id == answering }) else {
+            throw SendFailure.notSent("The email you were answering isn't in this thread any more, so nothing was sent. Open it again and check.")
+        }
+        let answered = thread.messages[index]
+        if let newer = thread.messages.last(where: { !$0.isFromMe && $0.id != answering && $0.date > answered.date }) {
+            throw SendFailure.newerMessage(id: newer.id, from: newer.from.name ?? newer.from.email)
+        }
+        var part = thread
+        part.messages = thread.messages.filter { ($0.date <= answered.date || $0.isFromMe) && $0.id != answering }
+        // The answered message is the one replied to, even when another incoming message shares its time.
+        let after = answered.isFromMe ? part.messages.count : (part.messages.lastIndex(where: { !$0.isFromMe }) ?? -1) + 1
+        part.messages.insert(answered, at: after)
+        return part
+    }
+
     public func sendNew(to: [String], cc: [String], bcc: [String], subject: String, body: String, attachments: [URL]) async throws -> String {
         guard !to.isEmpty else { throw SendFailure.notSent("The email has nobody to go to.") }
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SendFailure.notSent("The email is empty.") }
         let fileData = try readFiles(attachments)
-        let message = OutgoingMessage(from: sender, to: to.map { MailAddress(email: $0) }, cc: cc.map { MailAddress(email: $0) },
+        var message = OutgoingMessage(from: sender, to: to.map { MailAddress(email: $0) }, cc: cc.map { MailAddress(email: $0) },
                                       subject: subject, body: body, inReplyTo: nil, references: [], files: fileData,
                                       date: now(), messageID: newMessageID(account.email), boundary: newBoundary(), timeZone: timeZone)
+        message.bcc = bcc.map { MailAddress(email: $0) }
         // Bcc goes only in the envelope: nobody sees it in the message.
         return try await deliver(message, envelope: to + cc + bcc)
     }
@@ -461,7 +517,9 @@ public struct IMAPProvider: MailProvider {
     /// SMTP on its own connection, then a copy in Sent over IMAP. Once the server has said yes, a failed copy is only logged:
     /// turning it into an error would invite sending the email twice.
     private func deliver(_ message: OutgoingMessage, envelope: [String]) async throws -> String {
+        // The wire copy never names Bcc; the user's own copy in Sent does, so they can see who else it went to.
         let bytes = message.bytes()
+        let sentCopy = message.bytes(includingBcc: true)
         let stored: String?
         do { stored = try passwords.password(for: settings.email) } catch {
             throw SendFailure.notSent("Couldn't read the password for \(settings.email) from the Keychain.")
@@ -491,7 +549,7 @@ public struct IMAPProvider: MailProvider {
                     Log.note("imap \(account.label)", "no Sent mailbox, so no copy was saved")
                     return
                 }
-                try await client.append(sent, flags: ["\\Seen"], message: bytes)
+                try await client.append(sent, flags: ["\\Seen"], message: sentCopy)
             }
         } catch {
             Log.failure("imap \(account.label)", "the sent copy was not saved", error)

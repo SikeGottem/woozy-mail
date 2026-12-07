@@ -150,10 +150,24 @@ final class SMTPClient: @unchecked Sendable {
         return try await readReply()
     }
 
+    /// One reply, read under an overall deadline and caps on its lines and bytes: a few short lines before TLS, more after.
     private func readReply() async throws -> SMTPReply {
+        let secure = connection.isSecure
+        let maxLines = secure ? 200 : 32
+        let maxLine = secure ? 4_096 : 1_024
+        return try await connection.within(secure ? connection.timeout * 4 : connection.timeout) {
+            try await readReplyLines(maxLines: maxLines, maxLine: maxLine)
+        }
+    }
+
+    private func readReplyLines(maxLines: Int, maxLine: Int) async throws -> SMTPReply {
         var lines: [String] = []
         while true {
-            let raw = String(decoding: try await connection.readLine(maxLength: 100_000), as: UTF8.self)
+            guard lines.count < maxLines else {
+                connection.close()
+                throw MailError("\(settings.host) sent far more than a reply, so Woozy Mail stopped reading.")
+            }
+            let raw = String(decoding: try await connection.readLine(maxLength: maxLine), as: UTF8.self)
             guard raw.count >= 3, let code = Int(raw.prefix(3)) else { throw MailError("\(settings.host) didn't answer as a mail server should.") }
             let rest = raw.dropFirst(4)
             lines.append(String(rest))
