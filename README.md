@@ -88,7 +88,7 @@ need to reopen it.
 
 - **Another Gmail:** pick **Gmail**, type the address, click **Add Gmail account**, and sign in to that Google account in
   the browser that opens (pick the right one if the browser is signed in to several). If no browser opens, the window
-  offers Google's sign-in page that gog printed. **Cancel** stops it; after five minutes it stops by itself. If gog isn't
+  offers Google's sign-in page that gog printed. **Cancel** (or closing the window) stops it; after five minutes it stops by itself. If gog isn't
   installed or has no Google sign-in key yet, the window shows steps 1 and 2 above instead.
 - **Outlook / Microsoft 365** (a university or work account, or a personal Outlook.com one): see
   [Connect Outlook or Microsoft 365](#connect-outlook-or-microsoft-365) below.
@@ -141,7 +141,7 @@ can't keep one safely). So you make a free one of your own, once, in about ten m
    account, **Work, school or personal** if you also want an Outlook.com address, or **One organisation** with your
    university's domain), give the account a name such as `Uni`, and click **Sign in to Outlook**.
 7. The window shows a short code. Click **Open microsoft.com/devicelogin**, type the code there, and sign in to the
-   account you want. Woozy Mail waits, then adds the account and starts reading it.
+   account you want. Woozy Mail waits (keep the window open; closing it stops the sign-in), then adds the account and starts reading it.
 
 The client ID and the choice of who signs in are one setting for every Outlook account; **Change** edits them. If your
 university hasn't allowed outside mail apps, the window says so in plain words ("Your university's or organisation's IT
@@ -151,7 +151,7 @@ the error codes behind it: [docs/OUTLOOK-SETUP.md](docs/OUTLOOK-SETUP.md).
 ## Connect another mail account (IMAP)
 
 iCloud Mail, Fastmail, Yahoo and most other mail services (a company or school server, a custom domain) work over IMAP
-for reading and SMTP for sending. Open **Woozy Mail > Mail Accounts…** (or **Add another mail account** on the card shown
+for reading and SMTP for sending. Open **Woozy Mail > Mail Accounts…** (or **Open Mail Accounts** on the card shown
 when nothing is connected), type your address and an **app password**, and click **Add account**. For iCloud, Fastmail
 and Yahoo the servers are filled in for you; for any other address they are guessed (`imap.` and `smtp.` in front of your
 domain), so check them under **Advanced**. **Test** signs in to both servers and signs out without sending anything.

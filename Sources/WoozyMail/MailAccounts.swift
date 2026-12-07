@@ -213,7 +213,12 @@ struct MailAccountsView: View {
         .frame(minWidth: 520, minHeight: 600)
         .background(ink.paper.ignoresSafeArea())
         .task { await model.refreshList() }
-        .onDisappear { model.forgetPassword() }
+        .onDisappear {
+            model.forgetPassword()
+            // A sign-in still waiting stops with the window: its answer would have nowhere to go.
+            model.gmailAdd.cancel()
+            model.outlookAdd.cancel()
+        }
     }
 
     private var list: some View {

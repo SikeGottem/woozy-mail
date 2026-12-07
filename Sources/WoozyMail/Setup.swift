@@ -122,7 +122,7 @@ struct ConnectCard: View {
         InfoCard {
             VStack(alignment: .leading, spacing: Space.s) {
                 Text("No mail account is connected yet.").type(.body, .semibold).foregroundStyle(ink.primary)
-                Text("Woozy Mail reads Gmail through a small free tool called gog. The guide takes you through installing it and signing in to your Gmail, then you reopen Woozy Mail.")
+                Text("Woozy Mail reads Gmail through a small free tool called gog; the guide takes you through installing it. Then add your Gmail, Outlook or any other mail in Mail Accounts, and it shows here at once.")
                     .type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Space.s) {
                     MailButton(title: "Open the setup guide", role: .primary, size: .compact) { model.openSetupGuide() }
@@ -132,7 +132,7 @@ struct ConnectCard: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.top, Space.xs)
-                TextButton(title: "Add another mail account", tone: .accent, help: "iCloud, Fastmail, Yahoo or any IMAP mailbox") {
+                TextButton(title: "Open Mail Accounts", tone: .accent, help: "Add Gmail, Outlook, iCloud, Fastmail, Yahoo or any IMAP mailbox") {
                     openWindow(id: MailAccountsWindow.id)
                 }
             }
