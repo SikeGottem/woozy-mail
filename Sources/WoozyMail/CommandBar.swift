@@ -184,6 +184,7 @@ extension AppModel.CommandItem {
         case .keys: "keyboard"
         case .showTasks: "checklist"
         case .openProject: "folder"
+        case .treeDirection(let axis): axis.glyph
         case .theme: "paintpalette"
         case .accentColour: "eyedropper"
         }

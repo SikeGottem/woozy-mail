@@ -1,4 +1,4 @@
-// The Tasks screen's Tree view: a project's steps drawn as a left-to-right flow of cards (stages, outside cards, wires with ports and buses), its Ideas, the step card, the plus, drag and drop, and the Sort with AI preview.
+// The Tasks screen's Tree view: a project's steps drawn as a flow of cards, left to right or top to bottom (stages, outside cards, wires with ports and buses), its Ideas, the step card, the plus, drag and drop, and the Sort with AI preview.
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -50,6 +50,11 @@ enum FlowSizes {
         m.stageBottom = Space.s
         return m
     }
+}
+
+extension EnvironmentValues {
+    /// Which way the flow on show runs, for the pieces placed by a card's ports.
+    @Entry var flowAxis: FlowAxis = .horizontal
 }
 
 /// Step words as the flow sets them.
@@ -197,7 +202,8 @@ struct ProjectTreeView: View {
             }
             GeometryReader { geo in
                 let width = geo.size.width
-                let geometry = FlowGeometry(layout: shown, availableWidth: width, metrics: FlowSizes.metrics(ink.face), openStages: model.openStages) { card, cardWidth in
+                let geometry = FlowGeometry(layout: shown, availableWidth: width, axis: model.direction, metrics: FlowSizes.metrics(ink.face),
+                                            openStages: model.openStages) { card, cardWidth in
                     FlowMeasure.height(card, in: shown, width: cardWidth, face: ink.face)
                 }
                 if isSnapshot {
@@ -217,8 +223,16 @@ struct ProjectTreeView: View {
                         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.width }) { _, contentWidth in
                             guard openedProject != project.id, contentWidth >= geometry.size.width - 1 else { return }
                             openedProject = project.id
-                            let x = Self.openOffset(shown, geometry: geometry, viewport: width)
-                            if x > 0 { position.scrollTo(x: x) }
+                            let target = Self.focusCard(shown).flatMap { geometry.frame($0) }
+                            let to = Self.openOffset(target, geometry: geometry, viewport: geo.size)
+                            if to != .zero { position.scrollTo(point: to) }
+                        }
+                        // Turned the other way, the flow keeps the open step (or the step in progress) in view.
+                        .onChange(of: model.direction) { _, _ in
+                            let keep = model.openStepID.flatMap { stepRect($0, in: shown, geometry: geometry) }
+                                ?? Self.focusCard(shown).flatMap { geometry.frame($0) }
+                            let to = Self.openOffset(keep, geometry: geometry, viewport: geo.size)
+                            withAnimation(Moves.spring(reduce: reduceMotion)) { position.scrollTo(point: to) }
                         }
                         .scrollBounceBehavior(.basedOnSize)
                         // A card opened off to the side or low on a big flow is brought into view whole.
@@ -259,6 +273,9 @@ struct ProjectTreeView: View {
                 }
             }
             Spacer(minLength: Space.m)
+            Segmented(selection: model.direction,
+                      options: FlowAxis.allCases.map { .init(value: $0, title: $0.commandLabel, help: $0.help, icon: $0.glyph) },
+                      label: "Tree direction") { axis in model.setDirection(axis) }
             if model.canPlan, model.proposal == nil, open >= 2 {
                 TextButton(title: model.aiBusy ? Verb.sorting : Verb.sortWithAI, tone: .accent, busy: model.aiBusy,
                            help: "Ask for a better order. Nothing changes until you apply it.") {
@@ -314,15 +331,27 @@ struct ProjectTreeView: View {
         return pick.flatMap { layout.node($0)?.cardID }
     }
 
-    /// How far across the flow opens: to the first column that still shows the focus card whole, so no card is cut at the
-    /// leading edge.
-    static func openOffset(_ layout: FlowLayout, geometry: FlowGeometry, viewport: CGFloat) -> CGFloat {
-        let spare = geometry.size.width - viewport
-        guard spare > 0, let focus = focusCard(layout).flatMap({ geometry.frame($0) }) else { return 0 }
-        let need = focus.maxX + FlowSizes.margin - viewport
-        guard need > 0 else { return 0 }
-        let starts = geometry.columnX.map { $0 - FlowSizes.margin }
-        return min(spare, starts.first { $0 >= need } ?? need)
+    /// How far the flow is scrolled to show `target` whole: nothing when it is on the first screen. Across a flow that runs
+    /// across, to the first column that shows it whole, so no card is cut at the leading edge; across a flow that runs down,
+    /// with the card in the middle. Down, to the start of its row (or just above the card).
+    static func openOffset(_ target: CGRect?, geometry: FlowGeometry, viewport: CGSize) -> CGPoint {
+        guard let target else { return .zero }
+        let margin = FlowSizes.margin
+        var x: CGFloat = 0, y: CGFloat = 0
+        let spare = geometry.size.width - viewport.width
+        if spare > 0, target.maxX + margin > viewport.width {
+            let need = target.maxX + margin - viewport.width
+            if geometry.axis == .horizontal {
+                x = min(spare, geometry.levelStart.map { $0 - margin }.first { $0 >= need } ?? need)
+            } else {
+                x = min(spare, max(need, target.midX - viewport.width / 2))
+            }
+        }
+        if target.maxY + margin > viewport.height {
+            let row = geometry.axis == .vertical ? geometry.levelStart.last { $0 <= target.minY + 0.5 } ?? target.minY : target.minY
+            y = max(0, row - margin)
+        }
+        return CGPoint(x: x, y: y)
     }
 
     private func scene(_ shown: FlowLayout, geometry: FlowGeometry, project: ProjectSummary, visibleHeight: CGFloat, viewport: CGFloat) -> some View {
@@ -339,15 +368,23 @@ struct ProjectTreeView: View {
                     if !previewing && !isSnapshot || model.dropTarget == .top {
                         StartDrop(model: model, geometry: geometry, height: height)
                     }
+                    // Wires can't move with the cards, so they fade from one way to the other.
                     WiresView(layout: shown, geometry: geometry, adds: model.proposedAdds)
+                        .id(geometry.axis)
+                        .transition(.opacity)
                     ForEach(shown.cards) { card in
                         cardView(card, in: shown, geometry: geometry, previewing: previewing)
                     }
                     PortsView(layout: shown, geometry: geometry)
+                        .id(geometry.axis)
+                        .transition(.opacity)
                     if !previewing, let id = model.addingAfterID, let rect = stepRect(id, in: shown, geometry: geometry) {
                         let w = PlusLine.width
                         PlusLine(model: model, after: shown.node(id)?.step.title ?? "", width: w)
-                            .offset(x: min(rect.maxX + Space.l, geometry.size.width - w - Space.s), y: rect.minY)
+                            // Beside the step across, under it down: where its new step will go.
+                            .offset(x: geometry.axis == .horizontal ? min(rect.maxX + Space.l, geometry.size.width - w - Space.s)
+                                        : min(rect.minX, geometry.size.width - w - Space.s),
+                                    y: geometry.axis == .horizontal ? rect.minY : rect.maxY + Space.l)
                             .transition(Moves.view(reduce: reduceMotion))
                             .zIndex(3)
                     }
@@ -376,6 +413,9 @@ struct ProjectTreeView: View {
             }
             .frame(width: geometry.size.width, height: shown.isEmpty ? Height.regular * 3 : height, alignment: .topLeading)
             .animation(Moves.spring(reduce: reduceMotion), value: model.openStepID)
+            // Turned the other way, the cards move to their new places.
+            .animation(Moves.spring(reduce: reduceMotion), value: geometry.axis)
+            .environment(\.flowAxis, geometry.axis)
             .animation(Moves.animation(reduce: reduceMotion), value: model.addingAfterID)
             // The card opens past the flow's last row; the Ideas below must not draw over it.
             .zIndex(1)
@@ -558,7 +598,10 @@ private struct StartDrop: View {
 
     var body: some View {
         let on = model.dropTarget == .top && model.dropVerdict(on: .top)?.isAllowed == true
-        let width = (geometry.columnX.first ?? FlowSizes.margin) + geometry.cardWidth + geometry.metrics.columnGap / 2 - Space.s
+        // The first level and the room before it: a column across, a row band down.
+        let reach = (geometry.levelEnd.first ?? FlowSizes.margin) + geometry.metrics.columnGap / 2 - Space.s
+        let width = geometry.axis == .horizontal ? reach : geometry.size.width - Space.s
+        let tall = geometry.axis == .horizontal ? height - Space.s : reach
         ZStack(alignment: .top) {
             RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
                 .fill(on ? ink.accent.opacity(StepFace.selectedTint) : .clear)
@@ -570,7 +613,7 @@ private struct StartDrop: View {
                     .padding(.top, Space.s)
             }
         }
-        .frame(width: width - Space.s, height: height - Space.s * 2)
+        .frame(width: width - Space.s, height: tall - Space.s)
         .contentShape(Rectangle())
         .onDrop(of: [.plainText], isTargeted: Binding(get: { model.dropTarget == .top }, set: { model.target(.top, $0) })) { providers in
             guard model.dropVerdict(on: .top)?.isAllowed == true else { return false }
@@ -742,6 +785,7 @@ private struct StepFace: View {
     @State private var markerHover = false
     @State private var plusHover = false
     @FocusState private var plusFocused: Bool
+    @Environment(\.flowAxis) private var flowAxis
 
     /// The opened step's accent tint: the prototype's selection, accent at 0.12.
     static let selectedTint = 0.12
@@ -850,7 +894,7 @@ private struct StepFace: View {
         }
     }
 
-    /// The plus at the trailing edge, level with the first line, by the output port: a new step after this one.
+    /// The plus by the output port: a new step after this one.
     @ViewBuilder private var plus: some View {
         if acts {
             let width = compact ? size.width - Space.xs * 2 : size.width
@@ -870,7 +914,9 @@ private struct StepFace: View {
             .allowsHitTesting(showsPlus)
             .accessibilityHidden(!showsPlus)
             .animation(Moves.hover, value: showsPlus)
-            .offset(x: width + (compact ? Space.xs : 0) - FlowSizes.plus / 2, y: lineMiddle - FlowSizes.plus / 2)
+            // By the output port: the trailing edge across (a stage's rows keep it there), the bottom edge down.
+            .offset(x: flowAxis == .vertical && !compact ? width / 2 - FlowSizes.plus / 2 : width + (compact ? Space.xs : 0) - FlowSizes.plus / 2,
+                    y: flowAxis == .vertical && !compact ? size.height - FlowSizes.plus / 2 : lineMiddle - FlowSizes.plus / 2)
         }
     }
 

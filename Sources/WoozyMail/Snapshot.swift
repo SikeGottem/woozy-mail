@@ -50,7 +50,7 @@ func stageTheme(_ test: StageCase) -> String {
 @MainActor
 func themedCases(_ cases: [StageCase]) -> [StageCase] {
     let picked = ["inbox-light", "inbox-dark", "email-brief", "email-brief-dark", "reply-waiting", "reply-waiting-dark", "compose",
-                  "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "calendar-day", "tasks-tree", "tasks-tree-dark", "tasks-tree-arm-doing", "tasks-tree-arm-doing-dark", "tasks-tree-stage",
+                  "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "calendar-day", "tasks-tree", "tasks-tree-dark", "tasks-tree-arm-doing", "tasks-tree-arm-doing-dark", "tasks-tree-stage", "tasks-tree-vertical",
                   "tasks-table", "tasks-board", "tasks-board-light", "command-bar", "key-help-mail", "toast-stack", "setup-first-launch", "inbox-light-contrast"]
     var settings = StageCase(name: "settings", height: 900) { model, _ in model.openSetup() }
     var themed = [settings]
@@ -820,6 +820,41 @@ func stageCases() -> [StageCase] {
         StageCase(name: "tasks-tree-arm-far", height: 1000, width: 1550, liveOnly: true) { model, _ in await showArmFarAlong(model) },
         StageCase(name: "tasks-tree-arm-far-dark", dark: true, height: 1000, width: 1550, liveOnly: true) { model, _ in await showArmFarAlong(model) },
         StageCase(name: "tasks-tree-arm-far-1500", height: 1000, width: 1870, liveOnly: true) { model, _ in await showArmFarAlong(model) },
+        // The same flows running top to bottom: rows are depth, wires leave a card's bottom for the next card's top.
+        StageCase(name: "tasks-tree-vertical", height: 1000, width: 1550) { model, _ in await showArmUnderWay(model, .vertical) },
+        StageCase(name: "tasks-tree-vertical-dark", dark: true, height: 1000, width: 1550) { model, _ in await showArmUnderWay(model, .vertical) },
+        StageCase(name: "tasks-tree-vertical-1500", height: 1000, width: 1870) { model, _ in await showArmUnderWay(model, .vertical) },
+        StageCase(name: "tasks-tree-vertical-far", height: 1000, width: 1550, liveOnly: true) { model, _ in await showArmFarAlong(model, .vertical) },
+        StageCase(name: "tasks-tree-vertical-stage", height: 1000, width: 1550) { model, _ in
+            await showProject(model, 8)
+            model.projects.setDirection(.vertical)
+        },
+        StageCase(name: "tasks-tree-vertical-card", height: 1000, width: 1550) { model, _ in
+            await showArmUnderWay(model, .vertical)
+            model.projects.openStep(455)
+        },
+        StageCase(name: "tasks-tree-vertical-stub", width: 1550) { model, _ in
+            await showProject(model, 4)
+            model.projects.setDirection(.vertical)
+        },
+        StageCase(name: "tasks-tree-vertical-plus", height: 1000, width: 1550, liveOnly: true) { model, _ in
+            await showArmUnderWay(model, .vertical)
+            model.projects.beginAddAfter(454)
+        },
+        StageCase(name: "tasks-tree-vertical-drag-start", height: 1000, width: 1550, liveOnly: true) { model, _ in
+            await showArmUnderWay(model, .vertical)
+            model.projects.beginDrag(.step(454))
+            model.projects.target(.top, true)
+        },
+        StageCase(name: "tasks-tree-vertical-narrow", width: 620, liveOnly: true) { model, _ in
+            await showArmUnderWay(model, .vertical)
+        },
+        StageCase(name: "tasks-tree-vertical-sort-links", height: 900, width: 1550, liveOnly: true,
+                  projects: { ProjectsModel(source: SampleProjects(now: snapshotNow), planner: RelinkingPlanner(), clock: { snapshotNow }) }) { model, _ in
+            await showProject(model, 1)
+            model.projects.setDirection(.vertical)
+            await model.projects.sortWithAI().value
+        },
         // The card of the step in progress (Done is its one action, Pause puts it back) and of a waiting one.
         StageCase(name: "tasks-tree-arm-card", height: 1000, width: 1316) { model, _ in
             await showArmUnderWay(model)
@@ -955,8 +990,9 @@ private func showProject(_ model: AppModel, _ id: Int) async {
 
 /// Arm build as it stands a little way in: the test piece done and the follower arm parts printing.
 @MainActor
-private func showArmUnderWay(_ model: AppModel) async {
+private func showArmUnderWay(_ model: AppModel, _ direction: FlowAxis = .horizontal) async {
     await showProject(model, 7)
+    model.projects.setDirection(direction)
     await model.projects.setStatus(task: 450, .done).value
     await model.projects.setStatus(task: 451, .inProgress).value
     for toast in model.toasts { model.dropToast(toast.id) }
@@ -977,8 +1013,9 @@ private struct RelinkingPlanner: ProjectPlanning {
 
 /// Arm build far along: the parts printed and ordered, the follower servos set, and the follower arm being assembled.
 @MainActor
-private func showArmFarAlong(_ model: AppModel) async {
+private func showArmFarAlong(_ model: AppModel, _ direction: FlowAxis = .horizontal) async {
     await showProject(model, 7)
+    model.projects.setDirection(direction)
     for id in [450, 451, 452, 453, 454, 455] { await model.projects.setStatus(task: id, .done).value }
     await model.projects.setStatus(task: 456, .inProgress).value
     for toast in model.toasts { model.dropToast(toast.id) }

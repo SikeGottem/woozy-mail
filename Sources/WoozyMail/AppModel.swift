@@ -158,6 +158,8 @@ final class AppModel {
         case newEvent, today, stepPeriod(Int), span(CalendarSpan), toggleCalendar(String), refreshCalendar
         case showMail, showCalendar, goTo(Date), openEvent(String), keys, resumeReply(String)
         case showTasks, openProject(Int)
+        /// The open project's flow runs this way.
+        case treeDirection(FlowAxis)
         case theme(String)
         case accentColour
 
@@ -172,7 +174,7 @@ final class AppModel {
         /// True for what acts on the Tasks screen, which comes forward first.
         var isTasks: Bool {
             switch self {
-            case .showTasks, .openProject: true
+            case .showTasks, .openProject, .treeDirection: true
             default: false
             }
         }
@@ -630,6 +632,7 @@ final class AppModel {
         self.handledMarks = handled?.load() ?? [:]
         self.tasks = tasks ?? TasksModel(clock: clock)
         self.projects = projects ?? ProjectsModel()
+        self.projects.useDefaults(defaults)
         self.clock = clock
         self.stateDefaults = defaults
         self.themeID = Self.savedTheme(defaults)
@@ -2232,6 +2235,9 @@ final class AppModel {
         case .theme(let id): setTheme(id)
         case .accentColour: openSetup(atAccent: true)
         case .openProject(let id): openProject(id)
+        case .treeDirection(let axis):
+            projects.screen = .tree
+            projects.setDirection(axis)
         case .goTo(let day): calendar.show(day)
         case .openEvent(let id): openEvent(id)
         case .keys: toggleKeys()

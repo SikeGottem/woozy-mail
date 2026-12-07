@@ -171,6 +171,15 @@ struct WoozyMailApp: App {
                                                      set: { _ in model.show(.calendar); model.calendar.setSpan(span) }))
                 }
                 Divider()
+                ForEach(FlowAxis.allCases, id: \.self) { axis in
+                    Toggle(axis.commandLabel, isOn: Binding(get: { model.mode == .tasks && model.projects.screen == .tree && model.projects.direction == axis },
+                                                            set: { _ in
+                                                                model.show(.tasks)
+                                                                model.projects.screen = .tree
+                                                                model.projects.setDirection(axis)
+                                                            }))
+                }
+                Divider()
                 Menu("Theme") {
                     Picker("Theme", selection: Binding(get: { model.themeID }, set: { model.setTheme($0) })) {
                         ForEach(Theme.all) { theme in Text(theme.name).tag(theme.id) }
