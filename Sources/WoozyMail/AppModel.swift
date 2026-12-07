@@ -157,7 +157,10 @@ final class AppModel {
         case filter(ListFilter)
         case newEvent, today, stepPeriod(Int), span(CalendarSpan), toggleCalendar(String), refreshCalendar
         case showMail, showCalendar, goTo(Date), openEvent(String), keys, resumeReply(String)
+        case showHome
         case showTasks, openProject(Int)
+        /// The open project's flow runs this way.
+        case treeDirection(FlowAxis)
         case theme(String)
         case accentColour
 
@@ -172,7 +175,7 @@ final class AppModel {
         /// True for what acts on the Tasks screen, which comes forward first.
         var isTasks: Bool {
             switch self {
-            case .showTasks, .openProject: true
+            case .showTasks, .openProject, .treeDirection: true
             default: false
             }
         }
@@ -228,6 +231,7 @@ final class AppModel {
 
     /// Which part of the app the keys act on now, for the key sheet.
     var keyContext: KeyContext {
+        if mode == .home { return .home }
         if mode == .tasks { return .tasks }
         if mode == .calendar { return .calendar }
         if compose.isOpen { return .compose }
@@ -605,8 +609,15 @@ final class AppModel {
     }
 
     /// Mail, calendar and tasks share the one window; this says which is on show.
-    enum Mode: Equatable { case mail, calendar, tasks }
+    /// Home is first in the switch and where the app opens; the model itself starts on mail, as tests and pictures expect.
+    enum Mode: Equatable { case home, mail, calendar, tasks }
     private(set) var mode: Mode = .mail
+    /// Home's keyboard pick among its Needs you cards.
+    var homeCursor: String?
+    /// The picture Home is laid on, when he set one.
+    var homePicture: HomePicture?
+    /// Where the Home picture is kept: the app's own folder. Nil in the demo and tests unless one is given.
+    @ObservationIgnored var homePictures: HomePictureStore?
     /// True when the window is wide enough to keep mail and calendar on one screen. The window says so.
     var oneScreen = false
     /// The open email is kept beside the week while the calendar is in use.
@@ -630,6 +641,7 @@ final class AppModel {
         self.handledMarks = handled?.load() ?? [:]
         self.tasks = tasks ?? TasksModel(clock: clock)
         self.projects = projects ?? ProjectsModel()
+        self.projects.useDefaults(defaults)
         self.clock = clock
         self.stateDefaults = defaults
         self.themeID = Self.savedTheme(defaults)
@@ -669,7 +681,9 @@ final class AppModel {
         let along = mode == .calendar && oneScreen ? openSuggestion : nil
         self.mode = mode
         emailBeside = along != nil
-        if mode == .tasks { startProjects() } else { stopProjects() }
+        // Home shows the projects' next steps too, so they are read while it is on show.
+        if mode == .tasks || mode == .home { startProjects() } else { stopProjects() }
+        if mode != .home { homeCursor = nil }
         if mode == .calendar {
             // What is loaded stays drawn; anything older than two minutes is fetched again meanwhile.
             if !calendar.start() { calendar.refreshIfStale() }
@@ -2101,6 +2115,7 @@ final class AppModel {
         case .calendar: calendarCommandItems
         case .tasks: tasksCommandItems
         case .mail: mailCommandItems
+        case .home: homeCommandItems
         }
         // Theme entries go before the last "Search all mail for…", which always comes last.
         let themes = themeCommandItems(query: commandQuery)
@@ -2160,6 +2175,7 @@ final class AppModel {
         if !groups.bulk.isEmpty {
             items.append(CommandItem(id: "archive-bulk", label: "Archive all receipts and newsletters", hint: "", action: .archiveBulk, search: "archive all receipts newsletters clear"))
         }
+        items.append(showHomeItem)
         items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
         if projects.isOn { items.append(showTasksItem) }
         if calendar.formKept {
@@ -2190,7 +2206,7 @@ final class AppModel {
         closeCommandBar()
         // Each item acts on its own side, which comes forward first so the change is in sight. Refresh and Keys stay put.
         switch item.action {
-        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .theme, .accentColour: break
+        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .showHome, .theme, .accentColour: break
         default:
             if item.action.isCalendar { show(.calendar) } else if item.action.isTasks { show(.tasks) } else if mode != .mail { show(.mail) }
         }
@@ -2204,6 +2220,7 @@ final class AppModel {
             case .calendar: await calendar.refresh()
             case .tasks: await projects.refresh()
             case .mail: await refresh()
+            case .home: await refreshHome()
             }
         case .filterUnread: filter = .unread
         case .filterAll: filter = .all
@@ -2229,9 +2246,13 @@ final class AppModel {
         case .showMail: show(.mail)
         case .showCalendar: show(.calendar)
         case .showTasks: show(.tasks)
+        case .showHome: show(.home)
         case .theme(let id): setTheme(id)
         case .accentColour: openSetup(atAccent: true)
         case .openProject(let id): openProject(id)
+        case .treeDirection(let axis):
+            projects.screen = .tree
+            projects.setDirection(axis)
         case .goTo(let day): calendar.show(day)
         case .openEvent(let id): openEvent(id)
         case .keys: toggleKeys()
@@ -2269,6 +2290,7 @@ final class AppModel {
         }
         if mode == .calendar { return handleCalendar(key, typing: typing) }
         if mode == .tasks { return handleTasks(key, typing: typing) }
+        if mode == .home { return handleHome(key, typing: typing) }
         return handleMail(key, typing: typing)
     }
 

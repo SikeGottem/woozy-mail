@@ -260,6 +260,46 @@ extension View {
 
 // MARK: - Shape, space and depth tokens (Todo's ThemeShape values)
 
+/// Home's own sizes, after the reference the owner picked: a huge date, a big figure, tiny tracked labels and small pills.
+/// Only Home uses these (DESIGN.md, Home).
+enum HomeType {
+    /// The month and day, heavy, in two tight lines.
+    static let date: CGFloat = 64
+    /// The date in a narrow window.
+    static let dateNarrow: CGFloat = 44
+    /// The next event's time, heavy.
+    static let figure: CGFloat = 36
+    /// A card's title; the sentence and the line under the date.
+    static let cardTitle: CGFloat = 15
+    /// A quiet list item's title.
+    static let listTitle: CGFloat = 13
+    /// Meta lines under titles.
+    static let meta: CGFloat = 12
+    /// The tracked uppercase labels.
+    static let label: CGFloat = 11
+    static let labelTracking: CGFloat = 1.4
+    /// Words in a pill, uppercase.
+    static let pill: CGFloat = 10
+    static let pillTracking: CGFloat = 0.6
+}
+
+/// Home's spacing and shapes.
+enum HomeSpace {
+    /// Inside the panel, all round.
+    static let panel: CGFloat = 40
+    /// Between cards.
+    static let cardGap: CGFloat = 9
+    /// A card's least height.
+    static let card: CGFloat = 58
+    /// The bar at a card's leading inside edge.
+    static let bar = CGSize(width: 2, height: 24)
+    /// The square bullet in the quiet lists.
+    static let bullet: CGFloat = 6
+    static let pillHeight: CGFloat = 20
+    /// How long the date's two lines sit apart: tight, as one block.
+    static let dateLeading: CGFloat = -0.24
+}
+
 /// The only gaps and paddings views use.
 enum Space {
     static let hair: CGFloat = 2

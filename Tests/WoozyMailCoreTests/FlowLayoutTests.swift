@@ -55,8 +55,13 @@ import WoozyMailCore
     static func columns(_ l: FlowLayout) -> [Int: Int] { Dictionary(uniqueKeysWithValues: l.nodes.map { ($0.id, $0.column) }) }
 
     /// A placed flow at a sheet width, every step card 64 tall and an outside card 40.
-    static func place(_ l: FlowLayout, width: CGFloat = 1180, open: Set<String> = []) -> FlowGeometry {
-        FlowGeometry(layout: l, availableWidth: width, openStages: open) { card, _ in card.kind == .outside ? 40 : 64 }
+    static func place(_ l: FlowLayout, width: CGFloat = 1180, open: Set<String> = [], axis: FlowAxis = .horizontal) -> FlowGeometry {
+        FlowGeometry(layout: l, availableWidth: width, axis: axis, openStages: open) { card, _ in card.kind == .outside ? 40 : 64 }
+    }
+
+    /// The same checks with the flow running across and running down.
+    static func assertCleanBothWays(_ l: FlowLayout, width: CGFloat = 1180, open: Set<String> = [], _ label: String = "") {
+        for axis in FlowAxis.allCases { assertClean(l, place(l, width: width, open: open, axis: axis), "\(label) \(axis)") }
     }
 
     struct Segment {
@@ -110,10 +115,15 @@ import WoozyMailCore
                 for p in b.points { for s in segments(a) { #expect(!s.contains(p, inside: false), "\(label) \(b.id) turns or ends on \(a.id)") } }
             }
         }
-        // Cards in one column never overlap, and keep their gap.
+        // Cards in one level never overlap, and keep their gap; no card of one level reaches into the next.
+        let down = g.axis == .vertical
         for col in 0..<l.columnCount {
-            let fs = l.cards.filter { $0.column == col }.compactMap { g.frame($0.id) }.sorted { $0.minY < $1.minY }
-            for (x, y) in zip(fs, fs.dropFirst()) { #expect(y.minY - x.maxY >= g.metrics.rowGap - 0.5, "\(label) cards in column \(col) crowd") }
+            let fs = l.cards.filter { $0.column == col }.compactMap { g.frame($0.id) }.sorted { down ? $0.minX < $1.minX : $0.minY < $1.minY }
+            for (x, y) in zip(fs, fs.dropFirst()) {
+                let space = down ? y.minX - x.maxX : y.minY - x.maxY
+                #expect(space >= g.metrics.rowGap - 0.5, "\(label) cards in level \(col) crowd")
+            }
+            for f in fs { #expect((down ? f.maxY : f.maxX) <= g.levelEnd[col] + 0.5 && (down ? f.minY : f.minX) >= g.levelStart[col] - 0.5) }
         }
     }
 
@@ -124,10 +134,12 @@ import WoozyMailCore
         let l = FlowLayout(steps: steps)
         #expect(Self.columns(l) == [1: 0, 2: 1, 3: 2, 4: 3])
         #expect(l.goalID == 4 && l.cards.allSatisfy { $0.kind == .step })
-        let g = Self.place(l)
-        #expect(g.wires.count == 3)
-        #expect(g.wires.allSatisfy { $0.points.count == 2 }, "level ports: every wire is one straight line")
-        Self.assertClean(l, g)
+        for axis in FlowAxis.allCases {
+            let g = Self.place(l, axis: axis)
+            #expect(g.wires.count == 3)
+            #expect(g.wires.allSatisfy { $0.points.count == 2 }, "level ports: every wire is one straight line (\(axis))")
+            Self.assertClean(l, g, "\(axis)")
+        }
     }
 
     @Test func columnZeroWaitsOnNothingAndTheGoalIsLast() {
@@ -154,7 +166,7 @@ import WoozyMailCore
         #expect(l.card(of: 3)?.id == stage.id)
         #expect(l.links.map(\.id) == ["step-1>stage-2-3", "stage-2-3>step-4"])
         #expect(l.links[0].steps.count == 2, "one card link stands for both step links")
-        Self.assertClean(l, Self.place(l))
+        Self.assertCleanBothWays(l)
     }
 
     @Test func aStageNeedsTheSameLinksBothWaysAndNeverHoldsTheGoal() {
@@ -192,7 +204,7 @@ import WoozyMailCore
         #expect(open.rows == Array(2...7) && open.toggle == .fewer)
         let gShut = Self.place(l), gOpen = Self.place(l, open: [stage.id])
         #expect(gOpen.frame(stage.id)!.height - gShut.frame(stage.id)!.height == 3 * m.stageRow)
-        Self.assertClean(l, gOpen)
+        Self.assertCleanBothWays(l, open: [stage.id])
         // A stage that is all done folds to its header.
         let done = FlowLayout(steps: Self.with(steps, Dictionary(uniqueKeysWithValues: (2...7).map { ($0, .done) })))
         let folded = StageShape.of(done.card(of: 4)!, open: false, metrics: m)
@@ -208,9 +220,9 @@ import WoozyMailCore
         ]
         let l = FlowLayout(steps: steps)
         #expect(l.columns[1].contains(.pass("step-4>step-3", 1)))
-        let g = Self.place(l)
-        #expect(g.passes["step-4>step-3"]?[1] != nil)
-        Self.assertClean(l, g)
+        #expect(Self.place(l).passes["step-4>step-3"]?[1] != nil)
+        #expect(Self.place(l, axis: .vertical).passes["step-4>step-3"]?[1] != nil)
+        Self.assertCleanBothWays(l)
     }
 
     @Test func anOutsideTaskIsACardInTheColumnBefore() {
@@ -233,7 +245,7 @@ import WoozyMailCore
         #expect(l.node(2)?.waitingText == "After the signage and the signage proof", "inside steps first, outside last; 52 is unknown")
         #expect(l.whereItsAt == "1 step can start")
         #expect(FlowLayout(steps: Array(steps.prefix(2)), external: external).whereItsAt == "Waiting on Fernhill rebrand")
-        Self.assertClean(l, Self.place(l))
+        Self.assertCleanBothWays(l)
         #expect(FlowLayout(steps: [ProjectStep(id: 1, title: "A", after: [51])], external: external).node(1)?.state == .canStart)
     }
 
@@ -284,18 +296,20 @@ import WoozyMailCore
     func theArmBuildDrawsCleanInEveryState(width: Double) {
         for (i, steps) in Self.armStates.enumerated() {
             let l = FlowLayout(steps: steps)
-            let g = Self.place(l, width: width)
-            #expect(g.wires.count == l.links.count)
-            #expect(g.cardWidth >= g.metrics.minCardWidth && g.cardWidth <= g.metrics.maxCardWidth)
-            #expect(g.size.width >= width)
-            Self.assertClean(l, g, "state \(i) at \(width)")
+            for axis in FlowAxis.allCases {
+                let g = Self.place(l, width: width, axis: axis)
+                #expect(g.wires.count == l.links.count)
+                #expect(g.cardWidth >= g.metrics.minCardWidth && g.cardWidth <= g.metrics.maxCardWidth)
+                #expect(g.size.width >= width)
+                Self.assertClean(l, g, "state \(i) at \(width) \(axis)")
+            }
         }
     }
 
     @Test func theRobotArmAndASmallProjectDrawClean() {
         for steps in [Self.robotArm, Array(Self.robotArm.prefix(4))] {
             let l = FlowLayout(steps: steps)
-            Self.assertClean(l, Self.place(l))
+            Self.assertCleanBothWays(l)
         }
         let robot = FlowLayout(steps: Self.robotArm)
         #expect(robot.goalID == 10 && robot.canStartCount == 2)
@@ -320,7 +334,35 @@ import WoozyMailCore
         let l2 = FlowLayout(steps: steps, ghosts: [StepLink(task: 3, after: 1)])
         #expect(l2.links.filter(\.isGhost).map(\.id) == ["step-1>step-3~"])
         #expect(Self.columns(l2) == [1: 0, 4: 0, 2: 1, 3: 2], "a ghost never moves a card")
-        Self.assertClean(l2, Self.place(l2))
+        Self.assertCleanBothWays(l2)
+    }
+
+    @Test func runningDownRowsAreDepthAndWiresLeaveTheBottomForTheTop() {
+        let l = FlowLayout(steps: Self.armStates[1])
+        let g = Self.place(l, width: 1180, axis: .vertical)
+        let cols = Self.columns(l)
+        for n in l.nodes {
+            let f = g.frame(n.cardID)!
+            #expect(f.minY == g.levelStart[cols[n.id]!], "a row's cards share their top")
+            #expect(f.width == g.cardWidth)
+        }
+        #expect(g.frame("step-465")!.minY == g.levelStart.last, "the goal is in the last row")
+        for w in g.wires {
+            #expect(w.points.first == CGPoint(x: g.frame(w.link.from)!.midX, y: g.frame(w.link.from)!.maxY))
+            #expect(w.points.last == CGPoint(x: g.frame(w.link.to)!.midX, y: g.frame(w.link.to)!.minY))
+        }
+        // Rows sit a channel gap apart, as columns do across.
+        for i in g.levelStart.indices.dropFirst() { #expect(g.levelStart[i] - g.levelEnd[i - 1] >= g.metrics.columnGap) }
+        // Five steps wait on nothing, side by side: the card width comes from that row and the sheet, never under the least.
+        #expect(g.cardWidth == g.metrics.minCardWidth && g.size.width > 1180, "five cards across a 1180 sheet scroll sideways")
+        #expect(Self.place(l, width: 2000, axis: .vertical).cardWidth > g.metrics.minCardWidth)
+    }
+
+    @Test func cardsKeepTheirSizeWhicheverWayTheFlowRuns() {
+        let l = FlowLayout(steps: Self.armBuild)
+        let across = Self.place(l, width: 1500), down = Self.place(l, width: 1500, axis: .vertical)
+        for c in l.cards { #expect(across.frame(c.id)!.height == down.frame(c.id)!.height) }
+        #expect(Set(across.wires.map(\.id)) == Set(down.wires.map(\.id)))
     }
 
     @Test func aCardOpensBesideItsStepAndNeverOverTheStepInProgress() {

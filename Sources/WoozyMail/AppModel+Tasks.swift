@@ -1,5 +1,6 @@
-// The Tasks screen's side of the app model: its keys, its command bar items, opening a project from the bar, and reading Woozy Todo's projects while the screen is on show.
+// The Tasks screen's side of the app model: its keys, its command bar items, opening a project from the bar, the flow's direction entries, and reading Woozy Todo's projects while the screen is on show.
 import Foundation
+import WoozyMailCore
 
 extension AppModel {
     /// Keys while the Tasks screen is on show. Only what the screen itself answers: the letter keys that act on mail do nothing
@@ -36,7 +37,14 @@ extension AppModel {
             CommandItem(id: "project-\(project.id)", label: project.name, hint: ProjectSheet.word(project.status), action: .openProject(project.id),
                         search: "project open \(ProjectSheet.word(project.status))")
         }
+        if projects.selectedProject != nil {
+            for axis in FlowAxis.allCases {
+                items.append(CommandItem(id: "tree-\(axis.rawValue)", label: axis.commandLabel, hint: projects.direction == axis ? "In use" : "",
+                                         action: .treeDirection(axis), search: "tree flow direction layout horizontal vertical across down"))
+            }
+        }
         items.append(CommandItem(id: "refresh-tasks", label: "Refresh tasks", hint: "⌘R", action: .refresh, search: "sync fetch projects"))
+        items.append(showHomeItem)
         items.append(CommandItem(id: "show-mail", label: "Show mail", hint: "⌘1", action: .showMail, search: "inbox email switch"))
         items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
         items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))
@@ -74,4 +82,12 @@ extension AppModel {
         projectsWatch = nil
         if projects.dragging != nil { projects.endDrag() }
     }
+}
+
+extension FlowAxis {
+    /// The words for this way in the View menu and the command bar.
+    var commandLabel: String { self == .horizontal ? "Tree: left to right" : "Tree: top to bottom" }
+    /// The header switch's glyph and tooltip.
+    var glyph: String { self == .horizontal ? "arrow.right" : "arrow.down" }
+    var help: String { self == .horizontal ? "Flow left to right" : "Flow top to bottom" }
 }

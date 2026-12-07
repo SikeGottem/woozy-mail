@@ -167,6 +167,14 @@ final class ProjectsModel {
     var dropTarget: DropTarget?
     /// The step whose plus is open: a line beside it to type a new step that comes after it.
     private(set) var addingAfterID: Int?
+    /// Which way each project's flow runs, as the person last set it, by project id; projects never set take `defaultDirection`
+    /// (the last choice made). Kept in `directionDefaults` (none in the demo, tests and pictures, which run across).
+    private(set) var directions: [Int: FlowAxis] = [:]
+    private(set) var defaultDirection: FlowAxis = .horizontal
+    @ObservationIgnored private var directionDefaults: UserDefaults?
+    static let directionsKey = "treeDirections"
+    static let directionKey = "treeDirection"
+
     /// Stages on the flow opened by hand (Show all, or a folded done stage opened), by their card id. Held here, not in the view,
     /// so a still can stage one open.
     var openStages: Set<String> = []
@@ -1159,6 +1167,35 @@ final class ProjectsModel {
     private func nextStandIn() -> Int {
         counter += 1
         return -counter
+    }
+
+    // MARK: Direction
+
+    /// Reads the directions kept in these defaults, and keeps later choices there.
+    func useDefaults(_ defaults: UserDefaults?) {
+        directionDefaults = defaults
+        guard let defaults else { return }
+        defaultDirection = FlowAxis(rawValue: defaults.string(forKey: Self.directionKey) ?? "") ?? .horizontal
+        let kept = defaults.dictionary(forKey: Self.directionsKey) as? [String: String] ?? [:]
+        directions = Dictionary(uniqueKeysWithValues: kept.compactMap { key, value in
+            guard let id = Int(key), let axis = FlowAxis(rawValue: value) else { return nil }
+            return (id, axis)
+        })
+    }
+
+    /// Which way a project's flow runs.
+    func direction(for projectID: Int?) -> FlowAxis { projectID.flatMap { directions[$0] } ?? defaultDirection }
+
+    /// Which way the open project's flow runs.
+    var direction: FlowAxis { direction(for: selectedProjectID) }
+
+    /// Sets the open project's flow to run this way, and makes it the way for projects never set.
+    func setDirection(_ axis: FlowAxis) {
+        if let id = selectedProjectID { directions[id] = axis }
+        defaultDirection = axis
+        guard let defaults = directionDefaults else { return }
+        defaults.set(axis.rawValue, forKey: Self.directionKey)
+        defaults.set(Dictionary(uniqueKeysWithValues: directions.map { (String($0.key), $0.value.rawValue) }), forKey: Self.directionsKey)
     }
 
     // MARK: Layout

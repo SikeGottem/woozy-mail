@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, Check for updates… and Settings… in the app menu, the Mail, Message, View (with Show the To-Do Bar), Calendar and Help menus (with Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView, Check for updates… and Settings… in the app menu, the Mail, Message, View (with Show the To-Do Bar), Calendar and Help menus (with Show Home, ⌘0, and Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -48,6 +48,8 @@ struct WoozyMailApp: App {
         if !demo {
             model.profileURL = MailHome.url().appendingPathComponent("profile.json")
             model.loadProfile()
+            model.homePictures = HomePictureStore(folder: MailHome.url())
+            model.loadHomePicture()
         }
         _model = State(initialValue: model)
         let updates = Updates.start()
@@ -76,8 +78,8 @@ struct WoozyMailApp: App {
                     clock = clock ?? Task { await model.runCalendarClock() }
                     // Woozy Todo's list is read again every few seconds, so a change made in the pill or a chat shows here.
                     tasksWatch = tasksWatch ?? Task { await model.tasks.run() }
-                    if CommandLine.arguments.contains("--calendar") { model.show(.calendar) }
-                    if CommandLine.arguments.contains("--tasks") { model.show(.tasks) }
+                    // Home, unless the launch asked for a side; what was on show at quit never decides.
+                    model.startOnLaunch(arguments: CommandLine.arguments)
                     // For checking the look by hand or by screenshot: `--demo --open-first` starts with the first email open.
                     if CommandLine.arguments.contains("--open-first") {
                         Task { try? await Task.sleep(for: .milliseconds(600)); model.openSelected() }
@@ -133,11 +135,14 @@ struct WoozyMailApp: App {
                         case .calendar: await model.calendar.refresh()
                         case .tasks: await model.projects.refresh()
                         case .mail: await model.refresh()
+                        case .home: await model.refreshHome()
                         }
                     }
                 }
                     .keyboardShortcut("r", modifiers: .command)
                 Divider()
+                Button("Show Home") { model.show(.home) }
+                    .keyboardShortcut("0", modifiers: .command)
                 Button("Show Mail") { model.show(.mail) }
                     .keyboardShortcut("1", modifiers: .command)
                 Button("Show Calendar") { model.show(.calendar) }
@@ -181,6 +186,15 @@ struct WoozyMailApp: App {
                 ForEach([CalendarSpan.day, .week, .month], id: \.self) { span in
                     Toggle(span.label, isOn: Binding(get: { model.mode == .calendar && model.calendar.span == span },
                                                      set: { _ in model.show(.calendar); model.calendar.setSpan(span) }))
+                }
+                Divider()
+                ForEach(FlowAxis.allCases, id: \.self) { axis in
+                    Toggle(axis.commandLabel, isOn: Binding(get: { model.mode == .tasks && model.projects.screen == .tree && model.projects.direction == axis },
+                                                            set: { _ in
+                                                                model.show(.tasks)
+                                                                model.projects.screen = .tree
+                                                                model.projects.setDirection(axis)
+                                                            }))
                 }
                 Divider()
                 // The pill at the top of the screen. Remembered; off quits it until switched on again.

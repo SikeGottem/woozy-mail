@@ -471,6 +471,47 @@ private final class Notes {
         #expect(Pulse.edgeOpacity(0) > 0 && Pulse.edgeOpacity(0.5) == 0)
     }
 
+    @Test func theFlowsDirectionIsKeptPerProjectAndTheLastChoiceIsTheDefault() async {
+        let suite = "woozy-mail-tests-direction-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (model, _) = await make()
+        model.useDefaults(defaults)
+        #expect(model.direction == .horizontal, "nothing kept: left to right")
+        await model.select(1).value
+        model.setDirection(.vertical)
+        #expect(model.direction == .vertical && model.direction(for: 1) == .vertical)
+        await model.select(2).value
+        #expect(model.direction == .vertical, "a project never set takes the last choice")
+        model.setDirection(.horizontal)
+        #expect(model.direction(for: 1) == .vertical, "each project keeps its own")
+        // Read back by a new model from the same defaults.
+        let (again, _) = await make()
+        again.useDefaults(defaults)
+        #expect(again.direction(for: 1) == .vertical && again.direction(for: 2) == .horizontal)
+        #expect(again.direction(for: 99) == .horizontal, "the default is the last choice made")
+        // Without defaults (the demo, pictures) nothing is kept.
+        let (bare, _) = await make()
+        bare.setDirection(.vertical)
+        #expect(ProjectsModel(source: FakeProjects()).direction == .horizontal)
+    }
+
+    @Test func theFlowOpensScrolledToShowItsFocusWhicheverWayItRuns() {
+        let layout = FlowLayout(steps: Self.armUnderWay.map { var s = $0; if s.id == 451 { s.status = .done }; if s.id == 462 { s.status = .inProgress }; return s })
+        for axis in FlowAxis.allCases {
+            let geometry = FlowGeometry(layout: layout, availableWidth: 1000, axis: axis, metrics: FlowSizes.metrics(.system)) { card, w in
+                FlowMeasure.height(card, in: layout, width: w, face: .system)
+            }
+            let viewport = CGSize(width: 1000, height: 700)
+            let focus = geometry.frame(ProjectTreeView.focusCard(layout)!)!
+            let to = ProjectTreeView.openOffset(focus, geometry: geometry, viewport: viewport)
+            let seen = CGRect(origin: to, size: viewport)
+            #expect(seen.contains(focus), "\(axis): the step in progress is in view")
+        }
+        #expect(ProjectTreeView.openOffset(nil, geometry: FlowGeometry(layout: layout, availableWidth: 1000) { _, _ in 60 },
+                                           viewport: CGSize(width: 1000, height: 700)) == .zero)
+    }
+
     @Test func boardDropsSetStatus() async {
         let source = FakeProjects()
         let (model, _) = await make(source)

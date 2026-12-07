@@ -1,5 +1,7 @@
-// The Theme section of Settings: each theme as a small live preview tile with its name, worn at once on a click, a line when the theme's own font isn't on this Mac, and the accent colour row with the system colour wheel.
+// The Theme section of Settings: each theme as a small live preview tile with its name, worn at once on a click, a line when the theme's own font isn't on this Mac, the accent colour row with the system colour wheel, and the Home picture row.
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ThemePicker: View {
     @Bindable var model: AppModel
@@ -19,6 +21,8 @@ struct ThemePicker: View {
             AccentRow(model: model)
                 .padding(.top, Space.xs)
                 .id(AccentRow.id)
+            // Only where there is a folder to keep it in: never in the demo.
+            if model.homePictures != nil { HomePictureRow(model: model) }
         }
     }
 }
@@ -124,5 +128,35 @@ private struct ThemePreview: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Home's own picture: pick an image (copied into the app's folder, shown softly blurred under the veil), or go back to the
+/// theme's colours.
+struct HomePictureRow: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            Text("Home picture").type(.note, .semibold).foregroundStyle(ink.secondary)
+            TextButton(title: model.homePicture == nil ? "Home picture…" : "Change picture…", tone: .accent,
+                       help: "Lay Home on a picture of your own. It is copied into Woozy Mail's folder.") { pick() }
+            if model.homePicture != nil {
+                TextButton(title: "Remove picture", tone: .quiet, help: "Back to the theme's colours") { model.removeHomePicture() }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: Height.compact)
+    }
+
+    private func pick() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Use picture"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.setHomePicture(from: url)
     }
 }

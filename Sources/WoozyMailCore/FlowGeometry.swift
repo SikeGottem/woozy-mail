@@ -1,6 +1,12 @@
-// Places a FlowLayout on a sheet: card frames and ports, columns lined up with what they join, and every wire as a right-angled polyline through its own channel in the gaps between columns.
+// Places a FlowLayout on a sheet, across (left to right) or down (top to bottom): card frames and ports, each level lined up with what it joins, and every wire as a right-angled polyline through its own channel in the gaps between levels.
 import CoreGraphics
 import Foundation
+
+/// Which way a flow runs: across, left to right (columns are depth), or down, top to bottom (rows are depth).
+public enum FlowAxis: String, Hashable, Sendable, CaseIterable {
+    case horizontal
+    case vertical
+}
 
 /// The flow's measurements. The view passes its own tokens; the defaults are the design's.
 public struct FlowMetrics: Hashable, Sendable {
@@ -79,32 +85,50 @@ public struct FlowGeometry: Hashable, Sendable {
         public var id: String { link.id }
     }
 
+    /// Which way the flow runs.
+    public var axis: FlowAxis
     public var cardWidth: CGFloat
     /// The whole drawing, padding included. Never narrower than the sheet.
     public var size: CGSize
     public var frames: [String: CGRect]
-    /// The y of each link where it passes through a column, by link id and column.
+    /// Where each link crosses a level it passes through (y when the flow runs across, x when it runs down), by link id and level.
     public var passes: [String: [Int: CGFloat]]
     public var wires: [Wire]
-    /// The left edge of each column.
-    public var columnX: [CGFloat]
+    /// Where each level (a column across, a row down) starts and ends along the flow: x across, y down.
+    public var levelStart: [CGFloat]
+    public var levelEnd: [CGFloat]
     public var metrics: FlowMetrics
 
+    /// The left edge of each column; the top of each row when the flow runs down.
+    public var columnX: [CGFloat] { levelStart }
+
     public func frame(_ cardID: String) -> CGRect? { frames[cardID] }
-    public func inPort(_ cardID: String) -> CGPoint? { frames[cardID].map { CGPoint(x: $0.minX, y: $0.minY + metrics.portOffset) } }
-    public func outPort(_ cardID: String) -> CGPoint? { frames[cardID].map { CGPoint(x: $0.maxX, y: $0.minY + metrics.portOffset) } }
+    /// Where wires come into a card: the middle of its first line on its leading edge across, the middle of its top edge down.
+    public func inPort(_ cardID: String) -> CGPoint? {
+        frames[cardID].map { axis == .horizontal ? CGPoint(x: $0.minX, y: $0.minY + metrics.portOffset) : CGPoint(x: $0.midX, y: $0.minY) }
+    }
+    /// Where wires leave a card: its trailing edge across, the middle of its bottom edge down.
+    public func outPort(_ cardID: String) -> CGPoint? {
+        frames[cardID].map { axis == .horizontal ? CGPoint(x: $0.maxX, y: $0.minY + metrics.portOffset) : CGPoint(x: $0.midX, y: $0.maxY) }
+    }
 
     /// `height` gives the height of a step or outside card at `cardWidth` (the view measures its words); a stage's height comes
     /// from its shape (`openStages` holds the stages opened by hand).
-    public init(layout: FlowLayout, availableWidth: CGFloat, metrics m: FlowMetrics = FlowMetrics(), openStages: Set<String> = [],
-                height: (FlowLayout.Card, CGFloat) -> CGFloat) {
+    ///
+    /// Everything is worked out along the flow (`main`: x across, y down) and across it (`cross`: y across, x down), then turned
+    /// into points, so both ways keep the same routing: a level's slots side by side across it, each bus in its own channel in
+    /// the gap between two levels. Cards keep their natural size either way; nothing is rotated.
+    public init(layout: FlowLayout, availableWidth: CGFloat, axis: FlowAxis = .horizontal, metrics m: FlowMetrics = FlowMetrics(),
+                openStages: Set<String> = [], height: (FlowLayout.Card, CGFloat) -> CGFloat) {
         metrics = m
+        self.axis = axis
+        let across = axis == .horizontal
         let columns = layout.columns
         let count = columns.count
         let cards = Dictionary(uniqueKeysWithValues: layout.cards.map { ($0.id, $0) })
         let linkByID = Dictionary(uniqueKeysWithValues: layout.links.map { ($0.id, $0) })
 
-        // Channels per gap depend only on which links meet there, so the widths can be set first.
+        // Channels per gap depend only on which links meet there, so the gaps can be set first.
         let gapPieces = FlowLayout.pieces(columns, links: layout.links, columnOf: { cards[$0]!.column })
         var pieceLinks: [[String]] = Array(repeating: [], count: max(count - 1, 0))
         for link in layout.links {
@@ -117,26 +141,33 @@ public struct FlowGeometry: Hashable, Sendable {
             let channels = CGFloat(max(buses.count, 1))
             return max(m.columnGap, 2 * m.channelMargin + (channels - 1) * m.channelSpacing)
         }
-        let room = availableWidth - 2 * m.padding - gaps.reduce(0, +)
-        let width = count == 0 ? m.maxCardWidth : min(m.maxCardWidth, max(m.minCardWidth, (room / CGFloat(count)).rounded(.down)))
-        cardWidth = width
-        var xs: [CGFloat] = []
-        var x = m.padding
-        for col in 0..<count {
-            xs.append(x)
-            x += width + (col < gaps.count ? gaps[col] : 0)
+        // A card's width: across, from the columns and the sheet; down, from the level with the most cards side by side.
+        let width: CGFloat
+        if count == 0 {
+            width = m.maxCardWidth
+        } else if across {
+            let room = availableWidth - 2 * m.padding - gaps.reduce(0, +)
+            width = min(m.maxCardWidth, max(m.minCardWidth, (room / CGFloat(count)).rounded(.down)))
+        } else {
+            let widest = columns.map { col in col.filter { if case .card = $0 { true } else { false } }.count }.max() ?? 1
+            let room = availableWidth - 2 * m.padding - CGFloat(max(widest - 1, 0)) * m.rowGap
+            width = min(m.maxCardWidth, max(m.minCardWidth, (room / CGFloat(max(widest, 1))).rounded(.down)))
         }
-        columnX = xs
+        cardWidth = width
 
-        // Heights, then each column's items placed top to bottom, lined up with what they join.
-        var heights: [Slot: CGFloat] = [:]
+        // Each card's height, then its size along the flow and across it.
+        var heights: [String: CGFloat] = [:]
         for card in layout.cards {
-            heights[.card(card.id)] = card.kind == .stage
+            heights[card.id] = card.kind == .stage
                 ? StageShape.of(card, open: openStages.contains(card.id), metrics: m).height(m)
                 : height(card, width).rounded(.up)
         }
-        func h(_ s: Slot) -> CGFloat { heights[s] ?? 0 }
-        func anchor(_ s: Slot) -> CGFloat { if case .card = s { m.portOffset } else { 0 } }
+        func h(_ s: Slot) -> CGFloat {
+            guard case .card(let id) = s else { return 0 }
+            return across ? heights[id]! : width
+        }
+        func length(_ id: String) -> CGFloat { across ? width : heights[id]! }
+        func anchor(_ s: Slot) -> CGFloat { if case .card = s { across ? m.portOffset : width / 2 } else { 0 } }
         func gap(_ a: Slot, _ b: Slot) -> CGFloat {
             switch (a, b) {
             case (.card, .card): m.rowGap
@@ -144,8 +175,23 @@ public struct FlowGeometry: Hashable, Sendable {
             default: m.passGap
             }
         }
+        // Levels along the flow: across every column is a card wide; down, a row is as tall as its tallest card.
+        var starts: [CGFloat] = [], ends: [CGFloat] = []
+        var main = m.padding
+        for col in 0..<count {
+            let extent = across ? width : (columns[col].compactMap { slot -> CGFloat? in
+                if case .card(let id) = slot { heights[id] } else { nil }
+            }.max() ?? 0)
+            starts.append(main)
+            ends.append(main + extent)
+            main += extent + (col < gaps.count ? gaps[col] : 0)
+        }
+        levelStart = starts
+        levelEnd = ends
+
         var before: [Slot: [Slot]] = [:], after: [Slot: [Slot]] = [:]
         for g in gapPieces { for (l, r) in g { after[l, default: []].append(r); before[r, default: []].append(l) } }
+        // `top` is where each slot starts across the flow.
         var top: [Slot: CGFloat] = [:]
         for col in columns {
             var y: CGFloat = 0
@@ -183,7 +229,7 @@ public struct FlowGeometry: Hashable, Sendable {
             for c in stride(from: count - 2, through: 0, by: -1) { place(columns[c], toward: { after[$0] ?? [] }) }
         }
         for c in 0..<count { place(columns[c], toward: { (before[$0] ?? []) + (after[$0] ?? []) }) }
-        // Small jogs read as mistakes: anything that can sit level with something it joins, without crowding its column, does.
+        // Small jogs read as mistakes: anything that can sit level with something it joins, without crowding its level, does.
         for _ in 0..<2 {
             for col in columns {
                 for (i, slot) in col.enumerated() {
@@ -199,11 +245,11 @@ public struct FlowGeometry: Hashable, Sendable {
                 }
             }
         }
-        // A link that passes through columns runs straight when it can: all its passes level with its source's port, or its target's.
+        // A link that passes through levels runs straight when it can: all its passes level with its source's port, or its target's.
         for link in layout.links {
             let a = cards[link.from]!.column, b = cards[link.to]!.column
             guard b - a > 1 else { continue }
-            let ends = [top[.card(link.from)]! + m.portOffset, top[.card(link.to)]! + m.portOffset]
+            let ends = [top[.card(link.from)]! + anchor(.card(link.from)), top[.card(link.to)]! + anchor(.card(link.to))]
             for target in ends {
                 let fits = ((a + 1)..<b).allSatisfy { c in
                     let col = columns[c]
@@ -218,24 +264,30 @@ public struct FlowGeometry: Hashable, Sendable {
                 }
             }
         }
-        // Whole points, and the top at the padding.
+        // Whole points, and the first slot at the padding.
         let least = top.values.min() ?? 0
         for key in top.keys { top[key] = (top[key]! - least).rounded() + m.padding }
 
+        /// A point from its place along the flow and across it.
+        func point(_ along: CGFloat, _ cross: CGFloat) -> CGPoint { across ? CGPoint(x: along, y: cross) : CGPoint(x: cross, y: along) }
         var frames: [String: CGRect] = [:]
         var passes: [String: [Int: CGFloat]] = [:]
         for (c, col) in columns.enumerated() {
             for s in col {
                 switch s {
-                case .card(let id): frames[id] = CGRect(x: xs[c], y: top[s]!, width: width, height: h(s))
+                case .card(let id):
+                    frames[id] = across ? CGRect(x: starts[c], y: top[s]!, width: width, height: heights[id]!)
+                        : CGRect(x: top[s]!, y: starts[c], width: width, height: heights[id]!)
                 case .pass(let id, _): passes[id, default: [:]][c] = top[s]!
                 }
             }
         }
         self.frames = frames
         self.passes = passes
-        let bottom = frames.values.map(\.maxY).max() ?? m.padding
-        size = CGSize(width: max(availableWidth, x + m.padding), height: bottom + m.padding)
+        let crossEnd = (columns.flatMap { $0 }.map { top[$0]! + h($0) }.max() ?? m.padding) + m.padding
+        let mainEnd = (ends.last ?? m.padding) + m.padding
+        size = across ? CGSize(width: max(availableWidth, mainEnd), height: crossEnd)
+            : CGSize(width: max(availableWidth, crossEnd), height: mainEnd)
 
         // Wires, gap by gap: each bus in its own channel, in the order that crosses least.
         func y(_ s: Slot) -> CGFloat { top[s]! + anchor(s) }
@@ -243,7 +295,7 @@ public struct FlowGeometry: Hashable, Sendable {
         for g in gapPieces.indices {
             let pieces = gapPieces[g]
             let buses = busesByGap[g]
-            let left = xs[g] + width, right = xs[g + 1]
+            let left = ends[g], right = starts[g + 1]
             let spans = buses.map { bus -> Span in
                 let members = bus.map { pieces[$0] }
                 let ys = members.flatMap { [y($0.0), y($0.1)] }
@@ -253,13 +305,13 @@ public struct FlowGeometry: Hashable, Sendable {
             let ordered = Self.channelOrder(spans)
             let channels = ordered.filter { !spans[$0].straight }
             let middle = (left + right) / 2
-            var channelX: [Int: CGFloat] = [:]
+            var channelAt: [Int: CGFloat] = [:]
             for (k, b) in channels.enumerated() {
-                channelX[b] = middle + (CGFloat(k) - CGFloat(channels.count - 1) / 2) * m.channelSpacing
+                channelAt[b] = middle + (CGFloat(k) - CGFloat(channels.count - 1) / 2) * m.channelSpacing
             }
             for (b, bus) in buses.enumerated() {
                 for p in bus {
-                    turns[pieceLinks[g][p], default: [:]][g] = (channelX[b], b)
+                    turns[pieceLinks[g][p], default: [:]][g] = (channelAt[b], b)
                 }
             }
         }
@@ -270,17 +322,17 @@ public struct FlowGeometry: Hashable, Sendable {
             var points: [CGPoint] = []
             var buses: [Int: Int] = [:]
             var at = y(.card(link.from))
-            points.append(CGPoint(x: xs[a] + width, y: at))
+            points.append(point(starts[a] + length(link.from), at))
             for col in (a + 1)...b {
                 let next = col == b ? y(.card(link.to)) : y(.pass(link.id, col))
                 let turn = turns[link.id]![col - 1]!
                 buses[col - 1] = turn.bus
                 if let cx = turn.channel {
-                    points.append(CGPoint(x: cx, y: at))
-                    points.append(CGPoint(x: cx, y: next))
+                    points.append(point(cx, at))
+                    points.append(point(cx, next))
                 }
-                points.append(CGPoint(x: xs[col], y: next))
-                if col < b { points.append(CGPoint(x: xs[col] + width, y: next)) }
+                points.append(point(starts[col], next))
+                if col < b { points.append(point(ends[col], next)) }
                 at = next
             }
             wires.append(Wire(link: link, points: Self.simplified(points), buses: buses))

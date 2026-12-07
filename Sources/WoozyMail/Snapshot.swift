@@ -51,7 +51,7 @@ func stageTheme(_ test: StageCase) -> String {
 @MainActor
 func themedCases(_ cases: [StageCase]) -> [StageCase] {
     let picked = ["inbox-light", "inbox-dark", "email-brief", "email-brief-dark", "reply-waiting", "reply-waiting-dark", "compose",
-                  "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "calendar-day", "tasks-tree", "tasks-tree-dark", "tasks-tree-arm-doing", "tasks-tree-arm-doing-dark", "tasks-tree-stage",
+                  "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "calendar-day", "tasks-tree", "tasks-tree-dark", "tasks-tree-arm-doing", "tasks-tree-arm-doing-dark", "tasks-tree-stage", "tasks-tree-vertical",
                   "tasks-table", "tasks-board", "tasks-board-light", "command-bar", "key-help-mail", "toast-stack", "setup-first-launch", "inbox-light-contrast"]
     var settings = StageCase(name: "settings", height: 900) { model, _ in model.openSetup() }
     var themed = [settings]
@@ -781,6 +781,38 @@ func stageCases() -> [StageCase] {
         },
         // Just under the width for both: one side at a time, as before.
         StageCase(name: "one-screen-not-yet", width: 1040, liveOnly: true) { model, _ in model.open(maren) },
+        // Home: the dashboard at two widths, light and dark, in every theme, with a picked accent, all clear, narrow, and on a picture.
+        StageCase(name: "home-1180", height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-1180-dark", dark: true, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-1500", height: 940, width: 1500) { model, _ in await showHome(model) },
+        StageCase(name: "home-1500-dark", dark: true, height: 940, width: 1500) { model, _ in await showHome(model) },
+        StageCase(name: "home-bento", theme: Theme.bento.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-bento-dark", dark: true, theme: Theme.bento.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-graphite", theme: Theme.graphite.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-amber-glass", theme: Theme.amberGlass.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-amber-glass-dark", dark: true, theme: Theme.amberGlass.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-accent", accent: "#C2410C", height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-accent-dark", dark: true, accent: "#C2410C", height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-all-clear", height: 820) { model, _ in
+            for row in model.homeNeed { model.markHandled(row.id) }
+            // The Undo notes would cover the screen this picture is of.
+            await showHome(model)
+            try? await Task.sleep(for: .milliseconds(100))
+            for toast in model.toasts { model.dropToast(toast.id) }
+        },
+        StageCase(name: "home-narrow", height: 900, width: 620) { model, _ in await showHome(model) },
+        StageCase(name: "home-picture", height: 820) { model, _ in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-home-\(UUID().uuidString)")
+            model.homePictures = HomePictureStore(folder: folder)
+            if let source = makeTestHomePicture(in: FileManager.default.temporaryDirectory) { model.setHomePicture(from: source) }
+            await showHome(model)
+        },
+        StageCase(name: "home-picture-dark", dark: true, height: 820) { model, _ in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-home-\(UUID().uuidString)")
+            model.homePictures = HomePictureStore(folder: folder)
+            if let source = makeTestHomePicture(in: FileManager.default.temporaryDirectory) { model.setHomePicture(from: source) }
+            await showHome(model)
+        },
         // The Tasks screen: the robot arm's flow, its card, the Sort with AI preview, an outside card, the table, the board, narrow.
         StageCase(name: "tasks-tree") { model, _ in await showProject(model, 1) },
         StageCase(name: "tasks-tree-dark", dark: true) { model, _ in await showProject(model, 1) },
@@ -821,6 +853,41 @@ func stageCases() -> [StageCase] {
         StageCase(name: "tasks-tree-arm-far", height: 1000, width: 1550, liveOnly: true) { model, _ in await showArmFarAlong(model) },
         StageCase(name: "tasks-tree-arm-far-dark", dark: true, height: 1000, width: 1550, liveOnly: true) { model, _ in await showArmFarAlong(model) },
         StageCase(name: "tasks-tree-arm-far-1500", height: 1000, width: 1870, liveOnly: true) { model, _ in await showArmFarAlong(model) },
+        // The same flows running top to bottom: rows are depth, wires leave a card's bottom for the next card's top.
+        StageCase(name: "tasks-tree-vertical", height: 1000, width: 1550) { model, _ in await showArmUnderWay(model, .vertical) },
+        StageCase(name: "tasks-tree-vertical-dark", dark: true, height: 1000, width: 1550) { model, _ in await showArmUnderWay(model, .vertical) },
+        StageCase(name: "tasks-tree-vertical-1500", height: 1000, width: 1870) { model, _ in await showArmUnderWay(model, .vertical) },
+        StageCase(name: "tasks-tree-vertical-far", height: 1000, width: 1550, liveOnly: true) { model, _ in await showArmFarAlong(model, .vertical) },
+        StageCase(name: "tasks-tree-vertical-stage", height: 1000, width: 1550) { model, _ in
+            await showProject(model, 8)
+            model.projects.setDirection(.vertical)
+        },
+        StageCase(name: "tasks-tree-vertical-card", height: 1000, width: 1550) { model, _ in
+            await showArmUnderWay(model, .vertical)
+            model.projects.openStep(455)
+        },
+        StageCase(name: "tasks-tree-vertical-stub", width: 1550) { model, _ in
+            await showProject(model, 4)
+            model.projects.setDirection(.vertical)
+        },
+        StageCase(name: "tasks-tree-vertical-plus", height: 1000, width: 1550, liveOnly: true) { model, _ in
+            await showArmUnderWay(model, .vertical)
+            model.projects.beginAddAfter(454)
+        },
+        StageCase(name: "tasks-tree-vertical-drag-start", height: 1000, width: 1550, liveOnly: true) { model, _ in
+            await showArmUnderWay(model, .vertical)
+            model.projects.beginDrag(.step(454))
+            model.projects.target(.top, true)
+        },
+        StageCase(name: "tasks-tree-vertical-narrow", width: 620, liveOnly: true) { model, _ in
+            await showArmUnderWay(model, .vertical)
+        },
+        StageCase(name: "tasks-tree-vertical-sort-links", height: 900, width: 1550, liveOnly: true,
+                  projects: { ProjectsModel(source: SampleProjects(now: snapshotNow), planner: RelinkingPlanner(), clock: { snapshotNow }) }) { model, _ in
+            await showProject(model, 1)
+            model.projects.setDirection(.vertical)
+            await model.projects.sortWithAI().value
+        },
         // The card of the step in progress (Done is its one action, Pause puts it back) and of a waiting one.
         StageCase(name: "tasks-tree-arm-card", height: 1000, width: 1316) { model, _ in
             await showArmUnderWay(model)
@@ -948,6 +1015,36 @@ func localProjectsModel(seeded: Bool) async -> ProjectsModel {
 
 /// Brings the Tasks screen forward on one project, read in full.
 @MainActor
+private func showHome(_ model: AppModel) async {
+    model.show(.home)
+    await model.projects.refresh()
+}
+
+/// A throwaway abstract picture for the Home picture stills: a bright sky-to-peach gradient with two soft light patches,
+/// drawn here so nothing is downloaded. Bright on purpose, so the veil has to work.
+func makeTestHomePicture(in folder: URL) -> URL? {
+    let width = 1600, height = 1000
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    let colours = [CGColor(srgbRed: 0.55, green: 0.75, blue: 0.95, alpha: 1), CGColor(srgbRed: 0.98, green: 0.82, blue: 0.70, alpha: 1)] as CFArray
+    if let gradient = CGGradient(colorsSpace: space, colors: colours, locations: [0, 1]) {
+        context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: width, y: height), options: [])
+    }
+    for (x, y, r, c) in [(400.0, 700.0, 380.0, CGColor(srgbRed: 1, green: 1, blue: 0.92, alpha: 0.85)),
+                         (1250.0, 300.0, 300.0, CGColor(srgbRed: 0.95, green: 0.55, blue: 0.65, alpha: 0.8))] {
+        let glow = [c, c.copy(alpha: 0)!] as CFArray
+        if let gradient = CGGradient(colorsSpace: space, colors: glow, locations: [0, 1]) {
+            context.drawRadialGradient(gradient, startCenter: CGPoint(x: x, y: y), startRadius: 0, endCenter: CGPoint(x: x, y: y), endRadius: r, options: [])
+        }
+    }
+    guard let image = context.makeImage() else { return nil }
+    let url = folder.appendingPathComponent("woozy-test-home-picture.png")
+    guard let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]), (try? data.write(to: url)) != nil else { return nil }
+    return url
+}
+
+@MainActor
 private func showProject(_ model: AppModel, _ id: Int) async {
     model.show(.tasks)
     await model.projects.refresh()
@@ -956,8 +1053,9 @@ private func showProject(_ model: AppModel, _ id: Int) async {
 
 /// Arm build as it stands a little way in: the test piece done and the follower arm parts printing.
 @MainActor
-private func showArmUnderWay(_ model: AppModel) async {
+private func showArmUnderWay(_ model: AppModel, _ direction: FlowAxis = .horizontal) async {
     await showProject(model, 7)
+    model.projects.setDirection(direction)
     await model.projects.setStatus(task: 450, .done).value
     await model.projects.setStatus(task: 451, .inProgress).value
     for toast in model.toasts { model.dropToast(toast.id) }
@@ -978,8 +1076,9 @@ private struct RelinkingPlanner: ProjectPlanning {
 
 /// Arm build far along: the parts printed and ordered, the follower servos set, and the follower arm being assembled.
 @MainActor
-private func showArmFarAlong(_ model: AppModel) async {
+private func showArmFarAlong(_ model: AppModel, _ direction: FlowAxis = .horizontal) async {
     await showProject(model, 7)
+    model.projects.setDirection(direction)
     for id in [450, 451, 452, 453, 454, 455] { await model.projects.setStatus(task: id, .done).value }
     await model.projects.setStatus(task: 456, .inProgress).value
     for toast in model.toasts { model.dropToast(toast.id) }

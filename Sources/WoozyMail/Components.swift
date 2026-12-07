@@ -465,6 +465,8 @@ struct Segmented<Value: Hashable>: View {
         var dot: String? = nil
         /// The dot is red: what waits there failed.
         var dotFailed = false
+        /// A glyph shown in place of the words; the words are then what VoiceOver says.
+        var icon: String? = nil
     }
 
     var selection: Value
@@ -480,7 +482,7 @@ struct Segmented<Value: Hashable>: View {
     var body: some View {
         HStack(spacing: 0) {
             ForEach(options, id: \.value) { option in
-                SegmentButton(title: option.title, on: option.value == selection, dot: option.dot, dotFailed: option.dotFailed,
+                SegmentButton(title: option.title, icon: option.icon, on: option.value == selection, dot: option.dot, dotFailed: option.dotFailed,
                               height: (size == .compact ? Height.compact : Height.regular) - 2 * Space.hair, thumb: thumb) { pick(option.value) }
                     .help(option.help)
             }
@@ -497,6 +499,7 @@ struct Segmented<Value: Hashable>: View {
 
 private struct SegmentButton: View {
     var title: String
+    var icon: String?
     var on: Bool
     var dot: String?
     var dotFailed = false
@@ -509,16 +512,21 @@ private struct SegmentButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                ZStack {
-                    Text(title).type(.note, .semibold).hidden()
-                    Text(title).type(.note, on ? .semibold : .regular)
+                if let icon {
+                    Image(systemName: icon).icon(IconSize.inline, .semibold)
+                        .frame(width: IconSize.control + Space.xs)
+                } else {
+                    ZStack {
+                        Text(title).type(.note, .semibold).hidden()
+                        Text(title).type(.note, on ? .semibold : .regular)
+                    }
                 }
                 if dot != nil { Dot(color: dotFailed ? ink.red : ink.accent, size: 8).transition(.opacity).accessibilityHidden(true) }
             }
             .foregroundStyle(on || hovering ? ink.primary : ink.secondary)
             // 10, not the rules' 12: at 12 the span switch no longer fits beside Today in a calendar sheet that shares the
             // window with an email, and it is the one control that must not drop out.
-            .padding(.horizontal, Space.s + Space.hair)
+            .padding(.horizontal, icon == nil ? Space.s + Space.hair : Space.xs)
             .frame(height: height)
             .background {
                 if on {
