@@ -166,7 +166,7 @@ private struct MonthLine: View {
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(shape.fill(event.isAllDay ? color.opacity(look.fill * (hovering ? 1.3 : 1)) : (hovering ? ink.hover : .clear)))
+            .background(shape.fill(event.isAllDay ? color.opacity(look.fill * (hovering ? 1.3 : 1) * ink.eventFill) : (hovering ? ink.hover : .clear)))
             .overlay(shape.strokeBorder(open ? color : .clear, lineWidth: Stroke.focus))
             .contentShape(shape)
         }

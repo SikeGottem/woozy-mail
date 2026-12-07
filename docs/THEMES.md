@@ -54,6 +54,29 @@ Light and dark each get their own variant from the one pick. Red, amber and gree
 
 A theme needs nothing extra for this: it works from the ink the theme builds.
 
+## What a style theme can change
+
+A colour theme only fills in colours, the ground, glass, radii, shadows and the face. A **style theme** also sets `ink.style` (`ThemeStyle`, in `ThemeStyle.swift`) to change how things are drawn. Every field's default is Classic's, so a theme that leaves `style` alone draws exactly as Classic does (Bento, Graphite and Amber Glass do: every `--snapshot` picture of them and of Classic is byte for byte the same as `main`'s, except Settings, which gains a tile for each new theme).
+
+| Hook | What it changes | Classic | Noir |
+|---|---|---|---|
+| `display`, `label`, `body` (`RoleType`: `weight`, `scale`, `uppercase`, `tracking` in ems, `lineSpacing`) | Type per role. `.type(style, weight, role:)` applies all of it in one place; titles are display, a call site names `.label` for section headers, tabs, chips, switch and button words and field labels; the rest is body. Capitals are drawn with `.textCase`, so strings, VoiceOver, search and copy keep the words as written | all as the call site asks | display Light ×1.25 capitals −0.02em; label Regular capitals +0.02em; body as written |
+| `controls` (`filled` / `lined`) | Segmented switches (track and thumb, or plain words with the picked one underlined), wells and boxes (a fill or box, or a bottom rule; a box of many lines stays an outline), detail and file chips (fill or outline), switches (capsule, or a thin outlined track with a square knob), the toolbar group (glass or an outline), the close button's glass disc | filled | lined |
+| `primary` (`filled` / `dot`) | The one primary action: a filled rectangle, or a solid accent dot the control's height with its words beside it in ink. Compact primaries (Send in a card, Add) stay filled | filled | dot |
+| `cards` (`filled` / `ruled`) | In-flow cards (brief, banners, notes, Home's cards and pills): a fill, or the area between two hairlines; a draft that must read as a box gets a 1 pt outline. Event blocks keep the calendar's colour only as a 2 pt leading rule (`eventFill`, `eventRules`) | filled | ruled |
+| `rowRules` | A full-width hairline under each mail row | off | on |
+| `selection` (`wash` / `inverted` / `bar`) | The open row (`rowSurface`) and a picked choice chip: the raised object, an ink block with the words inverted, or a leading bar. The keyboard's row is a 1 pt outline when inverted | wash | inverted |
+| `focus` (`ring` / `outline`) | Keyboard focus: an accent ring 2 pt outside, or a 1 pt ink outline | ring | outline |
+| `iconWeight` | Every SF Symbol drawn through `.icon` at this weight | as asked | Light |
+| `links` (`accent` / `underlinedInk`) | Text buttons, links in mail, tabs' and segments' marks (`choiceMark`), a "make new" glyph (`accentGlyph`), focused field lines | accent | underlined ink |
+| `greyscale`, `grain` | Pictures the app draws itself (Home's picture, project icons) in greys; a static film grain over Home's picture, never under Increase Contrast or Reduce Transparency | off, 0 | on, 0.07 |
+| `dots` (`hues` / `ink`) | Account, project and list dots: hued circles, or squares in the theme's eight tones; done marks (`doneMark`) in ink instead of green. Calendar colours are the person's data and keep one hint | hues | ink |
+| `homePanel` (`deepColour` / `ground`) | Home: one deep colour from the theme, or the theme's own ground with its ink (a picture lies under a veil of the ground's colour) | deep colour | ground |
+
+Depth needs no hook of its own: a theme's `sheet`, `objectShadows`, `floatingShadows` and `modalShadows` can be empty (none), soft, or a hard offset (a `ShadowLayer` with radius 0). Radii may all be 0. The rules' weight is `hairline` and `rule`.
+
+Rules for a style theme: layout, spacing rhythm, words and behaviour never change and no hit target shrinks (the display role's larger size is the one size change); never uppercase a string in a model or a view, only through `uppercase` on a role; keep red, amber and green meaning what they mean (Noir takes the colour nearly out of amber and green, but they stay colours with their words); and check every screen in light and dark with `WOOZY_MAIL_THEME=<id> --liveshot <dir>`.
+
 ## The contrast test
 
 `Contrast.pairs(ink)` lists every text-on-ground pair for an ink; `Contrast.ratio` is the WCAG 2 formula, laying see-through colours over what is under them first. `ThemeTests.everyThemesWordsClearFourAndAHalfToOneOnEveryGround` runs it for every theme in light, dark and both with Increase Contrast.
@@ -66,6 +89,7 @@ A theme needs nothing extra for this: it works from the ink the theme builds.
 | Bento | four-corner pastel wash (lavender-blue, peach, cream, lilac) | white floating cards, radius 24, large diffuse layered shadow; lilac in-flow cards; dark toast | green (`#2B7553`, words `#24704D`) | Satoshi when installed, else system; semibold titles, tighter tracking |
 | Graphite | flat charcoal, always dark | lighter charcoal panels, radius 12, hairlines | soft blue, used sparingly | system, semibold titles |
 | Amber Glass | apricot-to-cream wash (deep amber-black in dark) | frosted cream glass, radius 20, faint white edge, very soft warm shadow | orange, with dark brown words on it | system, semibold titles |
+| Noir (style theme) | pure black, or its white twin | no sheets as such: a hairline edge, no shadow, radius 0, rules instead of cards, the open row inverted | one red: the primary's dot, unread, today, now, late; everything else ink | Helvetica Neue: light giant capitals for titles, capitals for labels, sentence case for running text |
 
 Bento's in-flow cards (the brief, the waiting reply, notes) take its lilac tint, the source's colour for messages. Calendar colours are the person's own and stay as they are in every theme.
 

@@ -571,7 +571,7 @@ private struct WiresView: View {
                 return p
             }
             context.stroke(path(ghosts), with: .color(ink.secondary.opacity(Opacity.disabled / 2)), style: style)
-            context.stroke(path(plain.filter(\.link.done)), with: .color(ink.green), style: style)
+            context.stroke(path(plain.filter(\.link.done)), with: .color(ink.doneMark), style: style)
             let waiting = path(plain.filter { !$0.link.done })
             context.stroke(waiting, with: .color(ink.secondary.opacity(0.42)), style: style)
             context.stroke(path(added), with: .color(ink.accent), style: style)
@@ -610,7 +610,7 @@ private struct PortsView: View {
                 guard let at else { return }
                 let rect = CGRect(x: at.x - d / 2, y: at.y - d / 2, width: d, height: d)
                 context.fill(Path(ellipseIn: rect), with: .color(ink.raised))
-                context.fill(Path(ellipseIn: rect), with: .color(satisfied ? ink.green : ink.secondary.opacity(0.42)))
+                context.fill(Path(ellipseIn: rect), with: .color(satisfied ? ink.doneMark : ink.secondary.opacity(0.42)))
             }
             for card in layout.cards {
                 if card.hasInput { dot(geometry.inPort(card.id), card.inputDone) }
@@ -1241,7 +1241,7 @@ struct MarkerFace<S: InsettableShape>: View {
 
     var body: some View {
         ZStack {
-            shape.fill(state == .done ? ink.green : ink.raised)
+            shape.fill(state == .done ? ink.doneMark : ink.raised)
             switch state {
             case .done:
                 Image(systemName: "checkmark").icon(IconSize.inline - 3, .bold).foregroundStyle(ink.paper)
@@ -1249,7 +1249,7 @@ struct MarkerFace<S: InsettableShape>: View {
                 shape.strokeBorder(ink.accent, lineWidth: Stroke.ring)
                 shape.fill(ink.accent).padding(Space.xs - 1)
             case .canStart:
-                shape.strokeBorder(ink.accent, lineWidth: Stroke.focus)
+                shape.strokeBorder(ink.choiceMark, lineWidth: Stroke.focus)
             case .waiting:
                 shape.strokeBorder(ink.secondary, style: StrokeStyle(lineWidth: Stroke.focus, dash: [3, 2.5]))
             }

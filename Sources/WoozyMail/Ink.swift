@@ -60,6 +60,9 @@ struct MailInk: Equatable {
     var face: TypeFace = .system
     /// Nil: toasts are floating cards in this ink.
     var toast: ToastColours?
+    /// How the theme draws beyond colour: type roles, controls, cards, selection, links, icons, dots, pictures. Classic's
+    /// defaults leave everything as Classic draws it.
+    var style: ThemeStyle = .classic
 
     /// Classic's measured colours. Body text clears 4.5:1 on the surface in both appearances; Increase Contrast firms every edge.
     static func classic(dark: Bool, increaseContrast ic: Bool) -> MailInk {
@@ -236,25 +239,41 @@ enum TypeStyle {
 private struct Typed: ViewModifier {
     var style: TypeStyle
     var weight: Font.Weight
+    /// Nil: the style's own role (titles display, the rest body).
+    var role: ThemeStyle.Role?
     @Environment(\.ink) private var ink
 
     func body(content: Content) -> some View {
+        let role = role ?? style.role
         content
-            .font(ink.font(style, weight))
-            .lineSpacing(style.lineSpacing)
-            .tracking(ink.tracking(style))
+            .font(ink.font(style, weight, role: role))
+            .lineSpacing(ink.lineSpacing(style, role: role))
+            .tracking(ink.tracking(style, role: role))
+            .roleCase(role)
+    }
+}
+
+/// A symbol at a size, at the theme's icon weight when it has one.
+private struct Iconed: ViewModifier {
+    var size: CGFloat
+    var weight: Font.Weight
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: ink.style.iconWeight ?? weight))
     }
 }
 
 extension View {
     /// Text in the scale: the theme's face at the style's size, weight and line spacing.
-    func type(_ style: TypeStyle, _ weight: Font.Weight = .regular) -> some View {
-        modifier(Typed(style: style, weight: weight))
+    func type(_ style: TypeStyle, _ weight: Font.Weight = .regular, role: ThemeStyle.Role? = nil) -> some View {
+        modifier(Typed(style: style, weight: weight, role: role))
     }
 
-    /// A symbol at one of the two icon sizes, medium weight unless a state needs another.
+    /// A symbol at one of the two icon sizes, medium weight unless a state needs another (or the theme draws all its symbols
+    /// at one weight).
     func icon(_ size: CGFloat, _ weight: Font.Weight = .medium) -> some View {
-        font(.system(size: size, weight: weight))
+        modifier(Iconed(size: size, weight: weight))
     }
 }
 
@@ -364,8 +383,15 @@ struct Elevated: ViewModifier {
         content.background {
             switch level {
             case .flat:
-                shape.fill(fill ?? .clear)
-                    .overlay { if ink.increaseContrast { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+                if ink.style.cards == .ruled, fill != nil {
+                    // A ruled style: the card is the area between a hairline above and one below.
+                    Color.clear
+                        .overlay(alignment: .top) { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
+                        .overlay(alignment: .bottom) { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
+                } else {
+                    shape.fill(fill ?? .clear)
+                        .overlay { if ink.increaseContrast { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+                }
             case .object:
                 shape.fill(fill ?? ink.raised)
                     // In dark mode the rim barely shows on paper, so the open row and the task row take the rule, as floating cards do.

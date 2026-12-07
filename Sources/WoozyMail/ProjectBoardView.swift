@@ -49,7 +49,7 @@ private struct BoardColumnView: View {
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(spacing: Space.s) {
                 Dot(color: column.standing.colour(ink), size: 9)
-                Text(column.standing.label).type(.note, .semibold).foregroundStyle(ink.secondary)
+                Text(column.standing.label).type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
                 Text("\(rows.count)").type(.note).foregroundStyle(ink.secondary).monospacedDigit()
             }
             .frame(minHeight: Height.compact)
@@ -103,7 +103,9 @@ private struct BoardCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Space.s + Space.hair)
         .padding(.horizontal, Edge.hang)
-        .background(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous).fill(hovering ? ink.hover : ink.wash))
+        .background(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous).fill(ink.style.cards == .ruled ? (hovering ? ink.hover : .clear) : (hovering ? ink.hover : ink.wash)))
+        // A ruled style: the card is an outline.
+        .overlay { if ink.style.cards == .ruled { Rectangle().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
         .onHover { hovering = $0 }
         .liveOnly {
             $0.onDrag {

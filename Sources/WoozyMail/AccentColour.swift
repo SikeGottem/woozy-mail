@@ -67,7 +67,10 @@ enum AccentColour {
         // The fill: as far as needed for the floor on every surface, then on, if neither black nor white reads on it yet.
         let fill = nudge(solid, lighter: dark) { clears($0, floors.fill) && bestInk(on: $0).1 >= 4.5 }
         let text = nudge(solid, lighter: dark) { clears($0, floors.text) }
-        let toast = toastFill.map { ground in nudge(solid, lighter: true) { Contrast.ratio($0, on: ground) >= floors.text } }
+        // Toward white on a dark toast, toward black on a light one.
+        let toast = toastFill.map { ground in
+            nudge(solid, lighter: ground.luminance < 0.18) { Contrast.ratio($0, on: ground) >= floors.text }
+        }
         return Derived(fill: fill, onFill: bestInk(on: fill).0, text: text, toastAction: toast)
     }
 

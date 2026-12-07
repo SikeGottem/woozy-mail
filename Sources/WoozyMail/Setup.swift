@@ -66,7 +66,7 @@ struct SetupCard: View {
             field("Sign-off for people you know", text: casual, placeholder: "Cheers, Alex C", field: .casual)
             field("Sign-off for formal mail", text: formal, placeholder: "Kind Regards, Alex", field: .formal)
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("How you write").type(.note, .semibold).foregroundStyle(ink.secondary)
+                Text("How you write").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
                 LineField(label: "How you write", text: style, placeholder: "A few lines on how your emails sound", focus: $focus, field: Field.style,
                           width: nil, style: .note, lines: 4...9)
                 Text("In your own words. The draft is written to sound like this.").type(.note).foregroundStyle(ink.secondary)
@@ -93,7 +93,7 @@ struct SetupCard: View {
 
     private func field(_ label: String, text: Binding<String>, placeholder: String, field: Field) -> some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text(label).type(.note, .semibold).foregroundStyle(ink.secondary)
+            Text(label).type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             LineField(label: label, text: text, placeholder: placeholder, focus: $focus, field: field, width: nil)
         }
     }

@@ -8,10 +8,11 @@ extension ProjectsModel.Standing {
     /// The dot that stands for this standing in a menu word.
     func colour(_ ink: MailInk) -> Color {
         switch self {
-        case .doingNow, .canStart: ink.accent
+        case .doingNow: ink.accent
+        case .canStart: ink.choiceMark
         // The prototype's waiting dot is the rule colour: quiet, so what can be picked stands out.
         case .waiting: ink.rule
-        case .done: ink.green
+        case .done: ink.doneMark
         }
     }
 }
@@ -174,7 +175,7 @@ struct ProjectTableView: View {
             Text("Due").frame(width: dueWidth, alignment: .leading)
             if wide { Text("After").frame(width: afterWidth, alignment: .leading) }
         }
-        .type(.note, .semibold)
+        .type(.note, .semibold, role: .label)
         .foregroundStyle(ink.secondary)
         .padding(.top, Space.xl)
         .padding(.bottom, Space.s)
@@ -204,7 +205,7 @@ private struct TableSectionHeader: View {
             HStack(spacing: Space.s) {
                 if section.standing == nil { TaskProjectMark(project: section.project) }
                 else if let standing = section.standing { Dot(color: standing.colour(ink), size: 9) }
-                Text(section.title).type(.note, .semibold).foregroundStyle(ink.secondary)
+                Text(section.title).type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
                 Text(Self.count(section)).type(.note).foregroundStyle(ink.secondary).monospacedDigit()
                 Spacer(minLength: 0)
             }

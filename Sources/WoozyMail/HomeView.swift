@@ -10,13 +10,17 @@ struct HomeScreen: View {
     @Environment(\.accentHex) private var accentHex
     @Environment(\.isSnapshot) private var isSnapshot
 
+    private var look: HomeLook {
+        HomeLook.make(ink: ink, picked: AccentColour.parse(accentHex), picture: model.homeBackdrop.map { ($0.bright, $0.dark) })
+    }
+
     /// The panel starts under the title bar's switch.
     static let top: CGFloat = 44
     private static let gap: CGFloat = 8
 
     var body: some View {
         let content = model.homeContent
-        let look = HomeLook.make(ink: ink, picked: AccentColour.parse(accentHex), picture: model.homeBackdrop.map { ($0.bright, $0.dark) })
+        let look = self.look
         let shape = RoundedRectangle(cornerRadius: ink.radius.sheet, style: .continuous)
         ZStack {
             HomeBackdrop(look: look, picture: model.homeBackdrop)
@@ -87,9 +91,10 @@ struct HomeScreen: View {
                 Text(content.month)
                 Text(content.day)
             }
-            .font(ink.face.font(size: size, weight: .heavy))
-            .tracking(-1)
-            .foregroundStyle(.white)
+            .font(ink.displayFont(size: size, weight: .heavy))
+            .tracking(ink.style.display.tracking.map { $0 * size * ink.style.display.scale } ?? -1)
+            .roleCase(.display)
+            .foregroundStyle(look.loudWords)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
             .padding(.top, Space.l)
@@ -97,11 +102,11 @@ struct HomeScreen: View {
             .accessibilityLabel("\(content.month) \(content.day)")
             Text(content.dateLine)
                 .type(.body)
-                .foregroundStyle(.white.opacity(HomeLook.quiet))
+                .foregroundStyle(look.quietWords)
                 .padding(.top, Space.s)
             Text(content.sentence)
                 .type(.body)
-                .foregroundStyle(.white)
+                .foregroundStyle(look.loudWords)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Space.xl)
             if narrow {
@@ -124,14 +129,15 @@ struct HomeScreen: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 HomeLabel(text: next.label)
                 Text(next.figure)
-                    .font(ink.face.font(size: HomeType.figure, weight: .heavy))
-                    .tracking(-0.5)
-                    .foregroundStyle(.white)
+                    .font(ink.displayFont(size: HomeType.figure, weight: .heavy))
+                    .tracking(ink.style.display.tracking.map { $0 * HomeType.figure * ink.style.display.scale } ?? -0.5)
+                    .roleCase(.display)
+                    .foregroundStyle(look.loudWords)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 Text(next.title)
                     .type(.body)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(look.loudWords)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
@@ -159,6 +165,7 @@ struct HomeScreen: View {
 // MARK: - Middle: Needs you
 
 private struct NeedsColumn: View {
+    @Environment(\.homeLook) private var look
     @Bindable var model: AppModel
     var content: HomeContent
     @Environment(\.ink) private var ink
@@ -170,7 +177,7 @@ private struct NeedsColumn: View {
             if content.cards.isEmpty {
                 Text("Nobody is waiting on you.")
                     .type(.body)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(look.loudWords)
                 if !content.reading.isEmpty {
                     HomeLabel(text: "Just for reading").padding(.top, Space.xl)
                     HomeList(rows: content.reading) { model.openHome($0) }
@@ -183,7 +190,7 @@ private struct NeedsColumn: View {
                     Button { model.openMoreNeeding() } label: {
                         Text("\(content.more) more")
                             .type(.note, .semibold)
-                            .foregroundStyle(.white.opacity(HomeLook.quiet))
+                            .foregroundStyle(look.quietWords)
                             .padding(.vertical, Space.xs)
                             .contentShape(Rectangle())
                     }
@@ -202,6 +209,7 @@ private struct NeedsColumn: View {
 // MARK: - Right: two quiet lists
 
 private struct SideLists: View {
+    @Environment(\.homeLook) private var look
     @Bindable var model: AppModel
     var content: HomeContent
 
@@ -242,7 +250,7 @@ private struct SideLists: View {
     private func quiet(_ words: String) -> some View {
         Text(words)
             .type(.note)
-            .foregroundStyle(.white.opacity(HomeLook.quiet))
+            .foregroundStyle(look.quietWords)
             .padding(.top, Space.m)
     }
 }
@@ -251,23 +259,26 @@ private struct SideLists: View {
 
 /// A label in the app's own section style: note, semibold, sentence case, in quiet white, read as a heading.
 struct HomeLabel: View {
+    @Environment(\.homeLook) private var look
     var text: String
 
     var body: some View {
         Text(text)
-            .type(.note, .semibold)
-            .foregroundStyle(.white.opacity(HomeLook.quiet))
+            .type(.note, .semibold, role: .label)
+            .foregroundStyle(look.quietWords)
             .lineLimit(1)
+            .modifier(SpokenAsWritten(words: text))
             .accessibilityAddTraits(.isHeader)
     }
 }
 
 /// A hairline between columns (or between stacked blocks in a narrow window).
 private struct HomeHairline: View {
+    @Environment(\.homeLook) private var look
     var vertical: Bool
 
     var body: some View {
-        Rectangle().fill(.white.opacity(HomeLook.hairline))
+        Rectangle().fill(look.hairlineColour)
             .frame(width: vertical ? 0.5 : nil, height: vertical ? nil : 0.5)
             .frame(maxWidth: vertical ? nil : .infinity, maxHeight: vertical ? .infinity : nil)
             .accessibilityHidden(true)
@@ -306,9 +317,12 @@ private struct HomeCard: View {
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.s)
             .frame(minHeight: HomeSpace.card)
-            .background(shape.fill(look.card.with(alpha: min(1, look.card.a + (hovering ? 0.06 : 0))).color))
+            .background(shape.fill(ink.style.cards == .ruled ? look.loudWords.opacity(hovering ? 0.06 : 0)
+                                   : look.card.with(alpha: min(1, look.card.a + (hovering ? 0.06 : 0))).color))
+            // A ruled style: the cards are rows on rules.
+            .rowRule()
             .overlay {
-                if picked { shape.inset(by: -3).strokeBorder(.white.opacity(0.9), lineWidth: Stroke.ring) }
+                if picked { shape.inset(by: -3).strokeBorder(look.loudWords.opacity(0.9), lineWidth: Stroke.ring) }
             }
             .contentShape(shape)
         }
@@ -329,19 +343,31 @@ private struct HomeCardPill: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        Text(pill.words)
-            .type(.small, .semibold)
-            .foregroundStyle(pill.filled ? ink.onAccent : ink.primary)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, Space.s)
-            .frame(height: HomeSpace.pillHeight)
-            .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(pill.filled ? ink.accent : ink.selection))
+        if ink.style.cards == .ruled {
+            // A ruled style: an underlined word, red only when it is pressing.
+            Text(pill.words)
+                .type(.small, .regular, role: .label)
+                .underline()
+                .foregroundStyle(pill.filled ? ink.accentText : ink.primary)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(height: HomeSpace.pillHeight)
+        } else {
+            Text(pill.words)
+                .type(.small, .semibold)
+                .foregroundStyle(pill.filled ? ink.onAccent : ink.primary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, Space.s)
+                .frame(height: HomeSpace.pillHeight)
+                .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(pill.filled ? ink.accent : ink.selection))
+        }
     }
 }
 
 /// A quiet list straight on the panel: its mark, a white title of up to two lines, a quiet meta line, hairlines between.
 private struct HomeList: View {
+    @Environment(\.homeLook) private var look
     var rows: [HomeContent.Row]
     var open: (HomeContent.Row.Opens) -> Void
 
@@ -349,7 +375,7 @@ private struct HomeList: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 {
-                    Rectangle().fill(.white.opacity(HomeLook.hairline)).frame(height: 0.5).accessibilityHidden(true)
+                    Rectangle().fill(look.hairlineColour).frame(height: 0.5).accessibilityHidden(true)
                 }
                 HomeListRow(row: row) { open(row.opens) }
             }
@@ -359,6 +385,7 @@ private struct HomeList: View {
 }
 
 private struct HomeListRow: View {
+    @Environment(\.homeLook) private var look
     var row: HomeContent.Row
     var open: () -> Void
     @Environment(\.ink) private var ink
@@ -372,14 +399,14 @@ private struct HomeListRow: View {
                 VStack(alignment: .leading, spacing: Space.hair) {
                     Text(row.title)
                         .type(.note, row.now ? .semibold : .regular)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(look.loudWords)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                     if let meta = row.meta {
                         Text(meta)
                             .type(.small)
-                            .foregroundStyle(.white.opacity(HomeLook.quiet))
+                            .foregroundStyle(look.quietWords)
                             .lineLimit(1)
                     }
                 }
@@ -388,7 +415,7 @@ private struct HomeListRow: View {
             .padding(.vertical, Space.m - 2)
             .background {
                 RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
-                    .fill(.white.opacity(hovering ? 0.08 : 0))
+                    .fill(look.loudWords.opacity(hovering ? 0.08 : 0))
                     .padding(.horizontal, -Space.s)
             }
             .contentShape(Rectangle())
@@ -409,7 +436,7 @@ private struct HomeListRow: View {
             Text(time)
                 .type(.small, row.now ? .semibold : .regular)
                 .monospacedDigit()
-                .foregroundStyle(.white.opacity(row.now ? 1 : HomeLook.quiet))
+                .foregroundStyle(row.now ? look.loudWords : look.quietWords)
                 .lineLimit(1)
                 .frame(width: HomeSpace.timeColumn, alignment: .leading)
         case .project(let project):
@@ -418,7 +445,7 @@ private struct HomeListRow: View {
             square(ink.accountDot(account))
         case .todo:
             // The app's own to-do circle. A click here opens Tasks; it never ticks the task.
-            Circle().strokeBorder(.white.opacity(HomeLook.quiet), lineWidth: Stroke.outline)
+            Circle().strokeBorder(look.quietWords, lineWidth: Stroke.outline)
                 .frame(width: HomeSpace.todoCircle, height: HomeSpace.todoCircle)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
         }
@@ -454,6 +481,7 @@ private struct HomeListRow: View {
 private struct HomeBackdrop: View {
     var look: HomeLook
     var picture: HomePicture?
+    @Environment(\.ink) private var ink
 
     var body: some View {
         GeometryReader { proxy in
@@ -467,10 +495,12 @@ private struct HomeBackdrop: View {
                         .frame(width: size.width, height: size.height)
                         // A small still (an Aerial's) is spread a long way: blur it until its pixels are gone.
                         .blur(radius: picture.image.width < 900 ? 28 : 6, opaque: true)
+                        .pictureTreatment(ink.style)
                         .clipped()
                     // Darken the picture itself first, so the veil can stay light.
                     Color(white: look.darken).blendMode(.multiply)
-                    HomeLook.pictureVeil.with(alpha: look.veilOpacity).color
+                    look.veil.with(alpha: look.veilOpacity).color
+                    FilmGrain(strength: ink.style.grain)
                 }
             }
             .compositingGroup()
@@ -482,6 +512,7 @@ private struct HomeBackdrop: View {
 /// The keyboard focus ring on Home: white, since the accent may not read on the panel; drawn only with keyboard navigation
 /// on, as `FocusRing` is.
 private struct HomeFocusRing: ViewModifier {
+    @Environment(\.homeLook) private var look
     var radius: CGFloat
     @Environment(\.isFocused) private var focused
 
@@ -489,7 +520,7 @@ private struct HomeFocusRing: ViewModifier {
         content.overlay {
             if FocusRing.draws(focused: focused, keyboardNavigation: NSApplication.shared.isFullKeyboardAccessEnabled) {
                 RoundedRectangle(cornerRadius: radius + 2, style: .continuous)
-                    .strokeBorder(.white.opacity(0.9), lineWidth: Stroke.ring)
+                    .strokeBorder(look.loudWords.opacity(0.9), lineWidth: Stroke.ring)
                     .padding(-2 - Stroke.ring / 2)
                     .allowsHitTesting(false)
             }
