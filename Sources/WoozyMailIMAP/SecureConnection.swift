@@ -121,24 +121,12 @@ final class SecureConnection: @unchecked Sendable {
     /// One line, but when it runs past `maxLength` its start is dropped while reading on to its end (up to `skipLimit`
     /// bytes in all), so the stream stays in step. `truncated` says so; `line` is then only the line's last part.
     func readLine(maxLength: Int, skipLimit: Int) async throws -> (line: Data, truncated: Bool) {
-        var truncated = false
-        var skipped = 0
+        var skipper = OverlongLine()
         while true {
-            if let range = buffer.firstRange(of: Data([13, 10])) {
-                let line = buffer[buffer.startIndex..<range.lowerBound]
-                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
-                return (Data(line), truncated)
-            }
-            if buffer.count > maxLength {
-                // Keep the last byte: it may be the CR of a CRLF split across reads.
-                let drop = buffer.count - 1
-                skipped += drop
-                guard skipped <= skipLimit else {
-                    close()
-                    throw MailError("The mail server sent a line far too long to read.")
-                }
-                buffer.removeFirst(drop)
-                truncated = true
+            if let line = skipper.take(from: &buffer, maxLength: maxLength) { return line }
+            guard skipper.skipped <= skipLimit else {
+                close()
+                throw MailError("The mail server sent a line far too long to read.")
             }
             try await fill()
         }
@@ -285,6 +273,32 @@ final class SecureConnection: @unchecked Sendable {
             return MailError("Couldn't connect securely to \(host). It may not support TLS on port \(port).")
         }
         return MailError("Lost the connection to \(host).", noAnswer: true)
+    }
+}
+
+/// Reads one line out of a buffer that grows read by read, dropping the start of a line that runs past `maxLength`.
+/// The last `keep` bytes always stay: a line's end may be a literal marker like "{12345}" split across two reads, and if
+/// its "{" were dropped the n bytes after it would be read as protocol lines, which a sender could fill with fake answers.
+struct OverlongLine {
+    /// Longer than any CR LF or literal marker ("{" + ten digits + "+}" is 13 bytes).
+    static let keep = 32
+    private(set) var skipped = 0
+    private(set) var truncated = false
+
+    /// The line, without its CR LF, when the buffer holds its end; else nil after trimming an overlong start.
+    mutating func take(from buffer: inout Data, maxLength: Int) -> (line: Data, truncated: Bool)? {
+        if let range = buffer.firstRange(of: Data([13, 10])) {
+            let line = buffer[buffer.startIndex..<range.lowerBound]
+            buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+            return (Data(line), truncated)
+        }
+        if buffer.count > max(maxLength, Self.keep) {
+            let drop = buffer.count - Self.keep
+            skipped += drop
+            buffer.removeFirst(drop)
+            truncated = true
+        }
+        return nil
     }
 }
 

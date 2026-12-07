@@ -449,12 +449,34 @@ final class IMAPClient: @unchecked Sendable {
         } else if capabilities.contains("UIDPLUS") {
             let toCopy = uids.filter { !alreadyCopied.contains($0) }
             // A refused COPY throws here, before anything is marked or expunged.
-            if !toCopy.isEmpty { try await command([.text("UID COPY \(Self.set(toCopy)) ")] + mailboxArgument(mailbox)) }
+            if !toCopy.isEmpty {
+                let copied = try await command([.text("UID COPY \(Self.set(toCopy)) ")] + mailboxArgument(mailbox))
+                // An OK alone doesn't prove the copies exist. UIDPLUS servers name what they copied (COPYUID); without that
+                // naming every UID about to be removed, nothing is marked or expunged.
+                guard let source = Self.copyUIDSource(copied.text), Set(toCopy).isSubset(of: source) else {
+                    throw MailError("The mail server didn't confirm the copy to the archive, so nothing was removed from the inbox.")
+                }
+            }
             try await command([.text("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")])
             try await command([.text("UID EXPUNGE \(set)")])
         } else {
             throw MailError("This mail server can't move mail without risking other deleted mail, so nothing was moved.")
         }
+    }
+
+    /// The source UIDs of a "[COPYUID <validity> <source> <destination>]" response code, or nil when there is none.
+    static func copyUIDSource(_ text: String) -> Set<Int>? {
+        guard let open = text.range(of: "[COPYUID ", options: .caseInsensitive),
+              let close = text[open.upperBound...].firstIndex(of: "]") else { return nil }
+        let words = text[open.upperBound..<close].split(separator: " ")
+        guard words.count == 3, Int(words[0]) != nil else { return nil }
+        var out: Set<Int> = []
+        for piece in words[1].split(separator: ",") {
+            let bounds = piece.split(separator: ":").compactMap { Int($0) }
+            guard bounds.count == 1 || bounds.count == 2, let low = bounds.min(), let high = bounds.max(), high - low < 100_000 else { return nil }
+            out.formUnion(low...high)
+        }
+        return out
     }
 
     func append(_ mailbox: String, flags: [String], message: Data) async throws {

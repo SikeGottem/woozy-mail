@@ -154,15 +154,20 @@ public struct IMAPProvider: MailProvider {
         try await buildWithSources(client, id: id, messages: messages, flags: flags, boxes: boxes).thread
     }
 
-    /// One copy of the same message kept in two mailboxes (the user's reply in Sent and, cc'd to themselves, in the Inbox):
-    /// same Message-ID, same sender and same Date header. Copies that differ in any of these are all shown. The Inbox copy wins.
-    static func collapsingCopies(_ messages: [StoredMessage]) -> [StoredMessage] {
-        var seen: Set<String> = []
-        let inboxFirst = messages.sorted { ($0.location.mailbox.uppercased() == "INBOX" ? 0 : 1) < ($1.location.mailbox.uppercased() == "INBOX" ? 0 : 1) }
-        return inboxFirst.filter { m in
-            guard let id = m.messageID else { return true }
-            let key = [id.lowercased(), (m.from?.email ?? "").lowercased(), m.headers.first("Date") ?? ""].joined(separator: "\u{1F}")
-            return seen.insert(key).inserted
+    /// The user's own message kept twice: in Sent, and echoed into another mailbox (cc'd to themselves, a list's copy).
+    /// Only then is one copy hidden: the Sent copy must be from the account's own address, and the other must match it in
+    /// Message-ID, sender, Date header and size. Message-ID, sender and Date can all be written by anyone, so two copies
+    /// anywhere else are always both shown. The Sent copy is the one hidden.
+    static func collapsingCopies(_ messages: [StoredMessage], sent: String?, me: Set<String>) -> [StoredMessage] {
+        guard let sent else { return messages }
+        func key(_ m: StoredMessage) -> String? {
+            guard let id = m.messageID else { return nil }
+            return [id.lowercased(), (m.from?.email ?? "").lowercased(), m.headers.first("Date") ?? "", String(m.size)].joined(separator: "\u{1F}")
+        }
+        let elsewhere = Set(messages.filter { $0.location.mailbox != sent }.compactMap(key))
+        return messages.filter { m in
+            guard m.location.mailbox == sent, me.contains((m.from?.email ?? "").lowercased()), let k = key(m) else { return true }
+            return !elsewhere.contains(k)
         }
     }
 
@@ -183,7 +188,7 @@ public struct IMAPProvider: MailProvider {
         if messages.contains(where: \.unreadable) {
             throw MailError("One email in this conversation is too big or too complex to read here.")
         }
-        let unique = Self.collapsingCopies(messages).sorted { $0.date < $1.date }
+        let unique = Self.collapsingCopies(messages, sent: boxes.sent, me: me).sorted { $0.date < $1.date }
         let ids = Self.appIDs(unique)
         var sources: [String: StoredMessage] = [:]
         var built: [MailMessage] = []
