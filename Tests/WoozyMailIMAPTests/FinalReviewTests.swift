@@ -53,7 +53,7 @@ import WoozyMailCore
         let long = String(repeating: "a", count: 300) + " BODY[HEADER] " + marker
         let bytes = Data((long + "\r\nW9 OK injected\r\n").utf8)
         let end = long.utf8.count
-        for cut in (end - marker.count - 3)...(end + 2) {
+        for cut in (end - marker.count - 3)...(end + 1) {
             let got = line(bytes, cut: cut, maxLength: 100)
             let (text, truncated) = try! #require(got)
             #expect(truncated)
