@@ -200,3 +200,25 @@ private func args(_ rest: [String]) -> [String] { [ctl, "--json"] + rest }
         #expect(error.message.contains("older than Woozy Mail"))
     } catch { Issue.record("wrong error \(error)") }
 }
+
+@Test func settingADueDaySendsItsSourceAndClearingSendsEmptyDayAndTime() async throws {
+    let runner = ok(#"{"ok":true,"change_id":"c9"}"#)
+    let b = bridge(runner)
+    #expect(try await b.setDue(task: 7, day: "2026-12-11") == "c9")
+    _ = try await b.setDue(task: 7, day: nil)
+    #expect(runner.calls.map(\.arguments) == [
+        args(["update-task", "7", "--due-date=2026-12-11", "--due-source=Set in Woozy Mail's Tasks screen."]),
+        args(["update-task", "7", "--due-date=", "--due-time="]),
+    ])
+}
+
+@Test func aRepeatingTasksRefusalToLoseItsDateComesBackInTheEnginesWords() async {
+    let words = "A repeating task needs a due date. Pass due_date for the next one, or stop the repeat first (recurring set to an empty string)."
+    let runner = StdinRunner { _ in ShellResult(status: 2, stdout: "{\"ok\":false,\"refused\":\"\(words)\"}", stderr: "") }
+    do {
+        _ = try await bridge(runner).setDue(task: 7, day: nil)
+        Issue.record("expected a refusal")
+    } catch let error as MailError {
+        #expect(error.message == "Woozy Todo said: \(words)")
+    } catch { Issue.record("wrong error \(error)") }
+}

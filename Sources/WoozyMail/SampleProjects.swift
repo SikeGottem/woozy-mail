@@ -290,6 +290,14 @@ final class SampleProjects: ProjectSource, @unchecked Sendable {
         }.changeID
     }
 
+    func setDue(task: Int, day: String?) async throws -> String? {
+        try write { world in
+            guard world.items[task] != nil else { throw MailError("There is no task \(task).") }
+            if let day, Sydney.date(fromDay: day) == nil { throw MailError("A due date must be a real day, like 2026-12-09.") }
+            world.items[task]?.dueDate = day
+        }.changeID
+    }
+
     func reorder(ids: [Int]) async throws -> String? {
         try write { world in
             for (index, id) in ids.enumerated() where world.items[id] != nil { world.items[id]?.sortOrder = index }

@@ -123,6 +123,10 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
         try writing { try $0.rename(task: Int64(task), title: title) }
     }
 
+    public func setDue(task: Int, day: String?) async throws -> String? {
+        try writing { try $0.setDue(task: Int64(task), day: day) }
+    }
+
     public func reorder(ids: [Int]) async throws -> String? {
         try writing { try $0.reorder(ids: ids.map(Int64.init)) }
     }

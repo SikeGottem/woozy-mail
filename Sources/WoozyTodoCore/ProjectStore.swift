@@ -362,6 +362,40 @@ public final class ProjectStore: @unchecked Sendable {
         }.changeID
     }
 
+    /// A task's due day (`yyyy-MM-dd`), or none with nil, which clears the time as well. Setting a day leaves the time alone. A
+    /// repeating task keeps a date: the engine's refusal, in the same words. Unchanged is no change.
+    public func setDue(task: Int64, day: String?) throws -> String? {
+        try write { connection, change in
+            if let day, !Self.isDay(day) { throw ProjectStoreError("A due date must be a real day, like 2026-12-09.") }
+            guard let row = try connection.rows("SELECT due_date, due_time, recurring, status FROM tasks WHERE id = ?", [.int(task)], {
+                (due: $0.text(0), time: $0.text(1), repeats: $0.text(2) ?? "", status: $0.text(3) ?? "todo")
+            }).first else { throw Self.noTask }
+            if day == nil, !row.repeats.trimmingCharacters(in: .whitespaces).isEmpty {
+                throw ProjectStoreError("A repeating task needs a due date. Pick another day, or stop the repeat first.")
+            }
+            guard (row.due ?? "") != (day ?? "") || (day == nil && row.time != nil) else { return }
+            try change.task(task)
+            if let day {
+                try connection.run("UPDATE tasks SET due_date = ?, updated_at = datetime('now') WHERE id = ?", [.text(day), .int(task)])
+            } else {
+                try connection.run("UPDATE tasks SET due_date = NULL, due_time = NULL, updated_at = datetime('now') WHERE id = ?", [.int(task)])
+            }
+            try database.writeLog(connection, taskID: task, action: "metadata_updated", from: row.status, to: row.status,
+                                  note: day.map { "Due date set to \($0) in Woozy Mail by explicit user action." }
+                                      ?? "Due date cleared in Woozy Mail by explicit user action.")
+        }.changeID
+    }
+
+    /// Whether `day` is a real `yyyy-MM-dd` day.
+    static func isDay(_ day: String) -> Bool {
+        guard day.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else { return false }
+        let calendar = sydneyCalendar()
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return false }
+        let back = calendar.dateComponents([.year, .month, .day], from: date)
+        return back.year == parts[0] && back.month == parts[1] && back.day == parts[2]
+    }
+
     /// sort_order 0..n for these ids in this order. Unknown ids are passed over.
     public func reorder(ids: [Int64]) throws -> String? {
         try write { connection, change in try reorder(connection, change: change, ids: ids) }.changeID

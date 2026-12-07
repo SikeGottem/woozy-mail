@@ -152,6 +152,53 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertEqual(try count("SELECT COUNT(*) FROM projects"), 1)
     }
 
+    private func exec(_ sql: String) {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+    }
+
+    private func due(_ id: Int64) throws -> String {
+        try TodoDatabase(url: url).connect(readOnly: true).rows("SELECT COALESCE(due_date, '-') || ' ' || COALESCE(due_time, '-') FROM tasks WHERE id = \(id)") { $0.text(0) ?? "" }.first ?? ""
+    }
+
+    func testSetDueSetsClearsAndUndoesInOneChangeEach() throws {
+        let mail = ProjectStore(database: TodoDatabase(url: url))
+        let step = try mail.addStep(projectID: nil, title: "Draw the cover", after: [], idea: false).value
+        exec("UPDATE tasks SET due_time = '17:30' WHERE id = \(step)")
+        let logs = try count("SELECT COUNT(*) FROM task_logs")
+
+        let set = try XCTUnwrap(mail.setDue(task: step, day: "2026-12-11"))
+        XCTAssertEqual(try due(step), "2026-12-11 17:30", "setting a day leaves the time alone")
+        XCTAssertEqual(try count("SELECT COUNT(*) FROM task_logs"), logs + 1)
+        XCTAssertNil(try mail.setDue(task: step, day: "2026-12-11"), "the same day is no change")
+
+        let cleared = try XCTUnwrap(mail.setDue(task: step, day: nil))
+        XCTAssertEqual(try due(step), "- -", "clearing takes the time too")
+        XCTAssertNil(try mail.setDue(task: step, day: nil))
+
+        try mail.undo(changeID: cleared)
+        XCTAssertEqual(try due(step), "2026-12-11 17:30")
+        try mail.undo(changeID: set)
+        XCTAssertEqual(try due(step), "- 17:30")
+    }
+
+    func testSetDueRefusesANonDayAndARepeatingTaskLosingItsDate() throws {
+        let mail = ProjectStore(database: TodoDatabase(url: url))
+        let step = try mail.addStep(projectID: nil, title: "Water the plants", after: [], idea: false).value
+        XCTAssertThrowsError(try mail.setDue(task: step, day: "2026-02-31"))
+        XCTAssertThrowsError(try mail.setDue(task: step, day: "tomorrow"))
+        XCTAssertThrowsError(try mail.setDue(task: 9999, day: "2026-12-11"))
+        _ = try mail.setDue(task: step, day: "2026-12-11")
+        exec("UPDATE tasks SET recurring = 'weekly_mon' WHERE id = \(step)")
+        XCTAssertThrowsError(try mail.setDue(task: step, day: nil)) {
+            XCTAssertEqual(($0 as? ProjectStoreError)?.message, "A repeating task needs a due date. Pick another day, or stop the repeat first.")
+        }
+        XCTAssertEqual(try due(step), "2026-12-11 -")
+        XCTAssertNotNil(try mail.setDue(task: step, day: "2026-12-18"), "another day is fine")
+    }
+
     func testAWriteThatChangesNothingHasNoChangeAndWritesNoLog() throws {
         let mail = ProjectStore(database: TodoDatabase(url: url))
         let step = try mail.addStep(projectID: nil, title: "Water the plants", after: [], idea: false)
