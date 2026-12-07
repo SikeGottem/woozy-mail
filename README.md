@@ -72,16 +72,81 @@ the one part that takes a few minutes, and it is done in Terminal.
    gog auth credentials set ~/Downloads/client_secret_*.json
    ```
 
-3. Sign in to your Gmail. A browser window opens for Google's own sign-in:
+3. In Woozy Mail, open **Woozy Mail > Mail Accounts…**, pick **Gmail**, type your address and click
+   **Add Gmail account**. Your browser opens on Google's own sign-in page; sign in there. (This runs
+   `gog auth add you@gmail.com --services gmail,calendar` for you; typing that in Terminal does the same.) Your inbox
+   appears without a relaunch, and your Google Calendar with it.
 
-   ```sh
-   gog auth add you@gmail.com --services gmail,calendar
-   ```
+Your Google password and tokens stay with gog and Google; Woozy Mail never sees them.
 
-4. Quit and reopen Woozy Mail. Your inbox appears, and your Google Calendar with it.
+## Connect more accounts
 
-A second address is another `gog auth add`. Your Google password and tokens stay with gog and Google; Woozy Mail never
-sees them.
+Every account feeds the one inbox. **Woozy Mail > Mail Accounts…** is the one place for them: each account with its
+address, kind, name and dot colour, and whether its last fetch worked. **Rename** changes the name beside its dot, the eight
+dots pick its colour, and **Remove** takes it out. Adding, renaming and removing reach the running app at once; there is no
+need to reopen it.
+
+- **Another Gmail:** pick **Gmail**, type the address, click **Add Gmail account**, and sign in to that Google account in
+  the browser that opens (pick the right one if the browser is signed in to several). If no browser opens, the window
+  offers Google's sign-in page that gog printed. **Cancel** stops it; after five minutes it stops by itself. If gog isn't
+  installed or has no Google sign-in key yet, the window shows steps 1 and 2 above instead.
+- **Outlook / Microsoft 365** (a university or work account, or a personal Outlook.com one): see
+  [Connect Outlook or Microsoft 365](#connect-outlook-or-microsoft-365) below.
+- **iCloud, Fastmail, Yahoo or anything else with IMAP:** pick **Other (IMAP)**; see the IMAP section below.
+
+**Removing** works differently for each kind, and the window says which:
+
+- **Gmail** is only hidden from Woozy Mail. gog keeps its Google sign-in, because other tools on this Mac (and gog's own
+  commands) may use it. **Show again** brings it back without signing in. To sign it out of gog as well, run
+  `gog auth remove you@gmail.com` in Terminal.
+- **Outlook** forgets its sign-in on this Mac (the Keychain item goes). It is not revoked at Microsoft: the account's
+  "apps" page there still lists Woozy Mail until you remove it.
+- **IMAP** takes out its settings and its app password.
+
+In every case the account's mail leaves the inbox at once and its copy in `mail.db` on this Mac (the cached mail, its
+summaries and snoozes) is deleted. Nothing changes in the mailbox itself. Removing is refused while an email from that
+account is still waiting out its Undo time.
+
+With two or more accounts, each row in the list has its account's dot beside the time, and the end of the filter line has a
+menu, **All accounts**, that narrows the list to one account (remembered between launches). The headline and the Dock badge
+still count every account. A reply always goes from the account the email came to; a new email starts from the account you
+last sent from, with a **From** menu to change it. The calendar column shows the calendars of every Gmail account shown.
+
+## Connect Outlook or Microsoft 365
+
+> **Not tried against a real Microsoft account yet.** A university's IT can block it; if they do, forwarding that mail to
+> one of your Gmail accounts works instead.
+
+Microsoft asks every app that reads mail to be registered, and Woozy Mail has no registration built in (an open-source app
+can't keep one safely). So you make a free one of your own, once, in about ten minutes:
+
+1. Open <https://entra.microsoft.com> and sign in with a **personal** Microsoft account (Outlook.com, Hotmail, Live) or any
+   account that may register apps. A university account usually can't. If it asks you to create a tenant or directory
+   first, do that; it is free.
+2. **App registrations > New registration.** Name it `Woozy Mail`. Under **Supported account types** pick
+   **Accounts in any organizational directory and personal Microsoft accounts** (multitenant and personal). Your university
+   is a different directory from yours, so a single-directory registration can't sign in there. Leave **Redirect URI**
+   empty.
+3. **Authentication > Advanced settings > Allow public client flows: Yes**, then **Save**. Woozy Mail is a public client:
+   it has no secret, so none is made and none is needed.
+4. **API permissions > Add a permission > Microsoft Graph > Delegated permissions**, and add exactly these:
+   - `Mail.ReadWrite`: read your mail, and archive, star and mark read when you click those.
+   - `Mail.Send`: send the replies and emails you click Send on.
+   - `User.Read`: learn the signed-in address, so the right mailbox is listed.
+   - `offline_access`: stay signed in between launches instead of asking every hour.
+
+   No application permissions, no admin-only permissions.
+5. On the registration's **Overview**, copy the **Application (client) ID**.
+6. In Woozy Mail, **Mail Accounts… > Outlook**: paste the ID, pick who signs in (**Work or school** for a university
+   account, **Work, school or personal** if you also want an Outlook.com address, or **One organisation** with your
+   university's domain), give the account a name such as `Uni`, and click **Sign in to Outlook**.
+7. The window shows a short code. Click **Open microsoft.com/devicelogin**, type the code there, and sign in to the
+   account you want. Woozy Mail waits, then adds the account and starts reading it.
+
+The client ID and the choice of who signs in are one setting for every Outlook account; **Change** edits them. If your
+university hasn't allowed outside mail apps, the window says so in plain words ("Your university's or organisation's IT
+has blocked outside mail apps for this account"); only their IT can change that. More on what a university may block, and
+the error codes behind it: [docs/OUTLOOK-SETUP.md](docs/OUTLOOK-SETUP.md).
 
 ## Connect another mail account (IMAP)
 
@@ -90,7 +155,7 @@ for reading and SMTP for sending. Open **Woozy Mail > Mail Accounts…** (or **A
 when nothing is connected), type your address and an **app password**, and click **Add account**. For iCloud, Fastmail
 and Yahoo the servers are filled in for you; for any other address they are guessed (`imap.` and `smtp.` in front of your
 domain), so check them under **Advanced**. **Test** signs in to both servers and signs out without sending anything.
-Reopen Woozy Mail to start reading the new account.
+The new account is read at once, without reopening Woozy Mail.
 
 An **app password** is a separate password your mail service makes for one app, so your real password is never typed into
 it, and you can take it back on its own. Most services with two-factor sign-in require one for IMAP:
@@ -114,8 +179,9 @@ no POP and no import from Apple Mail: [docs/IMAP.md](docs/IMAP.md).
 - **Better-written drafts with Claude.** If the `claude` command-line tool is installed and signed in
   (`claude auth login`), reply drafts are written by Claude instead of the on-device model. Claude is given the email
   text and nothing else: no tools, no files. If it fails, the on-device model writes the draft.
-- **Outlook / Microsoft 365.** Needs a one-time app registration; see [docs/OUTLOOK-SETUP.md](docs/OUTLOOK-SETUP.md).
-  It has not been tried against a real mailbox, and a work or university account may block it.
+- **Outlook / Microsoft 365.** Needs a one-time app registration; see
+  [Connect Outlook or Microsoft 365](#connect-outlook-or-microsoft-365). It has not been tried against a real mailbox,
+  and a work or university account may block it.
 - **Tasks.** The Tasks screen (projects, their steps and what each waits on) and the small Today list work out of the box,
   kept in `tasks.json` (see [docs/TASKS-FILE.md](docs/TASKS-FILE.md)). If the separate Woozy Todo app is installed they
   use its list instead. The Make task button on an email still needs Woozy Todo.
@@ -132,7 +198,7 @@ Everything is in `~/.woozy-mail/` on your Mac (set `WOOZY_MAIL_HOME` to use anot
 | `calendar.json` | The last calendar seen, so it opens at once. |
 | `tasks.json` | Your projects and tasks, when Woozy Todo isn't installed. Plain JSON you (or a coding agent) can edit. |
 | `home-picture.*` | Optional. Your Home picture, a copy of the file you picked. |
-| `accounts.json` | Optional. Account labels and colours, the Outlook client id, and IMAP server settings (never a password). |
+| `accounts.json` | Optional. Account labels and colours, hidden Gmail accounts, the Outlook client id and tenant, and IMAP server settings (never a password or token). |
 | `woozy-mail.log` | A log of things that failed. Addresses are taken out and no subject or body is ever written. |
 
 `profile.json` has two settings the card does not show, for anyone who wants to tune drafts by hand: `likeness` (a few
@@ -148,7 +214,8 @@ words after "sounds like", used by the small on-device model) and the full `styl
   what it was written to say.
 - **A send that ends unclear says so.** If Gmail gives no clear answer, the app says the email may have gone and asks you
   to check Sent before sending again.
-- **Accounts are found once, at launch.** After adding one with gog or in Mail Accounts, reopen the app.
+- **Accounts added in Terminal** (`gog auth add`, `--outlook-signin`) show up at the next launch, or after the next change
+  made in Mail Accounts. Accounts added in Mail Accounts show at once.
 - **Claude's drafts, Outlook and IMAP have not been tried on real mail.** Everything else has only been used on one person's Gmail.
 
 ## Build it yourself

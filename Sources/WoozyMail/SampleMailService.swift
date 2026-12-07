@@ -11,6 +11,9 @@ final class SampleMailService: MailService, @unchecked Sendable {
         /// The prototype's inbox plus two automated emails the reader wrongly took as asking for a reply: a sign-in check from a
         /// no-reply sender (an action, so it stays in Needs you) and an appointment notice that asks to reply (just for reading).
         case automated
+        /// The prototype's inbox read as three accounts feeding one inbox: two Gmail (Freelance, Personal) and one Outlook
+        /// (Northfield, a made-up university). The same mail as `standard`; named for the account pictures and tests.
+        case threeAccounts
     }
 
     static let freelance = MailAccount(email: "studio@woozy.example", kind: .gmail, label: "Freelance", colorIndex: 0)

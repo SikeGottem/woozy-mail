@@ -531,6 +531,12 @@ struct InboxRowView: View {
                                 Image(systemName: "star.fill").icon(IconSize.inline).foregroundStyle(ink.amber)
                                     .accessibilityHidden(true)
                             }
+                            // Which account it came to: its dot, only while two or more accounts share the list unnarrowed.
+                            if model.offersAccountFilter && model.shownAccountFilter == nil {
+                                Circle().fill(ink.accountDot(row.account)).frame(width: 6, height: 6)
+                                    .help(row.account.accountWords)
+                                    .accessibilityHidden(true)
+                            }
                             // Accent is only for what can be clicked: an unread time is secondary like any other. It never hides.
                             Text(timeLabel(row.thread.lastDate, now: model.now))
                                 .type(.note)
@@ -740,11 +746,38 @@ struct FilterLine: View {
     @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-            tabs
-            if model.offersAccountFilter { accountMenu }
+        // Each width tried in turn, the account menu (two or more accounts) always whole at the end of the line.
+        ViewThatFits(in: .horizontal) {
+            line(spacing: 0) { ForEach(AppModel.ListFilter.allCases, id: \.self) { tab($0) } }
+            line(spacing: 0) {
+                ForEach([AppModel.ListFilter.all, .unread, .important, .starred], id: \.self) { tab($0) }
+                more(AppModel.ListFilter.more)
+            }
+            // Narrower still: a little less air between them, so Important and Starred both stay in reach.
+            line(spacing: -Space.xs) {
+                ForEach([AppModel.ListFilter.all, .unread, .important, .starred], id: \.self) { tab($0) }
+                more(AppModel.ListFilter.more)
+            }
+            // With the account menu in a narrow column: Important and Starred fold into More too.
+            line(spacing: -Space.xs) {
+                ForEach([AppModel.ListFilter.all, .unread], id: \.self) { tab($0) }
+                more([.important, .starred] + AppModel.ListFilter.more)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Show")
+    }
+
+    private func line<Tabs: View>(spacing: CGFloat, @ViewBuilder _ tabs: () -> Tabs) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+            TabRow(spacing: spacing) { tabs() }
+            if model.offersAccountFilter {
+                Spacer(minLength: 0)
+                accountMenu
+            }
+        }
+        .fixedSize(horizontal: !model.offersAccountFilter, vertical: false)
     }
 
     /// Which account the list shows: "All accounts", or one by its label and dot. Only with two or more accounts.
@@ -761,28 +794,8 @@ struct FilterLine: View {
                 }
             }
         }
-        .layoutPriority(1)
+        .fixedSize()
         .help("Show mail from one account")
-    }
-
-    private var tabs: some View {
-        ViewThatFits(in: .horizontal) {
-            TabRow(spacing: 0) {
-                ForEach(AppModel.ListFilter.allCases, id: \.self) { tab($0) }
-            }
-            TabRow(spacing: 0) {
-                ForEach([AppModel.ListFilter.all, .unread, .important, .starred], id: \.self) { tab($0) }
-                more
-            }
-            // Narrower still: a little less air between them, so Important and Starred both stay in reach.
-            TabRow(spacing: -Space.xs) {
-                ForEach([AppModel.ListFilter.all, .unread, .important, .starred], id: \.self) { tab($0) }
-                more
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Show")
     }
 
     /// A background refresh of the list on show: its old rows stay, and a dot sits beside its tab.
@@ -795,11 +808,11 @@ struct FilterLine: View {
         }
     }
 
-    private var more: some View {
-        let chosen = AppModel.ListFilter.more.contains(model.filter) ? model.filter : nil
+    private func more(_ folded: [AppModel.ListFilter]) -> some View {
+        let chosen = folded.contains(model.filter) ? model.filter : nil
         return TabMenu(title: chosen?.rawValue ?? "More", on: chosen != nil,
                        label: chosen.map { "More, showing \($0.rawValue.lowercased())" } ?? "More filters", busy: chosen != nil && refreshingList) {
-            ForEach(AppModel.ListFilter.more, id: \.self) { filter in
+            ForEach(folded, id: \.self) { filter in
                 Button { model.filter = filter } label: {
                     if model.filter == filter { Label(filter.rawValue, systemImage: "checkmark") } else { Text(filter.rawValue) }
                 }

@@ -31,6 +31,19 @@ struct StageCase {
 }
 
 
+/// A new email from the Outlook account, with the From menu showing it: the first line of the pane when there is more than one
+/// account.
+@MainActor
+func stageComposeFrom(_ model: AppModel) async {
+    await model.loadAccounts()
+    model.startCompose()
+    try? await Task.sleep(for: .milliseconds(120))
+    model.compose.accountID = SampleMailService.northfield.id
+    model.compose.to = "tutor@northfield.example, "
+    model.compose.subject = "Week 6 tutorial"
+    model.compose.body = "Hi Sam,\n\nI'll be ten minutes late to Thursday's tutorial.\n\nKind Regards,\nAlex"
+}
+
 /// `WOOZY_MAIL_SNAPSHOT_ONLY`: one name, or several split by commas, each may end in * to match a prefix ("bento-*").
 func stageCaseMatches(_ name: String, _ only: String?) -> Bool {
     guard let only else { return true }
@@ -350,6 +363,17 @@ func stageCases() -> [StageCase] {
             model.compose.line = "ask which day the signage goes up and say I can be on site"
             await model.compose.write()
         },
+        // Several accounts in one inbox: the list narrowed to the Outlook one, and a new email with its From menu.
+        StageCase(name: "accounts-inbox-filter", scenario: .threeAccounts) { model, _ in
+            await model.loadAccounts()
+            model.accountFilter = SampleMailService.northfield.id
+        },
+        StageCase(name: "accounts-inbox-filter-graphite", dark: true, theme: Theme.graphite.id, scenario: .threeAccounts) { model, _ in
+            await model.loadAccounts()
+            model.accountFilter = SampleMailService.northfield.id
+        },
+        StageCase(name: "accounts-compose-from", scenario: .threeAccounts) { model, _ in await stageComposeFrom(model) },
+        StageCase(name: "accounts-compose-from-graphite", dark: true, theme: Theme.graphite.id, scenario: .threeAccounts) { model, _ in await stageComposeFrom(model) },
         StageCase(name: "compose-contrast", contrast: true) { model, _ in
             model.startCompose()
             try? await Task.sleep(for: .milliseconds(120))

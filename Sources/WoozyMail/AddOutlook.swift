@@ -208,7 +208,7 @@ struct AddOutlookView: View {
                 }
             }
             labelled("Application (client) ID") {
-                LineField(label: "Application (client) ID", text: $model.clientID, placeholder: "0a1b2c3d-1111-2222-3333-444455556666", focus: focus,
+                LineField(label: "Application (client) ID", text: $model.clientID, placeholder: "Paste it from the registration's Overview", focus: focus,
                           field: MailAccountsView.Field.clientID, width: nil, bad: model.clientIDLooksWrong)
                     .disabled(model.isRunning)
             }

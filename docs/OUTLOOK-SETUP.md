@@ -44,7 +44,14 @@ Copy **Application (client) ID** from the registration's Overview into `~/.woozy
 
 ## 3. Sign in
 
-There is no sign-in button in the window yet. Run, from the repo:
+In the app: **Woozy Mail > Mail Accounts… > Outlook**. If accounts.json has no client id yet, the window says so and takes
+one (step 2 can be skipped then); it also takes the tenant (**Work or school** = `organizations`, **Work, school or
+personal** = `common`, **One organisation** = a domain). **Sign in to Outlook** shows a code and a link to
+<https://microsoft.com/devicelogin>; enter the code there and sign in as the Northfield account. The window waits (Cancel
+stops it), then lists the mailbox in accounts.json under the name you gave and starts reading it, with no relaunch.
+The README's "Connect Outlook or Microsoft 365" has the same steps for a registration that also allows personal accounts.
+
+From Terminal, the same sign-in still works:
 
 ```sh
 swift run WoozyMail --outlook-signin z1234567@ad.northfield.example
@@ -53,8 +60,8 @@ swift run WoozyMail --outlook-signin z1234567@ad.northfield.example
 ```
 
 The email is optional when accounts.json lists exactly one Outlook mailbox. It prints a code and
-<https://microsoft.com/devicelogin>. Open the link, enter the code and sign in as the Northfield account. When it finishes it
-saves the mailbox to accounts.json (label `Northfield`; change it there if you like). Reopen Woozy Mail to see it.
+<https://microsoft.com/devicelogin> and saves the mailbox to accounts.json (label `Work`). An open Woozy Mail shows it at its
+next launch or after the next change in Mail Accounts.
 
 If accounts.json uses an alias of the mailbox, pass that address: any address the mailbox owns is accepted, and the
 token is stored under the one you gave. Someone else's account is refused.
@@ -63,8 +70,8 @@ token is stored under the one you gave. Someone else's account is refused.
 
 The refresh token is stored in the login Keychain as a generic password (service `com.woozy.mail.outlook`, account =
 the email). Access tokens are kept in memory only. Neither is written to a file or a log. macOS may ask to allow
-Keychain access again after a rebuild, because an ad-hoc-signed build changes its signature. Signing out is local only;
-it does not revoke the token at Microsoft.
+Keychain access again after a rebuild, because an ad-hoc-signed build changes its signature. Remove in Mail Accounts
+forgets it here; it does not revoke the token at Microsoft.
 
 ## What a university tenant may block
 

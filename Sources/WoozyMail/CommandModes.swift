@@ -228,7 +228,7 @@ enum CommandModes {
             } else {
                 print("Signed in as \(email). It was already in \(file).")
             }
-            print("If Woozy Mail is open, it picks this mailbox up from Mail Accounts; otherwise it shows at the next launch. Nothing has been tested against a real Outlook mailbox yet.")
+            print("It shows at the next launch of Woozy Mail (or after the next change in Mail Accounts). Nothing has been tested against a real Outlook mailbox yet.")
             return 0
         } catch {
             print("Outlook sign-in failed: \(error.localizedDescription)")
