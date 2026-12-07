@@ -163,6 +163,12 @@ private final class FakeProjects: ProjectSource, @unchecked Sendable {
         }
     }
 
+    func setDue(task: Int, day: String?) async throws -> String? {
+        try write("due \(task) \(day ?? "none")") {
+            if let i = tasks.firstIndex(where: { $0.id == task }) { tasks[i].dueDate = day; if day == nil { tasks[i].dueTime = nil } }
+        }
+    }
+
     func reorder(ids: [Int]) async throws -> String? {
         try write("reorder \(ids)") {
             for (n, id) in ids.enumerated() { if let i = tasks.firstIndex(where: { $0.id == id }) { tasks[i].sortOrder = n } }
@@ -349,6 +355,26 @@ private final class Notes {
         #expect(model.selectedProjectID == 101)
         #expect(model.detail?.steps.map(\.id) == [41])
         #expect(notes.last?.text == "Renew the library card is a project")
+    }
+
+    @Test func aDueDateIsWrittenWithUndoAndARefusalPutsTheOldDateBackInTheEnginesWords() async {
+        let source = FakeProjects()
+        let (model, notes) = await make(source)
+        await model.setDue(task: 13, day: "2026-12-12").value
+        #expect(source.writes == ["due 13 2026-12-12"])
+        #expect(model.step(13)?.dueDate == "2026-12-12")
+        #expect(notes.last?.action == "Undo")
+        notes.last?.run?()
+        #expect(await waitFor { model.step(13)?.dueDate == nil })
+        #expect(source.writes.last == "undo change-1")
+        await model.setDue(task: 14, day: nil).value
+        #expect(source.writes.last == "due 14 none")
+        #expect(model.step(14)?.dueDate == nil)
+        source.refuse = (prefix: "due 14", reason: "A repeating task needs a due date.")
+        let before = notes.all.count
+        await model.setDue(task: 14, day: "2026-12-20").value
+        #expect(model.step(14)?.dueDate == nil)
+        #expect(notes.all.count == before + 1 && notes.last?.text == "Couldn't change the date. A repeating task needs a due date.")
     }
 
     @Test func renameAndLook() async {

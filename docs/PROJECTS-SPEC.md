@@ -30,7 +30,7 @@ All print JSON with `--json`. Every write: transactional, one `task_logs` row pe
 | `set-idea --id N (--on | --off)` | someday vs this_week. |
 | `reorder --ids 4,1,7` | sort_order 0..n in that order. |
 | `apply-plan --json-input -` | stdin `{"add": [[task, after]], "remove": [[task, after]], "order": [ids]}`; all checked (no cycles after the whole change) then written in one transaction and ONE change id. |
-Existing commands still used: `update-task` (title, status in_progress/todo), `complete-task`, `undo-change`.
+Existing commands still used: `update-task` (title, status in_progress/todo; and a step's due day: `--due-date=YYYY-MM-DD --due-source=...`, or `--due-date= --due-time=` to clear, which the engine refuses for a repeating task, in its own words), `complete-task`, `undo-change`.
 
 Tests live in `engine/tests/test_projects.py`, hermetic like the others (temp DB via the existing helpers), covering every command, cycle refusal, undo of each write, from-task conversion, and that on_hold projects' tasks leave the picks.
 
@@ -57,6 +57,12 @@ with their links, apply-plan checked whole and written as one change. Each write
 and returns a change id; Undo restores exactly the rows that change touched and refuses if any changed since (last 50,
 in memory). The old `tasks.json` store is gone: its file is moved into the database once (docs/TASKS-FILE.md). With
 `woozyctl` installed everything above still goes through the engine, unchanged.
+
+## Labels and due dates (2026-12-07)
+The owner: "I should be able to label each node ... like visuals and frontend etc." and "There's no easy way to set a due date."
+- `ProjectSource.setDue(task:day:)` (`YYYY-MM-DD`, nil clears, returns the change id): the engine bridge sends `update-task` as above; `ProjectStore.setDue` is one transaction with the change recorder, leaves `due_time` alone when setting a day, clears both when clearing, refuses a repeating task losing its date ("A repeating task needs a due date. Pick another day, or stop the repeat first."), and is undoable.
+- Labels have no column and the task database's schema is shared with another program, so they are not written there: `step-labels.json` in `MailHome` (`StepLabelStore.swift`, id to label, written atomically, a missing or broken file reads as none). Picture modes and tests use the in-memory store. The rules (cleaning, the stage's choice, adoption by new members) are `StepLabels` in `WoozyMailCore`.
+- Views: the stage header and single card name, the step card's Label and Due rows, and the date card (`StepDateCard.swift`), as in DESIGN.md.
 
 ## Not in v1
 Milestones (the `milestones` table) are left untouched.

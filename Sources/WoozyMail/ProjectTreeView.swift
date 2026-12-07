@@ -123,8 +123,24 @@ enum FlowMeasure {
         cardWidth - FlowSizes.inset * 2 - FlowSizes.marker - FlowSizes.markerGap - metaWidth(node, face: face)
     }
 
-    /// A step or outside card's height at a width.
-    static func height(_ card: FlowLayout.Card, in layout: FlowLayout, width: CGFloat, face: TypeFace) -> CGFloat {
+    /// The room a single card's label takes above its title: one note line and the air under it.
+    static func labelRoom(face: TypeFace) -> CGFloat { FlowSizes.line(.note, face) + Space.xs }
+
+    /// How wide a stage's label may run in its header, beside the quiet count. `leading` and `trailing` are what else sits in
+    /// the header (the done mark, the fold chevron). A longer label ends in an ellipsis with the whole label as its tooltip.
+    static func stageLabelRoom(cardWidth: CGFloat, count: String, leading: CGFloat = 0, trailing: CGFloat = 0, face: TypeFace) -> CGFloat {
+        max(0, cardWidth - FlowSizes.inset * 2 - leading - trailing - width(count, style: .note, weight: .semibold, face: face) - Space.s)
+    }
+
+    /// Whether a stage's label shows whole in its header.
+    static func stageLabelFits(_ label: String, room: CGFloat, face: TypeFace) -> Bool {
+        width(label, style: .body, weight: .semibold, face: face) <= room
+    }
+
+    /// A step or outside card's height at a width. `label` is the name on a single step's card (a line above its title); `editing`
+    /// keeps that line's room while one is being typed.
+    static func height(_ card: FlowLayout.Card, in layout: FlowLayout, width: CGFloat, face: TypeFace, label: String? = nil,
+                       editing: Bool = false) -> CGFloat {
         if let outside = card.outside {
             let words = width - FlowSizes.inset * 2 - FlowSizes.marker - FlowSizes.markerGap
             let titleLines = lines(FlowWords.display(outside.title), style: .note, width: words, limit: 2, face: face)
@@ -138,6 +154,7 @@ enum FlowMeasure {
                       width: titleWidth(node, cardWidth: width, face: face), limit: FlowSizes.titleLines, face: face)
         var h = FlowSizes.inset * 2 + CGFloat(n) * FlowSizes.line(.body, face) + CGFloat(n - 1) * FlowSizes.bodyLeading
         if node.state == .doingNow || node.id < 0 { h += Space.xs + FlowSizes.line(.note, face) }
+        if label != nil || editing { h += labelRoom(face: face) }
         return h
     }
 }
@@ -154,6 +171,8 @@ struct ProjectTreeView: View {
     @State private var addingIdea = false
     /// The open card's height as last drawn, so it can be placed to end above the sheet's edge.
     @State private var cardHeight: CGFloat = 260
+    /// The date card's height as last drawn, to place it beside the step card.
+    @State private var dateHeight: CGFloat = 420
     /// Where the flow is scrolled, and the project it was last opened on (it opens scrolled to its focus once).
     @State private var position = ScrollPosition()
     @State private var openedProject: Int?
@@ -204,7 +223,8 @@ struct ProjectTreeView: View {
                 let width = geo.size.width
                 let geometry = FlowGeometry(layout: shown, availableWidth: width, axis: model.direction, metrics: FlowSizes.metrics(ink.face),
                                             openStages: model.openStages) { card, cardWidth in
-                    FlowMeasure.height(card, in: shown, width: cardWidth, face: ink.face)
+                    FlowMeasure.height(card, in: shown, width: cardWidth, face: ink.face, label: model.label(for: card),
+                                       editing: model.editingLabelCardID == card.id)
                 }
                 if isSnapshot {
                     scene(shown, geometry: geometry, project: project, visibleHeight: geo.size.height, viewport: width)
@@ -403,6 +423,20 @@ struct ProjectTreeView: View {
                             .offset(x: origin.x, y: origin.y)
                             .transition(Moves.view(reduce: reduceMotion))
                             .zIndex(4)
+                        if model.datePickerStepID == id {
+                            let target = CGRect(origin: origin, size: size).union(rect)
+                            let pick = CGSize(width: StepDateCard.width, height: dateHeight)
+                            let at = FlowGeometry.popoverOrigin(beside: target, size: pick,
+                                                                bounds: Self.cardBounds(geometry: geometry, viewport: viewport, scrollX: isSnapshot ? 0 : scrollX,
+                                                                                        height: visibleBottom),
+                                                                bottom: visibleBottom, keepClear: doing, others: others)
+                            StepDateCard(model: model, step: step)
+                                .id(id)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dateHeight = $0 }
+                                .offset(x: at.x, y: at.y)
+                                .transition(Moves.view(reduce: reduceMotion))
+                                .zIndex(5)
+                        }
                         // Where the card is, laid out for real (an offset is not), so the scroll view can bring it into view.
                         Color.clear.frame(width: ProjectStepCard.width, height: cardHeight)
                             .padding(.leading, origin.x).padding(.top, origin.y)
@@ -413,6 +447,7 @@ struct ProjectTreeView: View {
             }
             .frame(width: geometry.size.width, height: shown.isEmpty ? Height.regular * 3 : height, alignment: .topLeading)
             .animation(Moves.spring(reduce: reduceMotion), value: model.openStepID)
+            .animation(Moves.spring(reduce: reduceMotion), value: model.datePickerStepID)
             // Turned the other way, the cards move to their new places.
             .animation(Moves.spring(reduce: reduceMotion), value: geometry.axis)
             .environment(\.flowAxis, geometry.axis)
@@ -662,8 +697,9 @@ private struct StepCardView: View {
     }
 }
 
-/// Two or more steps that share every link, on one card: a header ("2 of 5 done"), a row per step, and past four rows the first
-/// three with "2 more · Show all". A stage that is all done folds to its header until it is opened.
+/// Two or more steps that share every link, on one card: a header (its label, when it has one, then "2 of 5 done"), a row per
+/// step, and past four rows the first three with "2 more · Show all". A stage that is all done folds to its header until it is
+/// opened; the label is its own click (it renames), so folding and naming never fight.
 private struct StageCardView: View {
     var model: ProjectsModel
     var card: FlowLayout.Card
@@ -673,7 +709,10 @@ private struct StageCardView: View {
     var previewing: Bool
     @Binding var open: Bool
     @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var headerHover = false
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         let shape = StageShape.of(card, open: open, metrics: metrics)
@@ -681,33 +720,8 @@ private struct StageCardView: View {
         let done = nodes.count(where: { $0.state == .done })
         let raised = nodes.contains { $0.state == .doingNow }
         VStack(alignment: .leading, spacing: 0) {
-            let folds = shape.folded || card.isDone
-            let header = HStack(spacing: Space.s) {
-                if card.isDone {
-                    MarkerFace(shape: Circle(), state: .done, pulses: false).frame(width: FlowSizes.marker, height: FlowSizes.marker)
-                }
-                Text(FlowWords.stageHeader(done: done, of: nodes.count)).type(.note, .semibold).foregroundStyle(ink.secondary).lineLimit(1)
-                Spacer(minLength: 0)
-                if shape.folded {
-                    Image(systemName: "chevron.down").icon(IconSize.inline, .semibold).foregroundStyle(ink.secondary)
-                }
-            }
-            .padding(.horizontal, FlowSizes.inset)
-            .frame(height: metrics.stageHeader)
-            .contentShape(Rectangle())
-            Group {
-                if folds {
-                    // A done stage folds and opens from its header.
-                    Button { withAnimation(Moves.animation(reduce: reduceMotion)) { open.toggle() } } label: { header }
-                        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
-                        .help(shape.folded ? "Show the steps" : "Fold the steps")
-                        .accessibilityHint(shape.folded ? "Shows its steps" : "Folds its steps")
-                } else {
-                    header
-                }
-            }
-            .padding(.top, metrics.stageTop)
-            .accessibilityLabel("Stage, \(FlowWords.stageHeader(done: done, of: nodes.count))")
+            header(shape: shape, done: done, total: nodes.count)
+                .padding(.top, metrics.stageTop)
             ForEach(shape.rows, id: \.self) { id in
                 if let node = layout.node(id) {
                     StepFace(model: model, node: node, size: CGSize(width: size.width, height: metrics.stageRow), radius: ink.radius.control,
@@ -734,7 +748,92 @@ private struct StageCardView: View {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .modifier(CardSurface(raised: raised))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Stage of \(nodes.count) steps")
+        .accessibilityLabel(model.label(for: card).map { "\($0), stage of \(nodes.count) steps" } ?? "Stage of \(nodes.count) steps")
+    }
+
+    private var editing: Bool { model.editingLabelCardID == card.id }
+
+    /// The header line, one line tall whatever it holds: [done mark] label (or "Name this stage" on hover) · count · [chevron].
+    @ViewBuilder
+    private func header(shape: StageShape, done: Int, total: Int) -> some View {
+        let folds = shape.folded || card.isDone
+        let label = model.label(for: card)
+        let count = FlowWords.stageHeader(done: done, of: total)
+        let lead = card.isDone ? FlowSizes.marker + Space.s : 0
+        let trail = shape.folded ? IconSize.inline + Space.s : 0
+        let room = FlowMeasure.stageLabelRoom(cardWidth: size.width, count: count, leading: lead, trailing: trail, face: ink.face)
+        ZStack(alignment: .leading) {
+            if folds {
+                // A done stage folds and opens from its header, anywhere but on the label.
+                Button { withAnimation(Moves.animation(reduce: reduceMotion)) { open.toggle() } } label: {
+                    Color.clear.frame(height: metrics.stageHeader).contentShape(Rectangle())
+                }
+                .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
+                .help(shape.folded ? "Show the steps" : "Fold the steps")
+                .accessibilityLabel("Stage, \(count)")
+                .accessibilityHint(shape.folded ? "Shows its steps" : "Folds its steps")
+            }
+            HStack(spacing: Space.s) {
+                if card.isDone {
+                    MarkerFace(shape: Circle(), state: .done, pulses: false).frame(width: FlowSizes.marker, height: FlowSizes.marker)
+                        .allowsHitTesting(false)
+                }
+                if editing {
+                    LabelEditor(initial: label ?? "", placeholder: "Name this stage", style: .body, weight: .semibold,
+                                commit: { model.setLabel($0, for: card); model.editingLabelCardID = nil },
+                                cancel: { model.editingLabelCardID = nil })
+                        .frame(maxWidth: max(room, 80), alignment: .leading)
+                } else if let label {
+                    Button { model.editingLabelCardID = card.id } label: {
+                        Text(label).type(.body, .semibold).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.tail)
+                            .padding(.horizontal, Edge.word)
+                            .frame(height: metrics.stageHeader)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
+                    .padding(.horizontal, -Edge.word)
+                    .frame(maxWidth: room, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help(FlowMeasure.stageLabelFits(label, room: room, face: ink.face) ? "Rename the label" : label)
+                    .accessibilityLabel("Label: \(label). Rename")
+                    .disabled(previewing)
+                }
+                Text(count).type(.note, label == nil && !editing ? .semibold : .regular).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                    .allowsHitTesting(false)
+                if label == nil && !editing && !previewing {
+                    nameButton
+                }
+                Spacer(minLength: 0)
+                if shape.folded {
+                    Image(systemName: "chevron.down").icon(IconSize.inline, .semibold).foregroundStyle(ink.secondary).allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, FlowSizes.inset)
+        }
+        .frame(height: metrics.stageHeader)
+        .onHover { headerHover = $0 }
+        .contextMenu {
+            if !previewing && !isSnapshot {
+                Button(label == nil ? "Name this stage…" : "Rename label…") { model.editingLabelCardID = card.id }
+                if label != nil { Button("Remove label") { model.setLabel(nil, for: card) } }
+            }
+        }
+    }
+
+    /// "Name this stage", quiet beside the count: seen on hover or with the keyboard, always there for VoiceOver and the menu.
+    private var nameButton: some View {
+        let shown = headerHover || nameFocused
+        return Button { model.editingLabelCardID = card.id } label: {
+            Text("Name this stage").type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize()
+                .padding(.horizontal, Edge.word).frame(height: metrics.stageHeader).contentShape(Rectangle())
+        }
+        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
+        .focused($nameFocused)
+        .opacity(shown ? 1 : 0)
+        .allowsHitTesting(shown)
+        .animation(Moves.hover, value: shown)
+        .help("Give this stage a name, like Visuals or Frontend")
+        .accessibilityLabel("Name this stage")
     }
 }
 
@@ -799,6 +898,12 @@ private struct StepFace: View {
     private var targetedBinding: Binding<Bool> {
         Binding(get: { model.dropTarget == .step(node.id) }, set: { model.target(.step(node.id), $0) })
     }
+    /// A single card's name, a quiet note line above its title. A stage's rows show none: the stage carries it.
+    private var label: String? { compact || isNew ? nil : model.labels[node.id] }
+    private var editingLabel: Bool { !compact && !isNew && model.editingLabelCardID == node.cardID }
+    private var hasLabelLine: Bool { label != nil || editingLabel }
+    /// How far the mark and title sit below the card's top when a label line is above them.
+    private var labelShift: CGFloat { hasLabelLine ? FlowMeasure.labelRoom(face: ink.face) : 0 }
     private var showsPlus: Bool { acts && (hovering || plusHover || selected || plusFocused || model.addingAfterID == node.id) }
     /// Where the first line's middle sits from the face's top, so the mark, the plus and the port line up.
     private var lineMiddle: CGFloat { compact ? size.height / 2 : FlowSizes.metrics(ink.face).portOffset }
@@ -806,8 +911,12 @@ private struct StepFace: View {
     var body: some View {
         faceButton
             .overlay(alignment: .topLeading) { plus }
+            .overlay(alignment: .topLeading) { labelHit }
             .overlay(alignment: .bottomLeading) { dropHint }
             .modifier(NamedAction(name: "Add a step after \(node.step.title)", on: acts) { model.beginAddAfter(node.id) })
+            .modifier(NamedAction(name: model.label(ofStep: node.id) != nil ? "Rename label" : (compact ? "Name this stage" : "Add a label"), on: acts) {
+                model.editingLabelCardID = node.cardID
+            })
     }
 
     @ViewBuilder private var faceButton: some View {
@@ -830,7 +939,7 @@ private struct StepFace: View {
         .help(node.step.title)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(node.step.title)
-        .accessibilityValue(isNew ? "New step, \(node.state.word)" : FlowWords.spoken(node))
+        .accessibilityValue(isNew ? "New step, \(node.state.word)" : (label.map { "\($0). " } ?? "") + FlowWords.spoken(node))
         .accessibilityHint(isNew ? "" : "Opens its card")
         .modifier(StartAction(on: acts && node.state == .canStart) { model.start(node.id) })
         if isNew || isSnapshot {
@@ -854,6 +963,19 @@ private struct StepFace: View {
     }
 
     private var face: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            if hasLabelLine {
+                // The words only: a click on them is the button over them (a button can't sit inside the card's button).
+                Text(editingLabel ? "" : (label ?? "")).type(.note).foregroundStyle(ink.secondary).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, minHeight: FlowSizes.line(.note, ink.face), alignment: .leading)
+            }
+            titleRow
+        }
+        .padding(.horizontal, compact ? FlowSizes.inset - Space.xs : FlowSizes.inset)
+        .padding(.top, lineMiddle - FlowSizes.line(.body, ink.face) / 2)
+    }
+
+    private var titleRow: some View {
         HStack(alignment: .top, spacing: FlowSizes.markerGap) {
             StepMarker(state: node.state)
                 .padding(.top, (FlowSizes.line(.body, ink.face) - FlowSizes.marker) / 2)
@@ -872,8 +994,26 @@ private struct StepFace: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             meta
         }
-        .padding(.horizontal, compact ? FlowSizes.inset - Space.xs : FlowSizes.inset)
-        .padding(.top, lineMiddle - FlowSizes.line(.body, ink.face) / 2)
+    }
+
+    /// Over the label's words: a click edits it, and while it is typed the field is here.
+    @ViewBuilder private var labelHit: some View {
+        if hasLabelLine {
+            let width = size.width - FlowSizes.inset * 2
+            Group {
+                if editingLabel {
+                    LabelEditor(initial: label ?? "", placeholder: "Add a label", commit: { model.setLabel($0, forStep: node.id); model.editingLabelCardID = nil },
+                                cancel: { model.editingLabelCardID = nil })
+                } else if !isSnapshot {
+                    Button { model.editingLabelCardID = node.cardID } label: { Color.clear.contentShape(Rectangle()) }
+                        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
+                        .help("Rename the label")
+                        .accessibilityLabel("Label: \(label ?? ""). Rename")
+                }
+            }
+            .frame(width: width, height: FlowSizes.line(.note, ink.face), alignment: .leading)
+            .offset(x: FlowSizes.inset, y: lineMiddle - FlowSizes.line(.body, ink.face) / 2)
+        }
     }
 
     /// The quiet end of the line: "Doing now" in a stage's row, the due day, the goal's flag.
@@ -954,7 +1094,7 @@ private struct StepFace: View {
             .help("\(Verb.start), doing it now")
             .accessibilityLabel("\(Verb.start) \(node.step.title)")
             .offset(x: (compact ? FlowSizes.inset - Space.xs : FlowSizes.inset) + FlowSizes.marker / 2 - hit / 2,
-                    y: lineMiddle - hit / 2)
+                    y: lineMiddle - hit / 2 + labelShift)
         }
     }
 
@@ -967,6 +1107,21 @@ private struct StepFace: View {
             Button(Verb.notStarted) { model.setStatus(task: node.id, .todo) }
         }
         Button(Verb.addAfter) { model.beginAddAfter(node.id) }
+        Divider()
+        let named = model.label(ofStep: node.id) != nil
+        Button(named ? "Rename label…" : (compact ? "Name this stage…" : "Add a label…")) { model.editingLabelCardID = node.cardID }
+        if named { Button("Remove label") { model.setLabel(nil, forStep: node.id) } }
+        let picks = model.duePicks
+        Menu("Due") {
+            Button("Today") { model.setDue(task: node.id, day: picks.today) }
+            Button("Tomorrow") { model.setDue(task: node.id, day: picks.tomorrow) }
+            Button("Next week") { model.setDue(task: node.id, day: picks.nextWeek) }
+            Button("Pick a date…") { model.pickDate(for: node.id) }
+            if node.step.dueDate != nil {
+                Divider()
+                Button("No date") { model.setDue(task: node.id, day: nil) }
+            }
+        }
     }
 }
 

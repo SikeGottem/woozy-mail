@@ -15,6 +15,9 @@ struct ProjectStepCard: View {
     @State private var title: String
     @State private var adding: Adding?
     @State private var newTitle = ""
+    @State private var editingLabel = false
+    @State private var labelHover = false
+    @State private var dueHover = false
     @FocusState private var focus: Field?
 
     enum Field: Hashable { case title, add }
@@ -43,9 +46,8 @@ struct ProjectStepCard: View {
                 .onChange(of: focus) { old, _ in if old == .title { commitTitle() } }
             row("After") { afterChips }
             row("Unlocks") { unlocksChips }
-            if let due = Self.dueWords(step.dueDate) {
-                row("Due") { Text(due).type(.note).foregroundStyle(ink.primary) }
-            }
+            row("Label") { labelValue }
+            row("Due") { dueValue }
             if let adding { addLine(adding) }
             if let waitingOn, step.status == .todo {
                 // Nothing filled offers to start a step that is still waiting: it says what it waits on instead.
@@ -157,6 +159,47 @@ struct ProjectStepCard: View {
                 }
             }
         }
+    }
+
+    // MARK: Label and Due
+
+    /// The name on this step's card (or its stage, which a step in one shares): its words, or a quiet "Add a label". Click edits
+    /// it in place: Return saves, Escape cancels, empty takes it away.
+    @ViewBuilder private var labelValue: some View {
+        let label = model.label(ofStep: step.id)
+        if editingLabel {
+            LabelEditor(initial: label ?? "", placeholder: "Add a label", commit: { model.setLabel($0, forStep: step.id); editingLabel = false },
+                        cancel: { editingLabel = false })
+                .frame(minHeight: Height.compact)
+        } else {
+            quietButton(label ?? "Add a label", filled: label != nil, hovering: $labelHover,
+                        help: label == nil ? "Name this step's card, like Visuals or Frontend" : "Rename the label") { editingLabel = true }
+        }
+    }
+
+    /// The due day in words, or a quiet "Add a date"; either opens the date card beside this one.
+    private var dueValue: some View {
+        let due = Self.dueWords(step.dueDate)
+        return quietButton(due ?? "Add a date", filled: due != nil, hovering: $dueHover,
+                           help: due == nil ? "Set a due date" : "Change the due date") {
+            if model.datePickerStepID == step.id { model.closeDatePicker() } else { model.pickDate(for: step.id) }
+        }
+    }
+
+    /// A value drawn as words that opens something: a hover fill, primary ink when set, secondary when it only invites.
+    private func quietButton(_ words: String, filled: Bool, hovering: Binding<Bool>, help: String, action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+        return Button(action: action) {
+            Text(words).type(.note).foregroundStyle(filled ? ink.primary : ink.secondary).lineLimit(1)
+                .padding(.horizontal, Edge.word)
+                .frame(minHeight: Height.compact, alignment: .leading)
+                .background(shape.fill(hovering.wrappedValue ? ink.hover : .clear))
+                .contentShape(shape)
+        }
+        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
+        .padding(.horizontal, -Edge.word)
+        .onHover { hovering.wrappedValue = $0 }
+        .help(help)
     }
 
     // MARK: Add after, Add beside

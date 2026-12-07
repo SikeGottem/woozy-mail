@@ -897,6 +897,43 @@ func stageCases() -> [StageCase] {
             await showArmUnderWay(model)
             model.projects.openStep(455)
         },
+        // Names on the flow: a stage called Illustration, a card called Concept, a second stage with no name; the label being typed
+        // on a stage and on a card; the step card with its Label and Due rows and the date card beside it, across and down.
+        StageCase(name: "tasks-labels-flow", height: 1000, width: 2150) { model, _ in await showLabelledZine(model) },
+        StageCase(name: "tasks-labels-flow-vertical", height: 1000, width: 1870) { model, _ in await showLabelledZine(model, .vertical) },
+        StageCase(name: "tasks-labels-flow-graphite", theme: "graphite", height: 1000, width: 2150) { model, _ in await showLabelledZine(model) },
+        StageCase(name: "tasks-labels-edit-stage", height: 1000, width: 2150) { model, _ in
+            await showLabelledZine(model)
+            model.projects.editingLabelCardID = "stage-481-482-483-484-485-486"
+        },
+        StageCase(name: "tasks-labels-edit-card", height: 1000, width: 2150) { model, _ in
+            await showLabelledZine(model)
+            model.projects.editingLabelCardID = "step-480"
+        },
+        StageCase(name: "tasks-labels-edit-new", height: 1000, width: 2150) { model, _ in
+            await showLabelledZine(model)
+            model.projects.editingLabelCardID = "step-487"
+        },
+        StageCase(name: "tasks-labels-card", height: 1000, width: 2150) { model, _ in
+            await showLabelledZine(model)
+            model.projects.openStep(480)
+        },
+        StageCase(name: "tasks-due-card", height: 1000, width: 1870) { model, _ in
+            await showLabelledZine(model)
+            model.projects.openStep(488)
+        },
+        StageCase(name: "tasks-due-picker", height: 1000, width: 1870) { model, _ in
+            await showLabelledZine(model)
+            model.projects.pickDate(for: 488)
+        },
+        StageCase(name: "tasks-due-picker-vertical", height: 1000, width: 1870) { model, _ in
+            await showLabelledZine(model, .vertical)
+            model.projects.pickDate(for: 488)
+        },
+        StageCase(name: "tasks-due-picker-graphite", theme: "graphite", height: 1000, width: 1870) { model, _ in
+            await showLabelledZine(model)
+            model.projects.pickDate(for: 487)
+        },
         // The plus by a step, open: a line beside it for a new step after it. And a step being dragged onto another: the drop
         // target lit, "After <that step>" under it; then onto the first column. Hover and a real drag can't be captured, so
         // they are staged in the model.
@@ -1049,6 +1086,23 @@ private func showProject(_ model: AppModel, _ id: Int) async {
     model.show(.tasks)
     await model.projects.refresh()
     await model.projects.select(id).value
+}
+
+/// The zine project with names on its flow: its six spreads (one stage) called Illustration, the first card Concept, and a
+/// second stage (two steps after the printing) left unnamed.
+@MainActor
+private func showLabelledZine(_ model: AppModel, _ direction: FlowAxis = .horizontal) async {
+    await showProject(model, 8)
+    model.projects.setDirection(direction)
+    for title in ["Make the price signs", "Pack the cash tin"] {
+        await model.projects.addAfter(487, title: title).value
+        if let id = model.projects.detail?.steps.first(where: { $0.title == title })?.id {
+            await model.projects.addDependency(task: 488, after: id).value
+        }
+    }
+    model.projects.setLabel("Illustration", forStep: 481)
+    model.projects.setLabel("Concept", forStep: 480)
+    for toast in model.toasts { model.dropToast(toast.id) }
 }
 
 /// Arm build as it stands a little way in: the test piece done and the follower arm parts printing.

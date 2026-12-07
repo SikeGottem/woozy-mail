@@ -48,7 +48,8 @@ func makeTasks(arguments: [String], environment: [String: String] = ProcessInfo.
 @MainActor
 func makeProjects(arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment) -> ProjectsModel {
     if arguments.contains("--demo") { return ProjectsModel(source: SampleProjects(), planner: SampleProjectPlanner()) }
-    return ProjectsModel(source: TasksBackend.projectSource(environment: environment), planner: LocalProjectPlanner())
+    return ProjectsModel(source: TasksBackend.projectSource(environment: environment), planner: LocalProjectPlanner(),
+                         labelStore: FileStepLabelStore.inFolder(MailHome.url(environment: environment)))
 }
 
 /// Where tasks and projects live: Woozy Todo's engine when `woozyctl` is on this Mac (exactly as before), else the task database the
