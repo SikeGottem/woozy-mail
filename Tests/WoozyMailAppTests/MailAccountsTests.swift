@@ -102,8 +102,12 @@ private final class Calls: @unchecked Sendable {
         // Known providers and servers typed by hand need no extra step.
         model.email = "kim@icloud.com"
         #expect(!model.needsConfirm)
+        // Changing only the port, security or username leaves the host a guess: still to confirm.
         model.email = "kim@third.example.net"
         model.serversChanged()
+        #expect(model.needsConfirm)
+        // Typing the host itself is the user's own choice.
+        model.hostsChanged()
         #expect(!model.needsConfirm)
     }
 

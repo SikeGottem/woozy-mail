@@ -153,7 +153,9 @@ final class IMAPSession: @unchecked Sendable {
         let info = try await client.open(mailbox, readOnly: true)
         guard info.exists > 0, count > 0 else { return [] }
         let low = max(1, info.exists - count + 1)
+        // Only answers for the sequence numbers asked for: a server may volunteer others.
         let flagged = try await client.fetch("\(low):\(info.exists)", items: "UID FLAGS", uid: false)
+            .filter { item in item.seq.map { (low...info.exists).contains($0) } ?? false }
         let uids = flagged.compactMap(\.uid)
         try await loadHeaders(client, mailbox: mailbox, uidValidity: info.uidValidity, uids: uids)
         return flagged.compactMap { item in
@@ -167,15 +169,48 @@ final class IMAPSession: @unchecked Sendable {
         let missing = uids.filter { headers[MessageLocation(mailbox: mailbox, uidValidity: uidValidity, uid: $0)] == nil }
         for start in stride(from: 0, to: missing.count, by: 50) {
             let chunk = Array(missing[start..<min(missing.count, start + 50)])
-            let items = try await client.fetch(IMAPClient.set(chunk), items: "UID INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER]")
-            for item in items {
-                guard let uid = item.uid else { continue }
-                let location = MessageLocation(mailbox: mailbox, uidValidity: uidValidity, uid: uid)
-                headers[location] = StoredMessage(location: location, headers: MailHeaders(item.section("HEADER") ?? Data()),
-                                                  parts: item.items["BODYSTRUCTURE"].map(BodyStructure.parts) ?? [],
-                                                  internalDate: item.internalDate, size: item.size)
+            do {
+                try await loadChunk(client, mailbox: mailbox, uidValidity: uidValidity, uids: chunk)
+            } catch is IMAPWire.TooDeep, is IMAPClient.TooMuch {
+                // One message in the chunk is too big or too deeply nested to read. Read them one at a time, so only that one
+                // is left out, and then only its body: its headers still place it in its thread, which then shows as not
+                // read rather than gone.
+                for uid in chunk {
+                    do {
+                        try await loadChunk(client, mailbox: mailbox, uidValidity: uidValidity, uids: [uid])
+                    } catch is IMAPWire.TooDeep, is IMAPClient.TooMuch {
+                        try await loadHeadersOnly(client, mailbox: mailbox, uidValidity: uidValidity, uid: uid)
+                    }
+                }
             }
         }
+    }
+
+    private func loadChunk(_ client: IMAPClient, mailbox: String, uidValidity: Int, uids: [Int]) async throws {
+        let asked = Set(uids)
+        // Headers are read up to 64 KB each, which is far past any real header block.
+        let items = try await client.fetch(IMAPClient.set(uids), items: "UID INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER]<0.65536>")
+        for item in items {
+            guard let uid = item.uid, asked.contains(uid) else { continue }
+            let location = MessageLocation(mailbox: mailbox, uidValidity: uidValidity, uid: uid)
+            headers[location] = StoredMessage(location: location, headers: MailHeaders(item.section("HEADER") ?? Data()),
+                                              parts: item.items["BODYSTRUCTURE"].map(BodyStructure.parts) ?? [],
+                                              internalDate: item.internalDate, size: item.size)
+        }
+    }
+
+    /// The headers of one message whose structure can't be read, kept as unreadable so its thread reports it.
+    private func loadHeadersOnly(_ client: IMAPClient, mailbox: String, uidValidity: Int, uid: Int) async throws {
+        let location = MessageLocation(mailbox: mailbox, uidValidity: uidValidity, uid: uid)
+        let items = (try? await client.fetch(String(uid), items: "UID INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER]<0.65536>")) ?? []
+        guard let item = items.first(where: { $0.uid == uid }) else {
+            Log.note("imap", "a message could not be read at all and is left out")
+            return
+        }
+        var stored = StoredMessage(location: location, headers: MailHeaders(item.section("HEADER") ?? Data()), parts: [],
+                                   internalDate: item.internalDate, size: item.size)
+        stored.unreadable = true
+        headers[location] = stored
     }
 
     /// Text bigger than this is read only up to here.

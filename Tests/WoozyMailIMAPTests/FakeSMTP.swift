@@ -20,6 +20,10 @@ final class FakeSMTPState: @unchecked Sendable {
     /// Extra "250-" lines in the EHLO answer, before or after TLS.
     var extraEhloLines = 0
     var received: [ReceivedMail] = []
+    /// Stops reading once DATA starts, so a big message never finishes going.
+    var stallInData = false
+    /// Reads slowly once DATA starts: this long between reads.
+    var dataReadDelay: TimeInterval = 0
     var authUser: String?
 }
 
@@ -97,6 +101,8 @@ final class FakeSMTPSession: FakeSession {
                 inData = true
                 data = Data()
                 link.send("354 go on\r\n")
+                if state.stallInData { link.paused = true }
+                link.receiveDelay = state.dataReadDelay
             } else if upper == "RSET" {
                 recipients = []
                 link.send("250 ok\r\n")

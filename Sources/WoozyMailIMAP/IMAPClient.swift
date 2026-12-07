@@ -94,7 +94,11 @@ final class IMAPClient: @unchecked Sendable {
 
     private func open() async throws {
         var budget = Self.plainLimits.bytes
-        let greeting = try await connection.within(connection.timeout) { try await readResponse(budget: &budget) }
+        var discard = 0
+        guard let greeting = try await connection.within(connection.timeout, { try await readResponse(budget: &budget, discard: &discard) }) else {
+            connection.close()
+            throw TooMuch()
+        }
         let words = String(decoding: greeting, as: UTF8.self)
         let upper = words.uppercased()
         if upper.hasPrefix("* BYE") { throw MailError("\(settings.host) turned the connection away.") }
@@ -151,11 +155,12 @@ final class IMAPClient: @unchecked Sendable {
         tag += 1
         let label = "W\(tag)"
         var budget = limits.bytes
+        var discard = 0
         var sent = false
         return try await connection.within(commandDeadline) {
         try await connection.write(Data("\(label) AUTHENTICATE PLAIN\r\n".utf8))
         while true {
-            let response = try await readResponse(budget: &budget)
+            guard let response = try await readResponse(budget: &budget, discard: &discard) else { connection.close(); throw TooMuch() }
             if response.first == UInt8(ascii: "+") {
                 // The token goes once. A second "+" is a server asking for more than PLAIN needs: cancel the exchange.
                 try await connection.write(Data((sent ? "*" : token).utf8) + Data("\r\n".utf8))
@@ -185,8 +190,11 @@ final class IMAPClient: @unchecked Sendable {
 
     /// Sends one command and reads until its tagged answer. Throws `IMAPRefusal` on NO or BAD unless `throwing` is false.
     @discardableResult
-    func command(_ pieces: [CommandPiece], beforeTLS: Bool = false, throwing: Bool = true, maxBytes: Int? = nil) async throws -> CommandResult {
-        try await connection.within(commandDeadline) {
+    /// `expectedBytes` is how much this command sends or brings back when that is a lot (an APPEND, an attachment): its
+    /// deadline grows by a second for each 100 KB, so a slow but working link isn't cut off.
+    func command(_ pieces: [CommandPiece], beforeTLS: Bool = false, throwing: Bool = true, maxBytes: Int? = nil,
+                 expectedBytes: Int = 0) async throws -> CommandResult {
+        try await connection.within(commandDeadline + Double(max(0, expectedBytes)) / 100_000) {
             try await exchange(pieces, beforeTLS: beforeTLS, throwing: throwing, maxBytes: maxBytes)
         }
     }
@@ -194,9 +202,14 @@ final class IMAPClient: @unchecked Sendable {
     private func exchange(_ pieces: [CommandPiece], beforeTLS: Bool, throwing: Bool, maxBytes: Int?) async throws -> CommandResult {
         let limits = self.limits
         var budget = min(maxBytes ?? limits.bytes, connection.isSecure ? Self.fetchCap : limits.bytes)
-        func keep(_ response: Data, into untagged: inout [UntaggedResponse]) throws {
-            guard untagged.count < limits.untagged else { throw TooMuch() }
-            untagged.append(try Self.untagged(response))
+        var discard = Self.discardCap
+        // An answer too big or nested too deep is read past and dropped, so the connection stays in step, and the command
+        // then fails with that reason: the caller can ask again for less (one message at a time).
+        var tooMuch = false, tooDeep = false
+        func keep(_ response: Data?, into untagged: inout [UntaggedResponse]) {
+            guard let response else { tooMuch = true; return }
+            guard untagged.count < limits.untagged else { tooMuch = true; return }
+            do { untagged.append(try Self.untagged(response)) } catch { tooDeep = true }
         }
         tag += 1
         let label = "W\(tag)"
@@ -215,9 +228,9 @@ final class IMAPClient: @unchecked Sendable {
                 if !nonSync {
                     // Wait for the go-ahead; anything else first is either news or a refusal.
                     while true {
-                        let response = try await readResponse(budget: &budget)
+                        guard let response = try await readResponse(budget: &budget, discard: &discard) else { tooMuch = true; continue }
                         if response.first == UInt8(ascii: "+") { break }
-                        if response.first == UInt8(ascii: "*") { try keep(response, into: &untagged); continue }
+                        if response.first == UInt8(ascii: "*") { keep(response, into: &untagged); continue }
                         let result = Self.tagged(response, label: label, untagged: untagged)
                         if let result {
                             if throwing { throw IMAPRefusal(command: Self.verb(pieces), status: result.status, text: Self.short(result.text)) }
@@ -231,10 +244,13 @@ final class IMAPClient: @unchecked Sendable {
         pending.append(Data("\r\n".utf8))
         try await connection.write(pending, beforeTLS: beforeTLS)
         while true {
-            let response = try await readResponse(budget: &budget)
-            if response.first == UInt8(ascii: "*") { try keep(response, into: &untagged); continue }
+            let read = try await readResponse(budget: &budget, discard: &discard)
+            guard let response = read else { keep(nil, into: &untagged); continue }
+            if response.first == UInt8(ascii: "*") { keep(response, into: &untagged); continue }
             if response.first == UInt8(ascii: "+") { continue }
             if let result = Self.tagged(response, label: label, untagged: untagged) {
+                if tooDeep { throw IMAPWire.TooDeep() }
+                if tooMuch { throw TooMuch() }
                 if result.status == "BYE" || untagged.contains(where: { $0.kind == "BYE" }) && result.status != "OK" {
                     connection.close()
                 }
@@ -248,19 +264,46 @@ final class IMAPClient: @unchecked Sendable {
 
     /// One response with its literals: a line, and when it ends in {n}, n bytes and the rest of the line, and so on. Every
     /// byte counts against `budget`; past it, or past the line cap, reading stops with an error and the connection is dropped.
-    private func readResponse(budget: inout Int) async throws -> Data {
+    /// The most one exchange may read past and drop to stay in step with the server, before it gives up on the connection.
+    static let discardCap = 256_000_000
+
+    /// Nil when, over TLS, the answer was bigger than `budget`: its bytes were read past (up to `discard` in all) and dropped,
+    /// so the next answer starts where it should. Before TLS, or past `discard`, the connection is closed instead.
+    private func readResponse(budget: inout Int, discard: inout Int) async throws -> Data? {
         let limits = self.limits
-        var whole = try await connection.readLine(maxLength: limits.line)
+        let secure = connection.isSecure
+        var dropped = false
+        // Over TLS an overlong line is read past rather than ending the connection; before TLS it ends it.
+        func line() async throws -> Data {
+            guard secure else { return try await connection.readLine(maxLength: limits.line) }
+            let (text, truncated) = try await connection.readLine(maxLength: limits.line, skipLimit: max(0, discard))
+            if truncated { dropped = true; discard -= limits.line }
+            return text
+        }
+        var whole = try await line()
         budget -= whole.count
         while let n = Self.trailingLiteral(whole) {
-            guard n >= 0, n <= budget else { connection.close(); throw TooMuch() }
+            guard n >= 0 else { connection.close(); throw TooMuch() }
+            if dropped || n > budget {
+                guard secure, n <= discard else { connection.close(); throw TooMuch() }
+                discard -= n
+                try await connection.skip(count: n)
+                dropped = true
+                whole = try await line()
+                continue
+            }
             whole.append(contentsOf: [13, 10])
             whole.append(try await connection.read(count: n))
-            let rest = try await connection.readLine(maxLength: limits.line)
+            let rest = try await line()
+            if dropped { whole = rest; continue }
             whole.append(rest)
             budget -= n + rest.count
         }
-        guard budget >= 0 else { connection.close(); throw TooMuch() }
+        if dropped { return nil }
+        guard budget >= 0 else {
+            guard secure else { connection.close(); throw TooMuch() }
+            return nil
+        }
         return whole
     }
 
@@ -377,12 +420,14 @@ final class IMAPClient: @unchecked Sendable {
 
     /// FETCH by sequence numbers (`uid: false`) or UIDs. `items` is the parenthesised list without its parentheses.
     /// `maxBytes` caps the whole answer: the size asked for plus room for the wrapping.
-    func fetch(_ set: String, items: String, uid: Bool = true, maxBytes: Int = 16_000_000) async throws -> [FetchItems] {
+    func fetch(_ set: String, items: String, uid: Bool = true, maxBytes: Int = 16_000_000, expectedBytes: Int = 0) async throws -> [FetchItems] {
         guard Self.isSet(set) else { throw MailError("Asked for messages in a form the mail server can't take.") }
-        let result = try await command([.text("\(uid ? "UID FETCH" : "FETCH") \(set) (\(items))")], maxBytes: maxBytes)
+        let result = try await command([.text("\(uid ? "UID FETCH" : "FETCH") \(set) (\(items))")], maxBytes: maxBytes, expectedBytes: expectedBytes)
         return result.untagged.filter { $0.kind == "FETCH" }.compactMap { response in
             guard response.values.count >= 3, let list = response.values[2].list else { return nil }
-            return FetchItems(list)
+            var items = FetchItems(list)
+            items.seq = response.number
+            return items
         }
     }
 
@@ -413,7 +458,8 @@ final class IMAPClient: @unchecked Sendable {
     }
 
     func append(_ mailbox: String, flags: [String], message: Data) async throws {
-        try await command([.text("APPEND ")] + mailboxArgument(mailbox) + [.text(" (\(flags.joined(separator: " "))) "), .literal(message)])
+        try await command([.text("APPEND ")] + mailboxArgument(mailbox) + [.text(" (\(flags.joined(separator: " "))) "), .literal(message)],
+                          expectedBytes: message.count)
     }
 
     func logout() async {

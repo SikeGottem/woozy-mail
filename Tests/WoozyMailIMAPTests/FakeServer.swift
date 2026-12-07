@@ -22,6 +22,9 @@ final class FakeLink {
     }
 
     var isSecure: Bool { secure }
+    /// Stop reading from the client (it then stalls once the buffers fill), or read slowly.
+    var paused = false
+    var receiveDelay: TimeInterval = 0
 
     func send(_ text: String) { send(Data(text.utf8)) }
     func send(_ data: Data) { connection.send(content: data, completion: .contentProcessed { _ in }) }
@@ -144,8 +147,13 @@ final class FakeServer: @unchecked Sendable {
                 if secure { _secure.append(data) } else { _clear.append(data) }
                 session.received(data)
             }
-            if done || error != nil { return }
-            receive(connection, session: session, secure: secure)
+            if done || error != nil || session.link.paused { return }
+            let delay = session.link.receiveDelay
+            if delay > 0 {
+                queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.receive(connection, session: session, secure: secure) }
+            } else {
+                receive(connection, session: session, secure: secure)
+            }
         }
     }
 

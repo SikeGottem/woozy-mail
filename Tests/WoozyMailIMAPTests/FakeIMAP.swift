@@ -44,6 +44,7 @@ final class FakeIMAPState: @unchecked Sendable {
     /// The THREAD answer, by UIDs: when set, the server's grouping is these groups.
     var threadGroups: [[Int]]?
     var log: [String] = []
+    var searches: [String] = []
 
     func mailbox(_ name: String) -> FakeMailbox? { mailboxes.first { $0.name.lowercased() == name.lowercased() } }
 }
@@ -196,7 +197,8 @@ final class FakeIMAPSession: FakeSession {
             guard let box = selected else { link.send("\(tag) NO select first\r\n"); return }
             var rest = args
             if rest.first?.text?.uppercased() == "CHARSET" { rest.removeFirst(2) }
-            let hits = box.messages.filter { m in var keys = rest[...]; return matches(&keys, m) }
+            state.searches.append(args.compactMap(\.text).joined(separator: " "))
+            let hits = box.messages.enumerated().filter { index, m in var keys = rest[...]; return matches(&keys, m, seq: index + 1) }.map(\.element)
             let numbers = hits.map { hit in uid ? hit.uid : box.messages.firstIndex { $0.uid == hit.uid }! + 1 }
             link.send("* SEARCH \(numbers.map(String.init).joined(separator: " "))\r\n\(tag) OK done\r\n")
         case "STORE":
@@ -252,9 +254,15 @@ final class FakeIMAPSession: FakeSession {
     }
 
     /// The search keys the provider uses: ALL, TEXT, HEADER, OR, UID.
-    private func matches(_ keys: inout ArraySlice<IMAPValue>, _ m: FakeMessage) -> Bool {
+    private func matches(_ keys: inout ArraySlice<IMAPValue>, _ m: FakeMessage, seq: Int) -> Bool {
         guard let key = keys.first?.text?.uppercased() else { return true }
         keys.removeFirst()
+        // A sequence set as a key ("40:64"), followed by the rest of the keys, all of which must match.
+        if IMAPClient.isSet(key) {
+            let bounds = key.split(separator: ":").map { $0 == "*" ? Int.max : Int($0) ?? 0 }
+            let inside = seq >= (bounds.first ?? 0) && seq <= (bounds.last ?? 0)
+            return inside && matches(&keys, m, seq: seq)
+        }
         switch key {
         case "ALL": return true
         case "TEXT":
@@ -265,8 +273,8 @@ final class FakeIMAPSession: FakeSession {
             let headers = MailHeaders(m.full)
             return headers.fields.contains { $0.name.lowercased() == name.lowercased() && $0.value.range(of: value, options: .caseInsensitive) != nil }
         case "OR":
-            let a = matches(&keys, m)
-            let b = matches(&keys, m)
+            let a = matches(&keys, m, seq: seq)
+            let b = matches(&keys, m, seq: seq)
             return a || b
         default: return false
         }
@@ -291,7 +299,7 @@ final class FakeIMAPSession: FakeSession {
                 case "FLAGS": add("FLAGS (\(message.flags.sorted().joined(separator: " ")))")
                 case "INTERNALDATE": add("INTERNALDATE \"\(message.internalDate)\"")
                 case "RFC822.SIZE": add("RFC822.SIZE \(message.full.count)")
-                case "BODYSTRUCTURE": add("BODYSTRUCTURE \(state.bodyStructureOverride ?? message.part.bodyStructure())")
+                case "BODYSTRUCTURE": add("BODYSTRUCTURE \(message.bodyStructureOverride ?? state.bodyStructureOverride ?? message.part.bodyStructure())")
                 default:
                     guard item.hasPrefix("BODY.PEEK[") || item.hasPrefix("BODY[") else { continue }
                     if item.hasPrefix("BODY[") && !readOnly {

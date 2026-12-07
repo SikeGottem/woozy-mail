@@ -28,12 +28,15 @@ The tests use an in-memory stand-in for the Keychain and a made-up password, and
   "accept anyway"; a certificate macOS doesn't trust ends the connection. TLS 1.2 is the oldest version accepted (a test server limited to TLS 1.1 is refused, while a client allowing TLS 1.0 reaches it).
 - **Sign-in** is SASL PLAIN or LOGIN with an app password, only over the verified TLS connection. OAuth sign-in (which
   Gmail and Microsoft require for IMAP) is not built; see [docs/IMAP.md](docs/IMAP.md).
-- **No mail is lost.** Archive is an IMAP `UID MOVE`. Without the MOVE extension it copies the messages to Archive, marks
-  only those originals `\Deleted` and expunges only those UIDs (`UID EXPUNGE`, UIDPLUS); that expunge is the one place the
-  app removes anything, and only after the copy succeeded. A copy left by an earlier interrupted archive is found by
-  Message-ID and finished instead of copied twice. A server with neither extension is refused.
+- **No mail is lost by archiving.** Archive is an IMAP `UID MOVE`. Without the MOVE extension it copies the messages to
+  Archive, and only after the copy succeeded marks those originals `\Deleted` and expunges exactly those UIDs
+  (`UID EXPUNGE`, which needs UIDPLUS). That expunge is the one place the app removes anything. A copy is skipped only when
+  the message is provably already in Archive from an interrupted earlier archive: the identical Message-ID header, the
+  same size and the same arrival time. Anything less (a look-alike with the same Message-ID) is copied again, since a
+  duplicate in Archive is harmless. A server with neither extension is refused.
 - **Guessed servers get no password unasked.** For an address not in the built-in table the servers are only a guess,
-  and the window shows them and asks before Test or Add sends the password anywhere.
+  and the window shows them and asks before Test or Add sends the password anywhere, until the host names themselves are
+  typed by hand.
 - **Bounded reading.** Before TLS only a few short lines are read; after it every answer has size, line and count caps,
   and every exchange an overall deadline, so a hostile or broken server can't exhaust memory or hold the connection.
 - **Attachments are quarantined.** Every file fetched from an email (Gmail and IMAP) carries the `com.apple.quarantine`

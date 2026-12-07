@@ -171,6 +171,8 @@ enum IMAPWire {
 /// One FETCH response, by its item names in upper case ("UID", "FLAGS", "BODY[HEADER]", "BODY[1]<0>").
 struct FetchItems: Sendable {
     var items: [String: IMAPValue] = [:]
+    /// The message sequence number the answer was for.
+    var seq: Int?
     init(_ list: [IMAPValue]) {
         var k = 0
         while k + 1 < list.count {

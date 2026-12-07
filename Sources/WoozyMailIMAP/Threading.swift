@@ -30,6 +30,8 @@ struct StoredMessage: Sendable, Hashable {
     var parts: [MessagePart]
     var internalDate: Date?
     var size: Int
+    /// Its structure couldn't be read (too big or too deeply nested): it is placed in its thread, which reports it unread.
+    var unreadable = false
 
     var messageID: String? { MIME.messageIDs(headers.first("Message-ID")).first }
     var inReplyTo: [String] { MIME.messageIDs(headers.first("In-Reply-To")) }

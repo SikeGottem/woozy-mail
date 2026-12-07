@@ -38,7 +38,7 @@ read and write has a 30-second timeout.
 | Attachments | listed from BODYSTRUCTURE, fetched by section only when clicked |
 | Read / unread | `\Seen` (unread on the newest incoming message, as other mail apps do) |
 | Star | `\Flagged` |
-| Archive | moved to the mailbox with SPECIAL-USE `\Archive`, else one named "Archive", else a new "Archive" |
+| Archive | moved to the mailbox with SPECIAL-USE `\Archive`, else one named "Archive", else a new "Archive". Without MOVE: copied, then only those originals expunged (UIDPLUS); a copy left by an interrupted archive is reused only when provably the same message |
 | Unarchive | moved back from there to INBOX |
 | Search | server-side `SEARCH TEXT` in INBOX, Archive and Sent, grouped into whole threads, delivered 12 at a time |
 | Send | SMTP, with Message-ID, Date, In-Reply-To and References, UTF-8 headers as encoded words, the text as quoted-printable, files as multipart/mixed; Bcc only in the envelope; then a copy APPENDed to SPECIAL-USE `\Sent` |

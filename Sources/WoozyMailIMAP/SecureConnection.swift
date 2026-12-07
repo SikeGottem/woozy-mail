@@ -31,6 +31,8 @@ final class SecureConnection: @unchecked Sendable {
     private(set) var closed = false
     /// When the current exchange must be over, however slowly the server dribbles bytes. Nil: only the per-read timeout.
     private var deadline: Date?
+    /// A longer wait for each read, for an answer a server may take a while to give (SMTP's reply to the final ".").
+    private var readWait: TimeInterval?
 
     /// Opens the TCP connection. With `.tls` the TLS handshake starts before any byte is read or written.
     init(host: String, port: Int, security: ServerSecurity, timeout: TimeInterval, trust: TrustPolicy) {
@@ -69,6 +71,8 @@ final class SecureConnection: @unchecked Sendable {
         task.startSecureConnection()
     }
 
+    static let writePiece = 64 * 1024
+
     /// Writes bytes. Refused unless TLS is on, except for the few plain words of the STARTTLS handshake (`beforeTLS`), which
     /// are themselves refused once TLS has been asked for.
     func write(_ data: Data, beforeTLS: Bool = false) async throws {
@@ -81,14 +85,20 @@ final class SecureConnection: @unchecked Sendable {
                 throw MailError("The connection to \(host) isn't secure, so nothing was sent.")
             }
         }
-        do {
-            let task = self.task, timeout = self.timeout
-            try await bounded(timeout) { (done: @escaping @Sendable (Result<Void, Error>) -> Void) in
-                task.write(data, timeout: timeout) { error in done(error.map { .failure($0) } ?? .success(())) }
+        // In pieces, each with its own time limit: a big message on a slow link keeps going as long as it keeps moving.
+        let task = self.task, timeout = self.timeout
+        var offset = 0
+        repeat {
+            let piece = data.subdata(in: offset..<min(data.count, offset + Self.writePiece))
+            do {
+                try await bounded(timeout) { (done: @escaping @Sendable (Result<Void, Error>) -> Void) in
+                    task.write(piece, timeout: timeout) { error in done(error.map { .failure($0) } ?? .success(())) }
+                }
+            } catch {
+                throw mapped(error)
             }
-        } catch {
-            throw mapped(error)
-        }
+            offset += piece.count
+        } while offset < data.count
     }
 
     /// One line without its CRLF.
@@ -99,7 +109,37 @@ final class SecureConnection: @unchecked Sendable {
                 buffer.removeSubrange(buffer.startIndex..<range.upperBound)
                 return Data(line)
             }
-            guard buffer.count <= maxLength else { throw MailError("The mail server sent a line far too long to read.") }
+            guard buffer.count <= maxLength else {
+                // The stream can't be followed past a line not read: the connection is done with.
+                close()
+                throw MailError("The mail server sent a line far too long to read.")
+            }
+            try await fill()
+        }
+    }
+
+    /// One line, but when it runs past `maxLength` its start is dropped while reading on to its end (up to `skipLimit`
+    /// bytes in all), so the stream stays in step. `truncated` says so; `line` is then only the line's last part.
+    func readLine(maxLength: Int, skipLimit: Int) async throws -> (line: Data, truncated: Bool) {
+        var truncated = false
+        var skipped = 0
+        while true {
+            if let range = buffer.firstRange(of: Data([13, 10])) {
+                let line = buffer[buffer.startIndex..<range.lowerBound]
+                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+                return (Data(line), truncated)
+            }
+            if buffer.count > maxLength {
+                // Keep the last byte: it may be the CR of a CRLF split across reads.
+                let drop = buffer.count - 1
+                skipped += drop
+                guard skipped <= skipLimit else {
+                    close()
+                    throw MailError("The mail server sent a line far too long to read.")
+                }
+                buffer.removeFirst(drop)
+                truncated = true
+            }
             try await fill()
         }
     }
@@ -123,6 +163,26 @@ final class SecureConnection: @unchecked Sendable {
         return try await body()
     }
 
+    /// Reads `count` bytes and drops them, without holding more than one read's worth at a time.
+    func skip(count: Int) async throws {
+        guard count >= 0 else { throw MailError("The mail server sent something Woozy Mail can't read.") }
+        var left = count
+        while left > 0 {
+            if buffer.isEmpty { try await fill() }
+            let take = min(left, buffer.count)
+            buffer.removeFirst(take)
+            left -= take
+        }
+    }
+
+    /// Runs `body` with each read allowed `seconds` (and the whole of it `seconds` too).
+    func patient<T>(_ seconds: TimeInterval, _ body: () async throws -> T) async throws -> T {
+        let outer = readWait
+        readWait = seconds
+        defer { readWait = outer }
+        return try await within(seconds, body)
+    }
+
     /// True when bytes the caller has not read yet are waiting.
     var hasBufferedBytes: Bool { !buffer.isEmpty }
 
@@ -135,7 +195,7 @@ final class SecureConnection: @unchecked Sendable {
 
     private func fill() async throws {
         guard !closed else { throw MailError("The connection to \(host) is closed.") }
-        var wait = timeout
+        var wait = readWait ?? timeout
         if let deadline {
             let left = deadline.timeIntervalSinceNow
             guard left > 0 else {

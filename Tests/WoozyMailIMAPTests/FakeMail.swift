@@ -76,6 +76,8 @@ struct FakeMessage {
     var part: FakePart
     var internalDate = "07-Dec-2026 10:00:00 +1100"
     var raw: Data?
+    /// Answered for BODYSTRUCTURE instead of the real structure.
+    var bodyStructureOverride: String?
 
     var header: Data {
         var seed = 0

@@ -21,6 +21,8 @@ public struct IMAPProvider: MailProvider {
     private let newMessageID: @Sendable (String) -> String
     private let newBoundary: @Sendable () -> String
     private let timeZone: TimeZone
+    /// How many of each mailbox's newest messages a search looks through.
+    private let searchWindow: Int
 
     /// How many of the newest inbox messages are looked at per thread asked for, and the most ever looked at.
     static let windowPerThread = 3
@@ -39,7 +41,8 @@ public struct IMAPProvider: MailProvider {
          files: URL = GmailGogProvider.launchFiles, now: @escaping @Sendable () -> Date = { Date() },
          fromName: @escaping @Sendable () -> String? = { VoiceProfile.current.fullName },
          newMessageID: @escaping @Sendable (String) -> String = { OutgoingMessage.newMessageID(from: $0) },
-         newBoundary: @escaping @Sendable () -> String = { OutgoingMessage.newBoundary() }, timeZone: TimeZone = .current) {
+         newBoundary: @escaping @Sendable () -> String = { OutgoingMessage.newBoundary() }, timeZone: TimeZone = .current,
+         searchWindow: Int = 5_000) {
         self.settings = settings
         self.account = settings.account
         self.passwords = passwords
@@ -51,6 +54,7 @@ public struct IMAPProvider: MailProvider {
         self.newMessageID = newMessageID
         self.newBoundary = newBoundary
         self.timeZone = timeZone
+        self.searchWindow = searchWindow
         session = IMAPSession(settings: settings, passwords: passwords, trust: trust, timeout: timeout)
     }
 
@@ -136,7 +140,11 @@ public struct IMAPProvider: MailProvider {
         // Only the group that carries this id; a search by References can bring in a neighbour that only quotes it. No group
         // with this id means the thread is not there: nothing else is acted on in its place.
         let groups = Threading.group(found, me: me)
-        let members = groups.first { $0.id == threadID }?.messages ?? []
+        // Its id can drift (a reply dated before the first message, naming another root): then the one group that still
+        // holds a message this thread was shown with, or the message its id was made from, is it.
+        let known = Set(ids.map { $0.lowercased() })
+        let holding = groups.filter { group in group.messages.contains { ($0.messageID?.lowercased()).map(known.contains) ?? false } }
+        let members = groups.first { $0.id == threadID }?.messages ?? (holding.count == 1 ? holding[0].messages : [])
         if !members.isEmpty { session.threadMembers[threadID] = members }
         return (members, flags, boxes)
     }
@@ -144,6 +152,18 @@ public struct IMAPProvider: MailProvider {
     /// One conversation as the app shows it. Bodies are read here, one message at a time, from the mailbox each is in.
     private func build(_ client: IMAPClient, id: String, messages: [StoredMessage], flags: [MessageLocation: Set<String>], boxes: Mailboxes) async throws -> MailThread {
         try await buildWithSources(client, id: id, messages: messages, flags: flags, boxes: boxes).thread
+    }
+
+    /// One copy of the same message kept in two mailboxes (the user's reply in Sent and, cc'd to themselves, in the Inbox):
+    /// same Message-ID, same sender and same Date header. Copies that differ in any of these are all shown. The Inbox copy wins.
+    static func collapsingCopies(_ messages: [StoredMessage]) -> [StoredMessage] {
+        var seen: Set<String> = []
+        let inboxFirst = messages.sorted { ($0.location.mailbox.uppercased() == "INBOX" ? 0 : 1) < ($1.location.mailbox.uppercased() == "INBOX" ? 0 : 1) }
+        return inboxFirst.filter { m in
+            guard let id = m.messageID else { return true }
+            let key = [id.lowercased(), (m.from?.email ?? "").lowercased(), m.headers.first("Date") ?? ""].joined(separator: "\u{1F}")
+            return seen.insert(key).inserted
+        }
     }
 
     /// The app's id for each message: its Message-ID, except a second message claiming an id already used, which is named by
@@ -160,7 +180,10 @@ public struct IMAPProvider: MailProvider {
     /// The thread, and for each of its message ids the message it was built from.
     private func buildWithSources(_ client: IMAPClient, id: String, messages: [StoredMessage], flags: [MessageLocation: Set<String>],
                                   boxes: Mailboxes) async throws -> (thread: MailThread, sources: [String: StoredMessage]) {
-        let unique = messages.sorted { $0.date < $1.date }
+        if messages.contains(where: \.unreadable) {
+            throw MailError("One email in this conversation is too big or too complex to read here.")
+        }
+        let unique = Self.collapsingCopies(messages).sorted { $0.date < $1.date }
         let ids = Self.appIDs(unique)
         var sources: [String: StoredMessage] = [:]
         var built: [MailMessage] = []
@@ -282,7 +305,9 @@ public struct IMAPProvider: MailProvider {
             }
             for mailbox in mailboxes {
                 let info = try await client.open(mailbox, readOnly: true)
-                let uids = try await client.uidSearch([.text("TEXT ")] + (try client.argument(words)))
+                // Only the newest messages are searched, so a common word in a huge mailbox gives a short answer.
+                let range: [CommandPiece] = info.exists > searchWindow ? [.text("\(info.exists - searchWindow + 1):\(info.exists) ")] : []
+                let uids = try await client.uidSearch(range + [.text("TEXT ")] + (try client.argument(words)))
                 try await load(mailbox, Array(uids.sorted().suffix(limit)), validity: info.uidValidity)
             }
             // Whole conversations: the other messages of each hit's thread, by the ids the hits name.
@@ -314,7 +339,8 @@ public struct IMAPProvider: MailProvider {
                 if info.uidValidity != location.uidValidity { location.uidValidity = -1 }
                 var bytes: Data?
                 if location.uidValidity >= 0 {
-                    let items = try await client.fetch(String(location.uid), items: "UID BODY.PEEK[\(ref.section)]", maxBytes: IMAPClient.fetchCap)
+                    let items = try await client.fetch(String(location.uid), items: "UID BODY.PEEK[\(ref.section)]", maxBytes: IMAPClient.fetchCap,
+                                                     expectedBytes: IMAPClient.fetchCap)
                     bytes = items.first { $0.uid == location.uid }?.section(ref.section)
                 }
                 if bytes == nil, OutgoingMessage.isMessageID(messageID) {
@@ -324,7 +350,8 @@ public struct IMAPProvider: MailProvider {
                         _ = try await client.open(mailbox, readOnly: true)
                         let uids = try await client.uidSearch([.text("HEADER Message-ID ")] + (try client.argument(messageID)))
                         if let uid = uids.first {
-                            bytes = try await client.fetch(String(uid), items: "UID BODY.PEEK[\(ref.section)]", maxBytes: IMAPClient.fetchCap)
+                            bytes = try await client.fetch(String(uid), items: "UID BODY.PEEK[\(ref.section)]", maxBytes: IMAPClient.fetchCap,
+                                                     expectedBytes: IMAPClient.fetchCap)
                                 .first { $0.uid == uid }?.section(ref.section)
                         }
                     }
@@ -420,15 +447,25 @@ public struct IMAPProvider: MailProvider {
 
     private func move(_ client: IMAPClient, _ messages: [StoredMessage], to target: String) async throws {
         for (mailbox, group) in Dictionary(grouping: messages, by: \.location.mailbox) where mailbox != target {
-            // Without MOVE, a copy may already be in the target from a move that stopped before its expunge: find those by
-            // Message-ID, so they are finished rather than copied a second time.
+            // Without MOVE, a copy may already be in the target from a move that stopped before its expunge. Only a message
+            // provably the same (the identical Message-ID header, the same size and the same arrival time) counts as copied;
+            // anything else is copied again, since a second copy is harmless and a wrong match would lose the message.
             var alreadyCopied: Set<Int> = []
             if !client.capabilities.contains("MOVE") {
                 _ = try await client.open(target, readOnly: true)
                 for message in group {
-                    guard let id = message.messageID else { continue }
-                    let there = try await client.uidSearch([.text("HEADER Message-ID ")] + (try client.argument(id)))
-                    if !there.isEmpty { alreadyCopied.insert(message.location.uid) }
+                    let size = message.size
+                    guard let id = message.messageID, size > 0, let arrived = message.internalDate else { continue }
+                    let hits = try await client.uidSearch([.text("HEADER Message-ID ")] + (try client.argument(id)))
+                    guard !hits.isEmpty else { continue }
+                    let asked = Set(hits)
+                    let items = try await client.fetch(IMAPClient.set(hits), items: "UID RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER]<0.65536>")
+                    let same = items.contains { item in
+                        guard let uid = item.uid, asked.contains(uid) else { return false }
+                        let theirs = MailHeaders(item.section("HEADER") ?? Data()).first("Message-ID")
+                        return theirs == message.headers.first("Message-ID") && item.size == size && item.internalDate == arrived
+                    }
+                    if same { alreadyCopied.insert(message.location.uid) }
                 }
             }
             let info = try await client.open(mailbox, readOnly: false)

@@ -129,7 +129,9 @@ public enum IMAPAccounts {
         }
         do {
             if FileManager.default.fileExists(atPath: url.path) {
-                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+                // The old file is made private first, and the swap keeps the new file's own (private) permissions.
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp, options: [.usingNewMetadataOnly])
             } else {
                 try FileManager.default.moveItem(at: temp, to: url)
             }

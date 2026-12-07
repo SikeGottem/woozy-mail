@@ -109,11 +109,20 @@ final class SMTPClient: @unchecked Sendable {
             // Nothing of the message has gone yet.
             throw SendFailure.notSent(error.localizedDescription)
         }
-        // From here the message is on its way: no clear answer means it may have gone, and it is never sent again by itself.
+        // Until the final "." the server holds an unfinished message, which it throws away if the connection ends: a write
+        // cut off there means not sent. (The write goes in pieces, each with its own time limit, so a slow link isn't cut.)
+        do {
+            try await connection.write(Self.dotStuffed(message))
+        } catch {
+            connection.close()
+            throw SendFailure.notSent("The email didn't finish going to \(settings.host), so the server dropped it and nothing was sent.")
+        }
+        // From the final "." on, no clear answer means it may have gone, and it is never sent again by itself.
         let done: SMTPReply
         do {
-            try await connection.write(Self.dotStuffed(message) + Data("\r\n.\r\n".utf8))
-            done = try await readReply()
+            try await connection.write(Data("\r\n.\r\n".utf8))
+            // A server may check a big message before it answers the final ".": give it five times the usual wait.
+            done = try await connection.patient(connection.timeout * 5) { try await readReply() }
         } catch {
             throw SendFailure.unknown("\(settings.host) gave no clear answer after the email was handed over, so it may have gone.")
         }

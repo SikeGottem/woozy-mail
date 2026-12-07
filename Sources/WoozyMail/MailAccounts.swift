@@ -18,6 +18,8 @@ final class MailAccountsModel {
     var showAdvanced = false
     /// Set once the servers were changed by hand: a new address no longer overwrites them.
     var serversTouched = false
+    /// Set once a host name itself was typed: only then is a guessed server no longer a guess.
+    var hostsTouched = false
     /// What the table says about the address: "Found the settings for iCloud." and where its app passwords are made.
     var found: ProviderTable.Entry?
     var status: String?
@@ -55,7 +57,7 @@ final class MailAccountsModel {
 
     /// True while the servers are only guessed from the address (not from the built-in table, not typed by hand) and the user
     /// hasn't said they are right: the password must not be sent to a host nobody confirmed.
-    var needsConfirm: Bool { !(found?.isKnown ?? false) && !serversTouched && !guessConfirmed }
+    var needsConfirm: Bool { !(found?.isKnown ?? false) && !hostsTouched && !guessConfirmed }
 
     func confirmGuess() { guessConfirmed = true }
 
@@ -69,6 +71,9 @@ final class MailAccountsModel {
     func forgetPassword() { password = "" }
 
     func serversChanged() { serversTouched = true }
+
+    /// A host name was typed by hand (a port, security or username change doesn't count).
+    func hostsChanged() { serversTouched = true; hostsTouched = true }
 
     private func fillServers() {
         found = ProviderTable.lookup(email: email)
@@ -247,7 +252,7 @@ struct MailAccountsView: View {
         VStack(alignment: .leading, spacing: Space.s) {
             Text(title).type(.note, .semibold).foregroundStyle(ink.secondary)
             HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                LineField(label: "\(title) server", text: Binding(get: { value.wrappedValue.host }, set: { value.wrappedValue.host = $0; model.serversChanged() }),
+                LineField(label: "\(title) server", text: Binding(get: { value.wrappedValue.host }, set: { value.wrappedValue.host = $0; model.hostsChanged() }),
                           placeholder: "mail.example.com", focus: $focus, field: host, width: nil)
                 TextField("Port", value: Binding(get: { value.wrappedValue.port }, set: { value.wrappedValue.port = $0; model.serversChanged() }),
                           format: .number.grouping(.never))
