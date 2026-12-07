@@ -58,7 +58,7 @@ private final class Calls: @unchecked Sendable {
         #expect(model.password.isEmpty)
         let file = try String(contentsOf: IMAPAccounts.file(home: home), encoding: .utf8)
         #expect(!file.contains("sentinel"))
-        #expect(model.status?.contains("Reopen Woozy Mail") == true)
+        #expect(model.status?.contains("being read now") == true)
 
         model.remove(model.accounts[0])
         #expect(model.accounts.isEmpty)
