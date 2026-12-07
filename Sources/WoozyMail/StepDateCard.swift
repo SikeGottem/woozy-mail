@@ -1,4 +1,4 @@
-// The small card that opens beside a step's card to set its due day: a typed field read by the to-do bar's own date parser, Today, Tomorrow and Next week, a month calendar, and No date.
+// The small card that opens beside a step's card to set its due day: a typed field read by the to-do bar's own date parser, Today, Tomorrow and Next week, a month calendar drawn by the app, and No date.
 import SwiftUI
 import WoozyMailCore
 
@@ -11,7 +11,6 @@ struct StepDateCard: View {
     var model: ProjectsModel
     var step: ProjectStep
     @Environment(\.ink) private var ink
-    @Environment(\.isSnapshot) private var isSnapshot
     @State private var text: String
     @FocusState private var focus: Bool?
 
@@ -30,21 +29,14 @@ struct StepDateCard: View {
             LineField(label: "Due date", text: $text, placeholder: "Type a day: fri, tomorrow, 9 dec", focus: $focus, field: true, style: .note)
                 .onSubmit(saveTyped)
             reading
-            HStack(spacing: Space.xs) {
+            HStack(spacing: 0) {
                 Chip(title: "Today", on: step.dueDate == picks.today) { save(picks.today) }
+                Spacer(minLength: Space.xs)
                 Chip(title: "Tomorrow", on: step.dueDate == picks.tomorrow) { save(picks.tomorrow) }
+                Spacer(minLength: Space.xs)
                 Chip(title: "Next week", on: step.dueDate == picks.nextWeek) { save(picks.nextWeek) }
             }
-            if isSnapshot {
-                MonthGrid(model: model, selected: step.dueDate) { save($0) }
-            } else {
-                DatePicker("Pick a day", selection: pickedDate, displayedComponents: .date)
-                    .datePickerStyle(.graphical)
-                    .labelsHidden()
-                    .environment(\.calendar, Sydney.calendar)
-                    .environment(\.timeZone, Sydney.timeZone)
-                    .tint(ink.accent)
-            }
+            MonthView(model: model, selected: step.dueDate) { save($0) }
             if step.dueDate != nil {
                 TextButton(title: "No date", tone: .accent, help: "Take the date away") { save(nil) }
             }
@@ -67,12 +59,6 @@ struct StepDateCard: View {
         }
     }
 
-    /// The calendar's day: a click on one saves it and closes.
-    private var pickedDate: Binding<Date> {
-        Binding(get: { step.dueDate.flatMap { Sydney.date(fromDay: $0) } ?? model.clock() },
-                set: { save(Sydney.dayString($0)) })
-    }
-
     private func saveTyped() {
         if let understood { save(understood) }
     }
@@ -83,52 +69,57 @@ struct StepDateCard: View {
     }
 }
 
-/// A month drawn from plain cells, for the stills (the Mac's own calendar control cannot be drawn there): the month of the due
-/// day, or of today, with Monday first and the due day filled in accent.
-private struct MonthGrid: View {
+/// The calendar, drawn here: month and year with chevrons, Monday-first initials, and cells that fill the card's width (28 tall,
+/// the smallest comfortable target). Today is in accent words, the due day a filled accent circle, the days of the months either
+/// side quiet. One click on a day saves it. The months are `MonthGrid`'s, in Sydney days.
+private struct MonthView: View {
     var model: ProjectsModel
     var selected: String?
     var pick: (String) -> Void
+    @State private var shown: Date
     @Environment(\.ink) private var ink
 
+    init(model: ProjectsModel, selected: String?, pick: @escaping (String) -> Void) {
+        self.model = model
+        self.selected = selected
+        self.pick = pick
+        _shown = State(initialValue: selected.flatMap { Sydney.date(fromDay: $0) } ?? model.clock())
+    }
+
     var body: some View {
-        let calendar = Sydney.calendar
-        let anchor = selected.flatMap { Sydney.date(fromDay: $0) } ?? model.clock()
-        let first = calendar.date(from: calendar.dateComponents([.year, .month], from: anchor)) ?? anchor
-        let days = calendar.range(of: .day, in: .month, for: first)?.count ?? 30
-        let lead = (calendar.component(.weekday, from: first) + 5) % 7
-        let today = model.today
+        let weeks = MonthGrid.weeks(containing: shown)
         VStack(spacing: 0) {
-            Text(Self.title(first)).type(.note, .semibold).foregroundStyle(ink.primary)
-                .frame(maxWidth: .infinity, alignment: .leading).frame(height: Height.compact)
+            HStack(spacing: 0) {
+                Text(Self.title(shown)).type(.note, .semibold).foregroundStyle(ink.primary)
+                Spacer(minLength: 0)
+                step("chevron.left", "Previous month", by: -1)
+                step("chevron.right", "Next month", by: 1)
+            }
+            .frame(height: Height.compact)
             HStack(spacing: 0) {
                 ForEach(Array("MTWTFSS".enumerated()), id: \.offset) { _, letter in
                     Text(String(letter)).type(.small).foregroundStyle(ink.secondary).frame(maxWidth: .infinity).frame(height: Space.xl)
                 }
             }
-            ForEach(0..<((lead + days + 6) / 7), id: \.self) { week in
+            .accessibilityHidden(true)
+            ForEach(weeks.indices, id: \.self) { week in
                 HStack(spacing: 0) {
-                    ForEach(0..<7, id: \.self) { column in
-                        let day = week * 7 + column - lead + 1
-                        if (1...days).contains(day) {
-                            let iso = Sydney.dayString(calendar.date(byAdding: .day, value: day - 1, to: first) ?? first)
-                            let on = iso == selected
-                            Button { pick(iso) } label: {
-                                Text("\(day)").type(.small, on || iso == today ? .semibold : .regular)
-                                    .foregroundStyle(on ? ink.onAccent : (iso == today ? ink.accentText : ink.primary))
-                                    .frame(width: Space.xl + Space.xs, height: Space.xl + Space.xs)
-                                    .background(Circle().fill(on ? ink.accent : .clear))
-                                    .frame(maxWidth: .infinity)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
-                        } else {
-                            Color.clear.frame(maxWidth: .infinity).frame(height: Space.xl + Space.xs)
-                        }
+                    ForEach(weeks[week], id: \.day) { cell in
+                        DayCell(cell: cell, on: cell.day == selected, today: cell.day == model.today) { pick(cell.day) }
                     }
                 }
             }
         }
+    }
+
+    private func step(_ icon: String, _ label: String, by months: Int) -> some View {
+        Button { shown = MonthGrid.month(months, from: shown) } label: {
+            Image(systemName: icon).icon(IconSize.inline, .semibold).foregroundStyle(ink.secondary)
+                .frame(width: Height.compact, height: Height.compact).contentShape(Rectangle())
+        }
+        .buttonStyle(FaceStyle(radius: ink.radius.compact, scales: false))
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     static func title(_ date: Date) -> String {
@@ -138,5 +129,40 @@ private struct MonthGrid: View {
         format.locale = Locale(identifier: "en_AU")
         format.dateFormat = "MMMM yyyy"
         return format.string(from: date)
+    }
+
+    /// "Thursday 10 December", for VoiceOver.
+    static func spoken(_ day: String) -> String {
+        guard let date = Sydney.date(fromDay: day) else { return day }
+        let format = DateFormatter()
+        format.calendar = Sydney.calendar
+        format.timeZone = Sydney.timeZone
+        format.locale = Locale(identifier: "en_AU")
+        format.dateFormat = "EEEE d MMMM"
+        return format.string(from: date)
+    }
+}
+
+private struct DayCell: View {
+    var cell: MonthDay
+    var on: Bool
+    var today: Bool
+    var pick: () -> Void
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: pick) {
+            Text("\(cell.number)").type(.small, on || today ? .semibold : .regular)
+                .foregroundStyle(on ? ink.onAccent : (today ? ink.accentText : (cell.inMonth ? ink.primary : ink.secondary.opacity(0.5))))
+                .frame(width: Height.compact, height: Height.compact)
+                .background(Circle().fill(on ? ink.accent : (hovering ? ink.hover : .clear)))
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(FaceStyle(radius: Height.compact / 2, scales: false))
+        .onHover { hovering = $0 }
+        .accessibilityLabel(MonthView.spoken(cell.day))
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 }
