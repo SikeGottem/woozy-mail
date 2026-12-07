@@ -96,9 +96,9 @@ private func site(_ threads: [MailThread]) -> MailThread? { threads.first { $0.s
     // MARK: N5
 
     @Test func aBigMessageOnASlowLinkStillGoes() async throws {
-        let h = try Harness { _, smtp in smtp.dataReadDelay = 0.01 }
-        let client = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: 1, trust: .test)
-        // 16 MB read 64 KB at a time with a pause between: far longer than one 1 s timeout, but always moving.
+        let h = try Harness { _, smtp in smtp.dataReadDelay = 0.03 }
+        let client = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: 2, trust: .test)
+        // 16 MB read 64 KB at a time with a pause between: far longer than one 2 s timeout, but always moving.
         let body = Data(String(repeating: String(repeating: "x", count: 76) + "\r\n", count: 16_000_000 / 78).utf8)
         try await client.send(from: "alex@mail.example.com", recipients: ["jo@example.org"], message: Data("Subject: big\r\n\r\n".utf8) + body)
         await client.quit()
