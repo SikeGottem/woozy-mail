@@ -1,4 +1,5 @@
 // The Home screen: one rounded panel laid on a soft picture under a theme-tinted veil, in three columns split by hairlines: the date, a sentence and the next event at the left; the emails that need him as frosted cards in the middle; today's events and the projects' next steps as quiet lists at the right. In a narrow window the three stack and scroll.
+import AppKit
 import SwiftUI
 import WoozyMailCore
 
@@ -130,6 +131,7 @@ struct HomeScreen: View {
                 HomeWhitePill(text: next.pill)
             }
             .buttonStyle(.plain)
+            .modifier(HomeFocusRing(radius: HomeSpace.pillHeight / 2 + 2))
             .help(next.figure == "Clear" ? "Open the calendar" : "\(next.pill). Open the calendar on today")
         }
         .accessibilityElement(children: .combine)
@@ -186,6 +188,7 @@ private struct NeedsColumn: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .modifier(HomeFocusRing(radius: ink.radius.compact))
                     .help("Open Mail")
                     .padding(.top, Space.xs)
                 }
@@ -347,7 +350,7 @@ private struct HomeCard: View {
             .frame(minHeight: HomeSpace.card)
             .background {
                 ZStack {
-                    if !isSnapshot { shape.fill(.ultraThinMaterial) }
+                    if !isSnapshot, !ink.increaseContrast { shape.fill(.ultraThinMaterial) }
                     shape.fill(look.card.with(alpha: min(1, look.card.a + (hovering ? 0.08 : 0))).color)
                 }
             }
@@ -357,6 +360,7 @@ private struct HomeCard: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .modifier(HomeFocusRing(radius: ink.radius.box))
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .help("Open in Mail")
@@ -435,6 +439,7 @@ private struct HomeListRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(HomeFocusRing(radius: ink.radius.compact))
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .accessibilityElement(children: .ignore)
@@ -461,6 +466,7 @@ private struct HomeListRow: View {
 private struct HomeBackdrop: View {
     var look: HomeLook
     var picture: HomePicture?
+    @Environment(\.ink) private var ink
 
     /// Where the fields sit and how big they are, as parts of the panel: never busy, always the same.
     private static let spots: [(x: CGFloat, y: CGFloat, size: CGFloat)] = [(0.12, 0.18, 0.75), (0.88, 0.12, 0.6), (0.62, 0.92, 0.8), (0.05, 0.95, 0.5)]
@@ -476,6 +482,9 @@ private struct HomeBackdrop: View {
                         .frame(width: size.width, height: size.height)
                         .blur(radius: 10, opaque: true)
                         .clipped()
+                } else if ink.increaseContrast {
+                    // Increase Contrast flattens the ground: the base alone.
+                    look.base.color
                 } else {
                     look.base.color
                     ForEach(Array(zip(look.fields, Self.spots).enumerated()), id: \.offset) { _, pair in
@@ -499,4 +508,22 @@ extension EnvironmentValues {
     /// Home's colours, for the pieces drawn on its veil.
     @Entry var homeLook: HomeLook = HomeLook(base: .init(0, 0, 0), fields: [], veil: .init(0, 0, 0), veilOpacity: 1,
                                             brightest: .init(0, 0, 0), darkest: .init(0, 0, 0), card: .init(1, 1, 1, 0.8))
+}
+
+/// The keyboard focus ring on Home: white, since the accent may not read on the veil; drawn only with keyboard navigation on,
+/// as `FocusRing` is.
+private struct HomeFocusRing: ViewModifier {
+    var radius: CGFloat
+    @Environment(\.isFocused) private var focused
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if FocusRing.draws(focused: focused, keyboardNavigation: NSApplication.shared.isFullKeyboardAccessEnabled) {
+                RoundedRectangle(cornerRadius: radius + 2, style: .continuous)
+                    .strokeBorder(.white.opacity(0.9), lineWidth: Stroke.ring)
+                    .padding(-2 - Stroke.ring / 2)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
 }

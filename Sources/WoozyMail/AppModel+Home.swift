@@ -20,11 +20,13 @@ extension AppModel {
 
     /// Loose to-dos from today's list that are due today and not just ticked.
     var homeTodos: [TodoItem] {
-        let today = Sydney.dayString(now)
+        let today = Sydney.dayString(calendar.now)
         return tasks.items.filter { $0.project == nil && $0.dueDate == today && !tasks.ticked.contains($0.id) }
     }
 
+    /// Read through the calendar's clock, which ticks each minute, so "Now", the running event and the date move on their own.
     var homeContent: HomeContent {
+        let now = calendar.now
         let day = Sydney.calendar.startOfDay(for: now)
         return HomeContent.make(now: now, need: homeNeed, reading: allGroups.fyi,
                                 drafted: { [self] row in hasKeptDraft(row.id) || predraft(for: row) != nil },

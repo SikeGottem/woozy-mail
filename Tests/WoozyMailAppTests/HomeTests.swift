@@ -222,6 +222,21 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
         #expect(model.handle(.escape, typing: false) && model.mode == .mail)
     }
 
+    @Test func homeMovesOnAsTheMinutesPass() async {
+        final class Clock: @unchecked Sendable { var now = snapshotNow }
+        let clock = Clock()
+        let sample = SampleMailService(now: snapshotNow, draftDelay: .zero)
+        let calendar = CalendarModel(source: SampleCalendarSource(now: snapshotNow), clock: { clock.now })
+        let model = AppModel(service: sample, calendar: calendar, clock: { clock.now })
+        await calendar.refresh()
+        model.apply(sample.current)
+        #expect(model.homeContent.next.figure == "Now")
+        clock.now = at(15, 1)
+        calendar.tick()
+        #expect(model.homeContent.next == .init(label: "Next", figure: "4 pm", pill: "Tidepool playtest with Kofi and Marek"))
+        #expect(model.homeContent.sentence.contains("1 event left today."))
+    }
+
     @Test func aClickLandsOnTheRightPlace() async {
         let model = await makeModel()
         model.show(.home)
