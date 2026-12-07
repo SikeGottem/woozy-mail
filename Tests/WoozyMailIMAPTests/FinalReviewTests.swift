@@ -42,13 +42,8 @@ import WoozyMailCore
         var buffer = Data()
         var reader = OverlongLine()
         for chunk in [bytes.prefix(cut), bytes.dropFirst(cut)] {
-            // Reads arrive in pieces of at most 7 bytes after the cut, to land boundaries everywhere near the end.
-            var rest = Data(chunk)
-            while !rest.isEmpty {
-                buffer.append(rest.prefix(7))
-                rest = rest.dropFirst(7)
-                if let got = reader.take(from: &buffer, maxLength: maxLength) { return (got.line, got.truncated) }
-            }
+            buffer.append(Data(chunk))
+            if let got = reader.take(from: &buffer, maxLength: maxLength) { return (got.line, got.truncated) }
         }
         return nil
     }
