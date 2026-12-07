@@ -111,7 +111,8 @@ private func forget(_ defaults: UserDefaults) {
         #expect(!model.commandItems.contains { $0.action == .showTasks })
     }
 
-    @Test func theTasksSideIsRemembered() async {
+    /// Saved, but a launch opens on Home whatever was on show.
+    @Test func theTasksSideIsSavedButALaunchOpensOnHome() async {
         let defaults = freshDefaults()
         defer { forget(defaults) }
         let (first, _) = await makeModel(defaults: defaults)
@@ -119,10 +120,9 @@ private func forget(_ defaults: UserDefaults) {
         #expect(AppState.load(from: defaults)?.mode == "tasks")
         let (second, _) = await makeModel(defaults: defaults)
         second.restoreState()
-        #expect(second.mode == .tasks)
-        let (third, _) = await makeModel(projects: false, defaults: defaults)
-        third.restoreState()
-        #expect(third.mode == .mail, "with no Woozy Todo the Tasks screen has nothing to show")
+        #expect(second.mode == .mail, "restoring leaves the side alone")
+        second.startOnLaunch(arguments: ["WoozyMail"])
+        #expect(second.mode == .home)
     }
 
     @Test func stillsAndTestsReadOnceInsteadOfWatching() async {

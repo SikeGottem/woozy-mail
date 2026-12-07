@@ -183,6 +183,7 @@ extension AppModel.CommandItem {
         case .today, .span, .showCalendar, .goTo, .openEvent: "calendar"
         case .keys: "keyboard"
         case .showTasks: "checklist"
+        case .showHome: "house"
         case .openProject: "folder"
         case .treeDirection(let axis): axis.glyph
         case .theme: "paintpalette"

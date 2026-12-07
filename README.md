@@ -9,7 +9,19 @@ Nothing is ever sent, archived or deleted except by your own click.
 
 ![An email open with its brief and a reply written ahead](docs/pictures/reply-waiting.png)
 
+![Home: the day, who needs you, and what is next](docs/pictures/home-1180.png)
+
 ![The week calendar](docs/pictures/calendar-week.png)
+
+## Home
+
+The app opens on **Home** (Command-0, first in the switch at the top): one calm screen with the top things from mail,
+the calendar and tasks. At the left the date, one sentence on the day ("3 people need you. 2 events left today.") and
+the next event. In the middle the emails that need you, as cards: click one (or J, K and Return) to open it in Mail. At
+the right the rest of today's events and each project's next step. It follows your mail, calendar and tasks as they
+change. To lay it on a photo of your own, use **Home picture…** in Settings; the picture is copied into the app's folder
+and the veil over it darkens as far as the words need to stay readable. **Remove picture** goes back to the theme's
+colours. Opening with `--calendar`, `--tasks` or `--open-first` starts on that side instead.
 
 ## Download
 
@@ -93,6 +105,7 @@ Everything is in `~/.woozy-mail/` on your Mac (set `WOOZY_MAIL_HOME` to use anot
 | `drafts.json` | Replies and emails you have typed and not sent. |
 | `calendar.json` | The last calendar seen, so it opens at once. |
 | `tasks.json` | Your projects and tasks, when Woozy Todo isn't installed. Plain JSON you (or a coding agent) can edit. |
+| `home-picture.*` | Optional. Your Home picture, a copy of the file you picked. |
 | `accounts.json` | Optional. Account labels and colours, and the Outlook client id. |
 | `woozy-mail.log` | A log of things that failed. Addresses are taken out and no subject or body is ever written. |
 

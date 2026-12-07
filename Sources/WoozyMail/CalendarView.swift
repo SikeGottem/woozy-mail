@@ -4,7 +4,7 @@ import SwiftUI
 import WoozyMailCalendar
 import WoozyMailCore
 
-/// Mail or Calendar: two words in one capsule, in the title bar beside the window buttons. An event left half made on the
+/// Home, Mail, Calendar or Tasks: words in one capsule, in the title bar beside the window buttons. An event left half made on the
 /// calendar side puts an accent dot on Calendar; one click goes back to it.
 struct ModeSwitch: View {
     @Bindable var model: AppModel
@@ -14,12 +14,13 @@ struct ModeSwitch: View {
         let kept = model.mode != .calendar && model.calendar.formKept
         let changing = model.calendar.editingID != nil
         Segmented(selection: model.mode,
-                  options: [.init(value: .mail, title: "Mail", help: "Mail, ⌘1"),
+                  options: [.init(value: .home, title: "Home", help: "Home, ⌘0"),
+                            .init(value: .mail, title: "Mail", help: "Mail, ⌘1"),
                             .init(value: .calendar, title: "Calendar",
                                   help: failed ? "Event not saved, ⌘2" : kept ? (changing ? "Go back to the event you were changing, ⌘2" : "Go back to the event you were adding, ⌘2") : "Calendar, ⌘2",
                                   dot: failed ? "event not saved" : kept ? (changing ? "event change in progress" : "new event in progress") : nil,
                                   dotFailed: failed)] + (model.projects.isOn ? [.init(value: .tasks, title: "Tasks", help: "Tasks, ⌘3")] : []),
-                  size: .compact, label: "Mail, calendar or tasks") { model.show($0) }
+                  size: .compact, label: "Home, mail, calendar or tasks") { model.show($0) }
     }
 }
 

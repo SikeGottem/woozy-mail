@@ -1,0 +1,168 @@
+// Home's side of the app model: what Home shows read live from mail, calendar and tasks, where a launch lands, Home's keys (J, K, Return through the cards, Esc out), its command bar items, opening what a card or row names, and setting or removing the Home picture.
+import Foundation
+import WoozyMailCore
+
+extension AppModel {
+    // MARK: What Home shows
+
+    /// Emails that need him and he hasn't answered, in the list's order: the cards, the count and the sentence all read this.
+    var homeNeed: [InboxRow] { allGroups.need.filter { !$0.thread.isReplied } }
+
+    /// Active projects with the step in progress and the steps that can start, read from what the Tasks side has loaded.
+    var homeProjects: [HomeContent.ProjectInput] {
+        projects.projects.filter { $0.status == .active }.map { project in
+            let steps = (projects.shown.details[project.id]?.steps ?? []).filter { !$0.isIdea }
+            let doing = steps.first { $0.status == .inProgress }?.title ?? project.nowTitle
+            let canStart = steps.filter { projects.standing($0) == .canStart }.sorted(by: ProjectsModel.treeOrder).map(\.title)
+            return HomeContent.ProjectInput(project: project, doing: doing, canStart: canStart)
+        }
+    }
+
+    /// Loose to-dos from today's list that are due today and not just ticked.
+    var homeTodos: [TodoItem] {
+        let today = Sydney.dayString(now)
+        return tasks.items.filter { $0.project == nil && $0.dueDate == today && !tasks.ticked.contains($0.id) }
+    }
+
+    var homeContent: HomeContent {
+        let day = Sydney.calendar.startOfDay(for: now)
+        return HomeContent.make(now: now, need: homeNeed, reading: allGroups.fyi,
+                                drafted: { [self] row in hasKeptDraft(row.id) || predraft(for: row) != nil },
+                                allDay: calendar.allDay(on: day), coming: calendar.comingToday(),
+                                projects: homeProjects, todos: homeTodos)
+    }
+
+    // MARK: Launch
+
+    /// Where a launch lands: Home, unless it was asked for something specific. Remembered state never decides this.
+    static func launchMode(arguments: [String]) -> Mode {
+        if arguments.contains("--calendar") { return .calendar }
+        if arguments.contains("--tasks") { return .tasks }
+        if arguments.contains("--open-first") { return .mail }
+        return .home
+    }
+
+    func startOnLaunch(arguments: [String]) {
+        show(Self.launchMode(arguments: arguments))
+    }
+
+    // MARK: Keys
+
+    /// Keys on Home: J, K and the arrows move through the Needs you cards, Return opens the one picked, Esc lets go of it and
+    /// then goes to Mail. Letter keys that act on mail do nothing here: no email out of sight is ever archived or starred.
+    func handleHome(_ key: Key, typing: Bool) -> Bool {
+        switch key {
+        case .commandK: toggleCommandBar(); return true
+        case .commandR: Task { await refreshHome() }; return true
+        case .commandZ:
+            guard !typing, canRunToast else { return false }
+            runToastAction()
+            return true
+        case .escape:
+            guard !typing else { return false }
+            if homeCursor != nil { homeCursor = nil } else { show(.mail) }
+            return true
+        default: break
+        }
+        if typing { return false }
+        switch key {
+        case .down, .j: moveHomeCursor(by: 1)
+        case .up, .k: moveHomeCursor(by: -1)
+        case .returnKey:
+            guard let key = homeCursor else { return false }
+            openHomeEmail(key)
+        default: return false
+        }
+        return true
+    }
+
+    /// Steps through the cards on show; from nothing picked, down picks the first and up the last.
+    func moveHomeCursor(by step: Int) {
+        let keys = homeContent.cards.map(\.id)
+        guard !keys.isEmpty else { homeCursor = nil; return }
+        guard let current = homeCursor, let index = keys.firstIndex(of: current) else {
+            homeCursor = step > 0 ? keys.first : keys.last
+            return
+        }
+        homeCursor = keys[min(max(index + step, 0), keys.count - 1)]
+    }
+
+    // MARK: Opening
+
+    func openHomeEmail(_ key: String) {
+        homeCursor = nil
+        filter = .all
+        showEmail(key)
+    }
+
+    func openHome(_ opens: HomeContent.Row.Opens) {
+        switch opens {
+        case .email(let key): openHomeEmail(key)
+        case .event(let id): openEvent(id)
+        case .project(let id): openProject(id)
+        case .tasks: show(.tasks)
+        }
+    }
+
+    /// "2 more": Mail, with every email in sight.
+    func openMoreNeeding() {
+        filter = .all
+        show(.mail)
+    }
+
+    /// ⌘R on Home: mail, the calendar and the projects, side by side.
+    func refreshHome() async {
+        async let mail: Void = refresh()
+        async let events: Void = calendar.refresh()
+        async let steps: Void = projects.refresh()
+        _ = await (mail, events, steps)
+    }
+
+    // MARK: Command bar
+
+    var showHomeItem: CommandItem {
+        CommandItem(id: "show-home", label: "Show home", hint: "⌘0", action: .showHome, search: "home dashboard today overview switch")
+    }
+
+    /// On Home the bar opens what needs him, then switches side.
+    var homeCommandItems: [CommandItem] {
+        var items: [CommandItem] = homeNeed.map { row in
+            CommandItem(id: "open-\(row.id)", label: freshBrief(row)?.ask ?? "\(row.senderName): \(row.thread.subject)", hint: row.senderName,
+                        action: .open(row.id), search: "\(row.senderName) \(row.thread.subject) \(row.account.label)")
+        }
+        items.append(CommandItem(id: "refresh-home", label: "Refresh", hint: "⌘R", action: .refresh, search: "sync fetch"))
+        items.append(CommandItem(id: "show-mail", label: "Show mail", hint: "⌘1", action: .showMail, search: "inbox email switch"))
+        items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
+        if projects.isOn { items.append(showTasksItem) }
+        items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))
+        let words = commandQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !words.isEmpty else { return items }
+        return items.filter { "\($0.label) \($0.hint) \($0.search)".lowercased().contains(words) }
+    }
+
+    // MARK: The Home picture
+
+    /// Reads the kept picture, if any, at launch.
+    func loadHomePicture() {
+        homePicture = homePictures?.current.flatMap(HomePicture.init(url:))
+    }
+
+    /// Copies a picked image in and lays Home on it. Returns false, with a note, for a file that isn't an image.
+    @discardableResult
+    func setHomePicture(from url: URL) -> Bool {
+        guard let store = homePictures else { return false }
+        do {
+            let kept = try store.set(from: url)
+            homePicture = HomePicture(url: kept)
+            return homePicture != nil
+        } catch {
+            showToast("Couldn't use that file: it isn't a picture.")
+            return false
+        }
+    }
+
+    func removeHomePicture() {
+        try? homePictures?.remove()
+        homePicture = nil
+    }
+}

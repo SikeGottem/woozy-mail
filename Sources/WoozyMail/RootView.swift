@@ -1,4 +1,4 @@
-// The one window's content: the mail list (or the calendar's column, or the projects column) on the window's ground at the left, the Tasks screen's tree, table or board on its own sheet, then the open email and the calendar on white sheets, the one not in use narrowed to a strip, with the command bar over a veil and the toast under the sheet in use. The event form lives on the calendar's sheet, beside its slot.
+// The one window's content: Home's dashboard panel, or the mail list (or the calendar's column, or the projects column) on the window's ground at the left, the Tasks screen's tree, table or board on its own sheet, then the open email and the calendar on white sheets, the one not in use narrowed to a strip, with the command bar over a veil and the toast under the sheet in use. The event form lives on the calendar's sheet, beside its slot.
 import SwiftUI
 import WoozyMailCore
 
@@ -46,7 +46,10 @@ private struct RootBody: View {
             // Wide enough for both: mail and calendar share the screen, and the one not in use waits as a strip.
             let both = geometry.size.width >= Self.bothWidth
             Group {
-                if model.mode == .tasks {
+                if model.mode == .home {
+                    // Home is one panel at every width: three columns, or stacked when narrow.
+                    HomeScreen(model: model, compact: compact)
+                } else if model.mode == .tasks {
                     // Tasks is a screen of its own at every width: the projects on the ground, the open one on the sheet.
                     tasksScreen(width: geometry.size.width, compact: compact)
                 } else if both {
@@ -88,7 +91,7 @@ private struct RootBody: View {
             }
             // The invisible drag handles in the gaps, below the title bar strip so its double-click still zooms.
             .overlay(alignment: .topLeading) {
-                if snapshotWidth == nil && !compact {
+                if snapshotWidth == nil && !compact && model.mode != .home {
                     handles(width: geometry.size.width, both: both, top: max(0, TitleBarZoom.height - geometry.safeAreaInsets.top))
                 }
             }
@@ -104,7 +107,7 @@ private struct RootBody: View {
                 ModeSwitch(model: model)
                 // In a window too narrow for the list to sit beside mail or in the calendar's column, it is behind one word.
                 // The Tasks screen has its own list, so the Today button stays away from it.
-                if model.tasks.isOn, model.mode != .tasks, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
+                if model.tasks.isOn, model.mode != .tasks, model.mode != .home, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
                 // A newer version found without being asked for: one accent word that opens the updater's own window.
                 if let version = model.updateOffer {
                     TextButton(title: Updates.buttonTitle(version), tone: .accent, help: "Install Woozy Mail \(version) and reopen it") { model.showUpdate() }
