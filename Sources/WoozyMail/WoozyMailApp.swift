@@ -50,6 +50,7 @@ struct WoozyMailApp: App {
             model.loadProfile()
             model.homePictures = HomePictureStore(folder: MailHome.url())
             model.loadHomePicture()
+            if let kept = model.stateDefaults?.object(forKey: "home.wallpaper") as? Bool { model.usesWallpaper = kept }
         }
         _model = State(initialValue: model)
         let updates = Updates.start()
@@ -71,6 +72,7 @@ struct WoozyMailApp: App {
                 .background(ReopenHook())
                 .onAppear {
                     model.restoreState()
+                    if !CommandLine.arguments.contains("--demo") { model.loadWallpaper() }
                     model.start()
                     model.watchNetwork()
                     // Fetched from the start, so mail can say what an event clashes with before the calendar is opened.
@@ -98,6 +100,8 @@ struct WoozyMailApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     model.appActive = true
+                    // The desktop picture may have been changed while the app was at the back.
+                    if !CommandLine.arguments.contains("--demo") { model.loadWallpaper() }
                     model.calendar.returned(awaySince: awaySince)
                     awaySince = nil
                 }

@@ -30,6 +30,8 @@ struct HomeLook: Equatable {
     static let floor = 4.6
     /// A picture is multiplied by this grey first, so the veil over it can stay light and more of the picture shows.
     static let pictureDarken = 0.6
+    /// The veil laid over a picture: black, never the theme's colour, so the picture is not tinted.
+    static let pictureVeil = RGBA(0, 0, 0)
 
     /// The look for one ink. `picked` is the accent he picked, if any; `picture` his Home picture's lightest and darkest samples.
     static func make(ink: MailInk, picked: RGBA? = nil, picture: (bright: RGBA, dark: RGBA)? = nil) -> HomeLook {
@@ -50,9 +52,10 @@ struct HomeLook: Equatable {
         var bright = ground, low = ground, opacity = 0.0
         if let picture {
             let lit = scale(picture.bright, pictureDarken), dim = scale(picture.dark, pictureDarken)
-            opacity = veilOpacity(veil: ground, over: lit)
-            bright = ground.with(alpha: opacity).over(lit)
-            low = ground.with(alpha: opacity).over(dim)
+            // Over a picture the veil is plain black, so the picture keeps its own colours and is only made darker.
+            opacity = veilOpacity(veil: Self.pictureVeil, over: lit)
+            bright = Self.pictureVeil.with(alpha: opacity).over(lit)
+            low = Self.pictureVeil.with(alpha: opacity).over(dim)
         }
         // Light: the theme's raised fill, nearly solid. Dark: plain white at a tenth, so a card still reads as a card on a dark
         // panel, with the theme's own light words on it.
@@ -184,9 +187,19 @@ struct HomePicture: @unchecked Sendable {
     var bright: Contrast.RGBA
     var dark: Contrast.RGBA
 
-    init?(url: URL) {
+    /// `half` takes one side of a picture that shows two looks side by side (an Aerial's still: light on the left, dark on
+    /// the right).
+    enum Half { case leading, trailing }
+
+    init?(url: URL, half: Half? = nil) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+              var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        if let half {
+            let width = image.width / 2
+            let side = CGRect(x: half == .leading ? 0 : image.width - width, y: 0, width: width, height: image.height)
+            guard width > 0, let cut = image.cropping(to: side) else { return nil }
+            image = cut
+        }
         let (bright, dark) = Self.extremes(image)
         self.url = url; self.image = image; self.bright = bright; self.dark = dark
     }

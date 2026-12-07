@@ -616,6 +616,12 @@ final class AppModel {
     var homeCursor: String?
     /// The picture Home is laid on, when he set one.
     var homePicture: HomePicture?
+    /// The Mac's desktop picture, which Home lies on when there is no picture of his own and `usesWallpaper` is on.
+    var homeWallpaper: HomePicture?
+    /// Home mirrors the desktop wallpaper. Kept in `stateDefaults` under "home.wallpaper"; on unless switched off.
+    var usesWallpaper = true
+    /// Which half of an Aerial's two-look still is on show.
+    @ObservationIgnored var wallpaperHalf: HomePicture.Half?
     /// Where the Home picture is kept: the app's own folder. Nil in the demo and tests unless one is given.
     @ObservationIgnored var homePictures: HomePictureStore?
     /// True when the window is wide enough to keep mail and calendar on one screen. The window says so.

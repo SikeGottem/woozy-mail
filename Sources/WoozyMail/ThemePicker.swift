@@ -146,6 +146,12 @@ struct HomePictureRow: View {
                 TextButton(title: "Remove picture", tone: .quiet, help: "Back to the theme's colours") { model.removeHomePicture() }
             }
             Spacer(minLength: 0)
+            if model.homePicture == nil {
+                SwitchToggle(title: "Use my desktop wallpaper", on: model.usesWallpaper,
+                             help: "Home lies on your Mac's desktop picture, softly blurred. Off: the theme's colour.") {
+                    model.setUsesWallpaper(!model.usesWallpaper)
+                }
+            }
         }
         .frame(minHeight: Height.compact)
     }

@@ -1,4 +1,5 @@
 // Home's side of the app model: what Home shows read live from mail, calendar and tasks, where a launch lands, Home's keys (J, K, Return through the cards, Esc out), its command bar items, opening what a card or row names, and setting or removing the Home picture.
+import AppKit
 import Foundation
 import WoozyMailCore
 
@@ -146,7 +147,7 @@ extension AppModel {
 
     /// Reads the kept picture, if any, at launch.
     func loadHomePicture() {
-        homePicture = homePictures?.current.flatMap(HomePicture.init(url:))
+        homePicture = homePictures?.current.flatMap { HomePicture(url: $0) }
     }
 
     /// Copies a picked image in and lays Home on it. Returns false, with a note, for a file that isn't an image.
@@ -161,6 +162,28 @@ extension AppModel {
             showToast("Couldn't use that file: it isn't a picture.")
             return false
         }
+    }
+
+    /// What Home lies on: his own picture first, else the desktop wallpaper when that is wanted, else nothing (its colours).
+    var homeBackdrop: HomePicture? { homePicture ?? (usesWallpaper ? homeWallpaper : nil) }
+
+    /// Reads the desktop picture again when it has changed. Cheap when it has not: the file is only decoded for a new path.
+    func loadWallpaper() { loadWallpaper(usesWallpaper ? DesktopWallpaper.current() : nil) }
+
+    func loadWallpaper(_ url: URL?) {
+        guard usesWallpaper else { if homeWallpaper != nil { homeWallpaper = nil }; return }
+        // An Aerial's still holds both looks: take the half for the appearance the Mac is in now.
+        let dark = (NSApp as NSApplication?)?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let half: HomePicture.Half? = url.map(DesktopWallpaper.isAerialStill) == true ? (dark ? .trailing : .leading) : nil
+        guard url != homeWallpaper?.url || half != wallpaperHalf else { return }
+        wallpaperHalf = half
+        homeWallpaper = url.flatMap { HomePicture(url: $0, half: half) }
+    }
+
+    func setUsesWallpaper(_ on: Bool) {
+        usesWallpaper = on
+        stateDefaults?.set(on, forKey: "home.wallpaper")
+        loadWallpaper()
     }
 
     func removeHomePicture() {

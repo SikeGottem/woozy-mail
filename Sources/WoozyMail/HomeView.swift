@@ -16,10 +16,10 @@ struct HomeScreen: View {
 
     var body: some View {
         let content = model.homeContent
-        let look = HomeLook.make(ink: ink, picked: AccentColour.parse(accentHex), picture: model.homePicture.map { ($0.bright, $0.dark) })
+        let look = HomeLook.make(ink: ink, picked: AccentColour.parse(accentHex), picture: model.homeBackdrop.map { ($0.bright, $0.dark) })
         let shape = RoundedRectangle(cornerRadius: ink.radius.sheet, style: .continuous)
         ZStack {
-            HomeBackdrop(look: look, picture: model.homePicture)
+            HomeBackdrop(look: look, picture: model.homeBackdrop)
             Group {
                 if compact { narrow(content) } else { wide(content) }
             }
@@ -465,11 +465,12 @@ private struct HomeBackdrop: View {
                         .resizable()
                         .scaledToFill()
                         .frame(width: size.width, height: size.height)
-                        .blur(radius: 6, opaque: true)
+                        // A small still (an Aerial's) is spread a long way: blur it until its pixels are gone.
+                        .blur(radius: picture.image.width < 900 ? 28 : 6, opaque: true)
                         .clipped()
                     // Darken the picture itself first, so the veil can stay light.
                     Color(white: look.darken).blendMode(.multiply)
-                    look.ground.with(alpha: look.veilOpacity).color
+                    HomeLook.pictureVeil.with(alpha: look.veilOpacity).color
                 }
             }
             .compositingGroup()
