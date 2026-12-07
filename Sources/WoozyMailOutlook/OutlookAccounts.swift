@@ -89,6 +89,57 @@ public enum OutlookAccounts {
         try data.write(to: url, options: .atomic)
     }
 
+    // MARK: Changes made from the Mail Accounts window and --outlook-signin
+
+    /// An "Application (client) ID" as Entra shows it: a GUID. Anything else is refused before it is saved or sent.
+    public static func isClientID(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespaces)
+            .range(of: #"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"#, options: .regularExpression) != nil
+    }
+
+    /// "organizations", "common", "consumers", a domain like "uni.example.edu", or a tenant GUID. Nothing that could change the
+    /// sign-in URL's path.
+    public static func isTenant(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespaces)
+        return !value.isEmpty && value.count <= 253 && value.range(of: #"^[A-Za-z0-9][A-Za-z0-9.\-]*$"#, options: .regularExpression) != nil
+    }
+
+    /// Saves the app registration's client id and tenant, keeping the mailboxes already listed.
+    public static func setClient(id: String, tenant: String, home: URL) throws {
+        guard isClientID(id) else { throw MailError("That isn't an Application (client) ID. It looks like 0a1b2c3d-1111-2222-3333-444455556666.") }
+        guard isTenant(tenant) else { throw MailError("That isn't a tenant: use organizations, common, or your organisation's domain.") }
+        var settings = try load(home: home) ?? OutlookSettings(clientID: "")
+        settings.clientID = id.trimmingCharacters(in: .whitespaces)
+        settings.tenant = tenant.trimmingCharacters(in: .whitespaces)
+        try save(settings, home: home)
+    }
+
+    /// Lists a mailbox that has just signed in. Returns false when it was already listed (nothing changes then).
+    @discardableResult
+    public static func addSignedIn(_ email: String, label: String, colorIndex: Int? = nil, home: URL) throws -> Bool {
+        guard var settings = try load(home: home) else { throw MailError("accounts.json has no Outlook settings.") }
+        guard !settings.accounts.contains(where: { $0.email.lowercased() == email.lowercased() }) else { return false }
+        settings.accounts.append(OutlookSettings.Account(email: email, label: label, colorIndex: colorIndex))
+        try save(settings, home: home)
+        return true
+    }
+
+    /// Takes the mailbox out of the list. Its tokens are the caller's to forget.
+    public static func remove(email: String, home: URL) throws {
+        guard var settings = try load(home: home) else { return }
+        settings.accounts.removeAll { $0.email.lowercased() == email.lowercased() }
+        try save(settings, home: home)
+    }
+
+    /// A new label or dot colour for a listed mailbox.
+    public static func update(email: String, label: String?, colorIndex: Int?, home: URL) throws {
+        guard var settings = try load(home: home),
+              let index = settings.accounts.firstIndex(where: { $0.email.lowercased() == email.lowercased() }) else { return }
+        if let label { settings.accounts[index].label = label }
+        if let colorIndex { settings.accounts[index].colorIndex = colorIndex }
+        try save(settings, home: home)
+    }
+
     private static func readRoot(_ url: URL) throws -> [String: Any] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
         let data = try Data(contentsOf: url)

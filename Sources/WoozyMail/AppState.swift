@@ -1,4 +1,4 @@
-// Where the user was, remembered between launches: the side last on show (saved, but a launch always opens on Home), the list's filter, the receipts fold, and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
+// Where the user was, remembered between launches: the side last on show (saved, but a launch always opens on Home), the list's filter and account filter, the receipts fold, and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
 import AppKit
 import Foundation
 import SwiftUI
@@ -11,6 +11,8 @@ struct AppState: Codable, Equatable {
     var span: String
     var periodStart: Date
     var savedAt: Date
+    /// The account the list was narrowed to. Optional, so a state saved before there was an account filter still loads.
+    var account: String? = nil
 
     static let key = "app.state"
     /// After this long the calendar opens on today rather than where it was left.
@@ -36,7 +38,7 @@ extension AppModel {
     /// The state as it is now, to be saved.
     var currentState: AppState {
         AppState(mode: mode == .home ? "home" : mode == .calendar ? "calendar" : mode == .tasks ? "tasks" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
-                 span: calendar.chosenSpan.rawValue, periodStart: calendar.periodStart, savedAt: now)
+                 span: calendar.chosenSpan.rawValue, periodStart: calendar.periodStart, savedAt: now, account: accountFilter)
     }
 
     /// Saves where the user is. Called on each change of side, filter or fold, and when the app goes to the back or quits.
@@ -52,6 +54,7 @@ extension AppModel {
         restoring = true
         defer { restoring = false }
         if let kept = ListFilter(rawValue: saved.filter) { filter = kept }
+        accountFilter = saved.account
         bulkOpen = saved.bulkOpen
         if let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
         if let period = saved.period(now: now) { calendar.show(period) }

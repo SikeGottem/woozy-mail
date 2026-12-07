@@ -21,6 +21,8 @@ struct WoozyMailApp: App {
                              tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()),
                              handled: demo ? nil : HandledStore.inFolder(MailHome.url()))
         model.sendHold = .seconds(8)
+        // A new email starts from the account last sent from. The demo remembers nothing.
+        model.compose.lastAccountDefaults = demo ? nil : .standard
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
         model.releaseFocus = { NSApp.keyWindow?.makeFirstResponder(nil) }
         model.setsDockBadge = !demo

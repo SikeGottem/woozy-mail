@@ -18,9 +18,12 @@ public actor LiveMailService: MailService {
     /// Set when the cache file could not be opened and the service is running on a throwaway in-memory cache instead.
     public nonisolated let storeProblem: String?
 
-    private let providerList: [MailProvider]
-    private let providers: [String: MailProvider]
-    private let accounts: [String: MailAccount]
+    /// The accounts being read. They change while running when an account is added, removed or renamed in Mail Accounts
+    /// (`replaceProviders`); every pass and action takes the list as it is when it starts.
+    private var providerList: [MailProvider]
+    private var providers: [String: MailProvider]
+    /// Each account's label and colour as they are now. A kept provider can hold an older label, so rows read this map.
+    private var accounts: [String: MailAccount]
     private let engine: BriefEngine
     private let todo: TodoBridge
     private let calendar: CalendarBridge?
@@ -125,6 +128,40 @@ public actor LiveMailService: MailService {
         loopTask = nil
         passTask?.cancel()
         briefTask?.cancel()
+    }
+
+    // MARK: Accounts changing while running
+
+    /// Takes a new list of accounts without stopping. Accounts that stay keep their provider (its sync state and sign-in) unless
+    /// listed in `renewing`; their label and colour are taken from the new list. Accounts that went are no longer read, their rows
+    /// leave the inbox at once, and a pass still out for them writes nothing back. Those in `forgetting` also have their mail,
+    /// briefs and snoozes taken out of the cache on this Mac; others keep it there, unseen, until they come back. Then a fresh
+    /// pass runs, after any pass already out, so a new account is read now rather than at the next poll.
+    public func replaceProviders(_ next: [MailProvider], renewing: Set<String> = [], forgetting: Set<String> = []) async {
+        var unique: [String: MailProvider] = [:]
+        var ordered: [MailProvider] = []
+        var labels: [String: MailAccount] = [:]
+        for candidate in next where unique[candidate.account.id] == nil {
+            let id = candidate.account.id
+            let kept = providers[id].flatMap { old in old.account.kind == candidate.account.kind && !renewing.contains(id) ? old : nil }
+            let provider = kept ?? candidate
+            unique[id] = provider
+            ordered.append(provider)
+            labels[id] = candidate.account
+        }
+        providerList = ordered
+        providers = unique
+        accounts = labels
+        for gone in forgetting where unique[gone] == nil {
+            Log.attempt("store", "forgetAccount") { try store.forgetAccount(gone) }
+            meta.accountErrors[gone] = nil
+        }
+        meta.accountErrors = meta.accountErrors.filter { unique[$0.key] != nil }
+        Log.attempt("store", "saveSyncMeta") { try store.saveSyncMeta(meta) }
+        publish()
+        guard loopTask != nil else { return }
+        if let running = passTask { await running.value }
+        await refreshNow()
     }
 
     // MARK: MailService
@@ -336,7 +373,7 @@ public actor LiveMailService: MailService {
 
     // MARK: New email
 
-    public func accounts() async -> [MailAccount] { providerList.map(\.account) }
+    public func accounts() async -> [MailAccount] { providerList.compactMap { accounts[$0.account.id] } }
 
     /// People, not mailing lists: senders of mail that is not a receipt or newsletter come first, then the rest, each newest first.
     public func contacts() async -> [MailAddress] {
@@ -530,8 +567,9 @@ public actor LiveMailService: MailService {
         let events = store.allEventLinks()
         var rows: [InboxRow] = []
         for thread in found {
-            Log.attempt("store", "upsert") { try store.upsert(thread, inInbox: store.isInInbox(key: thread.key), fromSearch: true) }
+            // A search that began before its account was removed keeps nothing of it.
             guard let account = accounts[thread.accountID] else { continue }
+            Log.attempt("store", "upsert") { try store.upsert(thread, inInbox: store.isInInbox(key: thread.key), fromSearch: true) }
             let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
             rows.append(InboxRow(thread: store.thread(key: thread.key) ?? thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key]))
         }
@@ -668,7 +706,8 @@ public actor LiveMailService: MailService {
         editedAt = editedAt.filter { $0.value > startGeneration }
 
         var everyoneOK = true
-        for (accountID, result) in results {
+        // An account removed while this fetch was out is not written back.
+        for (accountID, result) in results where self.providers[accountID] != nil {
             let threads: [MailThread]
             var unread: [String] = []
             var partialError: Error?
@@ -776,8 +815,9 @@ public actor LiveMailService: MailService {
         case .success(var brief):
             brief.threadKey = job.thread.key
             brief.messageID = job.messageID
-            // A newer message may have arrived while Claude was reading; then this brief is already stale. Drop it.
-            guard let stored = store.thread(key: job.thread.key), stored.lastIncoming?.id == job.messageID else { return }
+            // A newer message may have arrived while Claude was reading; then this brief is already stale. Drop it. So is a brief
+            // whose account was removed while it was being written.
+            guard accounts[job.thread.accountID] != nil, let stored = store.thread(key: job.thread.key), stored.lastIncoming?.id == job.messageID else { return }
             briefFailures[job.failureKey] = nil
             Log.attempt("store", "save") { try store.save(brief) }
             publish()

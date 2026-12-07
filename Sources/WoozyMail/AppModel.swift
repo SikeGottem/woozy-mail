@@ -336,6 +336,18 @@ final class AppModel {
             }
         }
     }
+    /// Every account mail is read from, as the service has them now: for the list's account filter and Mail Accounts. Found again
+    /// after each change in Mail Accounts.
+    var accounts: [MailAccount] = []
+    /// The one account the list shows, or nil for all of them. Remembered between launches; ignored while fewer than two accounts
+    /// are connected or when its account has gone.
+    var accountFilter: String? {
+        didSet {
+            guard accountFilter != oldValue else { return }
+            cursorShown = false
+            rememberState()
+        }
+    }
     var filter: ListFilter = .all {
         didSet {
             guard filter != oldValue else { return }
@@ -742,6 +754,7 @@ final class AppModel {
 
     func start() {
         guard streamTask == nil else { return }
+        Task { await loadAccounts() }
         let stream = service.snapshots()
         streamTask = Task { [weak self] in
             for await next in stream {
@@ -808,7 +821,9 @@ final class AppModel {
     var groups: InboxGroups {
         let words = listQuery.lowercased().split(separator: " ").map(String.init)
         let unreadOnly = filter == .unread
+        let onlyAccount = shownAccountFilter
         func keep(_ row: InboxRow) -> Bool {
+            if let onlyAccount, row.account.id != onlyAccount { return false }
             if unreadOnly && !row.thread.isUnread { return false }
             guard !words.isEmpty else { return true }
             let from = row.thread.lastIncoming?.from ?? row.thread.messages.first?.from
@@ -856,7 +871,7 @@ final class AppModel {
             break
         }
         var groups = allGroups
-        guard unreadOnly || !words.isEmpty else { return groups }
+        guard unreadOnly || !words.isEmpty || onlyAccount != nil else { return groups }
         groups.need = groups.need.filter(keep); groups.unread = groups.unread.filter(keep)
         groups.fyi = groups.fyi.filter(keep); groups.bulk = groups.bulk.filter(keep)
         return groups
@@ -887,7 +902,8 @@ final class AppModel {
     var allMailResults: [InboxRow] {
         guard searching, searchedQuery == listQuery.trimmingCharacters(in: .whitespaces), searchedFilter == filter else { return [] }
         let shown = Set(groups.navigable(bulkOpen: true).map(\.id))
-        return searchResults.filter { !shown.contains($0.id) }.map(withLink)
+        let onlyAccount = shownAccountFilter
+        return searchResults.filter { !shown.contains($0.id) && (onlyAccount == nil || $0.account.id == onlyAccount) }.map(withLink)
     }
     /// The snapshot without rows archived here, so the headline agrees with the list while an archive waits out its Undo time.
     private var shownSnapshot: InboxSnapshot {

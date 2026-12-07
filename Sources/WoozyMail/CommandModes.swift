@@ -223,15 +223,12 @@ enum CommandModes {
             if let expected { print("Sign in as \(expected).") }
             print("Waiting for the sign-in to finish...")
             let email = try await auth.finishSignIn(prompt, expecting: expected)
-            var updated = settings
-            if !updated.accounts.contains(where: { $0.email.lowercased() == email.lowercased() }) {
-                updated.accounts.append(OutlookSettings.Account(email: email, label: "Work"))
-                try OutlookAccounts.save(updated, home: home)
+            if try OutlookAccounts.addSignedIn(email, label: "Work", home: home) {
                 print("Signed in as \(email) and added it to \(file) with the label Work. Change the label there if you like.")
             } else {
                 print("Signed in as \(email). It was already in \(file).")
             }
-            print("Reopen Woozy Mail to see this mailbox. Nothing has been tested against a real Outlook mailbox yet.")
+            print("If Woozy Mail is open, it picks this mailbox up from Mail Accounts; otherwise it shows at the next launch. Nothing has been tested against a real Outlook mailbox yet.")
             return 0
         } catch {
             print("Outlook sign-in failed: \(error.localizedDescription)")

@@ -122,6 +122,18 @@ final class MailStore {
         }
     }
 
+    /// Takes a removed account's mail out of this Mac's cache: its threads, kept HTML, briefs and snoozes. Task and calendar links
+    /// stay (they are only ids), so an account added back finds its tasks linked again.
+    func forgetAccount(_ accountID: String) throws {
+        try db.transaction {
+            let keys = "SELECT key FROM threads WHERE account_id = ?"
+            try db.run("DELETE FROM briefs WHERE thread_key IN (\(keys))", [.text(accountID)])
+            try db.run("DELETE FROM snoozes WHERE thread_key IN (\(keys))", [.text(accountID)])
+            try db.run("DELETE FROM html_bodies WHERE account_id = ?", [.text(accountID)])
+            try db.run("DELETE FROM threads WHERE account_id = ?", [.text(accountID)])
+        }
+    }
+
     func thread(key: String) -> MailThread? {
         let json = try? db.rows("SELECT json FROM threads WHERE key = ?", [.text(key)]) { $0.text(0) }.first ?? nil
         return decode(MailThread.self, json)

@@ -238,9 +238,14 @@ public protocol MailService: AnyObject, Sendable {
     func removeEvent(threadKey: String) async throws
     /// Fetches one link of the thread, on the user's click, and returns the event its page states, or nil when it states none.
     func readEventPage(threadKey: String, url: URL) async throws -> BriefEvent?
+    /// Finds the accounts again after one was added, removed or renamed in Mail Accounts, and reads them without a relaunch.
+    /// `renewing` are accounts whose sign-in or servers just changed; `forgetting` are removed ones whose cached mail goes too.
+    func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async
 }
 
 public extension MailService {
+    /// A service whose accounts never change (stand-ins in tests) has nothing to find again.
+    func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async {}
     /// A service that takes no facts drafts without them.
     func draft(threadKey: String, direction: String, facts: [String]) async throws -> String {
         try await draft(threadKey: threadKey, direction: direction)

@@ -21,16 +21,23 @@ func makeService(arguments: [String]) -> MailService {
     return LaunchingMailService()
 }
 
-/// The calendar side: sample events for `--demo`, otherwise Google Calendar for the first Google account on this Mac, with the
-/// last week seen kept in `calendar.json` so the calendar opens at once.
+/// The calendar side: sample events for `--demo`, otherwise Google Calendar for every Google account shown in Woozy Mail (a hidden
+/// one is left out), with the last week seen kept in `calendar.json` so the calendar opens at once. Found again when Mail Accounts
+/// changes an account.
 @MainActor
 func makeCalendar(arguments: [String]) -> CalendarModel {
     if arguments.contains("--demo") { return CalendarModel(source: SampleCalendarSource(now: Date())) }
     let home = MailHome.url()
-    return CalendarModel(sourceMaker: {
-        let accounts = await MailAccounts.discover(home: home)
-        return accounts.first { $0.kind == .gmail }.map { GogCalendarSource(accountEmail: $0.email) }
-    }, cache: CalendarCacheFile(url: home.appendingPathComponent("calendar.json")), defaults: .standard)
+    return CalendarModel(sourceMaker: { await calendarSource(for: MailAccounts.discover(home: home)) },
+                         cache: CalendarCacheFile(url: home.appendingPathComponent("calendar.json")), defaults: .standard)
+}
+
+/// One calendar source over every Gmail account, or nil when there is none.
+func calendarSource(for accounts: [MailAccount], make: (@Sendable (String) -> any CalendarSource)? = nil) -> (any CalendarSource)? {
+    let gmail = accounts.filter { $0.kind == .gmail }.map(\.email)
+    guard !gmail.isEmpty else { return nil }
+    if let make { return AccountsCalendarSource(accounts: gmail, make: make) }
+    return AccountsCalendarSource(accounts: gmail)
 }
 
 /// Today's tasks: made up for the demo, Woozy Todo's own list when its engine is on this Mac, else the open tasks in no project
@@ -106,10 +113,36 @@ enum MailHome {
 }
 
 /// The accounts this Mac has: Gmail from `gog auth list`, Outlook and IMAP from accounts.json. Labels and colours can be overridden in
-/// accounts.json under `"gmail": {"accounts": [{"email": "...", "label": "Freelance", "colorIndex": 0}]}`.
+/// accounts.json under `"gmail": {"accounts": [{"email": "...", "label": "Freelance", "colorIndex": 0}]}`; `"hidden": true` there
+/// keeps a Gmail account gog still holds out of Woozy Mail (Remove in Mail Accounts).
 enum MailAccounts {
-    static func discover(home: URL = MailHome.url(), runner: CommandRunning = ProcessRunner()) async -> [MailAccount] {
-        let gmail = applyGmailOverrides(await GmailAccounts.discover(runner: runner), home: home)
+    /// One account as Mail Accounts lists it: hidden Gmail accounts are listed too, so they can be shown again.
+    struct Listed: Hashable, Sendable {
+        var account: MailAccount
+        var hidden: Bool
+    }
+
+    /// The accounts mail is read from. When gog can't be asked, `whenGogFails` stands in for its list (a reload passes the Gmail
+    /// accounts it already has, so a slow or failing gog never makes them vanish).
+    static func discover(home: URL = MailHome.url(), runner: CommandRunning = ProcessRunner(), whenGogFails: [MailAccount] = []) async -> [MailAccount] {
+        await listed(home: home, runner: runner, whenGogFails: whenGogFails).filter { !$0.hidden }.map(\.account)
+    }
+
+    static func listed(home: URL = MailHome.url(), runner: CommandRunning = ProcessRunner(), whenGogFails: [MailAccount] = []) async -> [Listed] {
+        let gog = await GmailAccounts.list(runner: runner) ?? whenGogFails.filter { $0.kind == .gmail }
+        return listed(gmail: gog, home: home)
+    }
+
+    /// Everything from a known Gmail list: Gmail (with its labels, colours and hidden marks), then Outlook, then IMAP.
+    static func listed(gmail found: [MailAccount], home: URL) -> [Listed] {
+        let overrides = gmailOverrides(home: home)
+        let gmail = found.map { account -> Listed in
+            var changed = account
+            let entry = overrides[account.id]
+            if let label = entry?.label { changed.label = label }
+            if let color = entry?.colorIndex { changed.colorIndex = color }
+            return Listed(account: changed, hidden: entry?.hidden ?? false)
+        }
         let settings = try? OutlookAccounts.load(home: home)
         let outlook = OutlookAccounts.configured(home: home).enumerated().map { index, account -> MailAccount in
             var account = account
@@ -118,27 +151,67 @@ enum MailAccounts {
             if entry?.colorIndex == nil { account.colorIndex = gmail.count + index }
             return account
         }
-        let known = gmail + outlook.filter { candidate in !gmail.contains { $0.id == candidate.id } }
+        var known = gmail
+        known += outlook.filter { candidate in !known.contains { $0.account.id == candidate.id } }.map { Listed(account: $0, hidden: false) }
         // Any other mailbox, over IMAP, from the "imap" key. No colour given: the next one after the others.
         let imap = IMAPAccounts.load(home: home).enumerated().map { index, entry -> MailAccount in
             var account = entry.account
             if entry.colorIndex == nil { account.colorIndex = known.count + index }
             return account
         }
-        return known + imap.filter { candidate in !known.contains { $0.id == candidate.id } }
+        return known + imap.filter { candidate in !known.contains { $0.account.id == candidate.id } }.map { Listed(account: $0, hidden: false) }
     }
 
     static func applyGmailOverrides(_ accounts: [MailAccount], home: URL) -> [MailAccount] {
+        listed(gmail: accounts, home: home).filter { $0.account.kind == .gmail }.map(\.account)
+    }
+
+    struct GmailOverride: Equatable {
+        var label: String?
+        var colorIndex: Int?
+        var hidden: Bool
+    }
+
+    static func gmailOverrides(home: URL) -> [String: GmailOverride] {
         guard let data = try? Data(contentsOf: OutlookAccounts.file(home: home)),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let entries = (root["gmail"] as? [String: Any])?["accounts"] as? [[String: Any]] else { return accounts }
-        return accounts.map { account in
-            guard let entry = entries.first(where: { ($0["email"] as? String)?.lowercased() == account.id }) else { return account }
-            var changed = account
-            if let label = entry["label"] as? String, !label.trimmingCharacters(in: .whitespaces).isEmpty { changed.label = label }
-            if let color = (entry["colorIndex"] as? NSNumber)?.intValue { changed.colorIndex = color }
-            return changed
+              let entries = (root["gmail"] as? [String: Any])?["accounts"] as? [[String: Any]] else { return [:] }
+        var found: [String: GmailOverride] = [:]
+        for entry in entries {
+            guard let email = (entry["email"] as? String)?.lowercased(), !email.isEmpty else { continue }
+            let label = (entry["label"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+            found[email] = GmailOverride(label: label, colorIndex: (entry["colorIndex"] as? NSNumber)?.intValue,
+                                         hidden: (entry["hidden"] as? Bool) ?? false)
         }
+        return found
+    }
+
+    /// Writes one Gmail account's label, colour or hidden mark into accounts.json, keeping every other key as it was.
+    static func setGmail(_ email: String, label: String? = nil, colorIndex: Int? = nil, hidden: Bool? = nil, home: URL) throws {
+        let url = OutlookAccounts.file(home: home)
+        var root: [String: Any] = [:]
+        if let data = try? Data(contentsOf: url), !data.isEmpty {
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw MailError("accounts.json is not a JSON object.")
+            }
+            root = object
+        }
+        var gmail = root["gmail"] as? [String: Any] ?? [:]
+        var entries = gmail["accounts"] as? [[String: Any]] ?? []
+        let key = email.lowercased()
+        var index = entries.firstIndex { ($0["email"] as? String)?.lowercased() == key }
+        if index == nil {
+            entries.append(["email": email])
+            index = entries.count - 1
+        }
+        if let label { entries[index!]["label"] = label }
+        if let colorIndex { entries[index!]["colorIndex"] = colorIndex }
+        if let hidden { entries[index!]["hidden"] = hidden ? true : nil }
+        gmail["accounts"] = entries
+        root["gmail"] = gmail
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try data.write(to: url, options: .atomic)
     }
 
     /// One provider per account. Outlook accounts share one sign-in helper, which holds their access tokens in memory.
@@ -160,30 +233,63 @@ enum MailAccounts {
     }
 }
 
-/// The live service, built once the accounts are known. Every call waits for it; the first snapshot is the cached inbox.
+/// The live service, built once the accounts are known. Every call waits for it; the first snapshot is the cached inbox. When
+/// Mail Accounts adds, removes or renames an account, `reloadAccounts` finds them again and hands the live service its new list.
 final class LaunchingMailService: MailService, @unchecked Sendable {
-    private struct Live: Sendable {
-        var service: LiveMailService
-        var noAccounts: Bool
+    typealias Discover = @Sendable (_ whenGogFails: [MailAccount]) async -> [MailAccount]
+    typealias MakeProviders = @Sendable ([MailAccount]) -> [MailProvider]
+
+    private let ready: Task<LiveMailService, Never>
+    private let discover: Discover
+    private let makeProviders: MakeProviders
+    /// True while no account is connected: worked out again on every reload, so adding the first one clears the welcome.
+    private let noAccounts: LockedFlag
+    /// One reload at a time, in the order asked.
+    private let reloads = ReloadQueue()
+
+    convenience init(home: URL = MailHome.url()) {
+        self.init(home: home,
+                  discover: { await MailAccounts.discover(home: home, whenGogFails: $0) },
+                  makeProviders: { MailAccounts.providers(for: $0, home: home) },
+                  build: { providers in
+                      // The on-device model reads and sorts; Claude drafts replies when it is signed in.
+                      let engine = PreferredEngine(local: LocalModelEngine(), claude: ClaudeCLIEngine())
+                      let todo = await TasksBackend.todoBridge()
+                      return LiveMailService(providers: providers, engine: engine, todo: todo,
+                                             calendar: GogCalendarBridge(), pages: EventPageReader(), storePath: MailHome.storePath(home: home))
+                  })
     }
 
-    private let ready: Task<Live, Never>
-
-    init(home: URL = MailHome.url()) {
+    /// The seams: tests pass their own discovery, providers and service.
+    init(home: URL, discover: @escaping Discover, makeProviders: @escaping MakeProviders,
+         build: @escaping @Sendable ([MailProvider]) async -> LiveMailService) {
+        self.discover = discover
+        self.makeProviders = makeProviders
+        let noAccounts = LockedFlag()
+        self.noAccounts = noAccounts
         ready = Task.detached {
             try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            let accounts = await MailAccounts.discover(home: home)
-            let providers = MailAccounts.providers(for: accounts, home: home)
-            // The on-device model reads and sorts; Claude drafts replies when it is signed in.
-            let engine = PreferredEngine(local: LocalModelEngine(), claude: ClaudeCLIEngine())
-            let todo = await TasksBackend.todoBridge()
-            let service = LiveMailService(providers: providers, engine: engine, todo: todo,
-                                          calendar: GogCalendarBridge(), pages: EventPageReader(), storePath: MailHome.storePath(home: home))
+            let accounts = await discover([])
+            let providers = makeProviders(accounts)
+            noAccounts.set(providers.isEmpty)
+            let service = await build(providers)
             if let problem = service.storeProblem {
                 FileHandle.standardError.write(Data("Woozy Mail: the mail cache couldn't be opened, so nothing is kept between launches: \(problem)\n".utf8))
             }
             await service.start()
-            return Live(service: service, noAccounts: providers.isEmpty)
+            return service
+        }
+    }
+
+    func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async {
+        await reloads.run { [self] in
+            let live = await ready.value
+            let current = await live.accounts()
+            let accounts = await discover(current)
+            let providers = makeProviders(accounts)
+            noAccounts.set(providers.isEmpty)
+            Log.note("accounts", "now reading \(providers.count) accounts")
+            await live.replaceProviders(providers, renewing: renewing, forgetting: forgetting)
         }
     }
 
@@ -192,7 +298,7 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     static var noAccountsMessage: String {
         Tool.find("gog") == nil
             ? "no mail account is connected: the gog tool isn't installed. The setup guide has the steps."
-            : "no Gmail account is signed in. Run gog auth add <your address>, then reopen Woozy Mail."
+            : "no mail account is connected yet. Add one in Woozy Mail > Mail Accounts…"
     }
 
     static func markNoAccounts(_ snapshot: InboxSnapshot) -> InboxSnapshot {
@@ -203,12 +309,12 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     }
 
     func snapshots() -> AsyncStream<InboxSnapshot> {
-        let ready = ready
+        let ready = ready, noAccounts = noAccounts
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
                 let live = await ready.value
-                for await snapshot in live.service.snapshots() {
-                    continuation.yield(live.noAccounts ? Self.markNoAccounts(snapshot) : snapshot)
+                for await snapshot in live.snapshots() {
+                    continuation.yield(noAccounts.value ? Self.markNoAccounts(snapshot) : snapshot)
                 }
                 continuation.finish()
             }
@@ -216,7 +322,7 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
         }
     }
 
-    private var live: LiveMailService { get async { await ready.value.service } }
+    private var live: LiveMailService { get async { await ready.value } }
 
     func refreshNow() async { await live.refreshNow() }
     func draft(threadKey: String, direction: String) async throws -> String { try await live.draft(threadKey: threadKey, direction: direction) }
@@ -247,7 +353,7 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    for try await batch in await ready.value.service.searchProgressively(query, limit: limit) { continuation.yield(batch) }
+                    for try await batch in await ready.value.searchProgressively(query, limit: limit) { continuation.yield(batch) }
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
             }
@@ -268,4 +374,27 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     func findEvent(threadKey: String) async throws -> BriefEvent? { try await live.findEvent(threadKey: threadKey) }
     func removeEvent(threadKey: String) async throws { try await live.removeEvent(threadKey: threadKey) }
     func readEventPage(threadKey: String, url: URL) async throws -> BriefEvent? { try await live.readEventPage(threadKey: threadKey, url: url) }
+}
+
+/// A flag read from the snapshot stream and set by a reload.
+final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool { lock.withLock { flag } }
+    func set(_ on: Bool) { lock.withLock { flag = on } }
+}
+
+/// Runs reloads one after another, so two quick changes in Mail Accounts never hand the service their lists out of order.
+actor ReloadQueue {
+    private var last: Task<Void, Never>?
+
+    func run(_ body: @escaping @Sendable () async -> Void) async {
+        let previous = last
+        let next = Task {
+            await previous?.value
+            await body()
+        }
+        last = next
+        await next.value
+    }
 }

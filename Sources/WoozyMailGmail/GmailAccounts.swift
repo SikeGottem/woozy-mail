@@ -7,9 +7,15 @@ public enum GmailAccounts {
     /// The first is labelled "Personal", then "Gmail 2", "Gmail 3"...; colorIndex counts up from 0.
     /// Returns [] when gog is missing or signed out; the caller shows that as "no accounts".
     public static func discover(runner: CommandRunning = ProcessRunner()) async -> [MailAccount] {
+        await list(runner: runner) ?? []
+    }
+
+    /// The same, but nil when gog could not be asked (missing, failed, timed out), so a reload can tell "signed out of
+    /// everything" from "couldn't tell" and keep the accounts it already had.
+    public static func list(runner: CommandRunning = ProcessRunner()) async -> [MailAccount]? {
         let gog = Tool.find("gog") ?? "/opt/homebrew/bin/gog"
         guard let result = try? await runner.run(gog, ["auth", "list", "--no-input"], stdin: nil, environment: nil, timeout: 30),
-              result.succeeded else { return [] }
+              result.succeeded else { return nil }
         return parse(result.stdout)
     }
 

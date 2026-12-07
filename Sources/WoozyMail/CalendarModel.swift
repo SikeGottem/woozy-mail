@@ -810,6 +810,12 @@ final class CalendarModel {
         return first >= loaded.from && end <= loaded.to
     }
 
+    /// The accounts changed in Mail Accounts: the source is made again from the accounts as they are now, and read.
+    func accountsChanged() async {
+        source = nil
+        await refresh()
+    }
+
     func loadIfNeeded() async {
         if periodIsLoaded { return }
         await refresh()

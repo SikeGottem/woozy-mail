@@ -60,6 +60,11 @@ final class ComposeModel {
     @ObservationIgnored private var held: (id: Int, email: OutgoingEmail, task: Task<Void, Never>, toast: Int)?
     @ObservationIgnored private var holdCounter = 0
     var isHolding: Bool { held != nil }
+    /// The account of the email waiting out its hold, so Mail Accounts doesn't remove that account under it.
+    var heldAccountID: String? { held?.email.accountID }
+    /// Where the account last sent from is remembered, so a new email starts from it. Nil (tests, pictures) remembers nothing.
+    var lastAccountDefaults: UserDefaults?
+    static let lastAccountKey = "compose.lastAccount"
     /// Emails set aside because the pane was busy with another: a held one that failed, or the one being written when Undo
     /// brought a sent one back. Nothing here is thrown away: the newest comes back when the pane next empties.
     var setAside: [SavedDrafts.NewEmail] = []
@@ -81,11 +86,18 @@ final class ComposeModel {
         isOpen = true
         error = nil
         Task {
-            let found = await service.accounts()
-            accounts = found
-            if !found.contains(where: { $0.id == accountID }) { accountID = (found.first { $0.kind == .gmail } ?? found.first)?.id ?? "" }
+            accountsChanged(await service.accounts())
             contacts = await service.contacts()
         }
+    }
+
+    /// The accounts a new email can go from changed (or were first read). One already picked stays; otherwise the one last sent
+    /// from, else the first Gmail, else the first account.
+    func accountsChanged(_ found: [MailAccount]) {
+        accounts = found
+        guard !found.contains(where: { $0.id == accountID }) else { return }
+        let last = lastAccountDefaults?.string(forKey: Self.lastAccountKey)
+        accountID = (found.first { $0.id == last } ?? found.first { $0.kind == .gmail } ?? found.first)?.id ?? ""
     }
 
     /// Closes the pane and keeps what was typed.
@@ -105,6 +117,8 @@ final class ComposeModel {
         subject = ForwardText.subject(message.subject.isEmpty ? thread.subject : message.subject)
         body = ForwardText.make(message: message)
         files = message.attachments.map { ComposeFile(forwarding: $0, from: threadKey) }
+        // A forward goes from the account the email came to.
+        if !thread.accountID.isEmpty { accountID = thread.accountID }
         isForward = true
         forwardTick += 1
         open()
@@ -302,6 +316,7 @@ final class ComposeModel {
         do {
             try await service.sendNew(email)
             sending = false
+            lastAccountDefaults?.set(email.accountID, forKey: Self.lastAccountKey)
             sent(email)
             let first = email.to.first ?? ""
             toast(email.to.count == 1 ? "Sent to \(first)" : "Sent to \(first) and \(email.to.count - 1) more")
