@@ -6,7 +6,7 @@ extension Theme {
         id: "neubrutal", name: "Neubrutal", summary: "Yellow, thick outlines, hard shadows and flat colour.",
         font: ThemeFont(families: ["Avenir Next"], fallback: .default,
                         howToGet: "Neubrutal is drawn in Avenir Next, which isn't on this Mac, so it uses the system font.",
-                        style: TypeFace(titleTracking: -0.3, boldWeight: .heavy))
+                        style: TypeFace(titleTracking: -0.3))
     ) { dark, ic, face in
         MailInk.neubrutal(dark: dark, increaseContrast: ic, face: face)
     }
