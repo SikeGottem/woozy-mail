@@ -267,6 +267,7 @@ private struct RootBody: View {
                 sheet.fill(ink.sheet.glass ?? ink.paper)
                     .overlay(sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
                     .shadows(ink.sheet.shadows, shape: sheet)
+                    .overlay(alignment: .leading) { ColumnRule() }
                     .padding(.top, Self.sheetGap)
                     .ignoresSafeArea(edges: .top)
             }

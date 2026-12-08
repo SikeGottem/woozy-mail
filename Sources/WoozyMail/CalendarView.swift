@@ -238,7 +238,7 @@ struct DayNumber: View {
             .monospacedDigit()
             .foregroundStyle(isToday ? ink.onAccent : (outside ? (faded ? ink.secondary.opacity(0.55) : ink.secondary) : ink.primary))
             .frame(width: Self.size, height: Self.size)
-            .background(Circle().fill(isToday ? ink.accent : (washed ? ink.wash : (hovering ? ink.hover : .clear))))
+            .background(ink.mark.fill(isToday ? ink.accent : (washed ? ink.wash : (hovering ? ink.hover : .clear))))
             .animation(Moves.hover, value: hovering)
     }
 }
@@ -751,7 +751,7 @@ private struct DayColumn: View {
                 if isToday {
                     let y = CGFloat(CalendarModel.wallHours(of: calendar.now, on: day)) * hour
                     HStack(spacing: 0) {
-                        Circle().fill(ink.red).frame(width: 7, height: 7)
+                        ink.mark.fill(ink.red).frame(width: 7, height: 7)
                         Rectangle().fill(ink.red).frame(height: 1.5)
                     }
                     .offset(x: -3, y: y - 3.5)

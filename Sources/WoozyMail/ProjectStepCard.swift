@@ -323,7 +323,7 @@ private struct DependencyChip: View {
     }
 
     @ViewBuilder private var mark: some View {
-        let face = MarkerFace(shape: Circle(), state: state, pulses: false).frame(width: markSize, height: markSize)
+        let face = MarkerFace(shape: ink.mark, state: state, pulses: false).frame(width: markSize, height: markSize)
         if let remove {
             Button(action: remove) {
                 ZStack {

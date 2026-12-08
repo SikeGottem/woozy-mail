@@ -1100,12 +1100,12 @@ struct Tick: View {
     var body: some View {
         ZStack {
             if done {
-                Circle().fill(ink.green)
+                ink.mark.fill(ink.tickDone)
                 Image(systemName: "checkmark")
                     .font(.system(size: size * 0.5, weight: .bold))
                     .foregroundStyle(ink.onAccent)
             } else {
-                Circle().strokeBorder(ink.secondary, lineWidth: ink.increaseContrast ? Stroke.ring : Stroke.focus)
+                ink.mark.strokeBorder(ink.secondary, lineWidth: ink.increaseContrast ? Stroke.ring : Stroke.focus)
             }
         }
         .frame(width: size, height: size)

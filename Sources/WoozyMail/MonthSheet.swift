@@ -157,7 +157,7 @@ private struct MonthLine: View {
         Button { calendar.open(event) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if !event.isAllDay {
-                    Circle().fill(look.dashed ? .clear : color).overlay(Circle().strokeBorder(color, lineWidth: Stroke.outline)).frame(width: 7, height: 7)
+                    ink.mark.fill(look.dashed ? .clear : color).overlay(ink.mark.strokeBorder(color, lineWidth: Stroke.outline)).frame(width: 7, height: 7)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
                 }
                 Text(event.title).type(.small, .medium).foregroundStyle(ink.primary)
