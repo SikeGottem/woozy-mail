@@ -504,3 +504,26 @@ private let newsletter = "\(SampleMailService.freelance.id)/bulk-1"
         #expect(options.first?.label == "This morning" && Words.clock(options[0].date) == "7 am")
     }
 }
+
+@MainActor
+@Suite struct SnoozeAndReplyEdges {
+    @Test func laterTodayIsNeverTomorrow() {
+        let evening = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 17, minute: 45))!
+        #expect(!SnoozeTimes.options(now: evening, laterHours: 6).contains { $0.label == "Later today" }, "23:45 rounds to midnight")
+        let later = SnoozeTimes.options(now: evening, laterHours: 4).first { $0.label == "Later today" }
+        #expect(later.map { SnoozeTimes.words($0.date, now: evening) } == "10 pm today")
+    }
+
+    @Test func theWaitingReplysSendNamesWhomSettingsSays() {
+        let (model, _, _) = makeModel()
+        model.open(maren)
+        guard let row = model.openRow else { Issue.record("no row"); return }
+        let everyone = model.replyWords(row).sendTo
+        #expect(model.replyWords(row).others && everyone != model.replyWords(row).sender, "Maren's email copies Priya")
+        model.preferences.replyDefault = .reply
+        #expect(model.replyWords(row).sendTo == model.replyWords(row).sender, "only the sender, before the pane is open")
+        model.startDraft()
+        model.draft.replyAll = true
+        #expect(model.replyWords(row).sendTo == everyone, "the open pane's choice wins")
+    }
+}

@@ -327,10 +327,13 @@ extension AppModel {
 
     /// Who the reply goes to as one quiet line, the name the Send button gives when it is one person, and whether anyone besides
     /// the sender would get it (only then is there a choice to make).
+    /// Before the pane is open (the waiting reply's Send), it is whom the reply would go to: a reply left there keeps its own,
+    /// else Settings' "Reply goes to".
     func replyWords(_ row: InboxRow) -> (line: String, sendTo: String, others: Bool, sender: String) {
         let me = [row.account.email]
         let all = ReplyRecipients.compute(thread: row.thread, me: me, replyAll: true)
-        let chosen = ReplyRecipients.compute(thread: row.thread, me: me, replyAll: draft.replyAll)
+        let replyAll = pane == .draft && openKey == row.id ? draft.replyAll : keptDraft(row.id)?.replyAll ?? (preferences.replyDefault == .replyAll)
+        let chosen = ReplyRecipients.compute(thread: row.thread, me: me, replyAll: replyAll)
         func names(_ list: [MailAddress]) -> String { list.map { firstName($0) }.joined(separator: ", ") }
         var line = "To \(names(chosen.to))"
         if !chosen.cc.isEmpty { line += "  Cc \(names(chosen.cc))" }
@@ -543,7 +546,7 @@ extension AppModel {
 
 /// When a snooze can end, in Sydney time, and how to say it.
 enum SnoozeTimes {
-    /// Later today (`laterHours` on, to the nearest hour, between 5 am and 6 pm), tomorrow morning at `morning` (this morning
+    /// Later today (`laterHours` on, to the nearest hour, between 5 am and 6 pm, while that is still today), tomorrow morning at `morning` (this morning
     /// before 5 am), this weekend on Saturday at `weekend` (not on a weekend) and next week on Monday at `morning`. The defaults
     /// are Settings' own: 3 hours, 8 and 9.
     static func options(now: Date, morning: Int = 8, weekend: Int = 9, laterHours: Int = 3) -> [(label: String, date: Date)] {
@@ -559,7 +562,8 @@ enum SnoozeTimes {
             let later = now.addingTimeInterval(TimeInterval(laterHours) * 3600)
             let start = calendar.dateInterval(of: .hour, for: later)?.start ?? later
             let rounded = later.timeIntervalSince(start) >= 1800 ? start.addingTimeInterval(3600) : start
-            options.append(("Later today", rounded))
+            // Several hours on from early evening can pass midnight: then it isn't today, and isn't offered.
+            if calendar.isDate(rounded, inSameDayAs: now) { options.append(("Later today", rounded)) }
         }
         options.append(hour < 5 ? ("This morning", at(morning, daysOn: 0)) : ("Tomorrow morning", at(morning, daysOn: 1)))
         let weekday = calendar.component(.weekday, from: now)  // 1 is Sunday, 7 is Saturday.
