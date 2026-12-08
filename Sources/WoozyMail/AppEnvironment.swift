@@ -248,14 +248,18 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     private let noAccounts: LockedFlag
     /// One reload at a time, in the order asked.
     private let reloads = ReloadQueue()
+    /// Settings' "Written by", read by the engine at each job.
+    let writer: WriterChoice
 
     convenience init(home: URL = MailHome.url()) {
+        let writer = WriterChoice()
         self.init(home: home,
                   discover: { await MailAccounts.discover(home: home, whenGogFails: $0) },
                   makeProviders: { MailAccounts.providers(for: $0, home: home) },
+                  writer: writer,
                   build: { providers in
-                      // The on-device model reads and sorts; Claude drafts replies when it is signed in.
-                      let engine = PreferredEngine(local: LocalModelEngine(), claude: ClaudeCLIEngine())
+                      // The on-device model reads and sorts; Claude drafts replies when it is signed in and Settings lets it.
+                      let engine = PreferredEngine(local: LocalModelEngine(), claude: ClaudeCLIEngine(), writer: writer)
                       let todo = await TasksBackend.todoBridge()
                       return LiveMailService(providers: providers, engine: engine, todo: todo,
                                              calendar: GogCalendarBridge(), pages: EventPageReader(), storePath: MailHome.storePath(home: home))
@@ -263,10 +267,11 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     }
 
     /// The seams: tests pass their own discovery, providers and service.
-    init(home: URL, discover: @escaping Discover, makeProviders: @escaping MakeProviders,
+    init(home: URL, discover: @escaping Discover, makeProviders: @escaping MakeProviders, writer: WriterChoice = WriterChoice(),
          build: @escaping @Sendable ([MailProvider]) async -> LiveMailService) {
         self.discover = discover
         self.makeProviders = makeProviders
+        self.writer = writer
         let noAccounts = LockedFlag()
         self.noAccounts = noAccounts
         ready = Task.detached {
@@ -282,6 +287,18 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
             return service
         }
     }
+
+    /// Settings' "Check for new mail every": the running service takes it at once, or as soon as it is built.
+    func setPollInterval(seconds: Int) {
+        let ready = ready
+        Task { await ready.value.setPollInterval(TimeInterval(seconds)) }
+    }
+
+    /// The poll interval the service runs with now. For tests.
+    func pollInterval() async -> TimeInterval { await ready.value.pollInterval }
+
+    /// Settings' "Written by": the next draft, change or new email is written by whom it says.
+    func setDraftWriter(_ choice: DraftWriter) { writer.onDeviceOnly = choice == .onDeviceOnly }
 
     func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async {
         await reloads.run { [self] in

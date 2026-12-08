@@ -694,3 +694,35 @@ struct LiveMailServiceTests {
         #expect(await service.contacts().map(\.email) == ["nadia@example.com"], "people who have written are offered for To")
     }
 }
+
+@Suite("LiveMailService's poll interval")
+struct PollIntervalTests {
+    @Test("A new interval is taken while running, with no extra pass, and the next pass comes on the new time")
+    func aNewIntervalAppliesWithoutARelaunch() async {
+        let harness = Harness()
+        let provider = FakeProvider(personal, [thread("a", [message("a1", thread: "a", at: 1)])])
+        let service = LiveMailService(providers: [provider], engine: harness.engine, todo: harness.todo,
+                                      storePath: harness.store, pollInterval: 3600, now: { [clock = harness.clock] in clock.now })
+        #expect(await service.pollInterval == 3600)
+        await service.start()
+        #expect(await eventually { await provider.count("fetchInbox") == 1 })
+        await service.setPollInterval(1)
+        #expect(await service.pollInterval == 1)
+        #expect(await provider.count("fetchInbox") == 1, "changing the time is no pass of its own")
+        // An hour's wait was under way; the next pass comes a second from the change.
+        #expect(await eventually { await provider.count("fetchInbox") >= 2 })
+        await service.stop()
+    }
+
+    @Test("Stopped, a new interval is kept for the next start and nothing is fetched")
+    func stoppedItIsKept() async {
+        let harness = Harness()
+        let provider = FakeProvider(personal, [])
+        let service = harness.service([provider])
+        await service.setPollInterval(900)
+        await service.setPollInterval(0.2)
+        #expect(await service.pollInterval == 1, "under a second reads as one")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(await provider.count("fetchInbox") == 0)
+    }
+}

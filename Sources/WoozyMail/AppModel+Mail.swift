@@ -23,7 +23,7 @@ extension AppModel {
         if let next, selectedKey == key || openKey == nil { selectedKey = next }
         // One star toast at a time: a new one takes the place of the last.
         if let old = starToast { dropToast(old) }
-        starToast = showToast(on ? "Starred" : "Star removed", action: Verb.undo, duration: Self.undoGrace) { [weak self] in
+        starToast = showToast(on ? "Starred" : "Star removed", action: Verb.undo, duration: undoTime) { [weak self] in
             Task {
                 guard let self else { return }
                 await self.setStar(key, !on)
@@ -68,7 +68,7 @@ extension AppModel {
         do {
             try await service.markUnread(threadKey: key)
             update(key) { $0.thread.isUnread = true }
-            showToast("Marked as unread", action: Verb.undo, duration: Self.undoGrace) { [weak self] in
+            showToast("Marked as unread", action: Verb.undo, duration: undoTime) { [weak self] in
                 Task {
                     guard let self else { return }
                     self.unreadKeys.remove(key)
@@ -327,10 +327,13 @@ extension AppModel {
 
     /// Who the reply goes to as one quiet line, the name the Send button gives when it is one person, and whether anyone besides
     /// the sender would get it (only then is there a choice to make).
+    /// Before the pane is open (the waiting reply's Send), it is whom the reply would go to: a reply left there keeps its own,
+    /// else Settings' "Reply goes to".
     func replyWords(_ row: InboxRow) -> (line: String, sendTo: String, others: Bool, sender: String) {
         let me = [row.account.email]
         let all = ReplyRecipients.compute(thread: row.thread, me: me, replyAll: true)
-        let chosen = ReplyRecipients.compute(thread: row.thread, me: me, replyAll: draft.replyAll)
+        let replyAll = pane == .draft && openKey == row.id ? draft.replyAll : keptDraft(row.id)?.replyAll ?? (preferences.replyDefault == .replyAll)
+        let chosen = ReplyRecipients.compute(thread: row.thread, me: me, replyAll: replyAll)
         func names(_ list: [MailAddress]) -> String { list.map { firstName($0) }.joined(separator: ", ") }
         var line = "To \(names(chosen.to))"
         if !chosen.cc.isEmpty { line += "  Cc \(names(chosen.cc))" }
@@ -458,7 +461,7 @@ extension AppModel {
 
     /// Up and Down move through the menu, Return picks, Esc closes. Nil lets the key go on to the rest of the app.
     func handleSnoozeMenu(_ key: Key) -> Bool? {
-        let options = SnoozeTimes.options(now: now)
+        let options = snoozeOptions
         switch key {
         case .up, .k: snoozeSelection = max(0, snoozeSelection - 1)
         case .down, .j: snoozeSelection = min(options.count - 1, snoozeSelection + 1)
@@ -490,14 +493,14 @@ extension AppModel {
         snoozingKeys.insert(key)
         if wasOpen {
             screen = .inbox
-            if let next, advanceAfterArchive { open(next) } else { selectedKey = next }
+            if let next, opensNextAfterArchive { open(next) } else { selectedKey = next }
         } else if selectedKey == key {
             selectedKey = next
         }
         do {
             try await service.snooze(threadKey: key, until: until)
             lastSnoozeKey = key
-            showToast("Snoozed until \(SnoozeTimes.words(until, now: now))", action: Verb.undo, duration: Self.undoGrace) { [weak self] in
+            showToast("Snoozed until \(SnoozeTimes.words(until, now: now))", action: Verb.undo, duration: undoTime) { [weak self] in
                 Task { await self?.undoSnooze(key, reopen: wasOpen) }
             }
         } catch {
@@ -505,6 +508,18 @@ extension AppModel {
             snoozingKeys.remove(key)
             showToast("Not snoozed: \(error.localizedDescription)", duration: .seconds(4))
         }
+    }
+
+    /// The snooze menu's times now, at the hours Settings' Snooze section names. The menu, its keys and the command bar all
+    /// read these, so their words and times agree.
+    var snoozeOptions: [(label: String, date: Date)] {
+        SnoozeTimes.options(now: now, morning: preferences.snoozeMorningHour, weekend: preferences.snoozeWeekendHour,
+                            laterHours: preferences.snoozeLaterHours)
+    }
+
+    /// The custom picker's starting time: tomorrow morning at Settings' morning hour, else a day on.
+    var snoozePickerStart: Date {
+        snoozeOptions.first { $0.label == "Tomorrow morning" }?.date ?? now.addingTimeInterval(86_400)
     }
 
     /// Undo straight after a snooze: the email is back where it was, selected, and open again if it was.
@@ -531,9 +546,10 @@ extension AppModel {
 
 /// When a snooze can end, in Sydney time, and how to say it.
 enum SnoozeTimes {
-    /// Later today (3 hours on, to the nearest hour, between 5 am and 6 pm), tomorrow morning at 8 (this morning before 5 am),
-    /// this weekend on Saturday at 9 (not on a weekend) and next week on Monday at 8.
-    static func options(now: Date) -> [(label: String, date: Date)] {
+    /// Later today (`laterHours` on, to the nearest hour, between 5 am and 6 pm, while that is still today), tomorrow morning at `morning` (this morning
+    /// before 5 am), this weekend on Saturday at `weekend` (not on a weekend) and next week on Monday at `morning`. The defaults
+    /// are Settings' own: 3 hours, 8 and 9.
+    static func options(now: Date, morning: Int = 8, weekend: Int = 9, laterHours: Int = 3) -> [(label: String, date: Date)] {
         let calendar = Sydney.calendar
         let hour = calendar.component(.hour, from: now)
         let today = calendar.startOfDay(for: now)
@@ -543,18 +559,19 @@ enum SnoozeTimes {
         }
         var options: [(label: String, date: Date)] = []
         if (5..<18).contains(hour) {
-            let later = now.addingTimeInterval(3 * 3600)
+            let later = now.addingTimeInterval(TimeInterval(laterHours) * 3600)
             let start = calendar.dateInterval(of: .hour, for: later)?.start ?? later
             let rounded = later.timeIntervalSince(start) >= 1800 ? start.addingTimeInterval(3600) : start
-            options.append(("Later today", rounded))
+            // Several hours on from early evening can pass midnight: then it isn't today, and isn't offered.
+            if calendar.isDate(rounded, inSameDayAs: now) { options.append(("Later today", rounded)) }
         }
-        options.append(hour < 5 ? ("This morning", at(8, daysOn: 0)) : ("Tomorrow morning", at(8, daysOn: 1)))
+        options.append(hour < 5 ? ("This morning", at(morning, daysOn: 0)) : ("Tomorrow morning", at(morning, daysOn: 1)))
         let weekday = calendar.component(.weekday, from: now)  // 1 is Sunday, 7 is Saturday.
         if weekday != 1 && weekday != 7 {
-            options.append(("This weekend", at(9, daysOn: 7 - weekday)))
+            options.append(("This weekend", at(weekend, daysOn: 7 - weekday)))
         }
         let toMonday = (9 - weekday) % 7
-        options.append(("Next week", at(8, daysOn: toMonday == 0 ? 7 : toMonday)))
+        options.append(("Next week", at(morning, daysOn: toMonday == 0 ? 7 : toMonday)))
         return options
     }
 

@@ -46,6 +46,16 @@ func stageComposeFrom(_ model: AppModel) async {
     model.compose.body = "Hi Sam,\n\nI'll be ten minutes late to Thursday's tutorial.\n\nKind Regards,\nAlex"
 }
 
+/// The sample newsletter with a picture from the web, opened with Settings' pictures from the web off, once its page is ready.
+@MainActor
+func stagePicturesOff(_ model: AppModel, _ service: SampleMailService) async {
+    let key = "\(SampleMailService.freelance.id)/bulk-1"
+    service.setBodyHTML(SampleMailService.sampleNewsletterWithPicture, threadKey: key, messageID: "bulk-1-1")
+    model.preferences.remoteImages = .block
+    model.open(key)
+    for _ in 0..<200 where !model.picturesOff("bulk-1-1", in: key) { try? await Task.sleep(for: .milliseconds(10)) }
+}
+
 /// `WOOZY_MAIL_SNAPSHOT_ONLY`: one name, or several split by commas, each may end in * to match a prefix ("bento-*").
 func stageCaseMatches(_ name: String, _ only: String?) -> Bool {
     guard let only else { return true }
@@ -526,6 +536,9 @@ func stageCases() -> [StageCase] {
             model.open("\(SampleMailService.freelance.id)/bulk-1")
             try? await Task.sleep(for: .milliseconds(1200))
         },
+        // Settings' pictures from the web off: the newsletter (here with a picture from the web) says its pictures are off.
+        StageCase(name: "email-pictures-off") { model, service in await stagePicturesOff(model, service) },
+        StageCase(name: "email-pictures-off-dark", dark: true) { model, service in await stagePicturesOff(model, service) },
         StageCase(name: "live-toast", liveOnly: true) { model, _ in await model.archive(maren) },
         StageCase(name: "inbox-filter-starred") { model, _ in
             model.starOverrides[nadia] = true

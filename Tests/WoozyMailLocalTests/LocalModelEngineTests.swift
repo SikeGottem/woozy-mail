@@ -617,3 +617,43 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
         #expect(await PreferredEngine(local: local, claude: claude).status() == .failing(message: "Apple Intelligence is turned off."))
     }
 }
+
+/// Settings' "Written by: Only the model on this Mac": Claude never writes, changes or composes; reading is unchanged.
+@Suite struct OnDeviceOnlyWriting {
+    private let voice = VoiceProfile.sample
+
+    @Test func claudeWritesByDefaultAndNeverWhenOnlyTheMacMay() async throws {
+        let local = StubEngine("local"), claude = StubEngine("claude")
+        let writer = WriterChoice()
+        let engine = PreferredEngine(local: local, claude: claude, writer: writer)
+        #expect(try await engine.draft(for: thread("hi"), brief: nil, direction: "yes", voice: voice) == "claude", "the default")
+        writer.onDeviceOnly = true
+        #expect(try await engine.draft(for: thread("hi"), brief: nil, direction: "yes", voice: voice) == "local")
+        #expect(try await engine.adjust(draft: "Hi", instruction: "Shorter", for: thread("hi"), voice: voice) == "local changed it")
+        #expect(try await engine.compose(to: "Maren", subject: "S", direction: "ask the day", known: true, voice: voice) == "local wrote it")
+        #expect(claude.drafts == 1, "Claude was asked only before the change")
+        writer.onDeviceOnly = false
+        #expect(try await engine.draft(for: thread("hi"), brief: nil, direction: "yes", voice: voice) == "claude", "and again after it")
+    }
+
+    @Test func readingIsUnchanged() async throws {
+        let local = StubEngine("local"), claude = StubEngine("claude")
+        local.state = .failing(message: "off")
+        let engine = PreferredEngine(local: local, claude: claude, writer: WriterChoice(onDeviceOnly: true))
+        #expect(try await engine.brief(for: thread("hi"), account: account, today: today).ask == "claude", "briefs still fall to Claude")
+        #expect(await engine.status() == .ready)
+    }
+
+    @Test func withTheMacsModelNotReadyNothingWritesAndItSaysSo() async {
+        let local = StubEngine("local"), claude = StubEngine("claude")
+        local.state = .failing(message: "Apple Intelligence is turned off.")
+        let engine = PreferredEngine(local: local, claude: claude, writer: WriterChoice(onDeviceOnly: true))
+        await #expect(throws: MailError("The model on this Mac can't draft a reply right now, and Settings keeps Claude from writing.")) {
+            try await engine.draft(for: thread("hi"), brief: nil, direction: "yes", voice: voice)
+        }
+        await #expect(throws: MailError("Nothing on this Mac can change the reply right now. You can still edit it yourself.")) {
+            try await engine.adjust(draft: "Hi", instruction: "Shorter", for: thread("hi"), voice: voice)
+        }
+        #expect(claude.drafts == 0 && local.drafts == 0)
+    }
+}

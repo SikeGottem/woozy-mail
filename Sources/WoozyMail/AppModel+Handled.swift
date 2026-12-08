@@ -68,7 +68,7 @@ extension AppModel {
         let ahead = predrafts[key]
         predrafts[key] = nil
         setHandled(key, HandledMark(messageID: incoming.id, markedAt: now))
-        showToast("Marked \(firstName(incoming.from))'s email as handled", action: Verb.undo, duration: Self.undoGrace) { [weak self] in
+        showToast("Marked \(firstName(incoming.from))'s email as handled", action: Verb.undo, duration: undoTime) { [weak self] in
             guard let self else { return }
             self.setHandled(key, nil)
             if let ahead, self.predrafts[key] == nil { self.predrafts[key] = ahead }
@@ -82,7 +82,7 @@ extension AppModel {
         setHandled(key, nil)
         schedulePredrafts()
         let name = row.thread.lastIncoming.map { firstName($0.from) } ?? row.senderName
-        showToast("\(name)'s email needs you again", action: Verb.undo, duration: Self.undoGrace) { [weak self] in
+        showToast("\(name)'s email needs you again", action: Verb.undo, duration: undoTime) { [weak self] in
             guard let self else { return }
             self.predrafts[key] = nil
             self.setHandled(key, mark)

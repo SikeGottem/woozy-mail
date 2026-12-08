@@ -58,12 +58,15 @@ lines on how you write. Drafts are written to sound like that and signed that wa
 
 **Woozy Mail > Settings…** (Command-comma, or the gear at the bottom of the rail) has a tab for each part: **General**
 (where the app opens, Home, the Dock badge, the to-do bar, 12 or 24-hour times, the daily update check), **Accounts**
-(the accounts themselves, as in Mail Accounts, and which one new emails are sent from), **Mail**, **Calendar** (the day a week starts on, what the calendar opens on, and how long, when and where a
-new event starts, and which hour a day opens at), **Tasks**,
-**Writing** (whose mail this is, and replies written ahead), **Appearance** (theme, accent colour, Home's picture) and
+(the accounts themselves, as in Mail Accounts, and which one new emails are sent from), **Mail** (how long Undo send and
+Undo last, whom Reply goes to, whether opening an email marks it read, pictures from the web, designed emails as plain
+text, what comes after archiving, how often new mail is checked, the list's opening filter and receipts fold, and the
+snooze times), **Calendar** (the day a week starts on, what the calendar opens on, and how long, when and where a new
+event starts), **Tasks** (what Tasks opens on, which way trees run, how the table is sorted), **Writing** (whose mail
+this is, replies written ahead, and who writes them), **Appearance** (theme, accent colour, the Look: light or dark,
+font, text size, corners and contrast, and Home's picture) and
 **Shortcuts** (every key, read only). A choice is worn and kept the moment it is made; only your name and sign-offs
-wait for **Save**. **Reset this tab** puts a tab's choices back as they came. Rows marked "Coming in this update" are
-drawn but don't act yet.
+wait for **Save**. **Reset this tab** puts a tab's choices back as they came.
 
 ## Connect your Gmail
 
@@ -213,7 +216,8 @@ no POP and no import from Apple Mail: [docs/IMAP.md](docs/IMAP.md).
 
 - **Better-written drafts with Claude.** If the `claude` command-line tool is installed and signed in
   (`claude auth login`), reply drafts are written by Claude instead of the on-device model. Claude is given the email
-  text and nothing else: no tools, no files. If it fails, the on-device model writes the draft.
+  text and nothing else: no tools, no files. If it fails, the on-device model writes the draft. To keep drafts on this
+  Mac, set **Written by** to **Only the model on this Mac** in Settings (Writing); emails are still read the same way.
 - **Outlook / Microsoft 365.** Needs a one-time app registration; see
   [Connect Outlook or Microsoft 365](#connect-outlook-or-microsoft-365). It has not been tried against a real mailbox,
   and a work or university account may block it.
