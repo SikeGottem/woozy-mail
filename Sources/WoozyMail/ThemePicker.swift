@@ -153,7 +153,7 @@ private struct ThemePreview: View {
     }
 }
 
-/// Home on or off: off, the app opens on Mail and the switcher has no Home. The control only.
+/// Home on or off: off, the switcher has no Home and nothing opens on it. The control only.
 struct HomeShownRow: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
@@ -161,7 +161,7 @@ struct HomeShownRow: View {
     var body: some View {
         HStack(spacing: Space.m) {
             SwitchToggle(title: "Show the Home screen", on: model.showsHome,
-                         help: "On: Woozy Mail opens on Home, a screen of the day's top things, first in the places at the left. Off: it opens on Mail.") {
+                         help: "Home is a screen of the day's top things, first in the places at the left") {
                 model.setShowsHome(!model.showsHome)
             }
             Spacer(minLength: 0)

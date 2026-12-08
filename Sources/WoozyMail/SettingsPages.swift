@@ -16,7 +16,7 @@ struct GeneralSettings: View {
                 SettingRow(label: "Opens on", key: .opensOn) {
                     ChoiceMenu(opensOn, label: "Opens on", only: opensOnChoices) { prefs.opensOn = $0 }
                 }
-                SettingRow(label: "Home", note: "A screen of the day's top things, first in the places at the left. Off, Woozy Mail opens on Mail.") {
+                SettingRow(label: "Home", note: "A screen of the day's top things, first in the places at the left.") {
                     HomeShownRow(model: model)
                 }
             }
@@ -114,7 +114,7 @@ struct MailSettings: View {
                         prefs.undoSendSeconds = $0
                     }
                 }
-                SettingRow(label: "Reply goes to", note: "What R and Reply do. The other one is always in the reply's menu.", key: .replyDefault) {
+                SettingRow(label: "Reply goes to", note: "What R and Reply do.", key: .replyDefault) {
                     ChoiceMenu(prefs.replyDefault, label: "Reply goes to") { prefs.replyDefault = $0 }
                 }
                 SettingRow(label: "Undo stays for", note: "After Archive, Star, Snooze and the like.", key: .undoSeconds) {
@@ -150,7 +150,7 @@ struct MailSettings: View {
                 }
             }
             SettingsSection(title: "Snooze") {
-                SettingRow(label: "Tomorrow morning is", note: "Next week starts at the same hour.", key: .snoozeMorningHour) {
+                SettingRow(label: "Tomorrow morning is", key: .snoozeMorningHour) {
                     ChoiceMenu.hours(prefs.snoozeMorningHour, in: 5...12, label: "Tomorrow morning is") { prefs.snoozeMorningHour = $0 }
                 }
                 SettingRow(label: "This weekend is", note: "On Saturday.", key: .snoozeWeekendHour) {
@@ -202,7 +202,7 @@ struct CalendarSettings: View {
                 SettingRow(label: "Length", key: .eventLength) {
                     ChoiceMenu(prefs.eventLength, label: "New event length") { prefs.eventLength = $0 }
                 }
-                SettingRow(label: "Starts at", note: "On a day that isn't today. Today, the next free half hour.", key: .newEventHour) {
+                SettingRow(label: "Starts at", note: "On a day that isn't today.", key: .newEventHour) {
                     ChoiceMenu.hours(prefs.newEventHour, in: 6...20, label: "New events start at") { prefs.newEventHour = $0 }
                 }
                 SettingRow(label: "Goes in", key: .newEventCalendar) {
