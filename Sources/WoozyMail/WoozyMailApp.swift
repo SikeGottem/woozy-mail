@@ -251,7 +251,8 @@ struct WoozyMailApp: App {
                 .inked()
                 .environment(\.theme, model.themeID)
                 .environment(\.accentHex, model.accentHex)
-                .background(ThemeWindowAppearance(dark: model.theme.alwaysDark))
+                .environment(\.look, model.preferences.look)
+                .background(ThemeWindowAppearance(dark: ThemeWindowAppearance.asked(theme: model.theme, look: model.preferences.look)))
         }
         .windowResizability(.contentSize)
     }

@@ -63,6 +63,7 @@ private func waitFor(_ condition: () -> Bool) async -> Bool {
         #expect(prefs.tasksOpenOn == .tree)
         #expect(prefs.treeDirection == .lastUsed)
         #expect(prefs.tableSort == ProjectsModel.TableState().sort)
+        #expect(prefs.look == .standard, "every theme as it is drawn")
         #expect(Preferences.Key.allCases.allSatisfy { !prefs.isChanged($0) })
     }
 
@@ -75,7 +76,9 @@ private func waitFor(_ condition: () -> Bool) async -> Bool {
         }
         // Settings has no page of its own for nothing: every key is on a page with a tab.
         #expect(Set(keys.map(\.page)).isSubset(of: Set(SettingsPage.allCases)))
-        #expect(!keys.contains { $0.page == .appearance || $0.page == .shortcuts })
+        #expect(!keys.contains { $0.page == .shortcuts })
+        // Appearance holds only the Look: the theme, accent and Home's picture are kept elsewhere and never reset with it.
+        #expect(keys.filter { $0.page == .appearance } == [.appearance, .font, .textSize, .corners, .increaseContrast])
     }
 
     @Test func aChoiceIsKeptAndReadBackByTheNextLaunch() {

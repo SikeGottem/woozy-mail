@@ -427,14 +427,17 @@ struct Inked: ViewModifier {
     @Environment(\.forceIncreaseContrast) private var forceContrast
     @Environment(\.theme) private var theme
     @Environment(\.accentHex) private var accentHex
+    @Environment(\.look) private var look
 
     func body(content: Content) -> some View {
         let chosen = Theme.named(theme)
-        let ink = chosen.ink(dark: scheme == .dark, increaseContrast: forceContrast || contrast == .increased,
-                             accent: AccentColour.parse(accentHex))
+        // Settings' Appearance beats the Mac's light or dark; a theme that is always dark beats both.
+        let dark = look.appearance == .system ? scheme == .dark : look.appearance == .dark
+        let ink = chosen.ink(dark: dark, increaseContrast: forceContrast || look.increaseContrast || contrast == .increased,
+                             accent: AccentColour.parse(accentHex)).wearing(look)
         content
             .environment(\.ink, ink)
-            .environment(\.colorScheme, ink.isDark ? .dark : scheme)
+            .environment(\.colorScheme, ink.isDark ? .dark : (look.appearance == .light ? .light : scheme))
             .tint(ink.accent)
             .foregroundStyle(ink.primary)
     }
@@ -442,4 +445,9 @@ struct Inked: ViewModifier {
 
 extension View {
     func inked() -> some View { modifier(Inked()) }
+}
+
+extension EnvironmentValues {
+    /// Settings' Look choices. The standard ones leave every theme exactly as it is drawn.
+    @Entry var look: LookChoices = .standard
 }

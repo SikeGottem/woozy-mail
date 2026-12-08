@@ -1,4 +1,4 @@
-// The preference store: every choice Settings offers beyond the theme, accent, Home and the profile, one typed property each, kept in the app's defaults under "prefs." keys (in memory for the demo, stills and tests), with one table of keys and defaults and the list of choices not wired yet.
+// The preference store: every choice Settings offers beyond the theme, accent, Home and the profile (the Look included), one typed property each, kept in the app's defaults under "prefs." keys (in memory for the demo, stills and tests), with one table of keys and defaults and the list of choices not wired yet.
 import Foundation
 import Observation
 import WoozyMailCore
@@ -254,6 +254,83 @@ extension ProjectsModel.TableSort: PreferenceChoice {
     var title: String { label }
 }
 
+// MARK: - The Look choices (Appearance)
+//
+// How the app looks beyond its theme and accent, laid over the theme's ink by `MailInk.wearing` (Theme.swift). Each default
+// leaves every theme exactly as it is drawn.
+
+/// Light or dark: the Mac's, or one of them whatever the Mac says. A theme that is always dark wins.
+enum LookAppearance: String, PreferenceChoice, Sendable {
+    case system, light, dark
+    var title: String {
+        switch self {
+        case .system: "Match the Mac"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+}
+
+/// The face every word is drawn in: the theme's own, or one of the system's designs.
+enum LookFont: String, PreferenceChoice, Sendable {
+    case theme, system, rounded, serif, mono
+    var title: String {
+        switch self {
+        case .theme: "The theme's own"
+        case .system: "System"
+        case .rounded: "Rounded"
+        case .serif: "Serif"
+        case .mono: "Mono"
+        }
+    }
+}
+
+/// Every text size, multiplied. Kept modest: rows and controls keep their heights.
+enum LookTextSize: String, PreferenceChoice, Sendable {
+    case small, standard, large, larger
+    var title: String {
+        switch self {
+        case .small: "Small"
+        case .standard: "Default"
+        case .large: "Large"
+        case .larger: "Larger"
+        }
+    }
+    var scale: Double {
+        switch self {
+        case .small: 0.92
+        case .standard: 1
+        case .large: 1.08
+        case .larger: 1.15
+        }
+    }
+}
+
+/// The corners of boxes, cards and controls: the theme's own, or one scale for every theme.
+enum LookCorners: String, PreferenceChoice, Sendable {
+    case theme, square, soft, round
+    var title: String {
+        switch self {
+        case .theme: "The theme's own"
+        case .square: "Square"
+        case .soft: "Soft"
+        case .round: "Round"
+        }
+    }
+}
+
+/// The Look choices as one value, for the environment the ink is made in.
+struct LookChoices: Equatable, Sendable {
+    var appearance: LookAppearance = .system
+    var font: LookFont = .theme
+    var textSize: LookTextSize = .standard
+    var corners: LookCorners = .theme
+    var increaseContrast = false
+
+    /// Every default: each theme as it is drawn.
+    static let standard = LookChoices()
+}
+
 // MARK: - The store
 
 @MainActor
@@ -296,6 +373,12 @@ final class Preferences {
         case tasksOpenOn = "prefs.tasksOpenOn"
         case treeDirection = "prefs.treeDirection"
         case tableSort = "prefs.tableSort"
+        // Appearance: the Look
+        case appearance = "prefs.look.appearance"
+        case font = "prefs.look.font"
+        case textSize = "prefs.look.textSize"
+        case corners = "prefs.look.corners"
+        case increaseContrast = "prefs.look.increaseContrast"
 
         var page: SettingsPage {
             switch self {
@@ -307,6 +390,7 @@ final class Preferences {
             case .draftsAhead, .draftWriter: .writing
             case .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .newEventCalendar: .calendar
             case .tasksOpenOn, .treeDirection, .tableSort: .tasks
+            case .appearance, .font, .textSize, .corners, .increaseContrast: .appearance
             }
         }
 
@@ -342,6 +426,11 @@ final class Preferences {
             case .tasksOpenOn: TasksOpenOn.tree.preference
             case .treeDirection: TreeDirection.lastUsed.preference
             case .tableSort: ProjectsModel.TableSort.treeOrder.preference
+            case .appearance: LookAppearance.system.preference
+            case .font: LookFont.theme.preference
+            case .textSize: LookTextSize.standard.preference
+            case .corners: LookCorners.theme.preference
+            case .increaseContrast: false.preference
             }
         }
 
@@ -486,6 +575,31 @@ final class Preferences {
     var tasksOpenOn: TasksOpenOn { get { value(.tasksOpenOn) } set { set(.tasksOpenOn, newValue) } }
     var treeDirection: TreeDirection { get { value(.treeDirection) } set { set(.treeDirection, newValue) } }
     var tableSort: ProjectsModel.TableSort { get { value(.tableSort) } set { set(.tableSort, newValue) } }
+
+    // MARK: Appearance: the Look
+
+    var appearance: LookAppearance { get { value(.appearance) } set { set(.appearance, newValue) } }
+    var font: LookFont { get { value(.font) } set { set(.font, newValue) } }
+    var textSize: LookTextSize { get { value(.textSize) } set { set(.textSize, newValue) } }
+    var corners: LookCorners { get { value(.corners) } set { set(.corners, newValue) } }
+    /// Firmer edges and darker notes, as the Mac's Increase Contrast does, for this app only.
+    var increaseContrast: Bool { get { value(.increaseContrast) } set { set(.increaseContrast, newValue) } }
+
+    /// The Look as one value, for the environment the ink is made in.
+    var look: LookChoices {
+        LookChoices(appearance: appearance, font: font, textSize: textSize, corners: corners, increaseContrast: increaseContrast)
+    }
+
+    /// `WOOZY_MAIL_LOOK=serif,large,square,dark,contrast`: pictures wearing Look choices, by their kept names. "system" is the font.
+    func wearLook(_ words: String?) {
+        for word in (words ?? "").split(separator: ",").map({ String($0).trimmingCharacters(in: .whitespaces) }) {
+            if let font = LookFont(rawValue: word) { self.font = font }
+            if let size = LookTextSize(rawValue: word) { textSize = size }
+            if let corners = LookCorners(rawValue: word) { self.corners = corners }
+            if let appearance = LookAppearance(rawValue: word), appearance != .system { self.appearance = appearance }
+            if word == "contrast" { increaseContrast = true }
+        }
+    }
 }
 
 /// How the time words are written app-wide. The live app sets it from `Preferences.clock`; the demo, stills and tests leave it at

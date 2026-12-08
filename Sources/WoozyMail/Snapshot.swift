@@ -75,6 +75,18 @@ func themedCases(_ cases: [StageCase]) -> [StageCase] {
     dark.dark = true
     dark.name = "settings-general-dark"
     themed.append(dark)
+    // Appearance wearing Look choices: larger serif words, then square corners in dark with more contrast.
+    themed.append(StageCase(name: "settings-appearance-serif-larger", height: settingsStillHeight(.appearance) + 80) { model, _ in
+        model.preferences.font = .serif
+        model.preferences.textSize = .larger
+        await stageSettings(model, .appearance)
+    })
+    themed.append(StageCase(name: "settings-appearance-square-dark", height: settingsStillHeight(.appearance)) { model, _ in
+        model.preferences.corners = .square
+        model.preferences.appearance = .dark
+        model.preferences.increaseContrast = true
+        await stageSettings(model, .appearance)
+    })
     // Live only: Settings in a short window, where the page must scroll inside the card.
     themed.append(StageCase(name: "settings-short", height: 600, liveOnly: true) { model, _ in await stageSettings(model, .writing) })
     // Live only: back to Classic from a theme that is always dark, in a light window: the window must come back light.
@@ -116,7 +128,7 @@ func settingsStillHeight(_ page: SettingsPage) -> CGFloat {
     case .accounts: 1300
     case .mail: 1420
     case .writing: 1100
-    case .appearance: 1000
+    case .appearance: 1240
     case .shortcuts: 2600
     }
 }
@@ -1260,6 +1272,8 @@ func runSnapshots(to directory: URL) async -> Int32 {
         model.autoDraft = false
         model.setTheme(stageTheme(test))
         model.setAccent(test.accent ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_ACCENT"])
+        // `WOOZY_MAIL_LOOK=serif,larger,square,dark`: every screen wearing Settings' Look choices, by their kept names.
+        model.preferences.wearLook(ProcessInfo.processInfo.environment["WOOZY_MAIL_LOOK"])
         model.apply(service.current)
         await test.drive(model, service)
         if !test.keepsSnapshot { model.apply(service.current) }

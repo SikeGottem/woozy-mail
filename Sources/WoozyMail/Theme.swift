@@ -93,6 +93,8 @@ struct TypeFace: Equatable, Sendable {
     var boldWeight: Font.Weight = .bold
     /// Regular text is drawn (and measured) at medium instead: a face set heavier throughout (Neubrutal).
     var mediumForRegular = false
+    /// Every size is multiplied by this, drawn and measured alike: Settings' Text size. 1 draws every size as written.
+    var sizeScale: CGFloat = 1
 
     /// The system font, as Classic draws it.
     static let system = TypeFace()
@@ -104,6 +106,7 @@ struct TypeFace: Equatable, Sendable {
 
     func font(size: CGFloat, weight: Font.Weight) -> Font {
         let weight = self.weight(weight)
+        let size = size * sizeScale
         if let family { return .custom(family, fixedSize: size).weight(weight) }
         if design == .default { return .system(size: size, weight: weight) }
         return .system(size: size, weight: weight, design: design)
@@ -111,13 +114,20 @@ struct TypeFace: Equatable, Sendable {
 
     /// The same face for AppKit, where text is measured for layout.
     func nsFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let size = size * sizeScale
         var mapped: NSFont.Weight = weight == .bold && boldWeight == .semibold ? .semibold : weight
         if mediumForRegular && mapped == .regular { mapped = .medium }
         if let family, let named = NSFontManager.shared.font(withFamily: family, traits: [], weight: Self.managerWeight(mapped), size: size) {
             return named
         }
         let system = NSFont.systemFont(ofSize: size, weight: mapped)
-        if design == .rounded, let rounded = system.fontDescriptor.withDesign(.rounded), let font = NSFont(descriptor: rounded, size: size) {
+        let systemDesign: NSFontDescriptor.SystemDesign? = switch design {
+        case .rounded: .rounded
+        case .serif: .serif
+        case .monospaced: .monospaced
+        default: nil
+        }
+        if let systemDesign, let described = system.fontDescriptor.withDesign(systemDesign), let font = NSFont(descriptor: described, size: size) {
             return font
         }
         return system
@@ -151,10 +161,21 @@ enum FontProbe {
 
 // MARK: - The window, for a theme that is always dark
 
-/// Makes the window dark while an always-dark theme is worn, and gives it back the appearance it had (the system's, or the
-/// one a picture set) when another theme is picked.
+/// Makes the window dark while an always-dark theme is worn (or light or dark as Settings' Appearance asks), and gives it back
+/// the appearance it had (the system's, or the one a picture set) when nothing is asked any more.
 struct ThemeWindowAppearance: NSViewRepresentable {
-    var dark: Bool
+    /// True asks the window to be dark, false light, nil leaves it to the Mac.
+    var dark: Bool?
+
+    /// What a theme and the Appearance choice ask of the window together: a theme that is always dark wins.
+    static func asked(theme: Theme, look: LookChoices) -> Bool? {
+        if theme.alwaysDark { return true }
+        switch look.appearance {
+        case .system: return nil
+        case .light: return false
+        case .dark: return true
+        }
+    }
 
     func makeNSView(context: Context) -> Holder { Holder() }
     func updateNSView(_ view: Holder, context: Context) {
@@ -163,8 +184,8 @@ struct ThemeWindowAppearance: NSViewRepresentable {
     }
 
     final class Holder: NSView {
-        var dark = false
-        /// What the window had before it was made dark; nil while it isn't.
+        var dark: Bool?
+        /// What the window had before it was asked for an appearance; nil while it isn't.
         private var before: NSAppearance??
 
         override func viewDidMoveToWindow() {
@@ -174,13 +195,74 @@ struct ThemeWindowAppearance: NSViewRepresentable {
 
         func apply() {
             guard let window else { return }
-            if dark, before == nil {
-                before = .some(window.appearance)
-                window.appearance = NSAppearance(named: .darkAqua)
-            } else if !dark, let saved = before {
+            if let dark {
+                if before == nil { before = .some(window.appearance) }
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            } else if let saved = before {
                 window.appearance = saved
                 before = nil
             }
+        }
+    }
+}
+
+// MARK: - The Look, laid over a theme
+
+/// A Look row a theme can decide for itself.
+enum LookPart: Sendable {
+    case appearance, corners
+}
+
+extension MailInk {
+    /// True when this ink's theme decides a part itself: a theme that is always dark, or one that draws its own square shapes
+    /// (dots, switches and marks square whatever the radii, so other corners would only half apply). Settings shows that row
+    /// as the theme's, and `wearing` leaves it alone, so the row and what is drawn always agree.
+    func fixes(_ part: LookPart) -> Bool {
+        switch part {
+        case .appearance: Theme.named(themeID).alwaysDark
+        case .corners: style.squareShapes
+        }
+    }
+
+    /// This ink with Settings' Look laid over it: another face for every role, every size scaled (drawn and measured alike),
+    /// other corners where the theme doesn't fix them. The standard Look returns it unchanged. Light or dark and contrast are
+    /// chosen before the ink is made (`Inked`).
+    func wearing(_ look: LookChoices) -> MailInk {
+        guard look != .standard else { return self }
+        var ink = self
+        if let design = look.font.design {
+            ink.face.family = nil
+            ink.face.design = design
+            // The face picked is every role's: a role the theme sets in serif would otherwise keep it.
+            ink.style.serifRoles = []
+        }
+        ink.face.sizeScale = CGFloat(look.textSize.scale)
+        if !fixes(.corners), let radius = look.corners.radius { ink.radius = radius }
+        return ink
+    }
+}
+
+extension LookFont {
+    /// The system design worn in place of the theme's face; nil keeps the theme's.
+    var design: Font.Design? {
+        switch self {
+        case .theme: nil
+        case .system: .default
+        case .rounded: .rounded
+        case .serif: .serif
+        case .mono: .monospaced
+        }
+    }
+}
+
+extension LookCorners {
+    /// The radii worn in place of the theme's; nil keeps the theme's.
+    var radius: RadiusScale? {
+        switch self {
+        case .theme: nil
+        case .square: RadiusScale(compact: 0, control: 0, card: 0, box: 0, sheet: 0, modal: 0)
+        case .soft: RadiusScale(compact: 5, control: 7, card: 9, box: 10, sheet: 12, modal: 14)
+        case .round: RadiusScale(compact: 10, control: 14, card: 18, box: 20, sheet: 24, modal: 26)
         }
     }
 }

@@ -1,4 +1,4 @@
-// Settings' pages: General (where the app opens, Home, the Dock badge, the to-do bar, the clock, updates), Accounts (Mail Accounts itself, and the account new mail starts from), Mail, Calendar, Tasks, Writing (whose mail this is, with Save, and replies written ahead) and Appearance (theme, accent, Home's picture).
+// Settings' pages: General (where the app opens, Home, the Dock badge, the to-do bar, the clock, updates), Accounts (Mail Accounts itself, and the account new mail starts from), Mail, Calendar, Tasks, Writing (whose mail this is, with Save, and replies written ahead) and Appearance (theme, accent, the Look, Home's picture).
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -334,6 +334,7 @@ struct AppearanceSettings: View {
                 }
                 .id(AccentRow.id)
             }
+            LookSettings(model: model)
             // Only where there is a folder to keep a picture in: never in the demo.
             if model.homePictures != nil, model.showsHome {
                 SettingsSection(title: "Home") {
@@ -347,6 +348,58 @@ struct AppearanceSettings: View {
                     }
                 }
             }
+            ResetRow(preferences: model.preferences, page: .appearance)
+        }
+    }
+}
+
+/// The Look: light or dark, the face, the text size, the corners and contrast, laid over whichever theme is worn. A row the theme
+/// decides for itself (`MailInk.fixes`) shows the theme's choice, greyed, and one plain line under the heading says why, so nothing
+/// is offered that would do nothing. (The line sits under the heading, not under the rows: a note under a row here pulled the
+/// accent row up onto the theme names in pictures.)
+struct LookSettings: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+    @Environment(\.colorSchemeContrast) private var systemContrast
+    @Environment(\.forceIncreaseContrast) private var forcedContrast
+
+    var body: some View {
+        let prefs = model.preferences
+        let name = model.theme.name
+        let darkTheme = ink.fixes(.appearance)
+        let ownShapes = ink.fixes(.corners)
+        // The Mac's Increase Contrast is on for every app: this switch can't take it away.
+        let macContrast = systemContrast == .increased || forcedContrast
+        SettingsSection(title: "Look") {
+            if let fixed = Self.fixedLine(name: name, dark: darkTheme, shapes: ownShapes) {
+                Text(fixed).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            SettingRow(label: "Appearance", enabled: !darkTheme) {
+                ChoiceMenu(darkTheme ? .dark : prefs.appearance, label: "Appearance") { prefs.appearance = $0 }
+            }
+            SettingRow(label: "Font") {
+                ChoiceMenu(prefs.font, label: "Font") { prefs.font = $0 }
+            }
+            SettingRow(label: "Text size") {
+                ChoiceMenu(prefs.textSize, label: "Text size") { prefs.textSize = $0 }
+            }
+            SettingRow(label: "Corners", enabled: !ownShapes) {
+                ChoiceMenu(ownShapes ? .theme : prefs.corners, label: "Corners") { prefs.corners = $0 }
+            }
+            SettingRow(label: "Increase contrast", note: macContrast ? "On for every app in the Mac's Accessibility settings." : nil,
+                       enabled: !macContrast) {
+                SwitchToggle(title: "Firmer edges and darker words", on: macContrast || prefs.increaseContrast,
+                             help: "For this app only") { prefs.increaseContrast.toggle() }
+            }
+        }
+    }
+    /// The one plain line saying which rows the theme decides, or nil when it decides none.
+    static func fixedLine(name: String, dark: Bool, shapes: Bool) -> String? {
+        switch (dark, shapes) {
+        case (true, true): "\(name) is always dark and draws its own shapes."
+        case (true, false): "\(name) is always dark."
+        case (false, true): "\(name) draws its own shapes."
+        case (false, false): nil
         }
     }
 }

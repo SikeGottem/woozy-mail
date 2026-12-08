@@ -27,6 +27,8 @@ func runLiveShots(to directory: URL) async -> Int32 {
         model.autoDraft = false
         model.setTheme(stageTheme(test))
         model.setAccent(test.accent ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_ACCENT"])
+        // `WOOZY_MAIL_LOOK=serif,larger,square,dark`: every screen wearing Settings' Look choices, by their kept names.
+        model.preferences.wearLook(ProcessInfo.processInfo.environment["WOOZY_MAIL_LOOK"])
         model.apply(service.current)
 
         let size = NSSize(width: test.width, height: test.height ?? 800)
