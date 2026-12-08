@@ -14,13 +14,13 @@ struct ModeSwitch: View {
         let kept = model.mode != .calendar && model.calendar.formKept
         let changing = model.calendar.editingID != nil
         Segmented(selection: model.mode,
-                  options: [.init(value: .home, title: "Home", help: "Home, ⌘0"),
-                            .init(value: .mail, title: "Mail", help: "Mail, ⌘1"),
+                  options: (model.showsHome ? [.init(value: .home, title: "Home", help: "Home, ⌘0")] : []) +
+                           [.init(value: .mail, title: "Mail", help: "Mail, ⌘1"),
                             .init(value: .calendar, title: "Calendar",
                                   help: failed ? "Event not saved, ⌘2" : kept ? (changing ? "Go back to the event you were changing, ⌘2" : "Go back to the event you were adding, ⌘2") : "Calendar, ⌘2",
                                   dot: failed ? "event not saved" : kept ? (changing ? "event change in progress" : "new event in progress") : nil,
                                   dotFailed: failed)] + (model.projects.isOn ? [.init(value: .tasks, title: "Tasks", help: "Tasks, ⌘3")] : []),
-                  size: .compact, label: "Home, mail, calendar or tasks") { model.show($0) }
+                  size: .compact, label: model.showsHome ? "Home, mail, calendar or tasks" : "Mail, calendar or tasks") { model.show($0) }
     }
 }
 
@@ -195,9 +195,11 @@ private struct CalendarWord: View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button(action: action) {
             HStack(spacing: 6) {
-                Circle()
+                // Squares where the theme's marks are squares.
+                let mark = RoundedRectangle(cornerRadius: ink.style.dots == .ink ? 0 : 5)
+                mark
                     .fill(off ? .clear : color)
-                    .overlay(Circle().strokeBorder(color, lineWidth: Stroke.focus))
+                    .overlay(mark.strokeBorder(color, lineWidth: Stroke.focus))
                     .frame(width: 10, height: 10)
                 Text(title).type(.note).foregroundStyle(off ? ink.secondary : ink.primary).lineLimit(1)
             }

@@ -180,6 +180,13 @@ extension AppModel {
         homeWallpaper = url.flatMap { HomePicture(url: $0, half: half) }
     }
 
+    /// Home on or off. Switched off while it is on show, the app goes to Mail.
+    func setShowsHome(_ on: Bool) {
+        showsHome = on
+        stateDefaults?.set(on, forKey: "home.shown")
+        if !on, mode == .home { show(.mail) }
+    }
+
     func setUsesWallpaper(_ on: Bool) {
         usesWallpaper = on
         stateDefaults?.set(on, forKey: "home.wallpaper")

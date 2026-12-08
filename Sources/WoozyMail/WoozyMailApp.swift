@@ -52,6 +52,7 @@ struct WoozyMailApp: App {
             model.loadHomePicture()
             if let kept = model.stateDefaults?.object(forKey: "home.wallpaper") as? Bool { model.usesWallpaper = kept }
         }
+        if let kept = model.stateDefaults?.object(forKey: "home.shown") as? Bool { model.showsHome = kept }
         _model = State(initialValue: model)
         let updates = Updates.start()
         updates?.onOffer = { [weak model] version in model?.updateOffer = version }
@@ -148,6 +149,7 @@ struct WoozyMailApp: App {
                 Divider()
                 Button("Show Home") { model.show(.home) }
                     .keyboardShortcut("0", modifiers: .command)
+                    .disabled(!model.showsHome)
                 Button("Show Mail") { model.show(.mail) }
                     .keyboardShortcut("1", modifiers: .command)
                 Button("Show Calendar") { model.show(.calendar) }

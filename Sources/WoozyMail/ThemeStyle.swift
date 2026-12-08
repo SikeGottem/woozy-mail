@@ -310,7 +310,8 @@ struct FilmGrain: View {
 extension View {
     /// A picture the app draws itself, in the theme's treatment (greys, in a style that asks for them).
     @ViewBuilder func pictureTreatment(_ style: ThemeStyle) -> some View {
-        if style.greyscale { grayscale(1) } else { self }
+        // Greys alone go flat under a veil, so the blacks and whites are pulled apart again.
+        if style.greyscale { grayscale(1).contrast(1.35) } else { self }
     }
 }
 

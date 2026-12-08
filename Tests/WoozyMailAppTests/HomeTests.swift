@@ -378,3 +378,32 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
         #expect(model.homePicture == nil && store.current == nil)
     }
 }
+
+@MainActor
+@Suite struct HomeSwitchedOffTests {
+    @Test func offMeansNothingLandsOnHome() async {
+        let model = await makeModel()
+        model.show(.home)
+        #expect(model.mode == .home)
+        model.setShowsHome(false)
+        #expect(model.mode == .mail, "switched off while on show, the app goes to Mail")
+        model.show(.home)
+        #expect(model.mode == .mail)
+        model.startOnLaunch(arguments: ["WoozyMail"])
+        #expect(model.mode == .mail, "a launch lands on Mail")
+        model.show(.calendar)
+        #expect(!model.commandItems.contains { $0.action == .showHome })
+        model.setShowsHome(true)
+        model.show(.home)
+        #expect(model.mode == .home)
+    }
+
+    @Test func theChoiceIsKept() async {
+        let name = "home-shown-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = await makeModel(defaults: defaults)
+        model.setShowsHome(false)
+        #expect(defaults.object(forKey: "home.shown") as? Bool == false)
+    }
+}

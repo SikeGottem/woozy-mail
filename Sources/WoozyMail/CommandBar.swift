@@ -129,7 +129,7 @@ private struct CommandRow: View {
             }
             .padding(.horizontal, Space.m)
             .frame(minHeight: 40)
-            .background(shape.fill(selected ? ink.selection : .clear))
+            .rowSurface(open: selected, marked: false, hovering: false, radius: ink.radius.control, openFill: ink.selection)
             .contentShape(shape)
         }
         .buttonStyle(RowPressStyle(radius: ink.radius.control))

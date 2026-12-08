@@ -927,7 +927,10 @@ private struct StepFace: View {
         } label: {
             face
                 .frame(width: compact ? size.width - Space.xs * 2 : size.width, height: size.height, alignment: .topLeading)
-                .background(shape.fill(selected || drop ? ink.accent.opacity(Self.selectedTint) : (hovering ? ink.hover : .clear)))
+                // A ruled style has no tints: the open card is a firm ink outline.
+                .background(shape.fill(ink.style.cards == .ruled ? (hovering ? ink.hover : .clear)
+                                       : (selected || drop ? ink.accent.opacity(Self.selectedTint) : (hovering ? ink.hover : .clear))))
+                .overlay { if ink.style.cards == .ruled && selected && !drop { shape.strokeBorder(ink.primary, lineWidth: Stroke.outline) } }
                 .overlay {
                     if isNew || drop { shape.strokeBorder(ink.accent, lineWidth: Stroke.focus) }
                 }

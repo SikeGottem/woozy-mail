@@ -131,9 +131,12 @@ struct MailButtonStyle: ButtonStyle {
     var size: Size = .regular
     /// The label is a glyph alone: as a dot, the glyph sits inside it and no words follow.
     var iconOnly = false
+    /// As a dot, what is drawn inside it: the button's own glyph, an arrow when it has none, or its busy mark.
+    var glyph: String?
+    var busy = false
 
     func makeBody(configuration: Configuration) -> some View {
-        MailButtonBody(configuration: configuration, role: role, size: size, iconOnly: iconOnly)
+        MailButtonBody(configuration: configuration, role: role, size: size, iconOnly: iconOnly, glyph: glyph, busy: busy)
     }
 }
 
@@ -142,6 +145,8 @@ private struct MailButtonBody: View {
     var role: MailButtonStyle.Role
     var size: MailButtonStyle.Size
     var iconOnly = false
+    var glyph: String?
+    var busy = false
     @Environment(\.ink) private var ink
     @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
@@ -150,15 +155,22 @@ private struct MailButtonBody: View {
         if ink.style.primary == .dot && size == .regular { dot } else { filled }
     }
 
-    /// The primary as a solid accent dot the control's height, its words beside it in ink.
+    /// The primary as a solid accent dot the control's height with the button's glyph inside it (an arrow when it has none),
+    /// its words beside it in ink.
     private var dot: some View {
         let pressed = configuration.isPressed && enabled
         let hot = hovering && enabled
         return HStack(spacing: Space.s + Space.hair) {
             Circle().fill(ink.accent.opacity(pressed ? 0.84 : (hot ? 0.92 : 1)))
                 .frame(width: Height.regular, height: Height.regular)
-                // A glyph alone sits inside the dot, so the button is no wider than a filled one.
-                .overlay { if iconOnly { configuration.label.foregroundStyle(ink.onAccent) } }
+                .overlay {
+                    if busy {
+                        ProgressDot(color: ink.onAccent)
+                    } else {
+                        Image(systemName: glyph ?? "arrow.right").icon(IconSize.control, .regular)
+                            .foregroundStyle(ink.onAccent).accessibilityHidden(true)
+                    }
+                }
             if !iconOnly {
                 configuration.label
                     .type(.body, .semibold, role: .label)
@@ -218,8 +230,12 @@ struct MailButton: View {
 
     var body: some View {
         Button { if !busy { action() } } label: {
+            // As a dot the glyph (or the busy mark) is drawn inside the dot, so the label is the words alone.
+            let inDot = ink.style.primary == .dot && size == .regular
             HStack(spacing: 6) {
-                if busy {
+                if inDot {
+                    EmptyView()
+                } else if busy {
                     ProgressDot(color: ink.onAccent)
                 } else if let icon {
                     Image(systemName: icon).icon(IconSize.control, .semibold).accessibilityHidden(true)
@@ -227,9 +243,9 @@ struct MailButton: View {
                 if !(iconOnly && icon != nil) { Text(title) }
             }
             // An icon leads, so the leading side needs a little less room to look even.
-            .padding(.leading, (busy || icon != nil) && !iconOnly ? -2 : 0)
+            .padding(.leading, (busy || icon != nil) && !iconOnly && !inDot ? -2 : 0)
         }
-        .buttonStyle(MailButtonStyle(role: role, size: size, iconOnly: iconOnly && icon != nil))
+        .buttonStyle(MailButtonStyle(role: role, size: size, iconOnly: iconOnly && icon != nil, glyph: icon, busy: busy))
         .allowsHitTesting(!busy)
         .help(help ?? title)
         // The words are the label; only an icon alone needs one, so a caller's own label is never fought. A theme that draws

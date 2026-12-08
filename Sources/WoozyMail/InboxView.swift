@@ -501,7 +501,7 @@ struct InboxRowView: View {
         Button { model.open(row.id) } label: {
             HStack(alignment: .top, spacing: 0) {
                 // The unread mark has the margin to itself, so it reads down the list at a glance.
-                Circle().fill(unread ? ink.accent : .clear).frame(width: 8, height: 8).frame(width: Edge.text - Edge.box, height: 21)
+                Dot(color: unread ? ink.accent : .clear, size: 8).frame(width: Edge.text - Edge.box, height: 21)
                 VStack(alignment: .leading, spacing: Space.hair) {
                     HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                         Text(name)

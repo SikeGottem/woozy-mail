@@ -100,7 +100,7 @@ import WoozyMailCore
         // The size and tracking change with the role; the string the Text is given never does.
         let ink = Theme.noir.ink(dark: true, increaseContrast: false, installed: { _ in true })
         #expect(abs(ink.tracking(.note, role: .label) - 0.02 * 14) < 0.001)
-        #expect(abs(ink.tracking(.title, role: .display) - (-0.02 * 22 * 1.25)) < 0.001)
+        #expect(abs(ink.tracking(.title, role: .display) - (0.012 * 22 * 1.25)) < 0.001)
     }
 
     @Test(arguments: [false, true])

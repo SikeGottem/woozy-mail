@@ -6,7 +6,7 @@ extension Theme {
         id: "noir", name: "Noir", summary: "Black, hairlines, thin capitals and one red.",
         font: ThemeFont(families: ["Helvetica Neue"], fallback: .default,
                         howToGet: "Noir is drawn in Helvetica Neue, which isn't on this Mac, so it uses the system font.",
-                        style: TypeFace(titleTracking: -0.4, boldWeight: .medium))
+                        style: TypeFace(titleTracking: 0, boldWeight: .medium))
     ) { dark, ic, face in
         MailInk.noir(dark: dark, increaseContrast: ic, face: face)
     }
@@ -62,7 +62,7 @@ extension MailInk {
         noir.toast = ToastColours(fill: ink, text: ground, action: ground, danger: dark ? .hex(0xC20D21) : .hex(0xF5142D),
                                   done: ground, edge: .clear)
         noir.style = ThemeStyle(
-            display: .init(weight: .light, scale: 1.25, uppercase: true, tracking: -0.02, lineSpacing: 0),
+            display: .init(weight: .light, scale: 1.25, uppercase: true, tracking: 0.012, lineSpacing: 0),
             label: .init(weight: .regular, uppercase: true, tracking: 0.02),
             body: .init(),
             controls: .lined,

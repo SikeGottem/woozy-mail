@@ -159,7 +159,8 @@ struct ProjectIcon: View {
         .foregroundStyle(tint)
         .pictureTreatment(ink.style)
         .frame(width: size.side, height: size.side)
-        .background(shape.fill(tint.opacity(ink.isDark ? 0.22 : 0.14)))
+        // A ruled style has no fills: the tile is a hairline box.
+        .background { if ink.style.cards == .ruled { shape.strokeBorder(ink.rule, lineWidth: ink.hairline) } else { shape.fill(tint.opacity(ink.isDark ? 0.22 : 0.14)) } }
         .overlay { if ink.increaseContrast { shape.strokeBorder(tint, lineWidth: ink.hairline) } }
         .accessibilityHidden(true)
     }

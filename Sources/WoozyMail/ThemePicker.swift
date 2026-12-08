@@ -10,7 +10,8 @@ struct ThemePicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             Text("Theme").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary).accessibilityAddTraits(.isHeader)
-            HStack(alignment: .top, spacing: Space.m) {
+            // A grid, so any number of themes wraps to more rows at one tile size.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: Space.m, alignment: .top)], alignment: .leading, spacing: Space.m) {
                 ForEach(Theme.all) { theme in
                     ThemeTile(theme: theme, on: theme.id == model.themeID) { model.setTheme(theme.id) }
                 }
@@ -22,7 +23,8 @@ struct ThemePicker: View {
                 .padding(.top, Space.xs)
                 .id(AccentRow.id)
             // Only where there is a folder to keep it in: never in the demo.
-            if model.homePictures != nil { HomePictureRow(model: model) }
+            HomeShownRow(model: model)
+            if model.homePictures != nil, model.showsHome { HomePictureRow(model: model) }
         }
     }
 }
@@ -76,14 +78,14 @@ private struct ThemeTile: View {
         Button(action: pick) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 // Inked reads the theme from outside it, so the tile's own theme goes on after.
-                ThemePreview()
-                    .inked()
-                    .environment(\.theme, theme.id)
-                    .frame(height: 72)
+                // The tile's box is fixed here, so every theme's picture is the same size whatever it draws.
+                Color.clear
+                    .frame(maxWidth: .infinity).frame(height: 72)
+                    .overlay { ThemePreview().inked().environment(\.theme, theme.id) }
                     .clipShape(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
-                            .strokeBorder(on ? ink.accent : (hovering ? ink.secondary : ink.rule), lineWidth: on ? Stroke.ring : ink.hairline)
+                            .strokeBorder(on ? ink.choiceMark : (hovering ? ink.secondary : ink.rule), lineWidth: on ? Stroke.ring : ink.hairline)
                     }
                 Text(theme.name).type(.note, on ? .semibold : .regular).foregroundStyle(ink.primary)
             }
@@ -153,6 +155,24 @@ private struct ThemePreview: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Home on or off: off, the app opens on Mail and the switcher has no Home.
+struct HomeShownRow: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            Text("Home").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
+            SwitchToggle(title: "Show the Home screen", on: model.showsHome,
+                         help: "Off: Woozy Mail opens on Mail, and Home leaves the switcher at the top.") {
+                model.setShowsHome(!model.showsHome)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: Height.compact)
     }
 }
 
