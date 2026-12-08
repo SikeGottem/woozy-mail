@@ -727,6 +727,7 @@ final class AppModel {
         self.mode = mode
         emailBeside = along != nil
         // Home shows the projects' next steps too, so they are read while it is on show.
+        if mode == .tasks { projects.tasksShown() }
         if mode == .tasks || mode == .home { startProjects() } else { stopProjects() }
         if mode != .home { homeCursor = nil }
         if mode == .calendar {
