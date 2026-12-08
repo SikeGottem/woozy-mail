@@ -427,7 +427,7 @@ struct SwitchToggle: View {
     }
 
     @ViewBuilder private var face: some View {
-        if ink.style.controls == .lined { linedFace } else { filledFace }
+        if ink.style.controls == .lined { linedFace } else if ink.style.squareShapes { squareFace } else { filledFace }
     }
 
     /// Lines only: a thin outlined track and a square knob, both in the accent when on.
@@ -726,5 +726,27 @@ extension View {
     /// The paper box: one line by default, `multiline` for a box of many lines.
     func boxField(focused: Bool = false, multiline: Bool = false, minHeight: CGFloat? = nil) -> some View {
         modifier(BoxField(focused: focused, multiline: multiline, minHeight: minHeight))
+    }
+}
+
+extension SwitchToggle {
+    /// Square shapes: the filled switch with a square track and a square knob, in the same colours.
+    var squareFace: some View {
+        let hot = hovering && enabled
+        let travel = (Self.track.width - Self.knob) / 2 - Space.hair
+        return Rectangle()
+            .fill(on ? ink.accent : (hot ? ink.buttonFill : ink.selection))
+            .overlay { if ink.increaseContrast && !on { Rectangle().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+            .overlay {
+                Rectangle()
+                    .fill(on ? ink.onAccent : (ink.isDark ? ink.secondary : ink.raised))
+                    .overlay(Rectangle().strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .frame(width: Self.knob, height: Self.knob)
+                    .offset(x: on ? travel : -travel)
+            }
+            .frame(width: Self.track.width, height: Self.track.height)
+            .animation(Moves.spring(reduce: reduceMotion), value: on)
+            .animation(Moves.hover, value: hot)
+            .accessibilityHidden(true)
     }
 }

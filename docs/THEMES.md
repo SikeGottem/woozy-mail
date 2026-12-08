@@ -72,6 +72,7 @@ A colour theme only fills in colours, the ground, glass, radii, shadows and the 
 | `greyscale`, `grain` | Pictures the app draws itself (Home's picture, project icons) in greys; a static film grain over Home's picture, never under Increase Contrast or Reduce Transparency | off, 0 | on, 0.07 |
 | `dots` (`hues` / `ink`) | Account, project and list dots: hued circles, or squares in the theme's eight tones; done marks (`doneMark`) in ink instead of green. Calendar colours are the person's data and keep one hint | hues | ink |
 | `homePanel` (`deepColour` / `ground`) | Home: one deep colour from the theme, or the theme's own ground with its ink (a picture lies under a veil of the ground's colour) | deep colour | ground |
+| `squareShapes` | Dots (in their own hues), a segmented switch's track and thumb, and a switch's track and knob drawn square instead of round; with a filled style whose `selection` inverts, the picked segment is an inverted block | off | off |
 
 Depth needs no hook of its own: a theme's `sheet`, `objectShadows`, `floatingShadows` and `modalShadows` can be empty (none), soft, or a hard offset (a `ShadowLayer` with radius 0). Radii may all be 0. The rules' weight is `hairline` and `rule`.
 
@@ -90,6 +91,7 @@ Rules for a style theme: layout, spacing rhythm, words and behaviour never chang
 | Graphite | flat charcoal, always dark | lighter charcoal panels, radius 12, hairlines | soft blue, used sparingly | system, semibold titles |
 | Amber Glass | apricot-to-cream wash (deep amber-black in dark) | frosted cream glass, radius 20, faint white edge, very soft warm shadow | orange, with dark brown words on it | system, semibold titles |
 | Noir (style theme) | pure black, or its white twin | no sheets as such: a hairline edge, no shadow, radius 0, rules instead of cards, the open row inverted | one red: the primary's dot, unread, today, now, late; everything else ink | Helvetica Neue: light giant capitals for titles, capitals for labels, sentence case for running text |
+| Terminal (style theme) | navy block (light: the old dialog grey) | black sheets (light: white paper), radius 0, no edge, no shadow; plum in-flow cards, a blue raised block, the open row and picked segments inverted, square dots and switches | cyan with black words (light: deep blue with white words) | Menlo throughout, bold titles and labels, every role scaled to 0.88–0.92 for the wider face |
 
 Bento's in-flow cards (the brief, the waiting reply, notes) take its lilac tint, the source's colour for messages. Calendar colours are the person's own and stay as they are in every theme.
 
