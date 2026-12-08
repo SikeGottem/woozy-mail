@@ -141,7 +141,6 @@ private func waitFor(_ condition: () -> Bool) async -> Bool {
         for key in [Preferences.Key.opensOn, .dockBadge, .clock, .checksForUpdates, .newMailFrom, .draftsAhead] {
             #expect(!unwired.contains(key), "\(key.rawValue) is wired in phase A")
         }
-        #expect(unwired.contains(.draftWriter))
         #expect(unwired.allSatisfy { [.mail, .calendar, .tasks, .writing].contains($0.page) })
         #expect(Preferences.Key.allCases.filter { $0.page == .calendar || $0.page == .tasks }.allSatisfy(unwired.contains))
     }

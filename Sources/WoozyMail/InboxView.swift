@@ -627,7 +627,7 @@ struct InboxRowView: View {
                 Button("Wake now") { Task { await model.wakeNow(row.id) } }
             } else if !model.isArchived(row.id) {
                 Menu("Snooze") {
-                    ForEach(SnoozeTimes.options(now: model.now), id: \.label) { option in
+                    ForEach(model.snoozeOptions, id: \.label) { option in
                         Button("\(option.label), \(SnoozeTimes.words(option.date, now: model.now))") { Task { await model.snooze(until: option.date, row.id) } }
                     }
                     Divider()

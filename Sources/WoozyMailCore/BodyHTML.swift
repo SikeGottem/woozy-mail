@@ -1,4 +1,4 @@
-// Decides when an email is a designed layout worth showing as the sender made it, and wraps its HTML in a locked-down page: no scripts, frames or forms, tracking pixels removed, images only over https.
+// Decides when an email is a designed layout worth showing as the sender made it, and wraps its HTML in a locked-down page: no scripts, frames or forms, tracking pixels removed, images only over https, or none from the web at all when pictures are off.
 import Foundation
 
 public enum BodyHTML {
@@ -34,7 +34,7 @@ public enum BodyHTML {
         let quoteRule = hideQuotes ? ".gmail_quote, .gmail_extra, .yahoo_quoted, blockquote[type=cite] { display: none !important; }" : ""
         let head = """
         <!doctype html><html><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; \(webPictures); style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">
         <meta name="color-scheme" content="light only">
         <style>
         html, body { margin: 0; padding: 0; background: #ffffff; color: #1c1c1e; color-scheme: light only; }
@@ -46,6 +46,25 @@ public enum BodyHTML {
         </style></head><body>
         """
         return head + body + "</body></html>"
+    }
+
+    /// The page's rule for pictures when they may come from the web: over https, or written into the email itself.
+    static let webPictures = "img-src https: data:"
+    /// The rule with pictures off: only those written into the email itself. Nothing is fetched, so the sender learns nothing.
+    static let ownPictures = "img-src data:"
+
+    /// A page from `document(for:)` with pictures from the web off: its own rule is swapped for one that allows none. The app's
+    /// rule comes before the email's words, and any rule the email carries can only narrow it further, never widen it.
+    public static func withoutWebPictures(_ page: String) -> String {
+        guard let range = page.range(of: webPictures) else { return page }
+        return page.replacingCharacters(in: range, with: ownPictures)
+    }
+
+    /// True when the email has a picture that would come from the web (over https; nothing else would load), once tracking
+    /// pixels are gone: an image, a set of image sources, or a background.
+    public static func hasWebPictures(_ html: String) -> Bool {
+        let pattern = #"(?is)(<(img|source|input)\b[^>]*\b(src|srcset)\s*=\s*["']?\s*https:)|(url\(\s*["']?\s*https:)|(\sbackground\s*=\s*["']?\s*https:)"#
+        return dropTrackingPixels(html).range(of: pattern, options: .regularExpression) != nil
     }
 
     /// Removes images that exist only to report an open: one or two pixels in either direction, or hidden outright.

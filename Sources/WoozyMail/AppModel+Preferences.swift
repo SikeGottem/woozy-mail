@@ -1,4 +1,4 @@
-// The app model's side of Settings' choices: acting on a preference the moment it changes (the Dock badge, the clock words, the updater, writing ahead, the account new mail starts from), and opening Settings on a page.
+// The app model's side of Settings' choices: acting on a preference the moment it changes (the Dock badge, the clock words, the updater, writing ahead, the account new mail starts from, the Undo send time, and the poll interval and draft writer pushed to the mail service), and opening Settings on a page.
 import AppKit
 import Foundation
 import WoozyMailCore
@@ -13,8 +13,24 @@ extension AppModel {
         case .checksForUpdates: setsUpdateChecks?(preferences.checksForUpdates)
         case .draftsAhead: if preferences.draftsAhead { schedulePredrafts() }
         case .newMailFrom: compose.preferredAccountChanged()
+        case .undoSendSeconds: if followsUndoSend { sendHold = .seconds(preferences.undoSendSeconds) }
+        case .refreshSeconds: setsRefreshInterval?(preferences.refreshSeconds)
+        case .draftWriter: setsDraftWriter?(preferences.draftWriter)
         default: break
         }
+    }
+
+    /// The app: Send holds for Settings' "Undo send" from now on, and again each time it changes. A send already held keeps the
+    /// time it was held with. Tests and pictures set `sendHold` themselves instead.
+    func followUndoSend() {
+        followsUndoSend = true
+        sendHold = .seconds(preferences.undoSendSeconds)
+    }
+
+    /// The app, once the mail service can take them: hands it the poll interval and who writes drafts, now and on each change.
+    func pushServicePreferences() {
+        setsRefreshInterval?(preferences.refreshSeconds)
+        setsDraftWriter?(preferences.draftWriter)
     }
 
     /// What the Dock icon's badge says now, by Settings' Dock badge choice.

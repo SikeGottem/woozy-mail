@@ -649,15 +649,25 @@ struct MessagesView: View {
     }
 
     /// A designed email shows in its sender's layout, with a way to read it as plain text; everything else is plain text.
-    /// Stills always get text: the still renderer cannot draw a web view.
+    /// With Settings' pictures from the web off, a line above it says its pictures are off, with Show pictures for this email.
+    /// Stills always get text: the still renderer cannot draw a web view (they still draw the pictures line).
     @ViewBuilder private func bodyText(_ message: MailMessage) -> some View {
-        let page = isSnapshot ? nil : model.htmlPages[message.id]
+        let page = isSnapshot ? nil : model.page(for: message.id, in: row.id)
         let plain = model.showsPlainText(row.id)
+        let picturesOff = !plain && model.picturesOff(message.id, in: row.id)
         VStack(alignment: .leading, spacing: Space.s) {
-            if page != nil {
+            if picturesOff {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                    Text("Pictures are off for this email").type(.note).foregroundStyle(ink.secondary)
+                    TextButton(title: "Show pictures", tone: .accent, help: "Loads this email's pictures until you quit. The sender may see it was opened.") {
+                        model.showPictures(row.id)
+                    }
+                    Spacer(minLength: Space.s)
+                    if page != nil { plainToggle(plain) }
+                }
+            } else if page != nil {
                 // Above the email, so it is in reach however long the email is.
-                TextButton(title: plain ? "Show the sender's layout" : "Show as plain text", tone: .quiet) { model.setPlainText(!plain, for: row.id) }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                plainToggle(plain).frame(maxWidth: .infinity, alignment: .trailing)
             }
             if let page, !plain {
                 HTMLBody(page: page, key: message.id).id(message.id)
@@ -665,6 +675,10 @@ struct MessagesView: View {
                 plainBody(message)
             }
         }
+    }
+
+    private func plainToggle(_ plain: Bool) -> some View {
+        TextButton(title: plain ? "Show the sender's layout" : "Show as plain text", tone: .quiet) { model.setPlainText(!plain, for: row.id) }
     }
 
     private func plainBody(_ message: MailMessage) -> some View {

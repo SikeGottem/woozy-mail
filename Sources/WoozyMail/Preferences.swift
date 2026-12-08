@@ -362,10 +362,7 @@ final class Preferences {
     /// wires one takes its key out of this list, and nothing else in Settings changes.
     static let notWiredYet: Set<Key> = [
         // Mail
-        .undoSendSeconds, .undoSeconds, .afterArchive, .marksReadOnOpen, .replyDefault, .remoteImages, .plainTextFirst,
-        .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours,
         // Writing
-        .draftWriter,
         // Calendar
         .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .newEventCalendar,
         // Tasks

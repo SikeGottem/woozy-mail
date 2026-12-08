@@ -21,7 +21,14 @@ struct WoozyMailApp: App {
         let model = AppModel(service: makeService(arguments: arguments), calendar: makeCalendar(arguments: arguments),
                              tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()),
                              handled: demo ? nil : HandledStore.inFolder(MailHome.url()))
-        model.sendHold = .seconds(8)
+        // Send holds for Settings' Undo send time (8 seconds unless changed), so Undo can take it back.
+        model.followUndoSend()
+        // The live service polls as often as Settings says and drafts with whom it says, from launch and on each change.
+        if let live = model.service as? LaunchingMailService {
+            model.setsRefreshInterval = { [weak live] seconds in live?.setPollInterval(seconds: seconds) }
+            model.setsDraftWriter = { [weak live] choice in live?.setDraftWriter(choice) }
+            model.pushServicePreferences()
+        }
         // A new email starts from the account last sent from. The demo remembers nothing.
         model.compose.lastAccountDefaults = demo ? nil : .standard
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
