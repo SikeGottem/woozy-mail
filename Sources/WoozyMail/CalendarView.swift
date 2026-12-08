@@ -1115,7 +1115,7 @@ private struct FormAllDayGhost: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RunShape(openLeading: ends.leading, openTrailing: ends.trailing, radius: ink.radius.compact).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
+                    .background(RunShape(openLeading: ends.leading, openTrailing: ends.trailing, radius: ink.radius.compact).fill(color.opacity(EventLook.tint(dark: ink.isDark) * ink.liftedFill)))
                     .overlay(RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.focus, radius: ink.radius.compact).stroke(color, lineWidth: Stroke.focus))
                     .padding(.leading, ends.leading ? -2 : 0)
                     .padding(.trailing, ends.trailing ? -2 : 0)
@@ -1170,7 +1170,7 @@ private struct Ghost: View {
         .padding(.vertical, height > 26 ? 4 : 1)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(height: height, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
+        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(color.opacity(EventLook.tint(dark: ink.isDark) * ink.liftedFill)))
         .overlay(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).strokeBorder(color, lineWidth: Stroke.focus))
         // Lifted off the grid: it is not there yet.
         .elevation(.floating, radius: ink.radius.compact, fill: ink.paper)

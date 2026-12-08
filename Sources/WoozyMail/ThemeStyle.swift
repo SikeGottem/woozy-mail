@@ -120,7 +120,8 @@ struct ThemeStyle: Equatable {
     /// ink's `sheet`). Off: none, as Classic.
     var columnRules = false
     /// Marks Classic draws round, printed square: task ticks, step markers, today's date and the now-line's end. Done ticks
-    /// are printed in ink instead of green. Off: circles, as Classic.
+    /// are printed in ink instead of green, and an event lifted for editing is outlined without its tint. Off: circles and
+    /// tints, as Classic.
     var printedMarks = false
 
     /// Classic: every default.
@@ -590,6 +591,10 @@ extension MailInk {
 
     /// What a done tick is filled with: green, or ink where marks are printed.
     var tickDone: Color { style.printedMarks ? primary : green }
+
+    /// How much of its calendar's tint an event lifted for editing keeps: all of it, or none where marks are printed (the
+    /// block is drawn by its outline alone).
+    var liftedFill: Double { style.printedMarks ? 0 : 1 }
 }
 
 /// A column rule at the leading edge, in a style with `columnRules`; nothing otherwise.

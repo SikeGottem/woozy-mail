@@ -148,5 +148,31 @@ import WoozyMailCore
         #expect(ink.red == Theme.noir.ink(dark: true, increaseContrast: false).red, "the fault red stays")
         for pair in Contrast.pairs(ink) { #expect(pair.ratio >= pair.minimum, "\(pair.name)") }
     }
+
+    // MARK: - Editorial
+
+    /// Broadsheet's Home lies on the page itself: its words read there, bare and over the lightest and darkest picture.
+    @Test(arguments: [false, true])
+    func homeOnBroadsheetsPageKeepsItsWordsReadable(_ dark: Bool) {
+        for ic in [false, true] {
+            let ink = Theme.editorial.ink(dark: dark, increaseContrast: ic)
+            let bare = HomeLook.make(ink: ink)
+            let pictured = HomeLook.make(ink: ink, picture: (bright: .init(1, 1, 1), dark: .init(0, 0, 0)))
+            for look in [bare, pictured] {
+                for pair in HomeLook.pairs(ink: ink, look: look) where pair.name.contains("panel") {
+                    #expect(pair.ratio >= 4.5, "\(dark ? "dark" : "light")\(ic ? ", contrast" : ""): \(pair.name) \(pair.ratio)")
+                }
+            }
+        }
+    }
+
+    /// Broadsheet's new hooks are its own: every other theme leaves them off.
+    @Test func onlyBroadsheetPrintsItsMarksAndRulesItsColumns() {
+        for theme in Theme.all {
+            let style = theme.ink(dark: false, increaseContrast: false).style
+            #expect(style.printedMarks == (theme.id == Theme.editorial.id), "\(theme.id)")
+            #expect(style.columnRules == (theme.id == Theme.editorial.id), "\(theme.id)")
+        }
+    }
 }
 

@@ -447,7 +447,7 @@ private struct HomeListRow: View {
             square(ink.accountDot(account))
         case .todo:
             // The app's own to-do circle. A click here opens Tasks; it never ticks the task.
-            Circle().strokeBorder(look.quietWords, lineWidth: Stroke.outline)
+            ink.mark.strokeBorder(look.quietWords, lineWidth: Stroke.outline)
                 .frame(width: HomeSpace.todoCircle, height: HomeSpace.todoCircle)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
         }
