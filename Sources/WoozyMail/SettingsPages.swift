@@ -371,7 +371,7 @@ struct LookSettings: View {
         // The Mac's Increase Contrast is on for every app: this switch can't take it away.
         let macContrast = systemContrast == .increased || forcedContrast
         SettingsSection(title: "Look") {
-            if let fixed = Self.fixedLine(name: name, dark: darkTheme, shapes: ownShapes) {
+            if let fixed = Self.fixedLine(name: name, dark: darkTheme, shapes: ownShapes, macContrast: macContrast) {
                 Text(fixed).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
             SettingRow(label: "Appearance", enabled: !darkTheme) {
@@ -386,20 +386,22 @@ struct LookSettings: View {
             SettingRow(label: "Corners", enabled: !ownShapes) {
                 ChoiceMenu(ownShapes ? .theme : prefs.corners, label: "Corners") { prefs.corners = $0 }
             }
-            SettingRow(label: "Increase contrast", note: macContrast ? "On for every app in the Mac's Accessibility settings." : nil,
-                       enabled: !macContrast) {
+            SettingRow(label: "Increase contrast", enabled: !macContrast) {
                 SwitchToggle(title: "Firmer edges and darker words", on: macContrast || prefs.increaseContrast,
                              help: "For this app only") { prefs.increaseContrast.toggle() }
             }
         }
     }
-    /// The one plain line saying which rows the theme decides, or nil when it decides none.
-    static func fixedLine(name: String, dark: Bool, shapes: Bool) -> String? {
-        switch (dark, shapes) {
+    /// The one plain line saying which rows are decided elsewhere (by the theme, or the Mac's Increase Contrast), or nil.
+    static func fixedLine(name: String, dark: Bool, shapes: Bool, macContrast: Bool) -> String? {
+        let theme: String? = switch (dark, shapes) {
         case (true, true): "\(name) is always dark and draws its own shapes."
         case (true, false): "\(name) is always dark."
         case (false, true): "\(name) draws its own shapes."
         case (false, false): nil
         }
+        let mac: String? = macContrast ? "Increase contrast is on for every app in the Mac's Accessibility settings." : nil
+        let words = [theme, mac].compactMap { $0 }
+        return words.isEmpty ? nil : words.joined(separator: " ")
     }
 }
