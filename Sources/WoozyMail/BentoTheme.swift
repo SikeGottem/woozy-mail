@@ -1,9 +1,9 @@
-// The Bento theme: a web design system's soft pastel layer translated value for value: slate-violet inks, a four-corner wash for the ground, white floating sheets with large diffuse shadows, bigger radii, a green accent, lilac cards and a dark toast.
+// The Bento theme: a web design system's soft pastel layer translated value for value: slate-violet inks, a four-corner wash for the ground, frosted glass sheets the wash shows through, each with a bright rim and a soft shadow, bigger radii, a green accent, lilac cards and a dark toast.
 import SwiftUI
 
 extension Theme {
     static let bento = Theme(
-        id: "bento", name: "Bento", summary: "A soft pastel wash, white floating cards and a green accent.",
+        id: "bento", name: "Bento", summary: "Frosted glass over a pastel wash, with a green accent.",
         font: ThemeFont(families: ["Satoshi", "Satoshi Variable"], fallback: .default,
                         howToGet: "Bento is drawn in Satoshi, which isn't on this Mac, so it uses the system font. Satoshi is free from fontshare.com: download it, open the font files and click Install, then reopen Woozy Mail.",
                         style: TypeFace(titleTracking: -0.5, boldWeight: .semibold))
@@ -31,8 +31,8 @@ extension MailInk {
             primary: ic ? labelIC : label,
             secondary: dark ? (ic ? .hex(0xDCD7E4) : .hex(0xC3BCD1)) : (ic ? .hex(0x3F3849) : .hex(0x575064)),
             accent: dark ? (ic ? .hex(0x1F6B48) : .hex(0x2E7D58)) : (ic ? .hex(0x1A5A3D) : .hex(0x2B7553)),
-            amber: dark ? (ic ? .hex(0xFFC56B) : .hex(0xF2B65C)) : (ic ? .hex(0x6E4300) : .hex(0x8F5400)),
-            red: dark ? (ic ? .hex(0xFF9B93) : .hex(0xFF8E8A)) : (ic ? .hex(0x9A1B14) : .hex(0xBC2A2F)),
+            amber: dark ? (ic ? .hex(0xFFC56B) : .hex(0xF2B65C)) : (ic ? .hex(0x6E4300) : .hex(0x834C00)),
+            red: dark ? (ic ? .hex(0xFF9B93) : .hex(0xFF8E8A)) : (ic ? .hex(0x9A1B14) : .hex(0xAE242A)),
             green: dark ? (ic ? .hex(0xA6E6C1) : .hex(0x86DBAA)) : (ic ? .hex(0x195C3B) : .hex(0x21734A)),
             surface: dark ? .hex(0x1E1B26) : .hex(0xF6F4FA),
             rim: ic ? edgeIC : (dark ? .hex(0xFFFFFF, 0.07) : .hex(0x3C285A, 0.08)),
@@ -45,23 +45,25 @@ extension MailInk {
             veil: dark ? .black.opacity(ic ? 0.6 : 0.45) : .hex(0x1E1628, ic ? 0.30 : 0.16),
             dots: dots,
             hairline: ic ? 1 : 0.5)
-        ink.accentText = dark ? (ic ? .hex(0xA4F0C8) : .hex(0x7FD9A8)) : (ic ? .hex(0x1A5A3D) : .hex(0x24704D))
+        ink.accentText = dark ? (ic ? .hex(0xA4F0C8) : .hex(0x7FD9A8)) : (ic ? .hex(0x1A5A3D) : .hex(0x1F6646))
         ink.sidebar = dark ? .hex(0x14121B) : .hex(0xF4F2F8)
         ink.paper = dark ? .hex(0x1E1B26) : .white
         ink.selection = dark ? .hex(0xF1EEF6, ic ? 0.22 : 0.13) : .hex(0x2A2233, ic ? 0.14 : 0.08)
         ink.hover = dark ? .hex(0xF1EEF6, 0.06) : .hex(0x2A2233, 0.04)
         // In-flow cards (the brief, the waiting reply, notes) take the lilac tint, the source's colour for messages.
-        ink.card = dark ? (ic ? .hex(0x1B1624) : .hex(0x251E33)) : (ic ? .hex(0xF7F0FA) : .hex(0xEEE1F5))
+        // Over glass the tint is see-through too, so the wash carries on under a card.
+        ink.card = dark ? (ic ? .hex(0x1B1624) : .hex(0xC9A8F0, 0.10)) : (ic ? .hex(0xF7F0FA) : .hex(0xC9A3E6, 0.22))
         // The four-corner wash: lavender-blue top left, peach top right, cream bottom right, lilac bottom left. Flat under
         // Increase Contrast.
         if ic {
             ink.ground = .flat(ink.sidebar)
         } else {
             let corners: [(UInt32, UnitPoint, CGSize)] = [
-                (dark ? 0x1C2036 : 0xE6ECFC, .topLeading, CGSize(width: 0.7, height: 0.6)),
-                (dark ? 0x2A1D24 : 0xFBEBE6, .topTrailing, CGSize(width: 0.6, height: 0.55)),
-                (dark ? 0x262217 : 0xFBF4E0, .bottomTrailing, CGSize(width: 0.7, height: 0.6)),
-                (dark ? 0x211A2E : 0xF2E9F8, .bottomLeading, CGSize(width: 0.6, height: 0.6)),
+                // Deeper than the source's corners: glass needs colour behind it to read as glass.
+                (dark ? 0x232A52 : 0xD5DFFB, .topLeading, CGSize(width: 0.8, height: 0.7)),
+                (dark ? 0x3D2230 : 0xFADDD3, .topTrailing, CGSize(width: 0.7, height: 0.65)),
+                (dark ? 0x352D18 : 0xF9EBC4, .bottomTrailing, CGSize(width: 0.8, height: 0.7)),
+                (dark ? 0x30224A : 0xE6D5F5, .bottomLeading, CGSize(width: 0.7, height: 0.7)),
             ]
             ink.ground = .wash(base: ink.sidebar, stops: corners.map { WashStop(color: .hex($0.0), center: $0.1, size: $0.2) })
         }
@@ -74,7 +76,14 @@ extension MailInk {
                ShadowLayer(color: shade.opacity(dark ? 0.55 : 0.16), radius: 16, y: 14, inset: 10),
                ShadowLayer(color: shade.opacity(dark ? 0.5 : 0.18), radius: 32, y: 32, inset: 28)]
         let ring: Color = ic ? edgeIC : (dark ? .hex(0xFFFFFF, 0.07) : .hex(0x3C285A, 0.06))
-        ink.sheet = SheetLook(edge: ring, edgeWidth: ic ? 1 : 0.5, shadows: float)
+        // The sheets are frosted glass: white (a pale lilac smoke in dark) the wash shows through, a bright rim where the
+        // light catches the edge, and one soft shadow, because the inset layers would show through a see-through sheet.
+        // Increase Contrast keeps the solid sheet and its firm edge.
+        ink.sheet = ic
+            ? SheetLook(edge: ring, edgeWidth: 1, shadows: float)
+            : SheetLook(edge: dark ? .white.opacity(0.16) : .white.opacity(0.9), edgeWidth: 1,
+                        shadows: [ShadowLayer(color: shade.opacity(dark ? 0.35 : 0.10), radius: 24, y: 12)],
+                        glass: dark ? .hex(0xE9DEFF, 0.07) : .white.opacity(0.46))
         ink.floatingShadows = float
         // The open row: the source's selected-item capsule, a small lift.
         ink.objectShadows = ic ? [] : [ShadowLayer(color: shade.opacity(dark ? 0.6 : 0.22), radius: 11, y: 8, inset: 6)]

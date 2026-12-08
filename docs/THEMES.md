@@ -106,7 +106,7 @@ Rules for a style theme: layout, spacing rhythm, words and behaviour never chang
 | Theme | Ground | Sheets | Accent | Type |
 |---|---|---|---|---|
 | Classic (default) | flat grey | white, hairline, a hair of shadow | blue | system |
-| Bento | four-corner pastel wash (lavender-blue, peach, cream, lilac) | white floating cards, radius 24, large diffuse layered shadow; lilac in-flow cards; dark toast | green (`#2B7553`, words `#24704D`) | Satoshi when installed, else system; semibold titles, tighter tracking |
+| Bento | four-corner pastel wash (lavender-blue, peach, cream, lilac) | frosted glass sheets the wash shows through (solid white under Increase Contrast), radius 24, a bright rim and one soft shadow; see-through lilac in-flow cards; dark toast | green (`#2B7553`, words `#24704D`) | Satoshi when installed, else system; semibold titles, tighter tracking |
 | Graphite | flat charcoal, always dark | lighter charcoal panels, radius 12, hairlines | soft blue, used sparingly | system, semibold titles |
 | Amber Glass | apricot-to-cream wash (deep amber-black in dark) | frosted cream glass, radius 20, faint white edge, very soft warm shadow | orange, with dark brown words on it | system, semibold titles |
 | Noir (style theme) | pure black, or its white twin | no sheets as such: a hairline edge, no shadow, radius 0, rules instead of cards, the open row inverted | one red: the primary's dot, unread, today, now, late; everything else ink | Helvetica Neue: light giant capitals for titles, capitals for labels, sentence case for running text |
