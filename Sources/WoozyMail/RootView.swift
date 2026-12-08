@@ -261,6 +261,15 @@ private struct RootBody: View {
                     .padding(.top, Self.sheetGap)
                     .ignoresSafeArea(edges: .top)
             }
+            // A style of blocks draws the sheet's edge over the pane too, so a strip at its top never covers the outline.
+            .overlay {
+                if ink.style.outline != nil {
+                    sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth)
+                        .padding(.top, Self.sheetGap)
+                        .ignoresSafeArea(edges: .top)
+                        .allowsHitTesting(false)
+                }
+            }
             .padding([.trailing, .bottom], Self.sheetGap)
     }
 

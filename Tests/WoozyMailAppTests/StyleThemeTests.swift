@@ -13,12 +13,12 @@ import WoozyMailCore
     }
 
     @Test func noirIsRegisteredAfterTheColourThemes() {
-        #expect(Theme.all.map(\.id) == ["classic", "bento", "graphite", "amber-glass", "noir"])
+        #expect(Theme.all.map(\.id) == ["classic", "bento", "graphite", "amber-glass", "noir", "neubrutal"])
         #expect(Theme.named("noir").name == "Noir")
     }
 
     @Test func theColourThemesKeepClassicsStyle() {
-        for theme in Theme.all where theme.id != "noir" {
+        for theme in Theme.all where theme.id != "noir" && theme.id != "neubrutal" {
             for dark in [false, true] {
                 for ic in [false, true] {
                     let ink = theme.ink(dark: dark, increaseContrast: ic, installed: { _ in false })

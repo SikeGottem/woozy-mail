@@ -162,7 +162,9 @@ struct Well: ViewModifier {
             }
             .overlay {
                 if bad || focused {
-                    shape.strokeBorder(bad ? ink.red : ink.accent, lineWidth: Stroke.focus)
+                    shape.strokeBorder(bad ? ink.red : ink.accent, lineWidth: ink.boxEdgeWidth(Stroke.focus))
+                } else if let outline = ink.style.outline {
+                    shape.strokeBorder(outline.colour, lineWidth: outline.width)
                 } else if ink.increaseContrast {
                     shape.strokeBorder(ink.rule, lineWidth: Stroke.outline)
                 }
@@ -307,10 +309,16 @@ struct ChipFace<Trailing: View>: View {
             // edge only under Increase Contrast.
             if filled && ink.style.controls == .lined {
                 shape.strokeBorder(hot ? ink.secondary : ink.rule, lineWidth: Stroke.outline)
+            } else if let outline = ink.style.outline, filled || (kind == .choice && on) {
+                // A style of blocks: a filled chip and a picked choice are outlined boxes.
+                shape.strokeBorder(outline.colour, lineWidth: outline.width)
             } else if ink.increaseContrast && (filled || !on) {
                 shape.strokeBorder(ink.rule, lineWidth: Stroke.outline)
             }
         }
+        // On a hard shadow the chip stands on raised, so its see-through fill never shows the shadow through it.
+        .background { if filled && ink.style.hardShadow != nil { shape.fill(ink.raised) } }
+        .hardShadow(ink, shape: shape, on: filled && ink.style.controls == .filled)
         .contentShape(shape)
         .animation(Moves.hover, value: hot)
     }
@@ -454,13 +462,15 @@ struct SwitchToggle: View {
         let travel = (Self.track.width - Self.knob) / 2 - Space.hair
         return Capsule()
             .fill(on ? ink.accent : (hot ? ink.buttonFill : ink.selection))
-            .overlay { if ink.increaseContrast && !on { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+            .overlay { if ink.increaseContrast && !on && ink.style.outline == nil { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+            .overlay { if let outline = ink.style.outline { Capsule().strokeBorder(outline.colour, lineWidth: outline.width) } }
             .overlay {
                 Circle()
                     // On, the knob is the ink drawn on the accent (black or white, whichever reads on it in this theme and with any
                     // picked accent). Off, in dark mode `raised` would sink into the track, so it is the light secondary ink.
                     .fill(on ? ink.onAccent : (ink.isDark ? ink.secondary : ink.raised))
-                    .overlay(Circle().strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .overlay(Circle().strokeBorder(ink.boxEdge(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim),
+                                                   lineWidth: min(ink.boxEdgeWidth(Stroke.edge(ink)), 1.5)))
                     .frame(width: Self.knob, height: Self.knob)
                     .offset(x: on ? travel : -travel)
             }
@@ -715,9 +725,11 @@ struct BoxField: ViewModifier {
             .frame(maxWidth: .infinity, minHeight: max(Height.regular, minHeight ?? 0), alignment: multiline ? .topLeading : .leading)
             .background(shape.fill(ink.paper))
             .overlay(shape
-                .strokeBorder(focused ? ink.choiceMark : (hovering ? ink.secondary : ink.rule), lineWidth: focused ? Stroke.focus : Stroke.outline)
+                .strokeBorder(focused ? ink.choiceMark : ink.boxEdge(hovering ? ink.secondary : ink.rule),
+                              lineWidth: ink.boxEdgeWidth(focused ? Stroke.focus : Stroke.outline))
                 .animation(Moves.hover, value: focused)
                 .animation(Moves.hover, value: hovering))
+            .hardShadow(ink, shape: shape)
             .onHover { hovering = $0 }
     }
 }
