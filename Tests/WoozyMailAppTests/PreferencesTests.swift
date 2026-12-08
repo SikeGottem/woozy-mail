@@ -143,7 +143,8 @@ private func waitFor(_ condition: () -> Bool) async -> Bool {
         }
         #expect(unwired.contains(.draftWriter))
         #expect(unwired.allSatisfy { [.mail, .calendar, .tasks, .writing].contains($0.page) })
-        #expect(Preferences.Key.allCases.filter { $0.page == .calendar || $0.page == .tasks }.allSatisfy(unwired.contains))
+        #expect(Preferences.Key.allCases.filter { $0.page == .tasks }.allSatisfy(unwired.contains))
+        #expect(Preferences.Key.allCases.filter { $0.page == .calendar }.allSatisfy(Preferences.isWired), "the Calendar page is wired")
     }
 }
 

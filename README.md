@@ -58,7 +58,8 @@ lines on how you write. Drafts are written to sound like that and signed that wa
 
 **Woozy Mail > Settings…** (Command-comma, or the gear at the bottom of the rail) has a tab for each part: **General**
 (where the app opens, Home, the Dock badge, the to-do bar, 12 or 24-hour times, the daily update check), **Accounts**
-(the accounts themselves, as in Mail Accounts, and which one new emails are sent from), **Mail**, **Calendar**, **Tasks**,
+(the accounts themselves, as in Mail Accounts, and which one new emails are sent from), **Mail**, **Calendar** (the day a week starts on, what the calendar opens on, and how long, when and where a
+new event starts, and which hour a day opens at), **Tasks**,
 **Writing** (whose mail this is, and replies written ahead), **Appearance** (theme, accent colour, Home's picture) and
 **Shortcuts** (every key, read only). A choice is worn and kept the moment it is made; only your name and sign-offs
 wait for **Save**. **Reset this tab** puts a tab's choices back as they came. Rows marked "Coming in this update" are

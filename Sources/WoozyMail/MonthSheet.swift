@@ -19,7 +19,7 @@ struct MonthSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                ForEach(Array(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].enumerated()), id: \.offset) { _, name in
+                ForEach(Array(calendar.preferences.weekStart.columnNames.enumerated()), id: \.offset) { _, name in
                     // Centred over the day numbers under it.
                     Text(name).type(.note).foregroundStyle(ink.secondary)
                         .fixedSize()

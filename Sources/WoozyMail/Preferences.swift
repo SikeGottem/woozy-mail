@@ -367,7 +367,6 @@ final class Preferences {
         // Writing
         .draftWriter,
         // Calendar
-        .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .newEventCalendar,
         // Tasks
         .tasksOpenOn, .treeDirection, .tableSort,
     ]

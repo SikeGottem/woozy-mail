@@ -485,6 +485,22 @@ func stageCases() -> [StageCase] {
             await model.addToCalendar()
             model.apply(service.current)
         },
+        // Settings' calendar choices worn: a Sunday start in the week and in the month, and the week on a 24-hour clock (the clock
+        // words are set by hand here: only the live app wears Settings' clock everywhere, and `runSnapshots` puts it back).
+        StageCase(name: "calendar-week-sunday-start") { model, _ in
+            model.show(.calendar)
+            model.preferences.weekStart = .sunday
+        },
+        StageCase(name: "calendar-month-sunday-start") { model, _ in
+            model.show(.calendar)
+            model.calendar.setSpan(.month)
+            model.preferences.weekStart = .sunday
+        },
+        StageCase(name: "calendar-week-24-hour") { model, _ in
+            model.show(.calendar)
+            model.preferences.clock = .twentyFourHour
+            ClockWords.style = .twentyFourHour
+        },
         StageCase(name: "task-one-click") { model, service in
             model.open(nadia)
             await model.startTask()
@@ -1258,6 +1274,7 @@ func runSnapshots(to directory: URL) async -> Int32 {
         await model.tasks.refresh()
         // Each case says when a draft is written, so the empty reply pane can still be shown.
         model.autoDraft = false
+        ClockWords.style = .twelveHour
         model.setTheme(stageTheme(test))
         model.setAccent(test.accent ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_ACCENT"])
         model.apply(service.current)

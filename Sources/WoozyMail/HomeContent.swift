@@ -190,8 +190,11 @@ struct HomeContent: Equatable {
     }
 }
 
-/// "2 pm", or "2:30 pm" when it isn't on the hour. Sydney time.
-func shortClock(_ date: Date) -> String {
+/// "2 pm", or "2:30 pm" when it isn't on the hour. Sydney time; "14:00", "14:30" on a 24-hour clock.
+func shortClock(_ date: Date) -> String { shortClock(date, style: ClockWords.style) }
+
+func shortClock(_ date: Date, style: ClockStyle) -> String {
+    if style == .twentyFourHour { return clockTime(date, style: style) }
     let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
     let hour = parts.hour ?? 0, minute = parts.minute ?? 0
     let twelve = hour % 12 == 0 ? 12 : hour % 12
