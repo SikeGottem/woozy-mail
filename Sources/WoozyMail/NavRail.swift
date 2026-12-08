@@ -1,4 +1,4 @@
-// The rail down the window's left edge, under the window buttons: one cell for each place (Home, Mail, Calendar, Tasks) with a glyph over its word, and at the foot Search, Settings and a waiting update. It sits on the window's ground with no fill of its own; the place in use gets the open row's surface.
+// The rail down the window's left edge, under the window buttons: one cell for each place (Home, Mail, Calendar, Tasks) with a glyph over its word, the active projects' tiles under Tasks, and at the foot Search, Settings and a waiting update. It sits on the window's ground with no fill of its own; the place in use gets the open row's surface.
 import SwiftUI
 import WoozyMailCore
 
@@ -33,6 +33,14 @@ struct NavRail: View {
             if model.projects.isOn {
                 RailCell(icon: "checklist", title: "Tasks", help: "Tasks, ⌘3", on: model.mode == .tasks) { model.show(.tasks) }
             }
+            if model.projects.isOn, !pinned.isEmpty {
+                VStack(spacing: Space.hair) {
+                    ForEach(pinned) { project in
+                        RailProject(project: project, on: model.mode == .tasks && model.projects.selectedProjectID == project.id) { open(project) }
+                    }
+                }
+                .padding(.top, Space.s)
+            }
             Spacer(minLength: Space.l)
             if let version = model.updateOffer {
                 RailCell(icon: "arrow.down.circle", title: "Update", help: "Install Woozy Mail \(version) and reopen it", accent: true) { model.showUpdate() }
@@ -46,6 +54,20 @@ struct NavRail: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Places")
+        // The projects are read once for the rail wherever the app opens; the Tasks screen and Home keep them fresh after that.
+        .task { if !still, model.projects.isOn, model.projects.status == .idle { await model.projects.refresh() } }
+    }
+
+    /// How many projects the rail has room for.
+    static let projectLimit = 6
+    /// The active projects, in the Tasks screen's order, as far as the rail has room.
+    private var pinned: [ProjectSummary] { Array(model.projects.projects.filter { $0.status == .active }.prefix(Self.projectLimit)) }
+
+    /// Straight to a project's tree from anywhere.
+    private func open(_ project: ProjectSummary) {
+        model.show(.tasks)
+        model.projects.projectFilter = .active
+        model.projects.select(project.id)
     }
 
     /// Today's number in Sydney, which the calendar's glyph shows.
@@ -111,5 +133,28 @@ private struct RailCell: View {
         if let dot { return "\(title), \(dot)" }
         if count > 0 { return "\(title), \(count) waiting" }
         return title
+    }
+}
+
+/// An active project in the rail: its own tile, its name in the tooltip. One click opens its tree.
+private struct RailProject: View {
+    var project: ProjectSummary
+    var on: Bool
+    var action: () -> Void
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ProjectIcon(project: project)
+                .frame(width: Height.regular + Space.s, height: Height.regular)
+                .rowSurface(open: on, marked: false, hovering: hovering && !on, radius: ink.radius.control, openFill: ink.paper)
+                .contentShape(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous))
+        }
+        .buttonStyle(RowPressStyle())
+        .onHover { hovering = $0 }
+        .help("\(project.name): \(StepWords.whereItsAt(project))")
+        .accessibilityLabel("\(project.name), project")
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
