@@ -127,7 +127,8 @@ struct TodayStrip: View {
                     Text(event.title).type(.small, .medium).foregroundStyle(printed?.words ?? ink.primary).strikethrough(look.struck).lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(calendar.color(of: event).opacity(look.fill * ink.eventFill)))
+                        .loudWords(ink)
+                        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(ink.eventTint(calendar.color(of: event), look.fill)))
                         .background {
                             if let printed {
                                 let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
@@ -135,6 +136,7 @@ struct TodayStrip: View {
                             }
                         }
                         .eventRules(calendar.color(of: event))
+                        .hardShadow(ink, shape: RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous), on: ink.eventStands(look.fill))
                 }
                 if let stated, !model.emailFormOpen {
                     SlotButton(title: stated.title, time: nil, busy: adding, inline: true) { Task { await model.addToCalendarClick() } }

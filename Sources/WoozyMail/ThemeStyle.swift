@@ -136,6 +136,9 @@ struct ThemeStyle: Equatable {
     /// are printed in ink instead of green, and an event lifted for editing is outlined without its tint. Off: circles and
     /// tints, as Classic.
     var printedMarks = false
+    /// Loud blocks (Neubrutal): events, the open row, project tiles and toasts as solid saturated fills from one palette with
+    /// black words, marks as outlined squares, running text a step heavier. Nil is none, as Classic. See `Loud`.
+    var loud: Loud?
 
     /// Classic: every default.
     static let classic = ThemeStyle()
@@ -273,6 +276,9 @@ struct RowSurface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         switch ink.style.selection {
+        case .wash where open && ink.style.loud != nil:
+            // The open row's words keep their own colours: the block is one they all read on (the contrast test checks it).
+            content.loudBlock(ink, fill: ink.style.loud!.openRow, shape: shape, words: false)
         case .wash:
             content.background {
                 if open {
@@ -394,6 +400,8 @@ extension MailInk {
 /// In a ruled style, an event block is outlined in a hairline with its calendar's colour as a 2 pt rule at the leading edge.
 struct EventRules: ViewModifier {
     var colour: Color
+    /// An invite not answered yet: a loud style dashes the block's outline.
+    var dashed = false
     @Environment(\.ink) private var ink
 
     func body(content: Content) -> some View {
@@ -401,6 +409,9 @@ struct EventRules: ViewModifier {
             content
                 .overlay(Rectangle().strokeBorder(ink.rule, lineWidth: ink.hairline))
                 .overlay(alignment: .leading) { Rectangle().fill(colour).frame(width: 2) }
+        } else if dashed, ink.style.loud != nil, let outline = ink.style.outline {
+            content.overlay(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+                .strokeBorder(outline.colour, style: StrokeStyle(lineWidth: outline.width, dash: [5, 3])))
         } else if let outline = ink.style.outline {
             // A style of blocks: the block keeps its tint and is outlined like every other box.
             content.overlay(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
@@ -412,7 +423,7 @@ struct EventRules: ViewModifier {
 }
 
 extension View {
-    func eventRules(_ colour: Color) -> some View { modifier(EventRules(colour: colour)) }
+    func eventRules(_ colour: Color, dashed: Bool = false) -> some View { modifier(EventRules(colour: colour, dashed: dashed)) }
 }
 
 // MARK: - Serif roles, small caps, head rules and the halftone screen
@@ -813,7 +824,7 @@ struct MarkShape: InsettableShape {
 
 extension MailInk {
     /// A mark's shape: a circle, or square where marks are printed.
-    var mark: MarkShape { MarkShape(square: style.printedMarks) }
+    var mark: MarkShape { MarkShape(square: style.printedMarks || style.loud?.squareMarks == true) }
 
     /// What a done tick is filled with: green, or ink where marks are printed.
     var tickDone: Color { style.printedMarks ? primary : green }
@@ -831,6 +842,109 @@ struct ColumnRule: View {
         if ink.style.columnRules {
             Rectangle().fill(ink.rule).frame(width: ink.hairline).frame(maxHeight: .infinity)
                 .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+// MARK: - Neubrutal
+
+extension ThemeStyle {
+    /// Loud blocks: one palette of flat saturated fills that black words read on, and what is drawn with it.
+    struct Loud: Equatable {
+        /// The palette, each with the hue (degrees) it stands for: a calendar's or project's colour takes the nearest.
+        var fills: [Fill]
+        /// A colour with next to no hue (a grey calendar) takes this.
+        var plain: Color
+        /// The open row's block.
+        var openRow: Color
+        /// Words, glyphs and lines on any loud block.
+        var words: Color
+        /// Marks (task ticks, step marks, the today disc, dots) drawn as outlined squares instead of circles.
+        var squareMarks = true
+
+        struct Fill: Equatable {
+            var colour: Color
+            var hue: Double
+        }
+    }
+}
+
+extension MailInk {
+    /// The loud fill nearest `colour`'s hue (the plain fill for a grey). `colour` itself where there is no loud palette.
+    func loudFill(_ colour: Color) -> Color {
+        guard let loud = style.loud, !loud.fills.isEmpty else { return colour }
+        let ns = NSColor(colour).usingColorSpace(.sRGB) ?? .gray
+        guard ns.saturationComponent > 0.15 else { return loud.plain }
+        let hue = Double(ns.hueComponent) * 360
+        func distance(_ fill: ThemeStyle.Loud.Fill) -> Double {
+            let d = abs(fill.hue - hue).truncatingRemainder(dividingBy: 360)
+            return min(d, 360 - d)
+        }
+        return loud.fills.min { distance($0) < distance($1) }!.colour
+    }
+
+    /// An event's fill: its calendar colour at `share` of the tint (Classic, and every theme without loud blocks), or in a
+    /// loud style the nearest loud fill, solid whatever its share.
+    func eventTint(_ colour: Color, _ share: Double) -> Color {
+        guard style.loud != nil else { return colour.opacity(share * eventFill) }
+        return loudFill(colour)
+    }
+
+    /// A loud style's event block stands on its hard shadow at a full share; a quiet one (past, unanswered, free, declined)
+    /// lies flat. False without loud blocks.
+    func eventStands(_ share: Double) -> Bool { style.loud != nil && share >= EventLook.tint(dark: isDark) * 0.75 }
+
+    /// An event's own edges (its open ring, its unanswered dash): its colour, or the block words' colour in a loud style.
+    func eventEdge(_ colour: Color) -> Color { style.loud?.words ?? colour }
+
+    /// The open event's ring: Classic's, or a heavier one in a loud style, where a ring of its own hue would not show.
+    var eventRingWidth: CGFloat { style.loud == nil ? Stroke.ring : 4 }
+
+}
+
+extension Contrast {
+    /// A loud style's blocks: the block words on every fill, and every word colour on the open row (whose words keep their
+    /// own colours). None without loud blocks.
+    static func loudPairs(_ ink: MailInk) -> [Pair] {
+        guard let loud = ink.style.loud else { return [] }
+        var pairs: [Pair] = []
+        for (index, fill) in loud.fills.enumerated() {
+            pairs.append(Pair(name: "block words on loud fill \(index + 1)", text: loud.words, ground: fill.colour, under: fill.colour))
+        }
+        pairs.append(Pair(name: "block words on the plain fill", text: loud.words, ground: loud.plain, under: loud.plain))
+        for (word, colour) in [("primary", ink.primary), ("secondary", ink.secondary), ("accent words", ink.accentText),
+                               ("red", ink.red), ("amber", ink.amber)] {
+            pairs.append(Pair(name: "\(word) on the open row's block", text: colour, ground: loud.openRow, under: loud.openRow))
+        }
+        return pairs
+    }
+}
+
+extension View {
+    /// Words on a loud block: everything already drawn is printed in the block's word colour, so cream words in dark and
+    /// amber or accent words all read as black on the fill. Nothing in a style without loud blocks.
+    @ViewBuilder func loudWords(_ ink: MailInk, on: Bool = true) -> some View {
+        if on, let loud = ink.style.loud { colorMultiply(loud.words) } else { self }
+    }
+
+    /// A loud block behind the content: `fill`, outlined and standing on the style's hard shadow. Nothing without loud blocks.
+    @ViewBuilder func loudBlock(_ ink: MailInk, fill: Color, shape: some InsettableShape, on: Bool = true, words: Bool = true) -> some View {
+        if on, ink.style.loud != nil {
+            loudWords(ink, on: words)
+                .background(shape.fill(fill))
+                .blockOutline(ink, shape: shape)
+                .hardShadow(ink, shape: shape)
+        } else {
+            self
+        }
+    }
+
+    /// A mark (tick, step mark, dot) in a loud style: the style's outline round its square. Nothing without loud blocks.
+    @ViewBuilder func loudMarkEdge(_ ink: MailInk, on: Bool = true) -> some View {
+        if on, ink.style.loud != nil, let outline = ink.style.outline {
+            overlay(Rectangle().strokeBorder(outline.colour, lineWidth: min(outline.width, 1.5)).allowsHitTesting(false))
+        } else {
+            self
         }
     }
 }

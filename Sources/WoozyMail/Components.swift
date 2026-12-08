@@ -11,7 +11,11 @@ struct Dot: View {
 
     var body: some View {
         // A style that draws its marks in ink makes them small squares.
-        if ink.style.dots == .ink || ink.style.squareShapes {
+        if ink.style.loud != nil {
+            // Loud: an outlined square of the dot's own colour (a picked accent stays the pick), at the dot's full size.
+            Rectangle().fill(color).loudMarkEdge(ink, on: color != .clear && size > 4)
+                .frame(width: size, height: size).accessibilityHidden(true)
+        } else if ink.style.dots == .ink || ink.style.squareShapes {
             Rectangle().fill(color).frame(width: size - 1, height: size - 1).frame(width: size, height: size).accessibilityHidden(true)
         } else {
             Circle().fill(color).frame(width: size, height: size)
@@ -358,13 +362,15 @@ struct IconButton: View {
     var glyph: Color?
     /// Something it started is on its way: a `ProgressDot` takes the glyph's place and clicks wait.
     var busy = false
+    /// A task's tick (circle, dotted circle, filled check): drawn as the style's tick mark in a style with loud blocks.
+    var tick = false
     var action: () -> Void
     @Environment(\.ink) private var ink
     @State private var hovering = false
 
     var body: some View {
         Button { if !busy { action() } } label: {
-            IconFace(icon: icon, size: size, colour: on ? (onColour ?? ink.accentText) : glyph, hovering: hovering, busy: busy)
+            IconFace(icon: icon, size: size, colour: on ? (onColour ?? ink.accentText) : glyph, hovering: hovering, busy: busy, tick: tick)
         }
         .buttonStyle(FaceStyle(radius: size == .compact ? ink.radius.compact : ink.radius.control))
         .onHover { hovering = $0 }
@@ -381,6 +387,7 @@ struct IconFace: View {
     var colour: Color?
     var hovering = false
     var busy = false
+    var tick = false
     @Environment(\.ink) private var ink
     @Environment(\.isEnabled) private var enabled
 
@@ -391,6 +398,8 @@ struct IconFace: View {
         ZStack {
             if busy {
                 ProgressDot()
+            } else if tick && ink.style.loud != nil {
+                LoudTick(done: icon.hasPrefix("checkmark"), started: icon == "circle.dotted", size: IconSize.control + 2)
             } else {
                 Image(systemName: icon)
                     .icon(IconSize.control)
@@ -597,6 +606,7 @@ struct Segmented<Value: Hashable>: View {
         .background { if ink.style.outline != nil { ink.pill.fill(ink.ground.base) } }
         .overlay { if ink.increaseContrast && ink.style.controls == .filled && ink.style.outline == nil { ink.pill.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
         .blockOutline(ink, shape: ink.pill, on: ink.style.controls == .filled)
+        .hardShadow(ink, shape: ink.pill, on: ink.style.loud != nil)
         .fixedSize()
         .animation(Moves.spring(reduce: reduceMotion), value: selection)
         .accessibilityElement(children: .contain)
@@ -1103,6 +1113,14 @@ struct Tick: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
+        if ink.style.loud != nil {
+            LoudTick(done: done, size: size)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         ZStack {
             if done {
                 ink.mark.fill(ink.tickDone)
