@@ -457,8 +457,6 @@ final class Preferences {
         .draftWriter,
         // Calendar
         .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .newEventCalendar,
-        // Tasks
-        .tasksOpenOn, .treeDirection, .tableSort,
     ]
 
     static func isWired(_ key: Key) -> Bool { !notWiredYet.contains(key) }
