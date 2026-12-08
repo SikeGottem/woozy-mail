@@ -20,7 +20,7 @@ final class SampleTaskList: TaskListSource, @unchecked Sendable {
         tasks = [
             TodoItem(id: 901, title: "Send Nadia the December drafts", dueDate: today, dueTime: "17:00", project: "Juniper"),
             TodoItem(id: 902, title: "Fernhill signage proof", project: "Fernhill", inProgress: true),
-            TodoItem(id: 903, title: "ECON1010 quiz prep", dueDate: today),
+            TodoItem(id: 903, title: "Economics quiz prep", dueDate: today),
             TodoItem(id: 904, title: "Pick a shop icon for Kofi"),
         ]
     }
