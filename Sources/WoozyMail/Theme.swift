@@ -309,6 +309,9 @@ struct GroundFill: View {
                         .offset(x: groundFrame.minX - frame.minX, y: groundFrame.minY - frame.minY)
                 }
                 .clipped()
+                // Clipping hides the wash past the patch but not its hit area: a window-sized wash in a header would
+                // take every click meant for the rows under it.
+                .allowsHitTesting(false)
             } else {
                 Wash(base: base, stops: stops)
             }
