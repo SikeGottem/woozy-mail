@@ -29,7 +29,7 @@ struct Theme: Identifiable, Sendable {
     }
 
     /// Every theme, in the order Settings shows them. Classic first: it is the default.
-    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass, .noir, .editorial, .riso]
+    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass, .noir, .editorial, .riso, .terminal]
 
     static func named(_ id: String?) -> Theme { all.first { $0.id == id } ?? .classic }
 

@@ -95,6 +95,9 @@ struct ThemeStyle: Equatable {
     /// An inverted block (the open row) knocks its words out to the paper's colour, so the block reads as one solid ink with
     /// the words showing through, rather than its words inverted into greys.
     var knockout = false
+    /// Shapes Classic draws round, drawn square: account, project and list dots (in their own hues), a segmented switch's
+    /// track and thumb, and a switch's track and knob. Off: capsules and circles, as Classic draws them.
+    var squareShapes = false
 
     /// Classic: every default.
     static let classic = ThemeStyle()
@@ -481,4 +484,28 @@ struct Knockout: ViewModifier {
             .colorMultiply(ink.isDark ? .white : ink.paper)
             .background(shape.fill(block))
     }
+}
+
+// MARK: - Square shapes
+
+/// A capsule, or a plain rectangle in a style that draws its round shapes square.
+struct PillShape: InsettableShape {
+    var square: Bool
+    var inset: CGFloat = 0
+
+    func path(in rect: CGRect) -> Path {
+        let rect = rect.insetBy(dx: inset, dy: inset)
+        return square ? Rectangle().path(in: rect) : Capsule().path(in: rect)
+    }
+
+    func inset(by amount: CGFloat) -> PillShape { PillShape(square: square, inset: inset + amount) }
+}
+
+extension MailInk {
+    /// The shape of a segmented switch and its thumb: a capsule, or square in a style that asks for it.
+    var pill: PillShape { PillShape(square: style.squareShapes) }
+
+    /// A picked segment drawn as an inverted block (ink fill, the words in the paper's colour): a square, filled style whose selection
+    /// inverts.
+    var invertsPickedSegment: Bool { style.squareShapes && style.selection == .inverted && style.controls == .filled }
 }

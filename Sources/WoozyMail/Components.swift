@@ -11,7 +11,7 @@ struct Dot: View {
 
     var body: some View {
         // A style that draws its marks in ink makes them small squares.
-        if ink.style.dots == .ink {
+        if ink.style.dots == .ink || ink.style.squareShapes {
             Rectangle().fill(color).frame(width: size - 1, height: size - 1).frame(width: size, height: size).accessibilityHidden(true)
         } else {
             Circle().fill(color).frame(width: size, height: size).accessibilityHidden(true)
@@ -570,8 +570,8 @@ struct Segmented<Value: Hashable>: View {
             }
         }
         .padding(Space.hair)
-        .background(Capsule().fill(ink.style.controls == .lined ? .clear : ink.wash))
-        .overlay { if ink.increaseContrast && ink.style.controls == .filled { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+        .background(ink.pill.fill(ink.style.controls == .lined ? .clear : ink.wash))
+        .overlay { if ink.increaseContrast && ink.style.controls == .filled { ink.pill.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
         .fixedSize()
         .animation(Moves.spring(reduce: reduceMotion), value: selection)
         .accessibilityElement(children: .contain)
@@ -605,7 +605,7 @@ private struct SegmentButton: View {
                 }
                 if dot != nil { Dot(color: dotFailed ? ink.red : ink.accent, size: 8).transition(.opacity).accessibilityHidden(true) }
             }
-            .foregroundStyle(on || hovering ? ink.primary : ink.secondary)
+            .foregroundStyle(on && ink.invertsPickedSegment ? ink.paper : (on || hovering ? ink.primary : ink.secondary))
             // 10, not the rules' 12: at 12 the span switch no longer fits beside Today in a calendar sheet that shares the
             // window with an email, and it is the one control that must not drop out.
             .padding(.horizontal, icon == nil ? Space.s + Space.hair : Space.xs)
@@ -620,13 +620,13 @@ private struct SegmentButton: View {
                             .padding(.bottom, Space.xs)
                             .matchedGeometryEffect(id: "thumb", in: thumb)
                     } else {
-                        Capsule().fill(ink.paper)
-                            .overlay(Capsule().strokeBorder(ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                        ink.pill.fill(ink.invertsPickedSegment ? ink.primary : ink.paper)
+                            .overlay(ink.pill.strokeBorder(ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
                             .matchedGeometryEffect(id: "thumb", in: thumb)
                     }
                 }
             }
-            .contentShape(Capsule())
+            .contentShape(ink.pill)
             .animation(Moves.hover, value: hovering)
         }
         .buttonStyle(FaceStyle(radius: height / 2, scales: false))
