@@ -150,24 +150,30 @@ private struct MonthLine: View {
 
     var body: some View {
         let calendar = model.calendar
-        let color = calendar.color(of: event)
-        let open = calendar.selected?.id == event.id
         let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
+        // Printed in a theme's inks (Riso): an all-day bar as its block, a timed one's dot in its ink.
+        let printed = ink.eventBlock(calendar.color(of: event), share: look.fill / EventLook.tint(dark: ink.isDark))
+        let color = event.isAllDay ? (printed?.mark ?? calendar.color(of: event)) : ink.calendarMark(calendar.color(of: event))
+        let open = calendar.selected?.id == event.id
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button { calendar.open(event) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if !event.isAllDay {
-                    Circle().fill(look.dashed ? .clear : color).overlay(Circle().strokeBorder(color, lineWidth: Stroke.outline)).frame(width: 7, height: 7)
+                    ink.mark.fill(look.dashed ? .clear : ink.style.loud == nil ? color : ink.loudFill(color))
+                        .overlay(ink.mark.strokeBorder(ink.style.loud == nil ? color : ink.eventEdge(color), lineWidth: Stroke.outline)).frame(width: 7, height: 7)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
                 }
-                Text(event.title).type(.small, .medium).foregroundStyle(ink.primary)
+                Text(event.title).type(.small, .medium).foregroundStyle(event.isAllDay ? (printed?.words ?? ink.primary) : ink.primary)
                     .strikethrough(look.struck).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(shape.fill(event.isAllDay ? color.opacity(look.fill * (hovering ? 1.3 : 1)) : (hovering ? ink.hover : .clear)))
-            .overlay(shape.strokeBorder(open ? color : .clear, lineWidth: Stroke.focus))
+            .loudWords(ink, on: event.isAllDay)
+            .background(shape.fill(event.isAllDay ? ink.eventTint(color, look.fill * (hovering ? 1.3 : 1)) : (hovering ? ink.hover : .clear)))
+            .background { if event.isAllDay, let printed { shape.fill(printed.colour).overlay(shape.strokeBorder(printed.edge, lineWidth: Stroke.outline)) } }
+            .blockOutline(ink, shape: shape, on: event.isAllDay && ink.style.loud != nil)
+            .overlay(shape.strokeBorder(open ? ink.eventEdge(color) : .clear, lineWidth: Stroke.focus))
             .contentShape(shape)
         }
         .buttonStyle(RowPressStyle(radius: ink.radius.compact))

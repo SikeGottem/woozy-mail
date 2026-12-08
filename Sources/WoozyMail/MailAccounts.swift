@@ -295,7 +295,7 @@ struct MailAccountsView: View {
                 }
                 .padding(.top, Space.s)
             } label: {
-                Text("Advanced").type(.note, .semibold).foregroundStyle(ink.secondary)
+                Text("Advanced").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             }
             // Why there is no import from Apple Mail, in one sentence (docs/IMAP.md has the reasons).
             Text("Woozy Mail can't copy an account from Apple Mail, because macOS keeps Mail's settings and passwords away from other apps.")
@@ -314,7 +314,7 @@ struct MailAccountsView: View {
 
     private func server(_ title: String, _ value: Binding<ServerSettings>, host: Field, user: Field) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Text(title).type(.note, .semibold).foregroundStyle(ink.secondary)
+            Text(title).type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             HStack(alignment: .firstTextBaseline, spacing: Space.m) {
                 LineField(label: "\(title) server", text: Binding(get: { value.wrappedValue.host }, set: { value.wrappedValue.host = $0; model.hostsChanged() }),
                           placeholder: "mail.example.com", focus: $focus, field: host, width: nil)
@@ -334,7 +334,7 @@ struct MailAccountsView: View {
 
     private func labelled<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text(title).type(.note, .semibold).foregroundStyle(ink.secondary)
+            Text(title).type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             content()
         }
     }

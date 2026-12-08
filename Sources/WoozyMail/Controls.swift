@@ -17,7 +17,7 @@ struct InlineUnderline: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        let colour = bad ? ink.red : (focused ? ink.accent : (hovering ? ink.secondary : ink.rule))
+        let colour = bad ? ink.red : (focused ? ink.choiceMark : (hovering ? ink.secondary : ink.rule))
         Rectangle()
             .fill(colour)
             .frame(height: bad || focused ? Stroke.focus : ink.hairline)
@@ -101,8 +101,10 @@ struct LineField<F: Hashable>: View {
         .accessibilityLabel(bad ? "\(label), not a time yet" : label)
     }
 
-    /// The field's own prompt, clear: it keeps the field's measure, while the words seen are drawn behind it.
-    private var clearPrompt: Text { Text(placeholder).foregroundStyle(Color.clear) }
+    /// The field's own prompt, as blanks of about the placeholder's width: it keeps the field's measure, while the words seen
+    /// are drawn behind it. The Mac draws a prompt's words in its own grey whatever colour they are given, so a clear copy of
+    /// the words showed as a grey film over the ones behind.
+    private var clearPrompt: Text { Text(String(repeating: "\u{2007}", count: placeholder.count)) }
 
     /// The prompt of a field whose placeholder has its own weight: the placeholder in `secondary`, or a blank while it is bad.
     private var ownPrompt: Text { bad ? Text(" ") : Text(placeholder).foregroundStyle(ink.secondary) }
@@ -131,8 +133,28 @@ struct Well: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+        if ink.style.controls == .lined { lined(content) } else { filled(content) }
+    }
+
+    /// Lines only: no fill, a bottom rule (accent while it has the keyboard, red when bad).
+    private func lined(_ content: Content) -> some View {
         content
+            .padding(.horizontal, Space.s)
+            .frame(minHeight: Height.compact)
+            .background {
+                let hit = Color.clear.contentShape(Rectangle())
+                if let tap { hit.onTapGesture { tap() } } else { hit }
+            }
+            .overlay(alignment: .bottom) {
+                InlineUnderline(focused: focused, hovering: hovering && enabled, bad: bad)
+            }
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+    }
+
+    private func filled(_ content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+        return content
             .padding(.horizontal, Space.s)
             .frame(minHeight: Height.compact)
             .background {
@@ -142,7 +164,9 @@ struct Well: ViewModifier {
             }
             .overlay {
                 if bad || focused {
-                    shape.strokeBorder(bad ? ink.red : ink.accent, lineWidth: Stroke.focus)
+                    shape.strokeBorder(bad ? ink.red : ink.accent, lineWidth: ink.boxEdgeWidth(Stroke.focus))
+                } else if let outline = ink.style.outline {
+                    shape.strokeBorder(outline.colour, lineWidth: outline.width)
                 } else if ink.increaseContrast {
                     shape.strokeBorder(ink.rule, lineWidth: Stroke.outline)
                 }
@@ -267,30 +291,45 @@ struct ChipFace<Trailing: View>: View {
             } else if kind == .choice {
                 ZStack {
                     // The bold words hold the width, so picking does not push the chips beside it.
-                    Text(title).type(.note, .semibold).hidden()
-                    Text(title).type(.note, on ? .semibold : .regular)
+                    Text(title).type(.note, .semibold, role: .label).hidden()
+                    Text(title).type(.note, on ? .semibold : .regular, role: .label)
                 }
             } else {
-                Text(title).type(.note, on ? .semibold : .regular)
+                Text(title).type(.note, on ? .semibold : .regular, role: .label)
             }
             trailing
         }
-        .foregroundStyle(kind == .add && !hot ? ink.secondary : ink.primary)
+        .foregroundStyle(invertedPick ? ink.paper : (kind == .add && !hot ? ink.secondary : ink.primary))
+        // A picked choice in a style that inverts it: the words in the ground's colour on an ink block.
+        .environment(\.ink, invertedPick ? ink.inverted : ink)
         // A detail chip is a little tighter than a file chip, so the form's four fit on one line.
         .padding(.horizontal, kind == .file ? 10 : (kind == .detail ? Space.s : Edge.word))
         .frame(minHeight: Height.compact)
-        .background(shape.fill(fill(hot)))
+        .background(shape.fill(invertedPick ? ink.primary : fill(hot)))
         .overlay {
-            // At rest only a file or detail chip is a shape; the others show an edge only under Increase Contrast.
-            if ink.increaseContrast && (filled || !on) { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) }
+            // At rest only a file or detail chip is a shape (an outline when the style draws lines only); the others show an
+            // edge only under Increase Contrast.
+            if filled && ink.style.controls == .lined {
+                shape.strokeBorder(hot ? ink.secondary : ink.rule, lineWidth: Stroke.outline)
+            } else if let outline = ink.style.outline, filled || (kind == .choice && on) {
+                // A style of blocks: a filled chip and a picked choice are outlined boxes.
+                shape.strokeBorder(outline.colour, lineWidth: outline.width)
+            } else if ink.increaseContrast && (filled || !on) {
+                shape.strokeBorder(ink.rule, lineWidth: Stroke.outline)
+            }
         }
+        // On a hard shadow the chip stands on raised, so its see-through fill never shows the shadow through it.
+        .background { if filled && ink.style.hardShadow != nil { shape.fill(ink.raised) } }
+        .hardShadow(ink, shape: shape, on: filled && ink.style.controls == .filled)
         .contentShape(shape)
         .animation(Moves.hover, value: hot)
     }
 
+    private var invertedPick: Bool { kind == .choice && on && ink.style.selection == .inverted }
+
     private func fill(_ hot: Bool) -> Color {
         switch kind {
-        case .file, .detail: hot ? ink.buttonFill : ink.wash
+        case .file, .detail: ink.style.controls == .lined ? (hot ? ink.hover : .clear) : (hot ? ink.buttonFill : ink.wash)
         case .add: hot ? ink.hover : .clear
         case .choice: on ? ink.selection : (hot ? ink.hover : .clear)
         }
@@ -383,7 +422,7 @@ struct SwitchToggle: View {
         Button(action: action) {
             HStack(spacing: Space.s) {
                 face
-                Text(title).type(.note).foregroundStyle(ink.primary)
+                Text(title).type(.note, role: .label).foregroundStyle(ink.primary)
             }
             .frame(minHeight: Height.compact)
             .contentShape(Rectangle())
@@ -397,18 +436,43 @@ struct SwitchToggle: View {
         .accessibilityAddTraits(.isToggle)
     }
 
-    private var face: some View {
+    @ViewBuilder private var face: some View {
+        if ink.style.controls == .lined { linedFace } else if ink.style.squareShapes { squareFace } else { filledFace }
+    }
+
+    /// Lines only: a thin outlined track and a square knob, both in the accent when on.
+    private var linedFace: some View {
+        let hot = hovering && enabled
+        let travel = (Self.track.width - Self.knob) / 2 - Space.hair
+        return Rectangle()
+            .strokeBorder(on ? ink.accent : (hot ? ink.primary : ink.secondary), lineWidth: Stroke.outline)
+            .overlay {
+                Rectangle()
+                    .fill(on ? ink.accent : ink.secondary)
+                    .frame(width: Self.knob - 2, height: Self.knob - 2)
+                    .offset(x: on ? travel : -travel)
+            }
+            .frame(width: Self.track.width, height: Self.track.height)
+            .contentShape(Rectangle())
+            .animation(Moves.spring(reduce: reduceMotion), value: on)
+            .animation(Moves.hover, value: hot)
+            .accessibilityHidden(true)
+    }
+
+    private var filledFace: some View {
         let hot = hovering && enabled
         let travel = (Self.track.width - Self.knob) / 2 - Space.hair
         return Capsule()
             .fill(on ? ink.accent : (hot ? ink.buttonFill : ink.selection))
-            .overlay { if ink.increaseContrast && !on { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+            .overlay { if ink.increaseContrast && !on && ink.style.outline == nil { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+            .overlay { if let outline = ink.style.outline { Capsule().strokeBorder(outline.colour, lineWidth: outline.width) } }
             .overlay {
                 Circle()
                     // On, the knob is the ink drawn on the accent (black or white, whichever reads on it in this theme and with any
                     // picked accent). Off, in dark mode `raised` would sink into the track, so it is the light secondary ink.
                     .fill(on ? ink.onAccent : (ink.isDark ? ink.secondary : ink.raised))
-                    .overlay(Circle().strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .overlay(Circle().strokeBorder(ink.boxEdge(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim),
+                                                   lineWidth: min(ink.boxEdgeWidth(Stroke.edge(ink)), 1.5)))
                     .frame(width: Self.knob, height: Self.knob)
                     .offset(x: on ? travel : -travel)
             }
@@ -642,16 +706,32 @@ struct BoxField: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: multiline ? ink.radius.box : ink.radius.control, style: .continuous)
+        if ink.style.controls == .lined && !multiline { lined(content) } else { boxed(content) }
+    }
+
+    /// Lines only, one line: a ruled row (the words on a bottom rule), no box.
+    private func lined(_ content: Content) -> some View {
         content
+            .padding(.horizontal, Space.xs)
+            .padding(.vertical, Space.s)
+            .frame(maxWidth: .infinity, minHeight: max(Height.regular, minHeight ?? 0), alignment: .leading)
+            .overlay(alignment: .bottom) { InlineUnderline(focused: focused, hovering: hovering, bad: false) }
+            .onHover { hovering = $0 }
+    }
+
+    private func boxed(_ content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: multiline ? ink.radius.box : ink.radius.control, style: .continuous)
+        return content
             .padding(.horizontal, Space.m)
             .padding(.vertical, Space.s)
             .frame(maxWidth: .infinity, minHeight: max(Height.regular, minHeight ?? 0), alignment: multiline ? .topLeading : .leading)
             .background(shape.fill(ink.paper))
             .overlay(shape
-                .strokeBorder(focused ? ink.accent : (hovering ? ink.secondary : ink.rule), lineWidth: focused ? Stroke.focus : Stroke.outline)
+                .strokeBorder(focused ? ink.choiceMark : ink.boxEdge(hovering ? ink.secondary : ink.rule),
+                              lineWidth: ink.boxEdgeWidth(focused ? Stroke.focus : Stroke.outline))
                 .animation(Moves.hover, value: focused)
                 .animation(Moves.hover, value: hovering))
+            .hardShadow(ink, shape: shape)
             .onHover { hovering = $0 }
     }
 }
@@ -660,5 +740,27 @@ extension View {
     /// The paper box: one line by default, `multiline` for a box of many lines.
     func boxField(focused: Bool = false, multiline: Bool = false, minHeight: CGFloat? = nil) -> some View {
         modifier(BoxField(focused: focused, multiline: multiline, minHeight: minHeight))
+    }
+}
+
+extension SwitchToggle {
+    /// Square shapes: the filled switch with a square track and a square knob, in the same colours.
+    var squareFace: some View {
+        let hot = hovering && enabled
+        let travel = (Self.track.width - Self.knob) / 2 - Space.hair
+        return Rectangle()
+            .fill(on ? ink.accent : (hot ? ink.buttonFill : ink.selection))
+            .overlay { if ink.increaseContrast && !on { Rectangle().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+            .overlay {
+                Rectangle()
+                    .fill(on ? ink.onAccent : (ink.isDark ? ink.secondary : ink.raised))
+                    .overlay(Rectangle().strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .frame(width: Self.knob, height: Self.knob)
+                    .offset(x: on ? travel : -travel)
+            }
+            .frame(width: Self.track.width, height: Self.track.height)
+            .animation(Moves.spring(reduce: reduceMotion), value: on)
+            .animation(Moves.hover, value: hot)
+            .accessibilityHidden(true)
     }
 }

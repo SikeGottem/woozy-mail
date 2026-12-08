@@ -1,0 +1,68 @@
+{
+ "schema_version": 1,
+ "generated_at": "2026-11-10T12:00:00+11:00",
+ "timezone": "Australia/Sydney",
+ "calendar_known": false,
+ "unverified_calendars": [],
+ "next_up": {
+  "current_event": null,
+  "next_event": null,
+  "free_now": null,
+  "free_until": null,
+  "item": null,
+  "calendar_stale": false
+ },
+ "today_picks": [],
+ "due_soon": [],
+ "overdue": [],
+ "free_today": {
+  "known": false,
+  "blocks": []
+ },
+ "free_week": {
+  "known": false,
+  "days": []
+ },
+ "events_today": [],
+ "events_week": [],
+ "conflicts": [],
+ "missed_blocks": [],
+ "looks_done": [],
+ "pending_confirmations": [],
+ "repo_issues": [],
+ "config": {
+  "overdue_grace_days": 14
+ },
+ "sources": {
+  "tasks": {
+   "verified_at": "2026-11-10T12:00:00+11:00",
+   "stale": false,
+   "error": null
+  },
+  "calendar": {
+   "verified_at": null,
+   "stale": false,
+   "error": null
+  },
+  "github": {
+   "verified_at": null,
+   "stale": false,
+   "error": null
+  },
+  "intake": {
+   "last_run": null,
+   "last_ok": null,
+   "ok": null,
+   "stale": false,
+   "message": "Triage has never run"
+  }
+ },
+ "intake": {
+  "last_run": null,
+  "last_ok": null,
+  "ok": null,
+  "stale": false,
+  "message": "Triage has never run"
+ },
+ "stale_sources": []
+}

@@ -1,4 +1,4 @@
-// Home's backdrop maths with no views: the soft colour fields drawn from the theme, the theme-tinted veil and how strong it must be so white words clear 4.5:1 over the brightest point (of the fields or of his own picture), the frosted cards, and the picture store that copies his Home picture into the app's folder and samples its light and dark.
+// Home's colours with no views: one flat, deep colour per theme (or the picked accent taken deep) that white words clear 4.5:1 on, the darkening and flat veil laid over the owner's own picture, the see-through cards, and the picture store that copies his Home picture into the app's folder and samples its light and dark.
 import AppKit
 import CoreGraphics
 import ImageIO
@@ -8,88 +8,199 @@ import SwiftUI
 struct HomeLook: Equatable {
     typealias RGBA = Contrast.RGBA
 
-    /// The backdrop's base, under the colour fields.
-    var base: RGBA
-    /// Large soft fields of colour, from the theme's accent and dots.
-    var fields: [RGBA]
-    /// The veil laid over the backdrop (or his picture): the theme's accent, muted and darkened.
-    var veil: RGBA
+    /// The panel's colour at its lightest, the top leading corner. Over a picture it is the veil's colour too.
+    var ground: RGBA
+    /// The same colour taken deeper, at the bottom trailing corner: the panel fades from `ground` to this. One hue, no second colour.
+    var deep: RGBA
+    /// How far the picture is darkened (multiplied) before the veil, and how strong the veil is. Both unused with no picture.
+    var darken: Double
     var veilOpacity: Double
-    /// The lightest and darkest the backdrop gets under the veil.
+    /// The lightest and darkest the panel gets: the flat colour itself, or the darkened, veiled picture.
     var brightest: RGBA
     var darkest: RGBA
-    /// A frosted card's fill, see-through.
+    /// A card's fill, slightly see-through.
     var card: RGBA
+    /// The words' colour on the panel: white on the deep panel; the theme's ink on a panel of its own ground.
+    var words = RGBA(1, 1, 1)
+    /// What a picture is veiled with: black under white words; the ground's colour under ink words.
+    var veil = RGBA(0, 0, 0)
 
-    /// Words straight on the veil: full white for the date, titles and figures; quiet white for labels and meta.
+    /// Words on the panel: full white for the date, titles and figures; quiet white for labels and meta.
     static let loud = 1.0
     static let quiet = 0.8
     /// The hairlines between columns and between list items.
     static let hairline = 0.2
-    /// The see-through pill the count sits in, and the white pill under the next event's title.
-    static let countPill = 0.16
-    static let whitePill = 0.92
     /// The words floor, with a little room so rounding never tips one under.
     static let floor = 4.6
+    /// A picture is multiplied by this grey first, so the veil over it can stay light and more of the picture shows.
+    static let pictureDarken = 0.6
+    /// The veil laid over a picture: black, never the theme's colour, so the picture is not tinted.
+    static let pictureVeil = RGBA(0, 0, 0)
 
-    /// The look for one ink. `picture` is his Home picture's lightest and darkest samples, when one is set.
-    static func make(ink: MailInk, picture: (bright: RGBA, dark: RGBA)? = nil) -> HomeLook {
-        let accent = RGBA(ink.accent)
-        let dark = ink.isDark
-        let white = RGBA(1, 1, 1), black = RGBA(0, 0, 0)
-        let dots = ink.dots.map { RGBA($0) }
-        // Fields: the accent and three of the theme's own dots, washed pale in light and kept deep in dark.
-        let picks = [accent, dots[1 % dots.count], dots[2 % dots.count], dots[6 % dots.count]]
-        let fields = picks.map { dark ? mix($0, black, 0.2) : mix($0, white, 0.18) }
-        let base = dark ? mix(accent, black, 0.6) : mix(accent, white, 0.5)
-        // The veil: the accent muted towards a cool grey, then darkened, like a violet dusk over a photograph.
-        let muted = mix(accent, RGBA(0.36, 0.33, 0.42), 0.5)
-        let veil = mix(muted, black, dark ? 0.62 : 0.42)
-        let bright = picture?.bright ?? ([base] + fields).max { $0.luminance < $1.luminance }!
-        let low = picture?.dark ?? ([base] + fields).min { $0.luminance < $1.luminance }!
-        let opacity = veilOpacity(veil: veil, over: bright, minimum: dark ? 0.55 : 0.45)
-        let laidBright = veil.with(alpha: opacity).over(bright)
-        let laidDark = veil.with(alpha: opacity).over(low)
-        let card = RGBA(ink.raised).with(alpha: dark ? 0.84 : 0.8)
-        return HomeLook(base: base, fields: fields, veil: veil, veilOpacity: opacity, brightest: laidBright, darkest: laidDark, card: card)
+    /// The look for one ink. `picked` is the accent he picked, if any; `picture` his Home picture's lightest and darkest samples.
+    static func make(ink: MailInk, picked: RGBA? = nil, picture: (bright: RGBA, dark: RGBA)? = nil) -> HomeLook {
+        if ink.style.homePanel == .ground { return onGround(ink: ink, picture: picture) }
+        // The colour goes deeper still, hue kept, until every word Home draws (on the cards too) clears 4.5:1.
+        var ground = Self.ground(ink: ink, picked: picked)
+        var look = build(ink: ink, ground: ground, picture: picture)
+        let (h, s, l) = hsl(ground)
+        var lightness = l
+        while pairs(ink: ink, look: look).contains(where: { $0.ratio < 4.5 }), lightness > 0 {
+            lightness = max(0, lightness - 0.01)
+            ground = fromHSL(h, s, lightness)
+            look = build(ink: ink, ground: ground, picture: picture)
+        }
+        return look
     }
 
-    /// The weakest veil, from `minimum`, under which quiet white words, and white words in the see-through count pill, clear
-    /// the floor over `ground`.
-    static func veilOpacity(veil: RGBA, over ground: RGBA, minimum: Double) -> Double {
-        var opacity = minimum
-        while opacity < 0.98 {
-            let laid = veil.with(alpha: opacity).over(ground)
-            if Contrast.ratio(RGBA(1, 1, 1, quiet), on: laid) >= floor,
-               Contrast.ratio(RGBA(1, 1, 1), on: RGBA(1, 1, 1, countPill).over(laid)) >= floor { return opacity }
+    private static func build(ink: MailInk, ground: RGBA, picture: (bright: RGBA, dark: RGBA)?) -> HomeLook {
+        var bright = ground, low = ground, opacity = 0.0
+        if let picture {
+            let lit = scale(picture.bright, pictureDarken), dim = scale(picture.dark, pictureDarken)
+            // Over a picture the veil is plain black, so the picture keeps its own colours and is only made darker.
+            opacity = veilOpacity(veil: Self.pictureVeil, over: lit)
+            bright = Self.pictureVeil.with(alpha: opacity).over(lit)
+            low = Self.pictureVeil.with(alpha: opacity).over(dim)
+        }
+        // Light: the theme's raised fill, nearly solid. Dark: plain white at a tenth, so a card still reads as a card on a dark
+        // panel, with the theme's own light words on it.
+        let card = ink.isDark ? RGBA(1, 1, 1, 0.1) : RGBA(ink.raised).with(alpha: 0.88)
+        let deep = ink.style.homeSpot ? ground : Self.deeper(ground)
+        // With no picture the panel runs from the ground to its deeper end, so that is the darkest a word or card sits on.
+        if picture == nil { low = deep }
+        return HomeLook(ground: ground, deep: deep, darken: picture == nil ? 1 : pictureDarken, veilOpacity: opacity,
+                        brightest: bright, darkest: low, card: card)
+    }
+
+    /// A panel of the theme's own ground with its ink, ruled like the rest: no tinted colour, no card fills. A picture lies
+    /// under a veil of the ground's colour (darkened first on a dark ground), as strong as the words need.
+    static func onGround(ink: MailInk, picture: (bright: RGBA, dark: RGBA)?) -> HomeLook {
+        let ground = RGBA(ink.paper).over(RGBA(ink.isDark ? 0 : 1, ink.isDark ? 0 : 1, ink.isDark ? 0 : 1))
+        let words = RGBA(ink.primary)
+        // A style of blocks keeps its solid in-flow card fill, so the outlined cards stand on their hard shadows.
+        let card = ink.style.outline == nil ? RGBA(0, 0, 0, 0) : RGBA(ink.card)
+        var look = HomeLook(ground: ground, deep: ground, darken: 1, veilOpacity: 0, brightest: ground, darkest: ground,
+                            card: card, words: words, veil: ground)
+        guard let picture else { return look }
+        look.darken = ink.isDark ? pictureDarken : 1
+        let lit = scale(picture.bright, look.darken), dim = scale(picture.dark, look.darken)
+        let quietWords = words.with(alpha: words.a * quiet)
+        var opacity = 0.0
+        while opacity < 1 {
+            let a = ground.with(alpha: opacity).over(lit), b = ground.with(alpha: opacity).over(dim)
+            if Contrast.ratio(quietWords, on: a) >= floor && Contrast.ratio(quietWords, on: b) >= floor { break }
             opacity += 0.01
         }
-        return 0.98
+        look.veilOpacity = min(1, opacity)
+        look.brightest = ground.with(alpha: look.veilOpacity).over(lit)
+        look.darkest = ground.with(alpha: look.veilOpacity).over(dim)
+        return look
     }
 
-    /// A card laid over the lightest and the darkest of the veiled backdrop.
+    /// The panel's flat colour: the theme's own deep tone, or a picked accent with its lightness taken down, hue and saturation
+    /// kept, until quiet white words clear the floor on it. No gradient, no second colour.
+    static func ground(ink: MailInk, picked: RGBA?) -> RGBA {
+        let light = !ink.isDark
+        if let picked { return deepened(picked) }
+        if ink.style.homeSpot { return deepened(RGBA(ink.accent)) }
+        let tone: RGBA
+        switch ink.themeID {
+        case Theme.bento.id:
+            // Bento's slate-violet ink.
+            tone = light ? hex(0x3A3150) : hex(0x2A2338)
+        case Theme.graphite.id:
+            // Its charcoal panel, a step lighter than the window.
+            tone = hex(0x2C2C31)
+        case Theme.amberGlass.id:
+            // A warm umber.
+            tone = light ? hex(0x5A3A24) : hex(0x3E2818)
+        default:
+            // Classic: a deep ink navy from its accent's hue.
+            let (h, s, _) = hsl(RGBA(ink.accent))
+            tone = fromHSL(h, min(s, 0.55), light ? 0.22 : 0.16)
+        }
+        return deepened(tone)
+    }
+
+    /// The far end of the panel's fade: the same hue, a little richer, at about half the lightness. Darker than `ground`, so
+    /// every word that reads on the ground reads here too.
+    static func deeper(_ colour: RGBA) -> RGBA {
+        let (h, s, l) = hsl(colour)
+        return fromHSL(h, min(1, s * 1.08), l * 0.48)
+    }
+
+    /// The colour with its lightness stepped down until quiet white clears the floor on it; unchanged if it already does.
+    static func deepened(_ colour: RGBA) -> RGBA {
+        let (h, s, l) = hsl(colour)
+        var lightness = l
+        var out = RGBA(colour.r, colour.g, colour.b)
+        while Contrast.ratio(RGBA(1, 1, 1, quiet), on: out) < floor, lightness > 0 {
+            lightness = max(0, lightness - 0.01)
+            out = fromHSL(h, s, lightness)
+        }
+        return out
+    }
+
+    /// The weakest veil of `veil` under which quiet white words clear the floor over `ground`.
+    static func veilOpacity(veil: RGBA, over ground: RGBA) -> Double {
+        var opacity = 0.0
+        while opacity < 1 {
+            if Contrast.ratio(RGBA(1, 1, 1, quiet), on: veil.with(alpha: opacity).over(ground)) >= floor { return opacity }
+            opacity += 0.01
+        }
+        return 1
+    }
+
+    /// A card laid over the lightest and the darkest of the panel.
     var cardOnBright: RGBA { card.over(brightest) }
     var cardOnDark: RGBA { card.over(darkest) }
 
-    static func mix(_ a: RGBA, _ b: RGBA, _ t: Double) -> RGBA {
-        RGBA(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1)
+    static func scale(_ c: RGBA, _ k: Double) -> RGBA { RGBA(c.r * k, c.g * k, c.b * k, 1) }
+    static func hex(_ value: UInt32) -> RGBA {
+        RGBA(Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
+    }
+
+    static func hsl(_ c: RGBA) -> (Double, Double, Double) {
+        let maxV = max(c.r, c.g, c.b), minV = min(c.r, c.g, c.b)
+        let l = (maxV + minV) / 2
+        guard maxV != minV else { return (0, 0, l) }
+        let d = maxV - minV
+        let s = l > 0.5 ? d / (2 - maxV - minV) : d / (maxV + minV)
+        var h: Double
+        if maxV == c.r { h = (c.g - c.b) / d + (c.g < c.b ? 6 : 0) } else if maxV == c.g { h = (c.b - c.r) / d + 2 } else { h = (c.r - c.g) / d + 4 }
+        h /= 6
+        return (h, s, l)
+    }
+
+    static func fromHSL(_ h: Double, _ s: Double, _ l: Double) -> RGBA {
+        guard s > 0 else { return RGBA(l, l, l) }
+        let q = l < 0.5 ? l * (1 + s) : l + s - l * s
+        let p = 2 * l - q
+        func channel(_ t0: Double) -> Double {
+            var t = t0
+            if t < 0 { t += 1 }
+            if t > 1 { t -= 1 }
+            if t < 1.0 / 6 { return p + (q - p) * 6 * t }
+            if t < 0.5 { return q }
+            if t < 2.0 / 3 { return p + (q - p) * (2.0 / 3 - t) * 6 }
+            return p
+        }
+        return RGBA(channel(h + 1.0 / 3), channel(h), channel(h - 1.0 / 3))
     }
 
     /// Every word Home draws and what it is drawn on, for the contrast test.
     static func pairs(ink: MailInk, look: HomeLook) -> [(name: String, ratio: Double)] {
         var out: [(String, Double)] = []
         for (where_, ground) in [("bright", look.brightest), ("dark", look.darkest)] {
-            out.append(("white on veil over \(where_)", Contrast.ratio(RGBA(1, 1, 1, loud), on: ground)))
-            out.append(("quiet white on veil over \(where_)", Contrast.ratio(RGBA(1, 1, 1, quiet), on: ground)))
+            out.append(("words on the panel, \(where_)", Contrast.ratio(look.words.with(alpha: look.words.a * loud), on: ground)))
+            out.append(("quiet words on the panel, \(where_)", Contrast.ratio(look.words.with(alpha: look.words.a * quiet), on: ground)))
             let card = look.card.over(ground)
-            out.append(("title on a card over \(where_)", Contrast.ratio(RGBA(ink.primary), on: card)))
-            out.append(("meta on a card over \(where_)", Contrast.ratio(RGBA(ink.secondary), on: card)))
+            out.append(("title on a card, \(where_)", Contrast.ratio(RGBA(ink.primary), on: card)))
+            out.append(("meta on a card, \(where_)", Contrast.ratio(RGBA(ink.secondary), on: card)))
             let pale = RGBA(ink.selection).over(card)
-            out.append(("pale pill on a card over \(where_)", Contrast.ratio(RGBA(ink.primary), on: pale)))
-            out.append(("count pill over \(where_)", Contrast.ratio(RGBA(1, 1, 1), on: RGBA(1, 1, 1, countPill).over(ground))))
-            out.append(("white pill over \(where_)", Contrast.ratio(look.veil, on: RGBA(1, 1, 1, whitePill).over(ground))))
+            out.append(("pale pill on a card, \(where_)", Contrast.ratio(RGBA(ink.primary), on: pale)))
+            out.append(("filled pill on a card, \(where_)", Contrast.ratio(RGBA(ink.onAccent), on: RGBA(ink.accent).over(card))))
         }
-        out.append(("filled pill", Contrast.ratio(RGBA(ink.onAccent), on: RGBA(ink.accent).over(look.cardOnBright))))
         return out
     }
 }
@@ -107,9 +218,19 @@ struct HomePicture: @unchecked Sendable {
     var bright: Contrast.RGBA
     var dark: Contrast.RGBA
 
-    init?(url: URL) {
+    /// `half` takes one side of a picture that shows two looks side by side (an Aerial's still: light on the left, dark on
+    /// the right).
+    enum Half { case leading, trailing }
+
+    init?(url: URL, half: Half? = nil) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+              var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        if let half {
+            let width = image.width / 2
+            let side = CGRect(x: half == .leading ? 0 : image.width - width, y: 0, width: width, height: image.height)
+            guard width > 0, let cut = image.cropping(to: side) else { return nil }
+            image = cut
+        }
         let (bright, dark) = Self.extremes(image)
         self.url = url; self.image = image; self.bright = bright; self.dark = dark
     }
@@ -177,4 +298,13 @@ struct HomePictureStore: Sendable {
     func remove() throws {
         while let kept = current { try FileManager.default.removeItem(at: kept) }
     }
+}
+
+extension HomeLook {
+    /// Full-strength words on the panel (the date, titles, figures).
+    var loudWords: Color { words.with(alpha: words.a * Self.loud).color }
+    /// Quiet words (labels, meta).
+    var quietWords: Color { words.with(alpha: words.a * Self.quiet).color }
+    /// The hairlines between columns and list items.
+    var hairlineColour: Color { words.with(alpha: words.a * Self.hairline).color }
 }

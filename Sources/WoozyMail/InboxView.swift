@@ -82,7 +82,7 @@ struct ListColumn: View {
                 // Writing something new is the one way forward from here: its glyph is accent, Refresh stays quiet.
                 IconButton(icon: "square.and.pencil", label: Verb.newEmail,
                            help: model.compose.isEmpty ? Verb.help(Verb.newEmail, key: "⌘N") : "Go on with your unsent email, ⌘N",
-                           glyph: ink.accentText) {
+                           glyph: ink.accentGlyph) {
                     model.startCompose()
                 }
                 IconButton(icon: "arrow.clockwise", label: model.refreshing ? "Checking for new mail" : "Refresh", help: refreshHelp,
@@ -501,7 +501,7 @@ struct InboxRowView: View {
         Button { model.open(row.id) } label: {
             HStack(alignment: .top, spacing: 0) {
                 // The unread mark has the margin to itself, so it reads down the list at a glance.
-                Circle().fill(unread ? ink.accent : .clear).frame(width: 8, height: 8).frame(width: Edge.text - Edge.box, height: 21)
+                Dot(color: unread ? ink.accent : .clear, size: 8).frame(width: Edge.text - Edge.box, height: 21)
                 VStack(alignment: .leading, spacing: Space.hair) {
                     HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                         Text(name)
@@ -564,17 +564,11 @@ struct InboxRowView: View {
             .padding(.trailing, Space.m)
             .padding(.vertical, Space.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
-                if open {
-                    Color.clear.elevation(.object, radius: ink.radius.control, fill: ink.paper)
-                } else {
-                    shape.fill(selected && model.cursorShown ? ink.wash : (hovering ? ink.hover : .clear))
-                }
-            }
+            .rowSurface(open: open, marked: selected && model.cursorShown, hovering: hovering, radius: ink.radius.control, openFill: ink.paper)
             .contentShape(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous))
         }
         .buttonStyle(RowPressStyle())
+        .rowRule()
         // The marks give way to star and archive under the pointer, so their words are the row's own tooltip.
         .help(stateWords.joined(separator: ". "))
         // The hover buttons sit over the row, not inside its button: Wake now level with the second line's first words, star

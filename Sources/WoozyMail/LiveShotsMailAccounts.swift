@@ -1,4 +1,4 @@
-// The --liveshot pictures of the Mail Accounts window, in Classic and Graphite, on made-up accounts in a temporary home with a stand-in gog and stand-in Microsoft (nothing is run or sent): the list, Gmail being added, Outlook showing its code, Outlook with no client id, and the IMAP form.
+// The --liveshot pictures of the Mail Accounts window, in Classic, Graphite and Noir, on made-up accounts in a temporary home with a stand-in gog and stand-in Microsoft (nothing is run or sent): the list, Gmail being added, Outlook showing its code, Outlook with no client id, and the IMAP form.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -33,9 +33,10 @@ private struct PictureMicrosoft: HTTPSending {
 func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
     enum Stage: String, CaseIterable { case list, addGmail = "add-gmail", outlookCode = "add-outlook-code", outlookNoClient = "outlook-no-client", imap }
     var written = 0
-    for theme in ["classic", "graphite"] {
+    for (theme, darkWindow) in [("classic", false), ("graphite", true), ("noir", false), ("noir", true)] {
         for stage in Stage.allCases {
-            let name = stage == .imap ? "mail-accounts-\(theme)" : "accounts-\(stage.rawValue)-\(theme)"
+            let suffix = darkWindow && !Theme.named(theme).alwaysDark ? "-dark" : ""
+            let name = (stage == .imap ? "mail-accounts-\(theme)" : "accounts-\(stage.rawValue)-\(theme)") + suffix
             guard stageCaseMatches(name, only) else { continue }
             let home = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-liveshot-\(UUID().uuidString)", isDirectory: true)
             defer { try? FileManager.default.removeItem(at: home) }
@@ -84,7 +85,7 @@ func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
             let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: 80, y: 80), size: size),
                                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
-            let dark = Theme.named(theme).alwaysDark
+            let dark = darkWindow || Theme.named(theme).alwaysDark
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = NSHostingView(rootView: MailAccountsView(model: model).inked().environment(\.theme, theme))
             window.setContentSize(size)

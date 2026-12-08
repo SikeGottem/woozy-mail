@@ -37,6 +37,11 @@ final class FakeIMAPState: @unchecked Sendable {
     /// A FETCH answer for this UID put in front of every FETCH reply, asked for or not.
     var unsolicitedUID: Int?
     var refuseCopy = false
+    enum CopyUID { case full, partial, none }
+    /// How the COPY answer names what it copied.
+    var copyUID = CopyUID.full
+    /// With `copyUID == .none`: answer OK but copy nothing.
+    var copyNothing = false
     /// After AUTHENTICATE's token, asks for more with another "+".
     var plusTwice = false
     /// Every BODYSTRUCTURE is answered with this text instead.
@@ -217,15 +222,26 @@ final class FakeIMAPSession: FakeSession {
             guard state.capabilities.contains(command == "MOVE" ? "MOVE" : "IMAP4rev1") else { link.send("\(tag) BAD unknown\r\n"); return }
             let uids = set(args.first?.text ?? "", box: box, uid: uid)
             guard let name = args.last?.text.map(IMAPWire.decodeMailbox), let target = state.mailbox(name) else { link.send("\(tag) NO [TRYCREATE] no\r\n"); return }
-            for message in box.messages where uids.contains(message.uid) {
+            // A misbehaving server may say OK and copy nothing.
+            let copying = state.copyUID == .none && command == "COPY" && state.copyNothing ? [] : box.messages.filter { uids.contains($0.uid) }
+            var pairs: [(Int, Int)] = []
+            for message in copying {
                 var copy = message
                 copy.uid = target.uidNext
                 target.uidNext += 1
                 copy.flags.remove("\\Deleted")
                 target.messages.append(copy)
+                pairs.append((message.uid, copy.uid))
             }
             if command == "MOVE" { box.messages.removeAll { uids.contains($0.uid) } }
-            link.send("\(tag) OK done\r\n")
+            var named = pairs
+            if state.copyUID == .partial { named = Array(pairs.prefix(1)) }
+            if command == "COPY", state.copyUID != .none, !named.isEmpty {
+                let src = named.map { String($0.0) }.joined(separator: ","), dst = named.map { String($0.1) }.joined(separator: ",")
+                link.send("\(tag) OK [COPYUID \(target.uidValidity) \(src) \(dst)] done\r\n")
+            } else {
+                link.send("\(tag) OK done\r\n")
+            }
         case "EXPUNGE":
             guard let box = selected, !readOnly else { link.send("\(tag) NO read-only\r\n"); return }
             let only: Set<Int>? = uid ? set(args.first?.text ?? "", box: box, uid: true) : nil

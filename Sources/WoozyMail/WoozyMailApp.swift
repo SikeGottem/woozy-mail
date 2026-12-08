@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, Check for updates… and Settings… in the app menu, the Mail, Message, View, Calendar and Help menus (with Show Home, ⌘0, and Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView, Check for updates… and Settings… in the app menu, the Mail, Message, View (with Show the To-Do Bar), Calendar and Help menus (with Show Home, ⌘0, and Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -27,8 +27,20 @@ struct WoozyMailApp: App {
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
         model.releaseFocus = { NSApp.keyWindow?.makeFirstResponder(nil) }
         model.setsDockBadge = !demo
-        // Without Woozy Todo the app keeps its own tasks, and says so.
-        if !demo, !TasksBackend.hasWoozyTodo(environment: ProcessInfo.processInfo.environment) { model.todoName = "your tasks" }
+        // Without Woozy Todo's engine the app shares the to-do bar's task database, and says so. On launch it opens it (moving an
+        // old tasks.json in once and writing the read-only export) and says what the move did, once.
+        let environment = ProcessInfo.processInfo.environment
+        if !demo, !TasksBackend.hasWoozyTodo(environment: environment) {
+            model.todoName = "your tasks"
+            let store = TasksBackend.database(environment: environment)
+            Task { @MainActor [weak model] in
+                do { try await store.start() } catch {
+                    Log.note("tasks", "the task list couldn't be opened on launch")
+                    return
+                }
+                if let notice = await store.takeNotice() { _ = model?.showToast(notice, duration: .seconds(10)) }
+            }
+        }
         model.preloadsLabels = true
         model.searchesAsYouType = true
         // Replies to mail that needs him are written ahead, so they are there to read. Nothing is sent without a click on Send.
@@ -41,7 +53,10 @@ struct WoozyMailApp: App {
             model.loadProfile()
             model.homePictures = HomePictureStore(folder: MailHome.url())
             model.loadHomePicture()
+            if let kept = model.stateDefaults?.object(forKey: "home.wallpaper") as? Bool { model.usesWallpaper = kept }
         }
+        // Home is off until it is switched on in Settings: the app opens on Mail.
+        model.showsHome = model.stateDefaults?.object(forKey: "home.shown") as? Bool ?? false
         _model = State(initialValue: model)
         let updates = Updates.start()
         updates?.onOffer = { [weak model] version in model?.updateOffer = version }
@@ -62,6 +77,7 @@ struct WoozyMailApp: App {
                 .background(ReopenHook())
                 .onAppear {
                     model.restoreState()
+                    if !CommandLine.arguments.contains("--demo") { model.loadWallpaper() }
                     model.start()
                     model.watchNetwork()
                     // Fetched from the start, so mail can say what an event clashes with before the calendar is opened.
@@ -89,6 +105,8 @@ struct WoozyMailApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     model.appActive = true
+                    // The desktop picture may have been changed while the app was at the back.
+                    if !CommandLine.arguments.contains("--demo") { model.loadWallpaper() }
                     model.calendar.returned(awaySince: awaySince)
                     awaySince = nil
                 }
@@ -135,6 +153,7 @@ struct WoozyMailApp: App {
                 Divider()
                 Button("Show Home") { model.show(.home) }
                     .keyboardShortcut("0", modifiers: .command)
+                    .disabled(!model.showsHome)
                 Button("Show Mail") { model.show(.mail) }
                     .keyboardShortcut("1", modifiers: .command)
                 Button("Show Calendar") { model.show(.calendar) }
@@ -189,6 +208,9 @@ struct WoozyMailApp: App {
                                                             }))
                 }
                 Divider()
+                // The pill at the top of the screen. Remembered; off quits it until switched on again.
+                Toggle("Show the To-Do Bar", isOn: Binding(get: { TodoBarLauncher.shared.isOn }, set: { TodoBarLauncher.shared.setOn($0) }))
+                    .disabled(!TodoBarLauncher.shared.helperPresent)
                 Menu("Theme") {
                     Picker("Theme", selection: Binding(get: { model.themeID }, set: { model.setTheme($0) })) {
                         ForEach(Theme.all) { theme in Text(theme.name).tag(theme.id) }
@@ -252,6 +274,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Run straight from the build folder it isn't a bundle, so it has to ask to be a regular app with a Dock icon.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        // The to-do bar comes with the app: started here unless it is switched off, a stand-alone Woozy Todo owns the pill, or this is
+        // the demo or a test. A copy left running from before an update is replaced.
+        MainActor.assumeIsolated { TodoBarLauncher.shared.apply() }
     }
 
     /// Closing the window keeps the app running, so a held send, an archive's Undo time and the drafts all carry on. A click on

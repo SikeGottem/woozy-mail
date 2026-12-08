@@ -23,6 +23,10 @@ release with the three files below is what makes them update.
 
    It publishes nothing.
 
+   The app carries the to-do bar (`Contents/Helpers/Woozy Todo.app`, built by `package-app.sh` at the same version and
+   build), so the dmg and the zip include it with no extra step. Installed copies quit the old to-do bar and start the
+   new one the first time the updated app opens.
+
 3. Commit the version bump and push it.
 
 4. Run the `gh release create` command the script prints. It attaches the dmg, the zip and `appcast.xml` to a release

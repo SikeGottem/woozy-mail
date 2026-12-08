@@ -98,6 +98,8 @@ extension MailInk {
     /// dot Woozy Todo derives from its name (the same one the email's project field shows), else secondary.
     func projectColour(_ project: ProjectSummary) -> Color {
         if let index = ProjectPalette.index(of: project.color) { return dots[index] }
+        // A style that draws its marks in ink keeps a colour of the person's own out too: the name's tone instead.
+        if style.dots == .ink { return projectDot(project.name) ?? secondary }
         if let hex = project.color, let rgb = ProjectPalette.components(hex) {
             return Color(red: Double(rgb.0) / 255, green: Double(rgb.1) / 255, blue: Double(rgb.2) / 255)
         }
@@ -154,10 +156,13 @@ struct ProjectIcon: View {
             case .none: Text(initial).type(size == .column ? .note : .small, .semibold)
             }
         }
-        .foregroundStyle(tint)
+        .foregroundStyle(ink.style.loud?.words ?? tint)
+        .pictureTreatment(ink.style)
         .frame(width: size.side, height: size.side)
-        .background(shape.fill(tint.opacity(ink.isDark ? 0.22 : 0.14)))
-        .overlay { if ink.increaseContrast { shape.strokeBorder(tint, lineWidth: ink.hairline) } }
+        .loudBlock(ink, fill: ink.loudFill(tint), shape: shape, words: false)
+        // A ruled style has no fills: the tile is a hairline box.
+        .background { if ink.style.cards == .ruled { shape.strokeBorder(ink.rule, lineWidth: ink.hairline) } else { shape.fill(tint.opacity(ink.isDark ? 0.22 : 0.14)) } }
+        .overlay { if ink.increaseContrast && ink.style.loud == nil { shape.strokeBorder(tint, lineWidth: ink.hairline) } }
         .accessibilityHidden(true)
     }
 

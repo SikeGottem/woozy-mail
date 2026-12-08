@@ -1,4 +1,4 @@
-// Where the app gets its MailService, calendar, tasks and projects: the sample ones for --demo, otherwise the live ones built from the Gmail, Outlook and IMAP accounts on this Mac, Claude, the on-device model and Woozy Todo (or the app's own tasks.json without it).
+// Where the app gets its MailService, calendar, tasks and projects: the sample ones for --demo, otherwise the live ones built from the Gmail, Outlook and IMAP accounts on this Mac, Claude, the on-device model and Woozy Todo (its engine when installed, else the task database shared with the to-do bar).
 import Foundation
 import WoozyMailCalendar
 import WoozyMailClaude
@@ -10,6 +10,7 @@ import WoozyMailIMAP
 import WoozyMailOutlook
 import WoozyMailService
 import WoozyMailTodo
+import WoozyTodoCore
 
 /// `--demo` keeps returning `SampleMailService`. Every other launch gets the live service, which is built and started off the main
 /// thread so the window opens at once.
@@ -40,8 +41,8 @@ func calendarSource(for accounts: [MailAccount], make: (@Sendable (String) -> an
     return AccountsCalendarSource(accounts: gmail)
 }
 
-/// Today's tasks: made up for the demo, Woozy Todo's own list when its engine is on this Mac, else the open tasks in no project
-/// from the app's own tasks.json.
+/// Today's tasks: made up for the demo, Woozy Todo's own list when its engine is on this Mac, else the to-do bar's Today lane from
+/// the task database the two share.
 @MainActor
 func makeTasks(arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment) -> TasksModel {
     if arguments.contains("--demo") { return TasksModel(source: SampleTaskList(now: Date())) }
@@ -49,20 +50,21 @@ func makeTasks(arguments: [String], environment: [String: String] = ProcessInfo.
 }
 
 /// The Tasks screen: made-up projects for the demo, Woozy Todo's own projects through its engine when it is on this Mac, else the
-/// app's own tasks.json. The on-device planner is always handed over: whether it can be used is asked each time, so a model that
+/// task database shared with the to-do bar. The on-device planner is always handed over: whether it can be used is asked each time, so a model that
 /// finishes downloading after launch still brings Sort with AI and Plan it with AI.
 @MainActor
 func makeProjects(arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment) -> ProjectsModel {
     if arguments.contains("--demo") { return ProjectsModel(source: SampleProjects(), planner: SampleProjectPlanner()) }
-    return ProjectsModel(source: TasksBackend.projectSource(environment: environment), planner: LocalProjectPlanner())
+    return ProjectsModel(source: TasksBackend.projectSource(environment: environment), planner: LocalProjectPlanner(),
+                         labelStore: FileStepLabelStore.inFolder(MailHome.url(environment: environment)))
 }
 
-/// Where tasks and projects live: Woozy Todo's engine when `woozyctl` is on this Mac (exactly as before), else `tasks.json` in
-/// the app's folder. The Today list and the Tasks screen share one `LocalProjects` per file, so their writes and Undo never
-/// cross.
+/// Where tasks and projects live: Woozy Todo's engine when `woozyctl` is on this Mac (exactly as before), else the task database the
+/// to-do bar uses (`TodoDatabase.defaultURL`, the same function the bar asks), so the bar and the Tasks screen show one list. The
+/// Today list, the Tasks screen and Make task share one `DatabaseProjects` per database, so their Undo never crosses.
 @MainActor
 enum TasksBackend {
-    private static var stores: [URL: LocalProjects] = [:]
+    private static var stores: [URL: DatabaseProjects] = [:]
 
     static func hasWoozyTodo(environment: [String: String]) -> Bool {
         FileManager.default.fileExists(atPath: WoozyTodoBridge.defaultWoozyctl(environment: environment))
@@ -70,29 +72,32 @@ enum TasksBackend {
 
     static func projectSource(environment: [String: String]) -> ProjectSource {
         if hasWoozyTodo(environment: environment) { return bridge(environment: environment) }
-        return local(environment: environment)
+        return database(environment: environment)
     }
 
     static func taskList(environment: [String: String]) -> TaskListSource {
         if hasWoozyTodo(environment: environment) { return bridge(environment: environment) }
-        return local(environment: environment)
+        return database(environment: environment)
     }
 
-    /// Where an email's Make task writes: Woozy Todo when it is here, else the same tasks.json the Tasks screen shows.
+    /// Where an email's Make task writes: Woozy Todo when it is here, else the same database the Tasks screen and the bar show.
     static func todoBridge(environment: [String: String] = ProcessInfo.processInfo.environment) -> TodoBridge {
         if hasWoozyTodo(environment: environment) { return bridge(environment: environment) }
-        return local(environment: environment)
+        return database(environment: environment)
     }
 
     private static func bridge(environment: [String: String]) -> WoozyTodoBridge {
         WoozyTodoBridge(woozyctlPath: WoozyTodoBridge.defaultWoozyctl(environment: environment))
     }
 
-    static func local(environment: [String: String]) -> LocalProjects {
-        let file = MailHome.tasksFile(home: MailHome.url(environment: environment))
-        if let store = stores[file] { return store }
-        let store = LocalProjects(file: file)
-        stores[file] = store
+    /// The database store, made once per database. It makes the database only by the bar's own rule (no WOOZY_TODO_DB, and the
+    /// engine has never run here), so a database another tool is putting back is never covered by an empty one.
+    static func database(environment: [String: String]) -> DatabaseProjects {
+        let url = TodoDatabase.defaultURL(environment: environment)
+        if let store = stores[url] { return store }
+        let store = DatabaseProjects(database: url, home: MailHome.url(environment: environment),
+                                     mayCreate: TodoDatabase.mayCreateImplicitly(environment: environment))
+        stores[url] = store
         return store
     }
 }
@@ -107,9 +112,6 @@ enum MailHome {
 
     /// The failure log: `woozy-mail.log` in the app's own folder, with the one before it kept as `woozy-mail.log.1`.
     static func logFile(home: URL = url()) -> URL { home.appendingPathComponent("woozy-mail.log") }
-
-    /// Projects and tasks when Woozy Todo isn't on this Mac: `tasks.json`, described in docs/TASKS-FILE.md.
-    static func tasksFile(home: URL = url()) -> URL { home.appendingPathComponent(LocalProjects.fileName) }
 }
 
 /// The accounts this Mac has: Gmail from `gog auth list`, Outlook and IMAP from accounts.json. Labels and colours can be overridden in

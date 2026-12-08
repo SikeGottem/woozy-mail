@@ -1,0 +1,17 @@
+{
+  "_about": "Shared near-duplicate title cases (docs/TODO-PANEL.md, Near-duplicate titles). Swift and Python tests both read this file.",
+  "cases": [
+    {"a": "respond to maren", "b": "respond to marren", "duplicate": true},
+    {"a": "Respond to Maren!", "b": "respond to maren", "duplicate": true},
+    {"a": "prospectus redesign", "b": "prospectus redesgin", "duplicate": true},
+    {"a": "  create  form for kofi ", "b": "create form for kofi", "duplicate": true},
+    {"a": "email part 1", "b": "email part 2", "duplicate": false},
+    {"a": "read chapter 3 notes", "b": "read chapter 4 notes", "duplicate": false},
+    {"a": "call mum", "b": "call tim", "duplicate": false},
+    {"a": "wash car", "b": "wash cat", "duplicate": false},
+    {"a": "book driving test", "b": "book driving lesson", "duplicate": false},
+    {"a": "plan kofi lisbon break", "b": "plan kofi lisbon break trip", "duplicate": false},
+    {"a": "reply to maren now", "b": "reply to mare now", "duplicate": false},
+    {"a": "finish essay draft", "b": "finish essay drafts", "duplicate": true}
+  ]
+}

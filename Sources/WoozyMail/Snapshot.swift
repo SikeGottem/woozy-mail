@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import WoozyMailCore
+import WoozyMailTodo
 
 /// Thursday 26 November 2026, 2:10 pm in Sydney: the prototype's day, so every render is the same.
 let snapshotNow: Date = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 14, minute: 10))!
@@ -23,7 +24,7 @@ struct StageCase {
     var liveOnly = false
     /// Keeps the snapshot the drive left, instead of laying the sample inbox over it again (the state before the first fetch).
     var keepsSnapshot = false
-    /// The Tasks screen's source when it isn't the made-up projects: the built-in tasks.json store in a fresh temporary folder.
+    /// The Tasks screen's source when it isn't the made-up projects: the shared task database, new in a fresh temporary folder.
     var projects: (@MainActor () async -> ProjectsModel)?
     /// Live captures only: panes already dragged to these widths, with their handle hints drawn so the places can be checked.
     var paneWidths: [PaneBoundary: CGFloat] = [:]
@@ -65,7 +66,7 @@ func themedCases(_ cases: [StageCase]) -> [StageCase] {
     let picked = ["inbox-light", "inbox-dark", "email-brief", "email-brief-dark", "reply-waiting", "reply-waiting-dark", "compose",
                   "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "calendar-day", "tasks-tree", "tasks-tree-dark", "tasks-tree-arm-doing", "tasks-tree-arm-doing-dark", "tasks-tree-stage", "tasks-tree-vertical",
                   "tasks-table", "tasks-board", "tasks-board-light", "command-bar", "key-help-mail", "toast-stack", "setup-first-launch", "inbox-light-contrast"]
-    var settings = StageCase(name: "settings", height: 900) { model, _ in model.openSetup() }
+    var settings = StageCase(name: "settings", height: 1080) { model, _ in model.openSetup() }
     var themed = [settings]
     settings.dark = true
     settings.name = "settings-dark"
@@ -836,6 +837,27 @@ func stageCases() -> [StageCase] {
             if let source = makeTestHomePicture(in: FileManager.default.temporaryDirectory) { model.setHomePicture(from: source) }
             await showHome(model)
         },
+        // Noir's Home lies on its own ground: plain, on a picture (drawn in greys with grain), and all clear.
+        StageCase(name: "home-noir", theme: Theme.noir.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-noir-dark", dark: true, theme: Theme.noir.id, height: 820) { model, _ in await showHome(model) },
+        StageCase(name: "home-noir-picture", theme: Theme.noir.id, height: 820) { model, _ in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-home-\(UUID().uuidString)")
+            model.homePictures = HomePictureStore(folder: folder)
+            if let source = makeTestHomePicture(in: FileManager.default.temporaryDirectory) { model.setHomePicture(from: source) }
+            await showHome(model)
+        },
+        StageCase(name: "home-noir-picture-dark", dark: true, theme: Theme.noir.id, height: 820) { model, _ in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-home-\(UUID().uuidString)")
+            model.homePictures = HomePictureStore(folder: folder)
+            if let source = makeTestHomePicture(in: FileManager.default.temporaryDirectory) { model.setHomePicture(from: source) }
+            await showHome(model)
+        },
+        StageCase(name: "home-noir-all-clear-dark", dark: true, theme: Theme.noir.id, height: 820) { model, _ in
+            for row in model.homeNeed { model.markHandled(row.id) }
+            await showHome(model)
+            try? await Task.sleep(for: .milliseconds(100))
+            for toast in model.toasts { model.dropToast(toast.id) }
+        },
         // The Tasks screen: the robot arm's flow, its card, the Sort with AI preview, an outside card, the table, the board, narrow.
         StageCase(name: "tasks-tree") { model, _ in await showProject(model, 1) },
         StageCase(name: "tasks-tree-dark", dark: true) { model, _ in await showProject(model, 1) },
@@ -920,6 +942,43 @@ func stageCases() -> [StageCase] {
             await showArmUnderWay(model)
             model.projects.openStep(455)
         },
+        // Names on the flow: a stage called Illustration, a card called Concept, a second stage with no name; the label being typed
+        // on a stage and on a card; the step card with its Label and Due rows and the date card beside it, across and down.
+        StageCase(name: "tasks-labels-flow", height: 1000, width: 2150) { model, _ in await showLabelledZine(model) },
+        StageCase(name: "tasks-labels-flow-vertical", height: 1000, width: 1870) { model, _ in await showLabelledZine(model, .vertical) },
+        StageCase(name: "tasks-labels-flow-graphite", theme: "graphite", height: 1000, width: 2150) { model, _ in await showLabelledZine(model) },
+        StageCase(name: "tasks-labels-edit-stage", height: 1000, width: 2150) { model, _ in
+            await showLabelledZine(model)
+            model.projects.editingLabelCardID = "stage-481-482-483-484-485-486"
+        },
+        StageCase(name: "tasks-labels-edit-card", height: 1000, width: 2150) { model, _ in
+            await showLabelledZine(model)
+            model.projects.editingLabelCardID = "step-480"
+        },
+        StageCase(name: "tasks-labels-edit-new", height: 1000, width: 2150) { model, _ in
+            await showLabelledZine(model)
+            model.projects.editingLabelCardID = "step-487"
+        },
+        StageCase(name: "tasks-labels-card", height: 1000, width: 2150) { model, _ in
+            await showLabelledZine(model)
+            model.projects.openStep(480)
+        },
+        StageCase(name: "tasks-due-card", height: 1000, width: 1870) { model, _ in
+            await showLabelledZine(model)
+            model.projects.openStep(488)
+        },
+        StageCase(name: "tasks-due-picker", height: 1000, width: 1870) { model, _ in
+            await showLabelledZine(model)
+            model.projects.pickDate(for: 488)
+        },
+        StageCase(name: "tasks-due-picker-vertical", height: 1000, width: 1870) { model, _ in
+            await showLabelledZine(model, .vertical)
+            model.projects.pickDate(for: 488)
+        },
+        StageCase(name: "tasks-due-picker-graphite", theme: "graphite", height: 1000, width: 1870) { model, _ in
+            await showLabelledZine(model)
+            model.projects.pickDate(for: 487)
+        },
         // The plus by a step, open: a line beside it for a new step after it. And a step being dragged onto another: the drop
         // target lit, "After <that step>" under it; then onto the first column. Hover and a real drag can't be captured, so
         // they are staged in the model.
@@ -985,7 +1044,7 @@ func stageCases() -> [StageCase] {
             await model.projects.planSteps(name: "Tidepool game", goal: "A small tide-pool explorer for phones").value
             model.projects.sheet = .new
         },
-        // Without Woozy Todo: the built-in tasks.json store, empty on first use, then with a project made through it.
+        // Without Woozy Todo's engine: the task database shared with the to-do bar, empty on first use, then with a project made through it.
         StageCase(name: "tasks-local-empty", projects: { await localProjectsModel(seeded: false) }) { model, _ in
             model.show(.tasks)
             await model.projects.refresh()
@@ -1013,12 +1072,12 @@ func stageCases() -> [StageCase] {
     return cases + themedCases(cases)
 }
 
-/// The Tasks screen on the built-in store, in a new temporary folder each time (never the app's own folder). Seeded, it holds a
-/// small Robot arm made through the store itself, and one task in no project.
+/// The Tasks screen on the shared task database, made new in a temporary folder each time (never the app's own folder or the
+/// real database). Seeded, it holds a small Robot arm made through the store itself, and one task in no project.
 @MainActor
 func localProjectsModel(seeded: Bool) async -> ProjectsModel {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-stills-tasks-\(UUID().uuidString)", isDirectory: true)
-    let store = LocalProjects(home: folder)
+    let store = DatabaseProjects(database: folder.appendingPathComponent("woozy.db"), home: folder, mayCreate: true)
     if seeded {
         _ = try? await store.createProject(name: "Robot arm", icon: "cpu", color: ProjectPalette.hex(0), fromTask: nil)
         let pick = try? await store.addStep(projectID: 1, title: "Pick the servos", after: [], idea: false)
@@ -1072,6 +1131,23 @@ private func showProject(_ model: AppModel, _ id: Int) async {
     model.show(.tasks)
     await model.projects.refresh()
     await model.projects.select(id).value
+}
+
+/// The zine project with names on its flow: its six spreads (one stage) called Illustration, the first card Concept, and a
+/// second stage (two steps after the printing) left unnamed.
+@MainActor
+private func showLabelledZine(_ model: AppModel, _ direction: FlowAxis = .horizontal) async {
+    await showProject(model, 8)
+    model.projects.setDirection(direction)
+    for title in ["Make the price signs", "Pack the cash tin"] {
+        await model.projects.addAfter(487, title: title).value
+        if let id = model.projects.detail?.steps.first(where: { $0.title == title })?.id {
+            await model.projects.addDependency(task: 488, after: id).value
+        }
+    }
+    model.projects.setLabel("Illustration", forStep: 481)
+    model.projects.setLabel("Concept", forStep: 480)
+    for toast in model.toasts { model.dropToast(toast.id) }
 }
 
 /// Arm build as it stands a little way in: the test piece done and the follower arm parts printing.

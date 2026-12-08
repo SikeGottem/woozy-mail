@@ -6,6 +6,7 @@ struct SetupCard: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.openWindow) private var openWindow
     @FocusState private var focus: Field?
 
     enum Field: Hashable { case name, casual, formal, style }
@@ -50,6 +51,13 @@ struct SetupCard: View {
                 Text("Settings").type(.title, .bold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
                 ThemePicker(model: model)
                 VStack(alignment: .leading, spacing: Space.xs) {
+                    Text("Mail accounts").type(.body, .semibold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
+                    Text("Gmail, Outlook or Microsoft 365, iCloud, Fastmail, Yahoo, or any mailbox with IMAP and SMTP servers.")
+                        .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                    TextButton(title: "Add or remove mail accounts…", tone: .accent, help: "Opens Mail Accounts") { openWindow(id: MailAccountsWindow.id) }
+                }
+                .padding(.top, Space.s)
+                VStack(alignment: .leading, spacing: Space.xs) {
                     Text("Whose mail is this?").type(.body, .semibold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
                     Text("Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click.")
                         .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
@@ -66,7 +74,7 @@ struct SetupCard: View {
             field("Sign-off for people you know", text: casual, placeholder: "Cheers, Alex C", field: .casual)
             field("Sign-off for formal mail", text: formal, placeholder: "Kind Regards, Alex", field: .formal)
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("How you write").type(.note, .semibold).foregroundStyle(ink.secondary)
+                Text("How you write").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
                 LineField(label: "How you write", text: style, placeholder: "A few lines on how your emails sound", focus: $focus, field: Field.style,
                           width: nil, style: .note, lines: 4...9)
                 Text("In your own words. The draft is written to sound like this.").type(.note).foregroundStyle(ink.secondary)
@@ -87,13 +95,15 @@ struct SetupCard: View {
         }
         .padding(Space.l)
         .background(RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous).fill(ink.paper))
+        .blockOutline(ink, shape: RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous))
+        .hardShadow(ink, shape: RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.setup?.showsThemes == true ? "Settings" : "Whose mail is this?")
     }
 
     private func field(_ label: String, text: Binding<String>, placeholder: String, field: Field) -> some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text(label).type(.note, .semibold).foregroundStyle(ink.secondary)
+            Text(label).type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             LineField(label: label, text: text, placeholder: placeholder, focus: $focus, field: field, width: nil)
         }
     }
@@ -122,18 +132,18 @@ struct ConnectCard: View {
         InfoCard {
             VStack(alignment: .leading, spacing: Space.s) {
                 Text("No mail account is connected yet.").type(.body, .semibold).foregroundStyle(ink.primary)
-                Text("Woozy Mail reads Gmail through a small free tool called gog; the guide takes you through installing it. Then add your Gmail, Outlook or any other mail in Mail Accounts, and it shows here at once.")
+                Text("Add Gmail, Outlook or Microsoft 365, iCloud, Fastmail, Yahoo, or any mailbox with IMAP and SMTP servers. Your mail shows here as soon as an account is added.")
                     .type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Space.s) {
-                    MailButton(title: "Open the setup guide", role: .primary, size: .compact) { model.openSetupGuide() }
+                    MailButton(title: "Add a mail account", role: .primary, size: .compact) { openWindow(id: MailAccountsWindow.id) }
                     TextButton(title: "Look around with sample mail", tone: .accent,
                                help: "Opens Woozy Mail on made-up mail, with nothing connected") { model.lookAroundWithSampleMail() }
                         .padding(.leading, Space.l - Space.s)
                     Spacer(minLength: 0)
                 }
                 .padding(.top, Space.xs)
-                TextButton(title: "Open Mail Accounts", tone: .accent, help: "Add Gmail, Outlook, iCloud, Fastmail, Yahoo or any IMAP mailbox") {
-                    openWindow(id: MailAccountsWindow.id)
+                TextButton(title: "Gmail needs a one-time setup: open the guide", tone: .accent, help: "Installing gog, the small free tool Woozy Mail reads Gmail through") {
+                    model.openSetupGuide()
                 }
             }
         }

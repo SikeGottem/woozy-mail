@@ -81,6 +81,10 @@ extension WoozyTodoBridge: ProjectSource {
         try await call(["update-task", String(task), "--title=\(Self.oneLine(title, limit: 200))"], timeout: 60)["change_id"] as? String
     }
 
+    public func setDue(task: Int, day: String?) async throws -> String? {
+        try await call(Self.setDueArguments(id: task, day: day), timeout: 60)["change_id"] as? String
+    }
+
     public func reorder(ids: [Int]) async throws -> String? {
         try await call(["reorder", "--ids=\(ids.map(String.init).joined(separator: ","))"], timeout: 60)["change_id"] as? String
     }
@@ -129,6 +133,13 @@ extension WoozyTodoBridge: ProjectSource {
     /// A click on Done is the confirmation the engine asks for, as it is for the Today list.
     static func stepDoneArguments(id: Int) -> [String] {
         ["complete-task", String(id), "--confirmed-by-ethan", "--note=Marked done in Woozy Mail's Tasks screen."]
+    }
+
+    /// A day needs its source (the engine never invents a date). Clearing passes empty values, which the engine reads as none; the
+    /// time goes with the day. A repeating task's refusal comes back as the engine's own words.
+    static func setDueArguments(id: Int, day: String?) -> [String] {
+        guard let day else { return ["update-task", String(id), "--due-date=", "--due-time="] }
+        return ["update-task", String(id), "--due-date=\(day)", "--due-source=Set in Woozy Mail's Tasks screen."]
     }
 
     static func planJSON(add: [StepLink], remove: [StepLink], order: [Int]) -> String {

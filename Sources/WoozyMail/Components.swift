@@ -7,8 +7,22 @@ struct Dot: View {
     var color: Color
     var size: CGFloat = 9
 
+    @Environment(\.ink) private var ink
+
     var body: some View {
-        Circle().fill(color).frame(width: size, height: size).accessibilityHidden(true)
+        // A style that draws its marks in ink makes them small squares.
+        if ink.style.loud != nil {
+            // Loud: an outlined square of the dot's own colour (a picked accent stays the pick), at the dot's full size.
+            Rectangle().fill(color).loudMarkEdge(ink, on: color != .clear && size > 4)
+                .frame(width: size, height: size).accessibilityHidden(true)
+        } else if ink.style.dots == .ink || ink.style.squareShapes {
+            Rectangle().fill(color).frame(width: size - 1, height: size - 1).frame(width: size, height: size).accessibilityHidden(true)
+        } else {
+            Circle().fill(color).frame(width: size, height: size)
+                // A style of blocks rings its marks in the outline's colour, so a pale mark still reads on any ground.
+                .overlay { if let outline = ink.style.outline, color != .clear, size > 4 { Circle().strokeBorder(outline.colour, lineWidth: min(outline.width, 1.5)) } }
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -18,11 +32,15 @@ struct GlassSurface<S: Shape>: ViewModifier {
     var fallback: Color
     var tint: Color?
     var interactive = false
+    /// No surface at all: a style that draws lines only keeps the mark bare.
+    var bare = false
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.ink) private var ink
 
     func body(content: Content) -> some View {
-        if isSnapshot {
+        if bare {
+            content
+        } else if isSnapshot {
             content.background(shape.fill(fallback)).overlay(shape.stroke(ink.rule, lineWidth: tint == nil ? Stroke.edge(ink) : 0))
         } else {
             content.glassEffect(glass, in: shape)
@@ -37,8 +55,8 @@ struct GlassSurface<S: Shape>: ViewModifier {
 }
 
 extension View {
-    func glass<S: Shape>(_ shape: S, fallback: Color, tint: Color? = nil, interactive: Bool = false) -> some View {
-        modifier(GlassSurface(shape: shape, fallback: fallback, tint: tint, interactive: interactive))
+    func glass<S: Shape>(_ shape: S, fallback: Color, tint: Color? = nil, interactive: Bool = false, bare: Bool = false) -> some View {
+        modifier(GlassSurface(shape: shape, fallback: fallback, tint: tint, interactive: interactive, bare: bare))
     }
 }
 
@@ -88,10 +106,17 @@ struct FocusRing: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay {
             if Self.draws(focused: focused, keyboardNavigation: NSApplication.shared.isFullKeyboardAccessEnabled) {
-                RoundedRectangle(cornerRadius: radius + 2, style: .continuous)
-                    .strokeBorder(ink.accent, lineWidth: Stroke.ring)
-                    .padding(-2 - Stroke.ring / 2)
-                    .allowsHitTesting(false)
+                if ink.style.focus == .outline {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(ink.primary, lineWidth: Stroke.outline)
+                        .padding(-2)
+                        .allowsHitTesting(false)
+                } else {
+                    RoundedRectangle(cornerRadius: radius + 2, style: .continuous)
+                        .strokeBorder(ink.accent, lineWidth: Stroke.ring)
+                        .padding(-2 - Stroke.ring / 2)
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
@@ -111,9 +136,14 @@ struct MailButtonStyle: ButtonStyle {
     enum Size { case regular, compact }
     var role: Role = .primary
     var size: Size = .regular
+    /// The label is a glyph alone: as a dot, the glyph sits inside it and no words follow.
+    var iconOnly = false
+    /// As a dot, what is drawn inside it: the button's own glyph, an arrow when it has none, or its busy mark.
+    var glyph: String?
+    var busy = false
 
     func makeBody(configuration: Configuration) -> some View {
-        MailButtonBody(configuration: configuration, role: role, size: size)
+        MailButtonBody(configuration: configuration, role: role, size: size, iconOnly: iconOnly, glyph: glyph, busy: busy)
     }
 }
 
@@ -121,23 +151,67 @@ private struct MailButtonBody: View {
     let configuration: ButtonStyleConfiguration
     var role: MailButtonStyle.Role
     var size: MailButtonStyle.Size
+    var iconOnly = false
+    var glyph: String?
+    var busy = false
     @Environment(\.ink) private var ink
     @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
 
     var body: some View {
+        if ink.style.primary == .dot && size == .regular { dot } else { filled }
+    }
+
+    /// The primary as a solid accent dot the control's height with the button's glyph inside it (an arrow when it has none),
+    /// its words beside it in ink.
+    private var dot: some View {
+        let pressed = configuration.isPressed && enabled
+        let hot = hovering && enabled
+        return HStack(spacing: Space.s + Space.hair) {
+            Circle().fill(ink.accent.opacity(pressed ? 0.84 : (hot ? 0.92 : 1)))
+                .frame(width: Height.regular, height: Height.regular)
+                .overlay {
+                    if busy {
+                        ProgressDot(color: ink.onAccent)
+                    } else {
+                        Image(systemName: glyph ?? "arrow.right").icon(IconSize.control, .regular)
+                            .foregroundStyle(ink.onAccent).accessibilityHidden(true)
+                    }
+                }
+            if !iconOnly {
+                configuration.label
+                    .type(.body, .semibold, role: .label)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .foregroundStyle(ink.primary)
+                    .underline(hot)
+            }
+        }
+        .frame(minHeight: Height.regular)
+        .contentShape(Rectangle())
+        .focusRing(radius: ink.radius.control)
+        .scaleEffect(pressed ? Press.scale : 1)
+        .opacity(enabled ? 1 : Opacity.disabled)
+        .onHover { hovering = $0 }
+        .animation(Moves.press, value: pressed)
+        .animation(Moves.hover, value: hot)
+    }
+
+    private var filled: some View {
         let radius = size == .regular ? ink.radius.control : ink.radius.compact
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let pressed = configuration.isPressed && enabled
         let hot = hovering && enabled
-        configuration.label
-            .type(size == .regular ? .body : .note, .semibold)
+        return configuration.label
+            .type(size == .regular ? .body : .note, .semibold, role: .label)
             .lineLimit(1)
             .fixedSize()
             .foregroundStyle(ink.onAccent)
             .padding(.horizontal, 14)
             .frame(minHeight: size == .regular ? Height.regular : Height.compact)
             .background(shape.fill(ink.accent.opacity(pressed ? 0.84 : (hot ? 0.92 : 1))))
+            .blockOutline(ink, shape: shape)
+            .hardShadow(ink, shape: shape)
             .contentShape(shape)
             .focusRing(radius: radius)
             .scaleEffect(pressed ? Press.scale : 1)
@@ -165,8 +239,12 @@ struct MailButton: View {
 
     var body: some View {
         Button { if !busy { action() } } label: {
+            // As a dot the glyph (or the busy mark) is drawn inside the dot, so the label is the words alone.
+            let inDot = ink.style.primary == .dot && size == .regular
             HStack(spacing: 6) {
-                if busy {
+                if inDot {
+                    EmptyView()
+                } else if busy {
                     ProgressDot(color: ink.onAccent)
                 } else if let icon {
                     Image(systemName: icon).icon(IconSize.control, .semibold).accessibilityHidden(true)
@@ -174,13 +252,15 @@ struct MailButton: View {
                 if !(iconOnly && icon != nil) { Text(title) }
             }
             // An icon leads, so the leading side needs a little less room to look even.
-            .padding(.leading, (busy || icon != nil) && !iconOnly ? -2 : 0)
+            .padding(.leading, (busy || icon != nil) && !iconOnly && !inDot ? -2 : 0)
         }
-        .buttonStyle(MailButtonStyle(role: role, size: size))
+        .buttonStyle(MailButtonStyle(role: role, size: size, iconOnly: iconOnly && icon != nil, glyph: icon, busy: busy))
         .allowsHitTesting(!busy)
         .help(help ?? title)
-        // The words are the label; only an icon alone needs one, so a caller's own label is never fought.
+        // The words are the label; only an icon alone needs one, so a caller's own label is never fought. A theme that draws
+        // them in capitals still has them spoken as written.
         .modifier(IconOnlyLabel(on: iconOnly && icon != nil, label: title))
+        .modifier(SpokenAsWritten(words: title))
     }
 }
 
@@ -216,8 +296,8 @@ struct TextButton: View {
                     ProgressDot(color: colour)
                 } else if let icon { Image(systemName: icon).icon(IconSize.inline).accessibilityHidden(true) }
                 Text(title)
-                    .type(size == .compact ? .note : .body, tone == .accent && !leaves ? .semibold : .regular)
-                    .underline(leaves && hot)
+                    .type(size == .compact ? .note : .body, tone == .accent && !leaves ? .semibold : .regular, role: .label)
+                    .underline(ink.style.links == .underlinedInk || (leaves && hot))
                 if leaves { Image(systemName: "arrow.up.right").icon(IconSize.inline).accessibilityHidden(true) }
             }
             .foregroundStyle(colour)
@@ -234,13 +314,15 @@ struct TextButton: View {
         .allowsHitTesting(!busy)
         .onHover { hovering = $0 }
         .modifier(OptionalHelp(help: help))
+        // The words as written, whatever case a theme draws them in.
+        .modifier(SpokenAsWritten(words: title))
         .padding(.horizontal, -Edge.word)
     }
 
     private var colour: Color {
         switch tone {
         case .quiet: ink.secondary
-        case .accent: ink.accentText
+        case .accent: ink.style.links == .underlinedInk ? ink.primary : ink.accentText
         case .destructive: ink.red
         }
     }
@@ -280,13 +362,15 @@ struct IconButton: View {
     var glyph: Color?
     /// Something it started is on its way: a `ProgressDot` takes the glyph's place and clicks wait.
     var busy = false
+    /// A task's tick (circle, dotted circle, filled check): drawn as the style's tick mark in a style with loud blocks.
+    var tick = false
     var action: () -> Void
     @Environment(\.ink) private var ink
     @State private var hovering = false
 
     var body: some View {
         Button { if !busy { action() } } label: {
-            IconFace(icon: icon, size: size, colour: on ? (onColour ?? ink.accentText) : glyph, hovering: hovering, busy: busy)
+            IconFace(icon: icon, size: size, colour: on ? (onColour ?? ink.accentText) : glyph, hovering: hovering, busy: busy, tick: tick)
         }
         .buttonStyle(FaceStyle(radius: size == .compact ? ink.radius.compact : ink.radius.control))
         .onHover { hovering = $0 }
@@ -303,6 +387,7 @@ struct IconFace: View {
     var colour: Color?
     var hovering = false
     var busy = false
+    var tick = false
     @Environment(\.ink) private var ink
     @Environment(\.isEnabled) private var enabled
 
@@ -313,6 +398,8 @@ struct IconFace: View {
         ZStack {
             if busy {
                 ProgressDot()
+            } else if tick && ink.style.loud != nil {
+                LoudTick(done: icon.hasPrefix("checkmark"), started: icon == "circle.dotted", size: IconSize.control + 2)
             } else {
                 Image(systemName: icon)
                     .icon(IconSize.control)
@@ -368,9 +455,15 @@ struct GlassIconButton: View {
                 .foregroundStyle(ink.primary)
                 .frame(width: Height.regular, height: Height.regular)
                 .contentShape(Circle())
-                .glass(Circle(), fallback: ink.raised, interactive: true)
+                // Lines only: the thin mark alone, no glass disc.
+                .glass(Circle(), fallback: ink.style.controls == .lined ? .clear : ink.raised, interactive: true,
+                       bare: ink.style.controls == .lined || ink.style.outline != nil || ink.style.flatTools)
+                // A style of blocks: a raised disc in its outline on its hard shadow, no glass.
+                .background { if ink.style.outline != nil { Circle().fill(ink.raised) } else if ink.style.flatTools { Circle().fill(ink.wash) } }
+                .blockOutline(ink, shape: Circle())
+                .hardShadow(ink, shape: Circle())
         }
-        .buttonStyle(FaceStyle(radius: Height.regular / 2))
+        .buttonStyle(FaceStyle(radius: ink.style.controls == .lined ? 0 : Height.regular / 2))
         .help(help)
         .accessibilityLabel(label)
     }
@@ -406,7 +499,7 @@ struct ToolButton: View {
                 } else {
                     Image(systemName: icon).icon(IconSize.control).foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.foreground))
                 }
-                if !compact { Text(title).type(.body).lineLimit(1) }
+                if !compact { Text(title).type(.body, role: .label).lineLimit(1) }
             }
             .foregroundStyle(ink.increaseContrast ? ink.primary : ink.secondary)
             .padding(.horizontal, dense && compact ? 9 : 12)
@@ -429,9 +522,29 @@ struct ToolGroup<Content: View>: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        HStack(spacing: 0) { content }
-            .padding(Space.hair)
-            .glass(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous), fallback: ink.raised)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
+        if ink.style.controls == .lined {
+            // Lines only: the group is an outline, no glass.
+            HStack(spacing: 0) { content }
+                .padding(Space.hair)
+                .overlay(shape.strokeBorder(ink.rule, lineWidth: Stroke.outline))
+        } else if ink.style.outline != nil {
+            // A style of blocks: the group is a raised block in its outline on its hard shadow, no glass.
+            HStack(spacing: 0) { content }
+                .padding(Space.hair)
+                .background(shape.fill(ink.raised))
+                .blockOutline(ink, shape: shape)
+                .hardShadow(ink, shape: shape)
+        } else if ink.style.flatTools {
+            // A print: the group is a flat screen of the ink, no glass.
+            HStack(spacing: 0) { content }
+                .padding(Space.hair)
+                .background(shape.fill(ink.wash))
+        } else {
+            HStack(spacing: 0) { content }
+                .padding(Space.hair)
+                .glass(shape, fallback: ink.raised)
+        }
     }
 }
 
@@ -488,8 +601,12 @@ struct Segmented<Value: Hashable>: View {
             }
         }
         .padding(Space.hair)
-        .background(Capsule().fill(ink.wash))
-        .overlay { if ink.increaseContrast { Capsule().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+        .background(ink.pill.fill(ink.style.controls == .lined ? .clear : ink.wash))
+        // A style of blocks: the track is solid, the ground's colour, so nothing behind it shows through.
+        .background { if ink.style.outline != nil { ink.pill.fill(ink.ground.base) } }
+        .overlay { if ink.increaseContrast && ink.style.controls == .filled && ink.style.outline == nil { ink.pill.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+        .blockOutline(ink, shape: ink.pill, on: ink.style.controls == .filled)
+        .hardShadow(ink, shape: ink.pill, on: ink.style.loud != nil)
         .fixedSize()
         .animation(Moves.spring(reduce: reduceMotion), value: selection)
         .accessibilityElement(children: .contain)
@@ -517,25 +634,34 @@ private struct SegmentButton: View {
                         .frame(width: IconSize.control + Space.xs)
                 } else {
                     ZStack {
-                        Text(title).type(.note, .semibold).hidden()
-                        Text(title).type(.note, on ? .semibold : .regular)
+                        Text(title).type(.note, .semibold, role: .label).hidden()
+                        Text(title).type(.note, on ? .semibold : .regular, role: .label)
                     }
                 }
                 if dot != nil { Dot(color: dotFailed ? ink.red : ink.accent, size: 8).transition(.opacity).accessibilityHidden(true) }
             }
-            .foregroundStyle(on || hovering ? ink.primary : ink.secondary)
+            .foregroundStyle(on && ink.invertsPickedSegment ? ink.paper : (on || hovering ? ink.primary : ink.secondary))
             // 10, not the rules' 12: at 12 the span switch no longer fits beside Today in a calendar sheet that shares the
             // window with an email, and it is the one control that must not drop out.
             .padding(.horizontal, icon == nil ? Space.s + Space.hair : Space.xs)
             .frame(height: height)
             .background {
                 if on {
-                    Capsule().fill(ink.paper)
-                        .overlay(Capsule().strokeBorder(ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
-                        .matchedGeometryEffect(id: "thumb", in: thumb)
+                    if ink.style.controls == .lined {
+                        // Lines only: the picked word is underlined in ink, no thumb.
+                        Rectangle().fill(ink.choiceMark).frame(height: 2)
+                            .padding(.horizontal, Space.s + Space.hair)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                            .padding(.bottom, Space.xs)
+                            .matchedGeometryEffect(id: "thumb", in: thumb)
+                    } else {
+                        ink.pill.fill(ink.invertsPickedSegment ? ink.primary : (ink.style.outline == nil ? ink.paper : ink.raised))
+                            .overlay(ink.pill.strokeBorder(ink.boxEdge(ink.increaseContrast ? ink.rule : ink.rim), lineWidth: ink.boxEdgeWidth(Stroke.edge(ink))))
+                            .matchedGeometryEffect(id: "thumb", in: thumb)
+                    }
                 }
             }
-            .contentShape(Capsule())
+            .contentShape(ink.pill)
             .animation(Moves.hover, value: hovering)
         }
         .buttonStyle(FaceStyle(radius: height / 2, scales: false))
@@ -560,14 +686,14 @@ struct TabFace: View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         HStack(spacing: Space.xs) {
             ZStack {
-                Text(title).type(.note, .semibold).hidden()
-                Text(title).type(.note, on ? .semibold : .regular)
+                Text(title).type(.note, .semibold, role: .label).hidden()
+                Text(title).type(.note, on ? .semibold : .regular, role: .label)
             }
             if chevron { Image(systemName: "chevron.down").icon(IconSize.inline).accessibilityHidden(true) }
         }
         .foregroundStyle(on || hovering ? ink.primary : ink.secondary)
         .overlay(alignment: .bottom) {
-            Capsule().fill(on ? ink.accent : .clear).frame(height: 2).offset(y: 5)
+            Capsule().fill(on ? ink.choiceMark : .clear).frame(height: 2).offset(y: 5)
         }
         .padding(.horizontal, Edge.word)
         .frame(height: Height.regular)
@@ -775,13 +901,14 @@ struct SectionHeader<Trailing: View>: View {
             Spacer(minLength: 0)
             trailing
         }
+        .overlay(alignment: .top) { HeadRule() }
         .padding(.top, Space.xl)
         .padding(.bottom, Space.s)
     }
 
     private func words(primary: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Text(title).type(.note, .semibold).foregroundStyle(primary ? ink.primary : ink.secondary)
+            Text(title).type(.note, .semibold, role: .label).foregroundStyle(primary ? ink.primary : ink.secondary)
             if let count { Text("\(count)").type(.note).foregroundStyle(ink.secondary).monospacedDigit() }
         }
         .animation(Moves.hover, value: primary)
@@ -879,7 +1006,7 @@ struct SlotButton: View {
         .padding(.trailing, Space.hair)
         .padding(.vertical, 1)
         .frame(maxWidth: .infinity, maxHeight: inline ? nil : .infinity, alignment: .topLeading)
-        .background(shape.fill(ink.accent.opacity(EventLook.tint(dark: ink.isDark))).background(shape.fill(ink.paper)))
+        .background(shape.fill(ink.accent.opacity(EventLook.tint(dark: ink.isDark) * ink.eventFill)).background(shape.fill(ink.paper)))
         .overlay(shape.strokeBorder(ink.accent, lineWidth: Stroke.outline))
         .accessibilityElement(children: .contain)
     }
@@ -950,14 +1077,7 @@ struct SidebarRow<Leading: View, Trailing: View>: View {
             trailing
         }
         .padding(.trailing, Space.m)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
-            if selected {
-                Color.clear.elevation(.object, radius: ink.radius.control, fill: ink.paper)
-            } else {
-                shape.fill(hovering ? ink.hover : .clear)
-            }
-        }
+        .rowSurface(open: selected, marked: false, hovering: hovering, radius: ink.radius.control, openFill: ink.paper)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
     }
@@ -993,14 +1113,22 @@ struct Tick: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
+        if ink.style.loud != nil {
+            LoudTick(done: done, size: size)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         ZStack {
             if done {
-                Circle().fill(ink.green)
+                ink.mark.fill(ink.tickDone)
                 Image(systemName: "checkmark")
                     .font(.system(size: size * 0.5, weight: .bold))
                     .foregroundStyle(ink.onAccent)
             } else {
-                Circle().strokeBorder(ink.secondary, lineWidth: ink.increaseContrast ? Stroke.ring : Stroke.focus)
+                ink.mark.strokeBorder(ink.secondary, lineWidth: ink.increaseContrast ? Stroke.ring : Stroke.focus)
             }
         }
         .frame(width: size, height: size)

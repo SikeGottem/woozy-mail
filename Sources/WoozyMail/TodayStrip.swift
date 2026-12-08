@@ -123,10 +123,20 @@ struct TodayStrip: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 ForEach(events) { event in
                     let look = EventLook.of(event, dark: ink.isDark, past: event.end <= model.now)
-                    Text(event.title).type(.small, .medium).foregroundStyle(ink.primary).strikethrough(look.struck).lineLimit(1)
+                    let printed = ink.eventBlock(calendar.color(of: event), share: look.fill / EventLook.tint(dark: ink.isDark))
+                    Text(event.title).type(.small, .medium).foregroundStyle(printed?.words ?? ink.primary).strikethrough(look.struck).lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(calendar.color(of: event).opacity(look.fill)))
+                        .loudWords(ink)
+                        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(ink.eventTint(calendar.color(of: event), look.fill)))
+                        .background {
+                            if let printed {
+                                let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+                                shape.fill(printed.colour).overlay(shape.strokeBorder(printed.edge, lineWidth: Stroke.outline))
+                            }
+                        }
+                        .eventRules(calendar.color(of: event))
+                        .hardShadow(ink, shape: RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous), on: ink.eventStands(look.fill))
                 }
                 if let stated, !model.emailFormOpen {
                     SlotButton(title: stated.title, time: nil, busy: adding, inline: true) { Task { await model.addToCalendarClick() } }
@@ -181,7 +191,7 @@ struct TodayStrip: View {
                 if isToday(day) {
                     let y = CGFloat(CalendarModel.wallHours(of: model.now, on: day)) * hour
                     HStack(spacing: 0) {
-                        Circle().fill(ink.red).frame(width: 6, height: 6)
+                        ink.mark.fill(ink.red).frame(width: 6, height: 6)
                         Rectangle().fill(ink.red).frame(height: 1.5)
                     }
                     .padding(.leading, Self.gutter - 3)

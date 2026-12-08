@@ -56,19 +56,25 @@ struct TasksList: View {
         .accessibilityLabel("Today's tasks")
     }
 
+    /// In a margin too narrow to leave air round a tick, the marks sit a little left of centre so they clear the words.
+    private var markNudge: CGFloat { margin < 26 ? -2 : 0 }
+
     private var lineInset: CGFloat { style == .body ? Space.xs : Space.xs + 1 }
 
     private func row(_ item: TodoItem) -> some View {
         let done = tasks.isTicked(item)
+        let square = ink.style.printedMarks
         return HStack(alignment: .top, spacing: 0) {
             ZStack {
-                IconButton(icon: done ? "checkmark.circle.fill" : (item.inProgress ? "circle.dotted" : "circle"),
-                           label: done ? "Done" : "Tick off \(item.title)", help: done ? "Done" : "Tick it off", on: done, onColour: ink.green) {
+                IconButton(icon: square ? (done ? "checkmark.square.fill" : (item.inProgress ? "square.dashed" : "square"))
+                                        : (done ? "checkmark.circle.fill" : (item.inProgress ? "circle.dotted" : "circle")),
+                           label: done ? "Done" : "Tick off \(item.title)", help: done ? "Done" : "Tick it off", on: done, onColour: ink.tickDone, tick: true) {
                     tasks.tick(item)
                 }
                 .disabled(done)
             }
             .frame(width: margin)
+            .offset(x: markNudge)
             Text(item.title).type(style).foregroundStyle(done ? ink.secondary : ink.primary).strikethrough(done)
                 .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, lineInset)
@@ -102,7 +108,7 @@ struct TasksList: View {
     /// Return adds what is typed to Today, as typed.
     private var addRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Image(systemName: "plus").icon(IconSize.inline).foregroundStyle(ink.secondary).frame(width: margin).accessibilityHidden(true)
+            Image(systemName: "plus").icon(IconSize.inline).foregroundStyle(ink.secondary).frame(width: margin).offset(x: markNudge).accessibilityHidden(true)
             LineField(label: "Add a task", text: Binding(get: { tasks.draft }, set: { tasks.draft = $0 }), placeholder: "Add a task",
                       focus: $focus, field: .add, width: nil, style: style)
                 .onSubmit { tasks.add() }

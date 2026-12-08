@@ -548,7 +548,7 @@ final class AppModel {
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     /// True in the live app only: the Dock icon shows how many unread emails need you.
     var setsDockBadge = false
-    /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when the app keeps its own tasks.json.
+    /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when it is the task list shared with the to-do bar.
     var todoName = "Woozy Todo"
     /// A newer version the updater found by itself and the person has not looked at yet: the title bar offers it.
     var updateOffer: String?
@@ -628,6 +628,15 @@ final class AppModel {
     var homeCursor: String?
     /// The picture Home is laid on, when he set one.
     var homePicture: HomePicture?
+    /// The Mac's desktop picture, which Home lies on when there is no picture of his own and `usesWallpaper` is on.
+    var homeWallpaper: HomePicture?
+    /// Home mirrors the desktop wallpaper. Kept in `stateDefaults` under "home.wallpaper"; on unless switched off.
+    var usesWallpaper = true
+    /// Home is one of the screens. Kept in `stateDefaults` under "home.shown". The app starts with it off until it is switched on in Settings (the model itself starts with it on, as tests and pictures expect); while off,
+    /// the app opens on Mail, the switcher has no Home, and ⌘0 does nothing.
+    var showsHome = true
+    /// Which half of an Aerial's two-look still is on show.
+    @ObservationIgnored var wallpaperHalf: HomePicture.Half?
     /// Where the Home picture is kept: the app's own folder. Nil in the demo and tests unless one is given.
     @ObservationIgnored var homePictures: HomePictureStore?
     /// True when the window is wide enough to keep mail and calendar on one screen. The window says so.
@@ -686,7 +695,9 @@ final class AppModel {
     }
 
     /// Mail, Calendar or Tasks. Whatever is open on the other side (a new event's form, a reply) stays as it was.
-    func show(_ mode: Mode) {
+    func show(_ asked: Mode) {
+        // With Home switched off, nothing lands there.
+        let mode = asked == .home && !showsHome ? Mode.mail : asked
         guard self.mode != mode else { return }
         commandOpen = false
         // On one screen an open email that names a time comes along beside the week, which opens on that day.
@@ -2191,7 +2202,7 @@ final class AppModel {
         if !groups.bulk.isEmpty {
             items.append(CommandItem(id: "archive-bulk", label: "Archive all receipts and newsletters", hint: "", action: .archiveBulk, search: "archive all receipts newsletters clear"))
         }
-        items.append(showHomeItem)
+        if showsHome { items.append(showHomeItem) }
         items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
         if projects.isOn { items.append(showTasksItem) }
         if calendar.formKept {

@@ -170,14 +170,9 @@ private struct ProjectRow: View {
                 menu.padding(.trailing, Space.xs).transition(.opacity)
             }
         }
+        .rowSurface(open: selected && !targeted, marked: false, hovering: hovering && !targeted, radius: ink.radius.control, openFill: ink.paper)
         .background {
-            if targeted {
-                shape.fill(ink.selection).overlay(shape.strokeBorder(ink.accent, lineWidth: Stroke.focus))
-            } else if selected {
-                Color.clear.elevation(.object, radius: ink.radius.control, fill: ink.paper)
-            } else {
-                shape.fill(hovering ? ink.hover : .clear)
-            }
+            if targeted { shape.fill(ink.selection).overlay(shape.strokeBorder(ink.accent, lineWidth: Stroke.focus)) }
         }
         .onHover { hovering = $0 }
         .liveOnly {

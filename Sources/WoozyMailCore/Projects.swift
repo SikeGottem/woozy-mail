@@ -107,6 +107,8 @@ public protocol ProjectSource: Sendable {
     /// Places an idea on the tree (or back): section this_week vs someday.
     func setIdea(task: Int, idea: Bool) async throws -> String?
     func rename(task: Int, title: String) async throws -> String?
+    /// Sets a step's due day (`YYYY-MM-DD`, a Sydney day), or clears it with nil. A repeating task refuses to lose its date.
+    func setDue(task: Int, day: String?) async throws -> String?
     /// Writes sort_order for these ids in this order.
     func reorder(ids: [Int]) async throws -> String?
     /// Applies several dependency adds and removes and one reorder as one change, for an accepted AI proposal. One Undo reverses it all.

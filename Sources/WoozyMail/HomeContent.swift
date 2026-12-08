@@ -1,4 +1,4 @@
-// What the Home dashboard shows, worked out from plain values with no UI: the date block, the one-sentence summary, the next event's figure, the Needs you cards and their pills, the reading rows, today's events, the projects' next steps and loose to-dos, with their caps and empty states.
+// What the Home dashboard shows, worked out from plain values with no UI: the date block, the one-sentence summary, the next event's figure, the Needs you cards and their pills, the reading rows (sender and subject, never an ask), today's events, the projects' next steps and loose to-dos, with their caps and empty states.
 import Foundation
 import WoozyMailCalendar
 import WoozyMailCore
@@ -20,6 +20,16 @@ struct HomeContent: Equatable {
         var pill: Pill?
     }
 
+    /// What leads a list row. One language for every list: an event leads with its time, as a schedule does; a project with
+    /// a filled square in its colour; an email with a square in its account's colour; a to-do with the app's hollow circle.
+    enum Mark: Equatable {
+        /// "4 pm", "now" or "All day", in a fixed-width column.
+        case time(String)
+        case project(ProjectSummary)
+        case account(MailAccount)
+        case todo
+    }
+
     /// One line in a quiet list: a title, a meta line under it, and what clicking it opens.
     struct Row: Equatable, Identifiable {
         enum Opens: Equatable {
@@ -30,23 +40,23 @@ struct HomeContent: Equatable {
             case tasks
         }
         var id: String
+        var mark: Mark
         var title: String
-        var meta: String
+        /// Nil when the title says it all.
+        var meta: String?
         var opens: Opens
         /// The event running now.
         var now = false
-        /// A project's own colour for its bullet; nil is the plain white square.
-        var project: ProjectSummary?
     }
 
     /// The figure at the bottom of the left column.
     struct Next: Equatable {
-        /// "Next", or "Now · until 3 pm" while one is running.
+        /// "Next", "On now, ends" or "Today".
         var label: String
-        /// "2 pm", "Now" or "Clear".
+        /// The start, the end of the one running, or "Clear".
         var figure: String
-        /// The event's title, or "Nothing more today".
-        var pill: String
+        /// The event's title, or "Nothing more on."
+        var title: String
     }
 
     /// One active project's state, read from the Tasks side.
@@ -63,8 +73,8 @@ struct HomeContent: Equatable {
     var dateLine: String
     var sentence: String
     var next: Next
+    /// Said once, in the sentence; the middle column's heading carries no count.
     var needCount: Int
-    var needPill: String
     var cards: [Card]
     /// Needs-you emails past the cap, said as "2 more".
     var more: Int
@@ -103,31 +113,31 @@ struct HomeContent: Equatable {
         let canStart = projects.reduce(0) { $0 + $1.canStart.count }
         let sentence = Self.sentence(people: need.count, eventsLeft: coming.count, canStart: canStart)
 
-        var events: [Row] = allDay.map { Row(id: $0.id, title: $0.title, meta: "All day", opens: .event($0.id)) }
+        var events: [Row] = allDay.map { Row(id: $0.id, mark: .time("All day"), title: $0.title, meta: nil, opens: .event($0.id)) }
         events += coming.map { event in
             let running = event.start <= now && event.end > now
-            return Row(id: event.id, title: event.title, meta: running ? "Now, until \(shortClock(event.end))" : "\(shortClock(event.start)) to \(shortClock(event.end))",
-                       opens: .event(event.id), now: running)
+            return Row(id: event.id, mark: .time(running ? "now" : shortClock(event.start)), title: event.title,
+                       meta: "Until \(shortClock(event.end))", opens: .event(event.id), now: running)
         }
 
         let projectRows: [Row] = projects.compactMap { input in
             if let doing = input.doing {
-                return Row(id: "project-\(input.project.id)", title: doing, meta: "\(input.project.name) · Doing now",
-                           opens: .project(input.project.id), project: input.project)
+                return Row(id: "project-\(input.project.id)", mark: .project(input.project), title: doing,
+                           meta: "\(input.project.name) · Doing now", opens: .project(input.project.id))
             }
             guard let first = input.canStart.first else { return nil }
             let words = input.canStart.count == 1 ? "Can start" : "\(input.canStart.count) can start"
-            return Row(id: "project-\(input.project.id)", title: first, meta: "\(input.project.name) · \(words)",
-                       opens: .project(input.project.id), project: input.project)
+            return Row(id: "project-\(input.project.id)", mark: .project(input.project), title: first,
+                       meta: "\(input.project.name) · \(words)", opens: .project(input.project.id))
         }
 
         let todoRows = todos.prefix(todoCap).map { item in
-            Row(id: "todo-\(item.id)", title: item.title, meta: item.dueTime.flatMap(readableTime).map { "Due \($0)" } ?? "Due today", opens: .tasks)
+            Row(id: "todo-\(item.id)", mark: .todo, title: item.title, meta: item.dueTime.flatMap(readableTime).map { "Due \($0)" } ?? "Due today", opens: .tasks)
         }
 
         return HomeContent(month: month, day: "\(parts.day ?? 1)", dateLine: dateLine, sentence: sentence,
                            next: next(now: now, coming: coming),
-                           needCount: need.count, needPill: need.isEmpty ? "All clear" : "\(need.count) need you",
+                           needCount: need.count,
                            cards: Array(cards), more: max(0, need.count - cardCap),
                            reading: need.isEmpty ? reading.prefix(readingCap).map { readingRow($0, now: now) } : [],
                            events: Array(events.prefix(eventCap)), projects: Array(projectRows.prefix(projectCap)), todos: Array(todoRows))
@@ -142,15 +152,16 @@ struct HomeContent: Equatable {
         return clauses.isEmpty ? "Nothing needs you." : clauses.joined(separator: " ")
     }
 
-    /// The running event ("Now"), else the next one today ("Next", its start), else "Clear".
+    /// Each word once: the running event ("On now, ends" and its end), else the next one today ("Next" and its start), else
+    /// "Today", "Clear" and "Nothing more on."
     static func next(now: Date, coming: [CalendarEvent]) -> Next {
         if let running = coming.first(where: { $0.start <= now && $0.end > now }) {
-            return Next(label: "Now · until \(shortClock(running.end))", figure: "Now", pill: running.title)
+            return Next(label: "On now, ends", figure: shortClock(running.end), title: running.title)
         }
         if let next = coming.first(where: { $0.start > now }) {
-            return Next(label: "Next", figure: shortClock(next.start), pill: next.title)
+            return Next(label: "Next", figure: shortClock(next.start), title: next.title)
         }
-        return Next(label: "Next", figure: "Clear", pill: "Nothing more today")
+        return Next(label: "Today", figure: "Clear", title: "Nothing more on.")
     }
 
     /// The trailing pill: the deadline when there is one (filled when today or late), else "Reply drafted", else none.
@@ -171,9 +182,11 @@ struct HomeContent: Equatable {
              account: row.account, pill: pill(row, now: now, drafted: drafted))
     }
 
+    /// An email just for reading (or one he marked as handled): who wrote and the subject, never an ask, which would read as a
+    /// job still waiting.
     static func readingRow(_ row: InboxRow, now: Date) -> Row {
-        Row(id: row.id, title: freshBrief(row)?.ask ?? row.thread.subject, meta: "\(row.senderName) · \(timeLabel(row.thread.lastDate, now: now))",
-            opens: .email(row.id))
+        Row(id: row.id, mark: .account(row.account), title: row.senderName,
+            meta: "\(row.thread.subject) · \(timeLabel(row.thread.lastDate, now: now))", opens: .email(row.id))
     }
 }
 

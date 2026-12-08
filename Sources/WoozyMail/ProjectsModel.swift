@@ -2,6 +2,7 @@
 import Foundation
 import Observation
 import WoozyMailCore
+import WoozyTodoCore
 
 /// Projects from Woozy Todo as the Tasks screen shows them. A write is drawn the moment it is asked for and sent behind it;
 /// once the engine has it the screen is read again and a note offers Undo, and when it fails the drawing comes back and the
@@ -179,6 +180,12 @@ final class ProjectsModel {
     /// so a still can stage one open.
     var openStages: Set<String> = []
 
+    /// The names given to nodes on the flow, by step id: a stage's name is written on each of its steps. Kept in `labelStore`.
+    private(set) var labels: [Int: String] = [:]
+    /// The card whose label is being typed in place (a stage's header, or a single card's line). Held here so a still can stage it.
+    var editingLabelCardID: String?
+    @ObservationIgnored private let labelStore: StepLabelStoring
+
     enum DropTarget: Hashable {
         case step(Int)
         /// The flow's first column, outside any card: waits on nothing.
@@ -229,10 +236,14 @@ final class ProjectsModel {
         var draw: (inout Snapshot) -> Void
     }
 
-    init(source: ProjectSource? = nil, planner: ProjectPlanning? = nil, clock: @escaping () -> Date = { Date() }) {
+    /// `labelStore` is the file the real app keeps names in; everything else (tests, pictures, the demo) keeps them in memory.
+    init(source: ProjectSource? = nil, planner: ProjectPlanning? = nil, clock: @escaping () -> Date = { Date() },
+         labelStore: StepLabelStoring = MemoryStepLabelStore()) {
         self.source = source
         self.planner = planner
         self.clock = clock
+        self.labelStore = labelStore
+        self.labels = labelStore.load()
     }
 
     /// Today in Sydney, as the engine writes due dates.
@@ -349,10 +360,23 @@ final class ProjectsModel {
     }
 
     func openStep(_ id: Int) {
+        if openStepID != id { datePickerStepID = nil }
         openStepID = id
         if addingAfterID != id { cancelAddAfter() }
     }
-    func closeStep() { if openStepID != nil { openStepID = nil } }
+    func closeStep() {
+        if openStepID != nil { openStepID = nil }
+        if datePickerStepID != nil { datePickerStepID = nil }
+    }
+
+    /// The step whose date picker is open beside its card. Always the open step's: a step's card opens with it.
+    private(set) var datePickerStepID: Int?
+    /// Opens the step's card with the date picker beside it (Pick a date… on its menu, or the card's Due row).
+    func pickDate(for id: Int) {
+        openStep(id)
+        datePickerStepID = id
+    }
+    func closeDatePicker() { if datePickerStepID != nil { datePickerStepID = nil } }
     var openStep: ProjectStep? { openStepID.flatMap { step($0) } }
 
     // MARK: Steps and where they stand
@@ -865,6 +889,40 @@ final class ProjectsModel {
         }, done: { _ in ("Renamed to " + Self.short(title, 40), true) })
     }
 
+    /// A due day for a step (a Sydney day, `YYYY-MM-DD`), or none with nil. Drawn at once, confirmed by the source, with Undo.
+    @discardableResult
+    func setDue(task id: Int, day: String?) -> Task<Void, Never> {
+        guard let source, let step = step(id), step.dueDate != day else { return Task {} }
+        return perform(failed: "Couldn't change the date.", draw: { shown in
+            shown.updateStep(id) { step in
+                step.dueDate = day
+                if day == nil { step.dueTime = nil }
+            }
+        }, body: { changes in
+            changes.add(try await source.setDue(task: id, day: day))
+        }, done: { _ in
+            guard let day else { return ("No date for " + Self.short(step.title, 40), true) }
+            return ("Due " + (FlowWords.due(day) ?? day) + ": " + Self.short(step.title, 36), true)
+        })
+    }
+
+    /// The days the due menu offers, as Sydney days from the model's clock: today, tomorrow, and a week on.
+    var duePicks: (today: String, tomorrow: String, nextWeek: String) {
+        let now = clock()
+        func day(_ offset: Int) -> String { Sydney.dayString(Sydney.calendar.date(byAdding: .day, value: offset, to: now) ?? now) }
+        return (day(0), day(1), day(7))
+    }
+
+    /// What a typed date means, in words, for the date popover: "fri", "tomorrow", "9 dec". Nil when it is not a date.
+    func dueFromText(_ text: String) -> String? { Self.dueDay(from: text, now: clock()) }
+
+    /// The day typed words name, through the to-do bar's own parser (a title needs two words, so the words ride on one).
+    static func dueDay(from text: String, now: Date) -> String? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return nil }
+        return parseDueText("Step by " + words, now: now).dueDate
+    }
+
     /// Writes this order as the tasks' sort order.
     @discardableResult
     func reorder(_ ids: [Int]) -> Task<Void, Never> {
@@ -1198,11 +1256,53 @@ final class ProjectsModel {
         defaults.set(Dictionary(uniqueKeysWithValues: directions.map { (String($0.key), $0.value.rawValue) }), forKey: Self.directionsKey)
     }
 
+    // MARK: Labels
+
+    /// The name a card shows: a single card's own, or the one most of a stage's steps carry (ties: the lowest step id's).
+    func label(for card: FlowLayout.Card) -> String? {
+        card.kind == .outside ? nil : StepLabels.stageLabel(members: card.stepIDs, labels: labels)
+    }
+
+    /// The name of the card a step is drawn on.
+    func label(ofStep id: Int) -> String? { layout?.card(of: id).flatMap(label(for:)) }
+
+    /// Names a card, or with nil or only spaces takes its name away: written on every step of it. Nothing else is touched, and
+    /// the task database never is.
+    func setLabel(_ raw: String?, for card: FlowLayout.Card) {
+        let clean = StepLabels.clean(raw)
+        var next = labels
+        for id in card.stepIDs where id > 0 { next[id] = clean }
+        commit(next)
+    }
+
+    func setLabel(_ raw: String?, forStep id: Int) {
+        if let card = layout?.card(of: id) { setLabel(raw, for: card) }
+    }
+
+    private func commit(_ next: [Int: String]) {
+        guard next != labels else { return }
+        labels = next
+        labelStore.save(next)
+    }
+
+    /// A step added to a named stage takes its name, so the stage keeps showing it if it later splits.
+    private func adoptStageLabels(_ layout: FlowLayout?) {
+        guard let layout else { return }
+        var next = labels
+        for card in layout.cards where card.kind == .stage {
+            for (id, label) in StepLabels.adoptions(members: card.stepIDs, labels: next) { next[id] = label }
+        }
+        commit(next)
+    }
+
     // MARK: Layout
 
     private func relayout() {
         let next = detail.map { FlowLayout(detail: $0) }
-        if next != layout { layout = next }
+        if next != layout {
+            layout = next
+            adoptStageLabels(next)
+        }
         if let proposal, let projectID = proposalProjectID, shown.details[projectID] != nil {
             var shaped: ProjectDetail? = shown.details[projectID]
             Self.lay(add: proposal.add, remove: proposal.remove, order: proposal.order, newSteps: proposal.newSteps, standIn: -1_000_000, onto: &shaped)

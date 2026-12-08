@@ -1,4 +1,4 @@
-// The tasks.json format behind LocalProjects: reads a hand-edited file leniently (defaults, unknown keys kept) and strictly where a guess would change data, and writes it back pretty-printed with sorted keys.
+// The tasks.json format: read once to move an old file into the task database (leniently for defaults and unknown keys, strictly where a guess would change data), and written pretty-printed with sorted keys for the read-only export.
 import Foundation
 
 /// Any JSON value, so keys the app doesn't know survive the next save untouched.
@@ -37,44 +37,54 @@ public enum JSONValue: Hashable, Sendable, Codable {
 }
 
 /// Everything tasks.json holds, flat: projects by id, and every task (steps and loose ones) by id with the project it is in.
-struct TasksWorld: Hashable, Sendable {
-    struct Project: Hashable, Sendable {
-        var id: Int
-        var name: String
-        var icon: String?
-        var color: String?
-        var status: ProjectStatus = .active
-        var extra: [String: JSONValue] = [:]
+public struct TasksWorld: Hashable, Sendable {
+    public struct Project: Hashable, Sendable {
+        public var id: Int
+        public var name: String
+        public var icon: String?
+        public var color: String?
+        public var status: ProjectStatus = .active
+        public var extra: [String: JSONValue] = [:]
+        public init(id: Int, name: String, icon: String? = nil, color: String? = nil, status: ProjectStatus = .active, extra: [String: JSONValue] = [:]) {
+            self.id = id; self.name = name; self.icon = icon; self.color = color; self.status = status; self.extra = extra
+        }
     }
 
-    struct Item: Hashable, Sendable {
-        var id: Int
-        var title: String
-        var status: StepStatus = .todo
-        var priority = "medium"
-        var dueDate: String?
-        var dueTime: String?
-        var sortOrder = 0
-        var isIdea = false
-        var projectID: Int?
+    public struct Item: Hashable, Sendable {
+        public var id: Int
+        public var title: String
+        public var status: StepStatus = .todo
+        public var priority = "medium"
+        public var dueDate: String?
+        public var dueTime: String?
+        public var sortOrder = 0
+        public var isIdea = false
+        public var projectID: Int?
         /// The ids this task waits on, sorted, each once.
-        var after: [Int] = []
-        var extra: [String: JSONValue] = [:]
+        public var after: [Int] = []
+        public var extra: [String: JSONValue] = [:]
+        public init(id: Int, title: String, status: StepStatus = .todo, priority: String = "medium", dueDate: String? = nil, dueTime: String? = nil,
+                    sortOrder: Int = 0, isIdea: Bool = false, projectID: Int? = nil, after: [Int] = [], extra: [String: JSONValue] = [:]) {
+            self.id = id; self.title = title; self.status = status; self.priority = priority; self.dueDate = dueDate; self.dueTime = dueTime
+            self.sortOrder = sortOrder; self.isIdea = isIdea; self.projectID = projectID; self.after = after; self.extra = extra
+        }
     }
 
-    var projects: [Int: Project] = [:]
-    var items: [Int: Item] = [:]
-    var extra: [String: JSONValue] = [:]
+    public var projects: [Int: Project] = [:]
+    public var items: [Int: Item] = [:]
+    public var extra: [String: JSONValue] = [:]
+    public init() {}
 }
 
 /// Reading and writing the file. Version 1 is the only one so far.
-enum TasksFile {
-    static let version = 1
+public enum TasksFile {
+    public static let fileName = "tasks.json"
+    public static let version = 1
 
     // MARK: Reading
 
     /// Throws a plain sentence naming what is wrong, so whoever edited the file can fix it.
-    static func decode(_ data: Data) throws -> TasksWorld {
+    public static func decode(_ data: Data) throws -> TasksWorld {
         if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return TasksWorld() }
         let root: JSONValue
         do { root = try JSONDecoder().decode(JSONValue.self, from: data) } catch {
@@ -194,7 +204,7 @@ enum TasksFile {
     // MARK: Writing
 
     /// Projects by id with their steps in tree order, then the loose tasks. Pretty-printed, keys sorted, ending in a newline.
-    static func encode(_ world: TasksWorld) throws -> Data {
+    public static func encode(_ world: TasksWorld) throws -> Data {
         let byOrder: (TasksWorld.Item, TasksWorld.Item) -> Bool = { ($0.sortOrder, $0.id) < ($1.sortOrder, $1.id) }
         let projects = world.projects.values.sorted { $0.id < $1.id }.map { project -> JSONValue in
             var row = project.extra

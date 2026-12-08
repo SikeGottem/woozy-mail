@@ -50,8 +50,15 @@ struct WaitingReplyCard: View {
             }
             .padding(Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(ink.card))
-            .overlay { if ink.increaseContrast { shape.strokeBorder(ink.rule, lineWidth: ink.hairline) } }
+            .background(shape.fill(ink.style.cards == .filled ? ink.card : .clear))
+            // A ruled style draws the draft as a box: a 1 pt outline, no fill.
+            .overlay {
+                if ink.style.cards == .ruled {
+                    shape.strokeBorder(ink.rule, lineWidth: max(ink.hairline, Stroke.outline))
+                } else if ink.increaseContrast {
+                    shape.strokeBorder(ink.rule, lineWidth: ink.hairline)
+                }
+            }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(waiting.kept ? "Your draft" : "Draft reply\(waiting.saying.map { ", saying \($0)" } ?? "")")
         } else if model.predraftingKey == row.id {

@@ -29,7 +29,7 @@ struct Theme: Identifiable, Sendable {
     }
 
     /// Every theme, in the order Settings shows them. Classic first: it is the default.
-    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass]
+    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass, .noir, .editorial, .riso, .terminal, .neubrutal]
 
     static func named(_ id: String?) -> Theme { all.first { $0.id == id } ?? .classic }
 
@@ -91,11 +91,16 @@ struct TypeFace: Equatable, Sendable {
     var titleTracking: CGFloat = -0.2
     /// Bold headings are drawn at this weight instead (a face that reads heavier than the system font asks for less).
     var boldWeight: Font.Weight = .bold
+    /// Regular text is drawn (and measured) at medium instead: a face set heavier throughout (Neubrutal).
+    var mediumForRegular = false
 
     /// The system font, as Classic draws it.
     static let system = TypeFace()
 
-    func weight(_ weight: Font.Weight) -> Font.Weight { weight == .bold ? boldWeight : weight }
+    func weight(_ weight: Font.Weight) -> Font.Weight {
+        if mediumForRegular && weight == .regular { return .medium }
+        return weight == .bold ? boldWeight : weight
+    }
 
     func font(size: CGFloat, weight: Font.Weight) -> Font {
         let weight = self.weight(weight)
@@ -106,7 +111,8 @@ struct TypeFace: Equatable, Sendable {
 
     /// The same face for AppKit, where text is measured for layout.
     func nsFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        let mapped: NSFont.Weight = weight == .bold && boldWeight == .semibold ? .semibold : weight
+        var mapped: NSFont.Weight = weight == .bold && boldWeight == .semibold ? .semibold : weight
+        if mediumForRegular && mapped == .regular { mapped = .medium }
         if let family, let named = NSFontManager.shared.font(withFamily: family, traits: [], weight: Self.managerWeight(mapped), size: size) {
             return named
         }
@@ -236,6 +242,8 @@ struct SheetLook: Equatable {
     var shadows: [ShadowLayer]
     /// Nil: the sheet is `paper`. Otherwise drawn over the ground, so a theme can make its sheets glass.
     var glass: Color? = nil
+    /// True: the edge is drawn over the sheet's contents as well, so strips that cover the sheet never break the line.
+    var edgeOnTop = false
 }
 
 /// A theme's own toast: Classic leaves it nil and the toast is a floating card in the usual ink.
@@ -307,6 +315,9 @@ struct GroundFill: View {
                         .offset(x: groundFrame.minX - frame.minX, y: groundFrame.minY - frame.minY)
                 }
                 .clipped()
+                // Clipping hides the wash past the patch but not its hit area: a window-sized wash in a header would
+                // take every click meant for the rows under it.
+                .allowsHitTesting(false)
             } else {
                 Wash(base: base, stops: stops)
             }
@@ -436,6 +447,17 @@ enum Contrast {
             pairs.append(Pair(name: "amber on \(name)", text: ink.amber, ground: ground, under: under))
         }
         pairs.append(Pair(name: "words on accent", text: ink.onAccent, ground: ink.accent, under: ink.paper))
+        // An inverted block (the open row in a style that inverts it) draws its words inverted on the ink.
+        if ink.style.selection == .inverted, ink.style.knockout {
+            pairs += knockoutPairs(ink)
+        } else if ink.style.selection == .inverted {
+            let block = Color(nsColor: blend(ink.primary, over: ink.paper))
+            for (name, words) in [("words", ink.primary), ("notes", ink.secondary)] {
+                let c = Contrast.RGBA(words)
+                let flipped = Color(red: 1 - c.r, green: 1 - c.g, blue: 1 - c.b).opacity(c.a)
+                pairs.append(Pair(name: "\(name) on an inverted block", text: flipped, ground: block, under: block))
+            }
+        }
         // A glass sheet is checked over the ground's base and every wash stop under it: its lightest and darkest.
         if let glass = ink.sheet.glass {
             var unders: [(String, Color)] = [("base", ink.ground.base)]
@@ -458,11 +480,24 @@ enum Contrast {
             pairs.append(Pair(name: "toast action", text: toast.action, ground: toast.fill, under: toast.fill))
             pairs.append(Pair(name: "toast danger", text: toast.danger, ground: toast.fill, under: toast.fill))
         }
+        pairs += printPairs(ink)
+        pairs += loudPairs(ink)
         return pairs
     }
 
     private static func blend(_ top: Color, over base: Color) -> NSColor {
         let mixed = RGBA(top).over(RGBA(base))
         return NSColor(srgbRed: mixed.r, green: mixed.g, blue: mixed.b, alpha: 1)
+    }
+}
+
+extension Contrast {
+    /// An inverted block that knocks its words out to paper (`ThemeStyle.knockout`): the paper's colour, and the notes' share
+    /// of it, on the ink.
+    static func knockoutPairs(_ ink: MailInk) -> [Pair] {
+        let block = Color(nsColor: blend(ink.primary, over: ink.paper))
+        let notes = RGBA(ink.secondary).a
+        return [Pair(name: "words knocked out of a block", text: ink.paper, ground: block, under: block),
+                Pair(name: "notes knocked out of a block", text: ink.paper.opacity(notes), ground: block, under: block)]
     }
 }
