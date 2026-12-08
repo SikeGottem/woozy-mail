@@ -43,17 +43,27 @@ private struct RootBody: View {
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 760
+            // The rail of places takes the left edge of every window wide enough for two panes; the panes get the rest.
+            let rail: CGFloat = compact ? 0 : NavRail.width
+            let room = geometry.size.width - rail
             // Wide enough for both: mail and calendar share the screen, and the one not in use waits as a strip.
-            let both = geometry.size.width >= Self.bothWidth
+            let both = room >= Self.bothWidth
+            HStack(alignment: .top, spacing: 0) {
+            if !compact {
+                // On the window's ground in its own ink, never a pane's flood.
+                NavRail(model: model, still: snapshotWidth != nil)
+                    // Over the panes: a list's header and footer patches hang past its leading edge.
+                    .zIndex(1)
+            }
             Group {
                 if model.mode == .home {
                     // Home is one panel at every width: three columns, or stacked when narrow.
-                    HomeScreen(model: model, compact: compact)
+                    HomeScreen(model: model, compact: compact, railed: !compact)
                 } else if model.mode == .tasks {
                     // Tasks is a screen of its own at every width: the projects on the ground, the open one on the sheet.
-                    tasksScreen(width: geometry.size.width, compact: compact)
+                    tasksScreen(width: room, compact: compact)
                 } else if both {
-                    oneScreen(width: geometry.size.width)
+                    oneScreen(width: room)
                 } else if model.mode == .calendar {
                     // The same two surfaces as mail: the month and calendars on the ground, the week on the sheet.
                     if compact {
@@ -63,7 +73,7 @@ private struct RootBody: View {
                     } else {
                         HStack(alignment: .top, spacing: 0) {
                             CalendarColumn(model: model)
-                                .frame(width: width(.calendarColumn, geometry.size.width))
+                                .frame(width: width(.calendarColumn, room))
                                 .frame(maxHeight: .infinity, alignment: .top)
                                 .floodPane()
                             onSheet(WeekSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
@@ -83,7 +93,7 @@ private struct RootBody: View {
                 } else {
                     HStack(alignment: .top, spacing: 0) {
                         ListColumn(model: model)
-                            .frame(width: width(.mailList, geometry.size.width))
+                            .frame(width: width(.mailList, room))
                             .frame(maxHeight: .infinity, alignment: .top)
                             .floodPane()
                         // No rule between the panes: the list sits on the window's ground and the email on a white sheet
@@ -95,8 +105,10 @@ private struct RootBody: View {
             // The invisible drag handles in the gaps, below the title bar strip so its double-click still zooms.
             .overlay(alignment: .topLeading) {
                 if snapshotWidth == nil && !compact && model.mode != .home {
-                    handles(width: geometry.size.width, both: both, top: max(0, TitleBarZoom.height - geometry.safeAreaInsets.top))
+                    handles(width: room, both: both, top: max(0, TitleBarZoom.height - geometry.safeAreaInsets.top))
                 }
+            }
+            .frame(width: room)
             }
             .onChange(of: compact, initial: true) { _, now in model.advanceAfterArchive = !now }
             .onChange(of: both, initial: true) { _, now in model.oneScreen = now }
@@ -107,12 +119,13 @@ private struct RootBody: View {
         // Mail or Calendar, in the title bar beside the window buttons, where it is in reach from both.
         .overlay(alignment: .topLeading) {
             HStack(spacing: Space.s) {
-                ModeSwitch(model: model)
+                // The capsule of words is the narrow window's switch; from two panes up the rail has the places.
+                if narrow { ModeSwitch(model: model) }
                 // In a window too narrow for the list to sit beside mail or in the calendar's column, it is behind one word.
                 // The Tasks screen has its own list, so the Today button stays away from it.
                 if model.tasks.isOn, model.mode != .tasks, model.mode != .home, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
                 // A newer version found without being asked for: one accent word that opens the updater's own window.
-                if let version = model.updateOffer {
+                if narrow, let version = model.updateOffer {
                     TextButton(title: Updates.buttonTitle(version), tone: .accent, help: "Install Woozy Mail \(version) and reopen it") { model.showUpdate() }
                 }
             }

@@ -6,6 +6,8 @@ import WoozyMailCore
 struct HomeScreen: View {
     @Bindable var model: AppModel
     var compact: Bool
+    /// The rail of places is at its left: the panel starts at the window's top like a sheet, with no gap on the rail's side.
+    var railed = false
     @Environment(\.ink) private var ink
     @Environment(\.accentHex) private var accentHex
     @Environment(\.isSnapshot) private var isSnapshot
@@ -32,8 +34,9 @@ struct HomeScreen: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
         .shadows(ink.sheet.shadows, shape: shape)
-        .padding(.top, Self.top)
-        .padding([.leading, .trailing, .bottom], Self.gap)
+        .padding(.top, railed ? Self.gap : Self.top)
+        .padding(.leading, railed ? 0 : Self.gap)
+        .padding([.trailing, .bottom], Self.gap)
         .ignoresSafeArea(edges: .top)
         .overlay(alignment: .bottom) { toasts }
     }
