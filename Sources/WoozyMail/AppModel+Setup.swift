@@ -101,6 +101,8 @@ extension AppModel {
             return
         }
         if let target { settingsPage = target }
+        // The Accounts page's model, made now rather than while Settings is being drawn.
+        _ = accountsSettingsModel()
         let now = profileURL.flatMap { VoiceProfile.load(from: $0) } ?? currentProfile()
         setup = SetupState(now, canCancel: true)
         setup?.showsThemes = true

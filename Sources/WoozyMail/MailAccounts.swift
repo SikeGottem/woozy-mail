@@ -190,10 +190,10 @@ final class MailAccountsModel {
     static func words(_ error: Error) -> String { (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
 }
 
+/// The Mail Accounts window: its title and line, then the content Settings' Accounts page shows too, scrolling.
 struct MailAccountsView: View {
     @State var model: MailAccountsModel
     @Environment(\.ink) private var ink
-    @FocusState private var focus: Field?
 
     enum Field: Hashable { case email, label, imapHost, imapUser, smtpHost, smtpUser, gmail, outlookLabel, clientID, domain }
 
@@ -201,17 +201,32 @@ struct MailAccountsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 Text("Mail accounts").type(.title, .bold).accessibilityAddTraits(.isHeader)
-                Text("Every account here feeds the one inbox. Each row's dot is the dot its mail carries in the list.")
-                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-                if !model.listed.isEmpty { list }
-                if let note = model.removalNote { removal(note) }
-                adding
+                MailAccountsContent(model: model)
             }
             .padding(Space.xl)
             .frame(maxWidth: 600, alignment: .leading)
         }
         .frame(minWidth: 520, minHeight: 600)
         .background(ink.paper.ignoresSafeArea())
+    }
+}
+
+/// Every account as a row, what a Remove said, and the add forms: the Mail Accounts window's content, and Settings' Accounts
+/// page. Reads the list when it appears; lets go of a typed password and a waiting sign-in when it goes.
+struct MailAccountsContent: View {
+    @Bindable var model: MailAccountsModel
+    @Environment(\.ink) private var ink
+    @FocusState private var focus: MailAccountsView.Field?
+    typealias Field = MailAccountsView.Field
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            Text("Every account here feeds the one inbox. Each row's dot is the dot its mail carries in the list.")
+                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if !model.listed.isEmpty { list }
+            if let note = model.removalNote { removal(note) }
+            adding
+        }
         .task { await model.refreshList() }
         .onDisappear {
             model.forgetPassword()
@@ -241,12 +256,10 @@ struct MailAccountsView: View {
         VStack(alignment: .leading, spacing: Space.m) {
             Text("Add an account").type(.body, .semibold).accessibilityAddTraits(.isHeader)
                 .padding(.top, Space.s)
-            Picker("Kind of account", selection: $model.adding) {
-                ForEach(AccountKindChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
+            // The app's own switch, so it draws in every theme and in pictures.
+            Segmented(selection: model.adding,
+                      options: AccountKindChoice.allCases.map { .init(value: $0, title: $0.rawValue, help: "Add a \($0.rawValue) account") },
+                      label: "Kind of account") { model.adding = $0 }
             switch model.adding {
             case .gmail: AddGmailView(model: model.gmailAdd, focus: $focus)
             case .outlook: AddOutlookView(model: model.outlookAdd, focus: $focus)

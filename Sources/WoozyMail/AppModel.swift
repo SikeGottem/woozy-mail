@@ -557,7 +557,8 @@ final class AppModel {
     @ObservationIgnored var savedMode: Mode?
     /// Mail Accounts' model, one for the window and Settings' Accounts page, so each sees what the other changed. Made by the app
     /// on first use; stills set an offline one; tests and the bare model have none, and the page says so.
-    var accountsSettings: MailAccountsModel?
+    /// Not observed: it is made while a view is being drawn (the window's), and Settings is drawn again as it opens anyway.
+    @ObservationIgnored var accountsSettings: MailAccountsModel?
     @ObservationIgnored var makeAccountsSettings: (() -> MailAccountsModel)?
     /// The Settings page last on show, for this session: Settings opens on it again.
     var settingsPage: SettingsPage = .general

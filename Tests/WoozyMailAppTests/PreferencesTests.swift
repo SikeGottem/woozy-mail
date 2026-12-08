@@ -346,3 +346,24 @@ private final class FakeUpdater: UpdateChecking {
         #expect(box.used?.fullName == "Sam Lee" && VoiceProfile.load(from: saved)?.fullName == "Sam Lee")
     }
 }
+
+@MainActor
+@Suite struct ShortcutsPageTests {
+    @Test func everyKeyTheSheetListsIsOnTheShortcutsPage() {
+        let groups = SettingsShortcuts.groups
+        let shown = groups.flatMap(\.rows)
+        let covered = Set(SettingsShortcuts.everywhere.map { $0.caps.joined() })
+        for context in KeyContext.allCases {
+            for section in KeyHelp.sections(for: context) {
+                for row in section.rows {
+                    #expect(covered.contains(row.caps.joined()) || shown.contains(row), "\(row.caps.joined()) \(row.words)")
+                }
+            }
+        }
+        #expect(groups.first?.title == "Everywhere")
+        #expect(Set(groups.map(\.title)).count == groups.count, "each group once")
+        for menuKey in ["⌘,", "⌘N", "⇧⌘N", "⌘K", "⌘F", "⌘R", "⌘0", "⌘1", "⌘2", "⌘3", "⌘[", "⌘]", "⌥Space"] {
+            #expect(covered.contains(menuKey), "\(menuKey)")
+        }
+    }
+}

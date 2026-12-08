@@ -280,6 +280,7 @@ final class Preferences {
         case snoozeMorningHour = "prefs.snoozeMorningHour"
         case snoozeWeekendHour = "prefs.snoozeWeekendHour"
         case snoozeLaterHours = "prefs.snoozeLaterHours"
+        // Accounts
         case newMailFrom = "prefs.newMailFrom"
         // Writing
         case draftsAhead = "prefs.draftsAhead"
@@ -300,8 +301,9 @@ final class Preferences {
             switch self {
             case .opensOn, .dockBadge, .clock, .checksForUpdates: .general
             case .undoSendSeconds, .undoSeconds, .afterArchive, .marksReadOnOpen, .replyDefault, .remoteImages, .plainTextFirst,
-                 .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours,
-                 .newMailFrom: .mail
+                 .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours: .mail
+            // Drawn beside the accounts it names.
+            case .newMailFrom: .accounts
             case .draftsAhead, .draftWriter: .writing
             case .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .newEventCalendar: .calendar
             case .tasksOpenOn, .treeDirection, .tableSort: .tasks
@@ -457,6 +459,8 @@ final class Preferences {
     var snoozeWeekendHour: Int { get { value(.snoozeWeekendHour) } set { set(.snoozeWeekendHour, newValue) } }
     /// How many hours on Snooze's "Later today" is.
     var snoozeLaterHours: Int { get { value(.snoozeLaterHours) } set { set(.snoozeLaterHours, newValue) } }
+    // MARK: Accounts
+
     /// The account a new email starts from: the one last sent from, or one account by its id.
     var newMailFrom: LastOrPicked { get { value(.newMailFrom) } set { set(.newMailFrom, newValue) } }
 

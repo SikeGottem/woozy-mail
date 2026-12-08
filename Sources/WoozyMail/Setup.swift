@@ -1,4 +1,4 @@
-// The setup card (your name, the two sign-offs, how you write) shown over the window on first launch, and as Settings (the theme above it) from the app menu, and the card in the reading pane that says how to connect a mail account when there is none.
+// The setup card (your name, the two sign-offs, how you write) shown over the window on first launch, or Settings in its place when it is opened from the app menu, and the card in the reading pane that says how to connect a mail account when there is none.
 import SwiftUI
 import WoozyMailCore
 
@@ -6,13 +6,15 @@ struct SetupCard: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
-    @Environment(\.openWindow) private var openWindow
     @FocusState private var focus: Field?
 
     enum Field: Hashable { case name, casual, formal, style }
 
     var body: some View {
-        if model.setup != nil {
+        if model.setup?.showsThemes == true {
+            // Settings: its own tabbed card (Settings.swift). The profile is its Writing page.
+            SettingsCard(model: model)
+        } else if model.setup != nil {
             ZStack {
                 // The window behind is still there, and out of reach until this is answered.
                 ink.sidebar.opacity(0.94).ignoresSafeArea()
@@ -23,20 +25,16 @@ struct SetupCard: View {
                         .frame(maxWidth: 520)
                         .padding(Space.l)
                 } else {
-                    // Settings is taller than a short window: it scrolls there, and sits in the middle where it fits.
+                    // Taller than a short window: it scrolls there, and sits in the middle where it fits.
                     GeometryReader { proxy in
-                        ScrollViewReader { reader in
-                            ScrollView(.vertical) {
-                                card
-                                    .frame(maxWidth: 520)
-                                    .padding(Space.l)
-                                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
-                            }
-                            .scrollBounceBehavior(.basedOnSize)
-                            .scrollIndicators(.automatic)
-                            // From the command bar's Accent colour…: that row in view.
-                            .onAppear { if model.setup?.atAccent == true { reader.scrollTo(AccentRow.id, anchor: .center) } }
+                        ScrollView(.vertical) {
+                            card
+                                .frame(maxWidth: 520)
+                                .padding(Space.l)
+                                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
                         }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollIndicators(.automatic)
                     }
                 }
             }
@@ -46,29 +44,10 @@ struct SetupCard: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            if model.setup?.showsThemes == true {
-                // Settings: the theme first, worn at once, outside Save and Cancel; then whose mail this is.
-                Text("Settings").type(.title, .bold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
-                ThemePicker(model: model)
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text("Mail accounts").type(.body, .semibold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
-                    Text("Gmail, Outlook or Microsoft 365, iCloud, Fastmail, Yahoo, or any mailbox with IMAP and SMTP servers.")
-                        .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-                    TextButton(title: "Add or remove mail accounts…", tone: .accent, help: "Opens Mail Accounts") { openWindow(id: MailAccountsWindow.id) }
-                }
-                .padding(.top, Space.s)
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text("Whose mail is this?").type(.body, .semibold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
-                    Text("Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click.")
-                        .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.top, Space.s)
-            } else {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text("Whose mail is this?").type(.title, .bold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
-                    Text("Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click.")
-                        .type(.body).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Whose mail is this?").type(.title, .bold).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
+                Text("Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click.")
+                    .type(.body).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
             field("Your name", text: name, placeholder: "First and last name", field: .name)
             field("Sign-off for people you know", text: casual, placeholder: "Cheers, Alex C", field: .casual)
@@ -98,7 +77,7 @@ struct SetupCard: View {
         .blockOutline(ink, shape: RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous))
         .hardShadow(ink, shape: RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(model.setup?.showsThemes == true ? "Settings" : "Whose mail is this?")
+        .accessibilityLabel("Whose mail is this?")
     }
 
     private func field(_ label: String, text: Binding<String>, placeholder: String, field: Field) -> some View {
@@ -126,7 +105,6 @@ struct SetupCard: View {
 struct ConnectCard: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         InfoCard {
@@ -135,7 +113,7 @@ struct ConnectCard: View {
                 Text("Add Gmail, Outlook or Microsoft 365, iCloud, Fastmail, Yahoo, or any mailbox with IMAP and SMTP servers. Your mail shows here as soon as an account is added.")
                     .type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Space.s) {
-                    MailButton(title: "Add a mail account", role: .primary, size: .compact) { openWindow(id: MailAccountsWindow.id) }
+                    MailButton(title: "Add a mail account", role: .primary, size: .compact) { model.openSetup(page: .accounts) }
                     TextButton(title: "Look around with sample mail", tone: .accent,
                                help: "Opens Woozy Mail on made-up mail, with nothing connected") { model.lookAroundWithSampleMail() }
                         .padding(.leading, Space.l - Space.s)

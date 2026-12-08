@@ -1,0 +1,352 @@
+// Settings' pages: General (where the app opens, Home, the Dock badge, the to-do bar, the clock, updates), Accounts (Mail Accounts itself, and the account new mail starts from), Mail, Calendar, Tasks, Writing (whose mail this is, with Save, and replies written ahead) and Appearance (theme, accent, Home's picture).
+import AppKit
+import SwiftUI
+import WoozyMailCore
+
+// MARK: - General
+
+struct GeneralSettings: View {
+    @Bindable var model: AppModel
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    var body: some View {
+        let prefs = model.preferences
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSection(title: "Opening") {
+                SettingRow(label: "Opens on", key: .opensOn) {
+                    ChoiceMenu(opensOn, label: "Opens on", only: opensOnChoices) { prefs.opensOn = $0 }
+                }
+                SettingRow(label: "Home", note: "A screen of the day's top things, first in the places at the left. Off, Woozy Mail opens on Mail.") {
+                    HomeShownRow(model: model)
+                }
+            }
+            SettingsSection(title: "Dock and menu bar") {
+                SettingRow(label: "Dock badge", key: .dockBadge) {
+                    ChoiceMenu(prefs.dockBadge, label: "Dock badge") { prefs.dockBadge = $0 }
+                }
+                SettingRow(label: "To-do bar",
+                           note: todoBarAvailable ? "Your tasks in a small bar at the top of the screen. Option-Space opens it from any app."
+                                                  : "Comes with the installed app.",
+                           enabled: todoBarAvailable) {
+                    SwitchToggle(title: "Show the to-do bar", on: todoBarOn, help: "Option-Space opens it from any app") {
+                        TodoBarLauncher.shared.setOn(!TodoBarLauncher.shared.isOn)
+                    }
+                }
+            }
+            SettingsSection(title: "Time and updates") {
+                SettingRow(label: "Clock", key: .clock) {
+                    ChoiceMenu(prefs.clock, label: "Clock") { prefs.clock = $0 }
+                }
+                SettingRow(label: "Updates", note: "Check for updates… in the app menu looks at once.", key: .checksForUpdates) {
+                    SwitchToggle(title: "Check for updates every day", on: prefs.checksForUpdates, help: "New versions come from GitHub") {
+                        prefs.checksForUpdates.toggle()
+                    }
+                }
+            }
+            ResetRow(preferences: prefs, page: .general)
+        }
+    }
+
+    /// Home is offered only while it is shown, Tasks only with projects to show; what is kept is shown as it acts.
+    private var opensOnChoices: [OpensOn] {
+        OpensOn.allCases.filter { ($0 != .home || model.showsHome) && ($0 != .tasks || model.projects.isOn) }
+    }
+
+    private var opensOn: OpensOn {
+        let kept = model.preferences.opensOn
+        return opensOnChoices.contains(kept) ? kept : .mail
+    }
+
+    /// Pictures draw the switch as the installed app has it, so they never depend on this Mac.
+    private var todoBarAvailable: Bool { isSnapshot || TodoBarLauncher.shared.helperPresent }
+    private var todoBarOn: Bool { isSnapshot || TodoBarLauncher.shared.isOn }
+}
+
+// MARK: - Accounts
+
+struct AccountsSettings: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let prefs = model.preferences
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSection(title: "Sending") {
+                SettingRow(label: "New emails are sent from", note: "Replies and forwards go from the account the email came to.", key: .newMailFrom) {
+                    ChoiceMenu(value: shownFrom, options: fromOptions, label: "New emails are sent from") { prefs.newMailFrom = $0 }
+                }
+            }
+            SettingsSection(title: "Your accounts") {
+                if let accounts = model.accountsSettings {
+                    MailAccountsContent(model: accounts)
+                } else {
+                    Text("Accounts are added and removed in the installed app.")
+                        .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ResetRow(preferences: prefs, page: .accounts)
+        }
+    }
+
+    private var fromOptions: [ChoiceMenu<LastOrPicked>.Option] {
+        [.init(value: .lastUsed, title: "The one you last sent from")]
+            + model.newMailAccounts.map { .init(value: .picked($0.id), title: "\($0.label), \($0.email)", dot: ink.accountDot($0)) }
+    }
+
+    /// An account picked and since removed reads as "last sent from", which is what a new email then does.
+    private var shownFrom: LastOrPicked {
+        let kept = model.preferences.newMailFrom
+        return fromOptions.contains { $0.value == kept } ? kept : .lastUsed
+    }
+}
+
+// MARK: - Mail
+
+struct MailSettings: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let prefs = model.preferences
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSection(title: "Sending and replying") {
+                SettingRow(label: "Undo send", note: "How long you have to take an email back after Send.", key: .undoSendSeconds) {
+                    ChoiceMenu(value: prefs.undoSendSeconds, options: seconds(Preferences.Key.undoSendSeconds, off: true), label: "Undo send") {
+                        prefs.undoSendSeconds = $0
+                    }
+                }
+                SettingRow(label: "Reply goes to", note: "What R and Reply do. The other one is always in the reply's menu.", key: .replyDefault) {
+                    ChoiceMenu(prefs.replyDefault, label: "Reply goes to") { prefs.replyDefault = $0 }
+                }
+                SettingRow(label: "Undo stays for", note: "After Archive, Star, Snooze and the like.", key: .undoSeconds) {
+                    ChoiceMenu(value: prefs.undoSeconds, options: seconds(Preferences.Key.undoSeconds, off: false), label: "Undo stays for") {
+                        prefs.undoSeconds = $0
+                    }
+                }
+            }
+            SettingsSection(title: "Reading") {
+                SettingRow(label: "Opening an email", key: .marksReadOnOpen) {
+                    SwitchToggle(title: "Mark it as read", on: prefs.marksReadOnOpen, help: nil) { prefs.marksReadOnOpen.toggle() }
+                }
+                SettingRow(label: "Pictures from the web", note: "Loading them can tell the sender you opened the email.", key: .remoteImages) {
+                    ChoiceMenu(prefs.remoteImages, label: "Pictures from the web") { prefs.remoteImages = $0 }
+                }
+                SettingRow(label: "Designed emails", key: .plainTextFirst) {
+                    SwitchToggle(title: "Open them as plain text", on: prefs.plainTextFirst, help: nil) { prefs.plainTextFirst.toggle() }
+                }
+                SettingRow(label: "After archiving", key: .afterArchive) {
+                    ChoiceMenu(prefs.afterArchive, label: "After archiving") { prefs.afterArchive = $0 }
+                }
+            }
+            SettingsSection(title: "The list") {
+                SettingRow(label: "Check for new mail every", key: .refreshSeconds) {
+                    ChoiceMenu(value: prefs.refreshSeconds, options: Preferences.Key.refreshSeconds.numbers!.map { .init(value: $0, title: Self.every($0)) },
+                               label: "Check for new mail every") { prefs.refreshSeconds = $0 }
+                }
+                SettingRow(label: "The list opens on", key: .openingFilter) {
+                    ChoiceMenu(prefs.openingFilter, label: "The list opens on") { prefs.openingFilter = $0 }
+                }
+                SettingRow(label: "Receipts and newsletters", key: .receiptsStartOpen) {
+                    ChoiceMenu(prefs.receiptsStartOpen, label: "Receipts and newsletters") { prefs.receiptsStartOpen = $0 }
+                }
+            }
+            SettingsSection(title: "Snooze") {
+                SettingRow(label: "Tomorrow morning is", note: "Next week starts at the same hour.", key: .snoozeMorningHour) {
+                    ChoiceMenu.hours(prefs.snoozeMorningHour, in: 5...12, label: "Tomorrow morning is") { prefs.snoozeMorningHour = $0 }
+                }
+                SettingRow(label: "This weekend is", note: "On Saturday.", key: .snoozeWeekendHour) {
+                    ChoiceMenu.hours(prefs.snoozeWeekendHour, in: 6...14, label: "This weekend is") { prefs.snoozeWeekendHour = $0 }
+                }
+                SettingRow(label: "Later today is", key: .snoozeLaterHours) {
+                    ChoiceMenu(value: prefs.snoozeLaterHours,
+                               options: Preferences.Key.snoozeLaterHours.numbers!.map { .init(value: $0, title: $0 == 1 ? "1 hour on" : "\($0) hours on") },
+                               label: "Later today is") { prefs.snoozeLaterHours = $0 }
+                }
+            }
+            ResetRow(preferences: prefs, page: .mail)
+        }
+    }
+
+    private func seconds(_ key: Preferences.Key, off: Bool) -> [ChoiceMenu<Int>.Option] {
+        key.numbers!.map { .init(value: $0, title: $0 == 0 && off ? "Off, send at once" : "\($0) seconds") }
+    }
+
+    /// "30 seconds", "1 minute", "5 minutes".
+    static func every(_ seconds: Int) -> String {
+        if seconds < 60 { return "\(seconds) seconds" }
+        let minutes = seconds / 60
+        return minutes == 1 ? "1 minute" : "\(minutes) minutes"
+    }
+}
+
+// MARK: - Calendar
+
+struct CalendarSettings: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let prefs = model.preferences
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSection(title: "The calendar") {
+                SettingRow(label: "Week starts on", key: .weekStart) {
+                    ChoiceMenu(prefs.weekStart, label: "Week starts on") { prefs.weekStart = $0 }
+                }
+                SettingRow(label: "Opens on", key: .calendarOpensOn) {
+                    ChoiceMenu(prefs.calendarOpensOn, label: "Calendar opens on") { prefs.calendarOpensOn = $0 }
+                }
+                SettingRow(label: "Days start at", note: "The first hour in view on a day that isn't today.", key: .dayStartsHour) {
+                    ChoiceMenu.hours(prefs.dayStartsHour, in: 0...12, label: "Days start at") { prefs.dayStartsHour = $0 }
+                }
+            }
+            SettingsSection(title: "New events") {
+                SettingRow(label: "Length", key: .eventLength) {
+                    ChoiceMenu(prefs.eventLength, label: "New event length") { prefs.eventLength = $0 }
+                }
+                SettingRow(label: "Starts at", note: "On a day that isn't today. Today, the next free half hour.", key: .newEventHour) {
+                    ChoiceMenu.hours(prefs.newEventHour, in: 6...20, label: "New events start at") { prefs.newEventHour = $0 }
+                }
+                SettingRow(label: "Goes in", key: .newEventCalendar) {
+                    ChoiceMenu(value: shownCalendar, options: calendarOptions, label: "New events go in") { prefs.newEventCalendar = $0 }
+                }
+            }
+            ResetRow(preferences: prefs, page: .calendar)
+        }
+    }
+
+    /// Only calendars an event can be written to.
+    private var calendarOptions: [ChoiceMenu<LastOrPicked>.Option] {
+        [.init(value: .lastUsed, title: "The one you last used")]
+            + model.calendar.calendars.filter(\.canEdit).map { .init(value: .picked($0.id), title: $0.title, dot: ink.calendarMark(Color(hex: $0.colorHex))) }
+    }
+
+    private var shownCalendar: LastOrPicked {
+        let kept = model.preferences.newEventCalendar
+        return calendarOptions.contains { $0.value == kept } ? kept : .lastUsed
+    }
+}
+
+// MARK: - Tasks
+
+struct TasksSettings: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let prefs = model.preferences
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSection(title: "Projects") {
+                SettingRow(label: "Tasks opens on", key: .tasksOpenOn) {
+                    ChoiceMenu(prefs.tasksOpenOn, label: "Tasks opens on") { prefs.tasksOpenOn = $0 }
+                }
+                SettingRow(label: "Trees run", note: "For a project you haven't turned yourself.", key: .treeDirection) {
+                    ChoiceMenu(prefs.treeDirection, label: "Trees run") { prefs.treeDirection = $0 }
+                }
+                SettingRow(label: "The table is sorted by", key: .tableSort) {
+                    ChoiceMenu(prefs.tableSort, label: "The table is sorted by") { prefs.tableSort = $0 }
+                }
+            }
+            ResetRow(preferences: prefs, page: .tasks)
+        }
+    }
+}
+
+// MARK: - Writing
+
+struct WritingSettings: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+    @FocusState private var focus: Field?
+
+    enum Field: Hashable { case name, casual, formal, style }
+
+    var body: some View {
+        let prefs = model.preferences
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSection(title: "Whose mail is this?") {
+                Text("Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                SettingRow(label: "Your name") {
+                    LineField(label: "Your name", text: name, placeholder: "First and last name", focus: $focus, field: Field.name, width: nil)
+                }
+                SettingRow(label: "Sign-off for people you know") {
+                    LineField(label: "Sign-off for people you know", text: casual, placeholder: "Cheers, Alex C", focus: $focus, field: Field.casual, width: nil)
+                }
+                SettingRow(label: "Sign-off for formal mail") {
+                    LineField(label: "Sign-off for formal mail", text: formal, placeholder: "Kind Regards, Alex", focus: $focus, field: Field.formal, width: nil)
+                }
+                SettingRow(label: "How you write", note: "In your own words. The draft is written to sound like this.") {
+                    LineField(label: "How you write", text: style, placeholder: "A few lines on how your emails sound", focus: $focus, field: Field.style,
+                              width: nil, style: .note, lines: 4...9)
+                }
+                HStack(spacing: Space.s) {
+                    MailButton(title: Verb.save, role: .primary, help: Verb.help(Verb.save, key: "Command Return")) { model.saveSetup() }
+                        .disabled(!canSave)
+                        .keyboardShortcut(.return, modifiers: .command)
+                    if model.setup?.isChanged == true {
+                        TextButton(title: Verb.cancel, tone: .quiet, size: .regular, help: "Back to what is saved") { model.revertSetup() }
+                            .padding(.leading, Space.l - Space.s)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, SettingRow<EmptyView>.labelWidth + Space.l)
+                .padding(.top, Space.xs)
+            }
+            SettingsSection(title: "Replies written ahead") {
+                SettingRow(label: "Write ahead", note: "Mail that needs you has a reply waiting when you open it. Nothing is sent without your click.", key: .draftsAhead) {
+                    SwitchToggle(title: "Write replies ahead", on: prefs.draftsAhead, help: nil) { prefs.draftsAhead.toggle() }
+                }
+                SettingRow(label: "Written by", key: .draftWriter) {
+                    ChoiceMenu(prefs.draftWriter, label: "Replies written by") { prefs.draftWriter = $0 }
+                }
+            }
+            ResetRow(preferences: prefs, page: .writing)
+        }
+    }
+
+    private var canSave: Bool { (model.setup?.canSave ?? false) && (model.setup?.isChanged ?? false) }
+
+    private var name: Binding<String> {
+        Binding(get: { model.setup?.fullName ?? "" }, set: { model.setup?.fullName = $0; model.setup?.nameChanged() })
+    }
+    private var casual: Binding<String> {
+        Binding(get: { model.setup?.casual ?? "" }, set: { model.setup?.casual = $0; model.setup?.casualTouched = true })
+    }
+    private var formal: Binding<String> {
+        Binding(get: { model.setup?.formal ?? "" }, set: { model.setup?.formal = $0; model.setup?.formalTouched = true })
+    }
+    private var style: Binding<String> {
+        Binding(get: { model.setup?.style ?? "" }, set: { model.setup?.style = $0 })
+    }
+}
+
+// MARK: - Appearance
+
+struct AppearanceSettings: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsSection(title: "Theme") {
+                ThemePicker(model: model)
+                SettingRow(label: "Accent colour", note: "One colour for every theme, made readable where it needs to be.") {
+                    // The swatch has no words: its middle sits level with the label's.
+                    AccentRow(model: model)
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                }
+                .id(AccentRow.id)
+            }
+            // Only where there is a folder to keep a picture in: never in the demo.
+            if model.homePictures != nil, model.showsHome {
+                SettingsSection(title: "Home") {
+                    SettingRow(label: "Picture") { HomePictureRow(model: model) }
+                    if model.homePicture == nil {
+                        SettingRow(label: "Wallpaper", note: "Home lies on your Mac's desktop picture, softly blurred. Off, the theme's colour.") {
+                            SwitchToggle(title: "Use my desktop wallpaper", on: model.usesWallpaper, help: nil) {
+                                model.setUsesWallpaper(!model.usesWallpaper)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
