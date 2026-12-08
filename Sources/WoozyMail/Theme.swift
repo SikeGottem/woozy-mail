@@ -91,11 +91,16 @@ struct TypeFace: Equatable, Sendable {
     var titleTracking: CGFloat = -0.2
     /// Bold headings are drawn at this weight instead (a face that reads heavier than the system font asks for less).
     var boldWeight: Font.Weight = .bold
+    /// Regular text is drawn (and measured) at medium instead: a face set heavier throughout (Neubrutal).
+    var mediumForRegular = false
 
     /// The system font, as Classic draws it.
     static let system = TypeFace()
 
-    func weight(_ weight: Font.Weight) -> Font.Weight { weight == .bold ? boldWeight : weight }
+    func weight(_ weight: Font.Weight) -> Font.Weight {
+        if mediumForRegular && weight == .regular { return .medium }
+        return weight == .bold ? boldWeight : weight
+    }
 
     func font(size: CGFloat, weight: Font.Weight) -> Font {
         let weight = self.weight(weight)
@@ -106,7 +111,8 @@ struct TypeFace: Equatable, Sendable {
 
     /// The same face for AppKit, where text is measured for layout.
     func nsFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        let mapped: NSFont.Weight = weight == .bold && boldWeight == .semibold ? .semibold : weight
+        var mapped: NSFont.Weight = weight == .bold && boldWeight == .semibold ? .semibold : weight
+        if mediumForRegular && mapped == .regular { mapped = .medium }
         if let family, let named = NSFontManager.shared.font(withFamily: family, traits: [], weight: Self.managerWeight(mapped), size: size) {
             return named
         }
@@ -471,6 +477,7 @@ enum Contrast {
             pairs.append(Pair(name: "toast action", text: toast.action, ground: toast.fill, under: toast.fill))
             pairs.append(Pair(name: "toast danger", text: toast.danger, ground: toast.fill, under: toast.fill))
         }
+        pairs += loudPairs(ink)
         return pairs
     }
 

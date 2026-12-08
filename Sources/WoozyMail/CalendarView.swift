@@ -196,10 +196,10 @@ private struct CalendarWord: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 // Squares where the theme's marks are squares.
-                let mark = RoundedRectangle(cornerRadius: ink.style.dots == .ink ? 0 : 5)
+                let mark = RoundedRectangle(cornerRadius: ink.style.dots == .ink || ink.style.loud?.squareMarks == true ? 0 : 5)
                 mark
-                    .fill(off ? .clear : color)
-                    .overlay(mark.strokeBorder(color, lineWidth: Stroke.focus))
+                    .fill(off ? .clear : ink.loudFill(color))
+                    .overlay(mark.strokeBorder(ink.style.loud == nil ? color : ink.eventEdge(color), lineWidth: Stroke.focus))
                     .frame(width: 10, height: 10)
                 Text(title).type(.note).foregroundStyle(off ? ink.secondary : ink.primary).lineLimit(1)
             }
@@ -238,7 +238,8 @@ struct DayNumber: View {
             .monospacedDigit()
             .foregroundStyle(isToday ? ink.onAccent : (outside ? (faded ? ink.secondary.opacity(0.55) : ink.secondary) : ink.primary))
             .frame(width: Self.size, height: Self.size)
-            .background(Circle().fill(isToday ? ink.accent : (washed ? ink.wash : (hovering ? ink.hover : .clear))))
+            .background(ink.mark.fill(isToday ? ink.accent : (washed ? ink.wash : (hovering ? ink.hover : .clear))))
+            .loudMarkEdge(ink, on: isToday)
             .animation(Moves.hover, value: hovering)
     }
 }
@@ -1115,8 +1116,9 @@ private struct FormAllDayGhost: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RunShape(openLeading: ends.leading, openTrailing: ends.trailing, radius: ink.radius.compact).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
-                    .overlay(RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.focus, radius: ink.radius.compact).stroke(color, lineWidth: Stroke.focus))
+                    .loudWords(ink)
+                    .background(RunShape(openLeading: ends.leading, openTrailing: ends.trailing, radius: ink.radius.compact).fill(ink.style.loud == nil ? color.opacity(EventLook.tint(dark: ink.isDark)) : ink.loudFill(color)))
+                    .overlay(RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.focus, radius: ink.radius.compact).stroke(ink.eventEdge(color), lineWidth: Stroke.focus))
                     .padding(.leading, ends.leading ? -2 : 0)
                     .padding(.trailing, ends.trailing ? -2 : 0)
                     // Every day's piece is named, so the card can sit clear of the whole bar.
@@ -1170,8 +1172,9 @@ private struct Ghost: View {
         .padding(.vertical, height > 26 ? 4 : 1)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(height: height, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(color.opacity(EventLook.tint(dark: ink.isDark))))
-        .overlay(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).strokeBorder(color, lineWidth: Stroke.focus))
+        .loudWords(ink)
+        .background(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).fill(ink.style.loud == nil ? color.opacity(EventLook.tint(dark: ink.isDark)) : ink.loudFill(color)))
+        .overlay(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous).strokeBorder(ink.eventEdge(color), lineWidth: Stroke.focus))
         // Lifted off the grid: it is not there yet.
         .elevation(.floating, radius: ink.radius.compact, fill: ink.paper)
         .allowsHitTesting(false)
@@ -1241,17 +1244,21 @@ struct EventBlockFace: View {
         .padding(.horizontal, 6)
         .padding(.vertical, height > 26 ? Space.xs : 1)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1) * ink.eventFill)).background(shape.fill(ink.paper)))
-        .eventRules(color)
+        .loudWords(ink)
+        .background(shape.fill(ink.eventTint(color, look.fill * (hovering ? 1.3 : 1))).background(shape.fill(ink.paper)))
+        .eventRules(color, dashed: look.dashed && !open)
         .overlay {
             if look.dashed && !open {
-                shape.strokeBorder(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
+                // A loud style dashes the block's own outline instead (`eventRules`).
+                if ink.style.loud == nil { shape.strokeBorder(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash)) }
             } else {
-                shape.strokeBorder(open ? color : color.opacity(ink.increaseContrast && !event.isFree ? 0.9 : 0), lineWidth: open ? Stroke.ring : Stroke.outline)
+                shape.strokeBorder(open ? ink.eventEdge(color) : color.opacity(ink.increaseContrast && !event.isFree && ink.style.loud == nil ? 0.9 : 0),
+                                   lineWidth: open ? ink.eventRingWidth : Stroke.outline)
             }
         }
-        .overlay { if cascaded { shape.strokeBorder(ink.paper, lineWidth: 1) } }
+        .overlay { if cascaded { shape.strokeBorder(ink.style.loud == nil ? ink.paper : ink.eventEdge(ink.paper), lineWidth: 1) } }
         .clipShape(shape)
+        .hardShadow(ink, shape: shape, on: ink.eventStands(look.fill))
     }
 
     private func words(_ look: EventLook, lines: Int, details: [String]) -> some View {
@@ -1346,16 +1353,21 @@ private struct EventChip: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1) * ink.eventFill)))
-                .eventRules(color)
+                .loudWords(ink)
+                .background(shape.fill(ink.eventTint(color, look.fill * (hovering ? 1.3 : 1))))
+                .eventRules(color, dashed: look.dashed && !open)
                 .overlay {
                     if look.dashed && !open {
-                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.outline, radius: ink.radius.compact)
-                            .stroke(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
+                        if ink.style.loud == nil {
+                            RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.outline, radius: ink.radius.compact)
+                                .stroke(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
+                        }
                     } else if open {
-                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: Stroke.ring, radius: ink.radius.compact).stroke(color, lineWidth: Stroke.ring)
+                        RunOutline(openLeading: ends.leading, openTrailing: ends.trailing, lineWidth: ink.eventRingWidth, radius: ink.radius.compact)
+                            .stroke(ink.eventEdge(color), lineWidth: ink.eventRingWidth)
                     }
                 }
+                .hardShadow(ink, shape: shape, on: ink.eventStands(look.fill))
                 .contentShape(Rectangle())
         }
         .padding(.leading, ends.leading ? -2 : 0)

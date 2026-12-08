@@ -564,7 +564,7 @@ private struct WiresView: View {
         let added = geometry.wires.filter { !$0.link.isGhost && isNew($0) }
         let plain = geometry.wires.filter { !$0.link.isGhost && !isNew($0) }
         Canvas { context, _ in
-            let style = StrokeStyle(lineWidth: Self.line, lineCap: .round, lineJoin: .round)
+            let style = StrokeStyle(lineWidth: ink.style.loud == nil ? Self.line : 3, lineCap: .round, lineJoin: .round)
             func path(_ wires: [FlowGeometry.Wire]) -> Path {
                 var p = Path()
                 for w in wires { p.addPath(Self.path(w.points)) }
@@ -573,7 +573,7 @@ private struct WiresView: View {
             context.stroke(path(ghosts), with: .color(ink.secondary.opacity(Opacity.disabled / 2)), style: style)
             context.stroke(path(plain.filter(\.link.done)), with: .color(ink.doneMark), style: style)
             let waiting = path(plain.filter { !$0.link.done })
-            context.stroke(waiting, with: .color(ink.secondary.opacity(0.42)), style: style)
+            context.stroke(waiting, with: .color(ink.style.loud == nil ? ink.secondary.opacity(0.42) : ink.primary), style: style)
             context.stroke(path(added), with: .color(ink.accent), style: style)
         }
         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -1243,6 +1243,10 @@ struct MarkerFace<S: InsettableShape>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if ink.style.loud != nil { LoudMarker(state: state) } else { classic }
+    }
+
+    private var classic: some View {
         ZStack {
             shape.fill(state == .done ? ink.doneMark : ink.raised)
             switch state {
@@ -1276,7 +1280,7 @@ private struct IdeaChip: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let face = HStack(spacing: Space.s) {
-            Circle().strokeBorder(ink.secondary, style: StrokeStyle(lineWidth: Stroke.focus, dash: [2, 2])).frame(width: 10, height: 10)
+            ink.mark.strokeBorder(ink.secondary, style: StrokeStyle(lineWidth: Stroke.focus, dash: [2, 2])).frame(width: 10, height: 10)
             Text(idea.title).type(.note).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.tail)
         }
         .padding(.horizontal, Edge.word)

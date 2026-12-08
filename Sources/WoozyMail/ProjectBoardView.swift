@@ -103,9 +103,11 @@ private struct BoardCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Space.s + Space.hair)
         .padding(.horizontal, Edge.hang)
-        .background(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous).fill(ink.style.cards == .ruled ? (hovering ? ink.hover : .clear) : (hovering ? ink.hover : ink.wash)))
+        .background(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous).fill(ink.style.cards == .ruled ? (hovering ? ink.hover : .clear) : (hovering ? ink.hover : (ink.style.loud == nil ? ink.wash : .clear))))
         // A ruled style: the card is an outline.
         .overlay { if ink.style.cards == .ruled { Rectangle().strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+        // Loud blocks: the card is a raised block, outlined on its hard shadow.
+        .loudBlock(ink, fill: ink.raised, shape: RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous), words: false)
         .onHover { hovering = $0 }
         .liveOnly {
             $0.onDrag {

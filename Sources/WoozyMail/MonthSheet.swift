@@ -157,7 +157,8 @@ private struct MonthLine: View {
         Button { calendar.open(event) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if !event.isAllDay {
-                    Circle().fill(look.dashed ? .clear : color).overlay(Circle().strokeBorder(color, lineWidth: Stroke.outline)).frame(width: 7, height: 7)
+                    ink.mark.fill(look.dashed ? .clear : ink.style.loud == nil ? color : ink.loudFill(color))
+                        .overlay(ink.mark.strokeBorder(ink.style.loud == nil ? color : ink.eventEdge(color), lineWidth: Stroke.outline)).frame(width: 7, height: 7)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
                 }
                 Text(event.title).type(.small, .medium).foregroundStyle(ink.primary)
@@ -166,8 +167,10 @@ private struct MonthLine: View {
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(shape.fill(event.isAllDay ? color.opacity(look.fill * (hovering ? 1.3 : 1) * ink.eventFill) : (hovering ? ink.hover : .clear)))
-            .overlay(shape.strokeBorder(open ? color : .clear, lineWidth: Stroke.focus))
+            .loudWords(ink, on: event.isAllDay)
+            .background(shape.fill(event.isAllDay ? ink.eventTint(color, look.fill * (hovering ? 1.3 : 1)) : (hovering ? ink.hover : .clear)))
+            .blockOutline(ink, shape: shape, on: event.isAllDay && ink.style.loud != nil)
+            .overlay(shape.strokeBorder(open ? ink.eventEdge(color) : .clear, lineWidth: Stroke.focus))
             .contentShape(shape)
         }
         .buttonStyle(RowPressStyle(radius: ink.radius.compact))

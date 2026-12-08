@@ -156,12 +156,13 @@ struct ProjectIcon: View {
             case .none: Text(initial).type(size == .column ? .note : .small, .semibold)
             }
         }
-        .foregroundStyle(tint)
+        .foregroundStyle(ink.style.loud?.words ?? tint)
         .pictureTreatment(ink.style)
         .frame(width: size.side, height: size.side)
+        .loudBlock(ink, fill: ink.loudFill(tint), shape: shape, words: false)
         // A ruled style has no fills: the tile is a hairline box.
         .background { if ink.style.cards == .ruled { shape.strokeBorder(ink.rule, lineWidth: ink.hairline) } else { shape.fill(tint.opacity(ink.isDark ? 0.22 : 0.14)) } }
-        .overlay { if ink.increaseContrast { shape.strokeBorder(tint, lineWidth: ink.hairline) } }
+        .overlay { if ink.increaseContrast && ink.style.loud == nil { shape.strokeBorder(tint, lineWidth: ink.hairline) } }
         .accessibilityHidden(true)
     }
 

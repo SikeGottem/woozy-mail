@@ -63,7 +63,7 @@ struct TasksList: View {
         return HStack(alignment: .top, spacing: 0) {
             ZStack {
                 IconButton(icon: done ? "checkmark.circle.fill" : (item.inProgress ? "circle.dotted" : "circle"),
-                           label: done ? "Done" : "Tick off \(item.title)", help: done ? "Done" : "Tick it off", on: done, onColour: ink.green) {
+                           label: done ? "Done" : "Tick off \(item.title)", help: done ? "Done" : "Tick it off", on: done, onColour: ink.green, tick: true) {
                     tasks.tick(item)
                 }
                 .disabled(done)
