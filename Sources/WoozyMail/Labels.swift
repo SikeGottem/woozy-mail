@@ -40,14 +40,20 @@ enum Words {
         return ["\(lead), and \(more) more today", "\(lead), and \(more) more", lead]
     }
 
-    /// "3 pm", "3:30 pm", Sydney time.
-    static func clock(_ date: Date) -> String {
+    /// "3 pm", "3:30 pm", Sydney time; "15:00", "15:30" on a 24-hour clock.
+    static func clock(_ date: Date) -> String { clock(date, style: ClockWords.style) }
+
+    static func clock(_ date: Date, style: ClockStyle) -> String {
         let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
-        return readableTime(String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)) ?? clockTime(date)
+        return readableTime(String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0), style: style) ?? clockTime(date, style: style)
     }
 
-    /// "3 to 4:30 pm", "11:30 am to 1 pm". With `minutes`, every time has them: "3:00 to 4:30 pm".
-    static func span(_ start: Date, _ end: Date, minutes: Bool = false) -> String {
+    /// "3 to 4:30 pm", "11:30 am to 1 pm". With `minutes`, every time has them: "3:00 to 4:30 pm". On a 24-hour clock every time
+    /// has its minutes: "15:00 to 16:30".
+    static func span(_ start: Date, _ end: Date, minutes: Bool = false) -> String { span(start, end, minutes: minutes, style: ClockWords.style) }
+
+    static func span(_ start: Date, _ end: Date, minutes: Bool = false, style: ClockStyle) -> String {
+        if style == .twentyFourHour { return "\(clockTime(start, style: style)) to \(clockTime(end, style: style))" }
         func bits(_ date: Date) -> (clock: String, half: String) {
             let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
             let hour = parts.hour ?? 0, minute = parts.minute ?? 0
@@ -174,13 +180,18 @@ enum Words {
     }
 }
 
-/// "2:02 pm", Sydney time.
-func clockTime(_ date: Date) -> String {
+/// "2:02 pm", Sydney time; "14:02" on a 24-hour clock.
+func clockTime(_ date: Date) -> String { clockTime(date, style: ClockWords.style) }
+
+func clockTime(_ date: Date, style: ClockStyle) -> String {
     let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
-    return clockTime(hour: parts.hour ?? 0, minute: parts.minute ?? 0)
+    return clockTime(hour: parts.hour ?? 0, minute: parts.minute ?? 0, style: style)
 }
 
-func clockTime(hour: Int, minute: Int) -> String {
+func clockTime(hour: Int, minute: Int) -> String { clockTime(hour: hour, minute: minute, style: ClockWords.style) }
+
+func clockTime(hour: Int, minute: Int, style: ClockStyle) -> String {
+    if style == .twentyFourHour { return String(format: "%02d:%02d", hour, minute) }
     let twelve = hour % 12 == 0 ? 12 : hour % 12
     return String(format: "%d:%02d %@", twelve, minute, hour < 12 ? "am" : "pm")
 }
@@ -247,15 +258,18 @@ func deadlineLabel(_ deadline: BriefDeadline, now: Date) -> DeadlineLabel? {
     deadlineLabel(day: deadline.date, time: deadline.time, now: now)
 }
 
-/// "17:00" to "5 pm", "09:30" to "9:30 am".
-func readableTime(_ hhmm: String) -> String? {
+/// "17:00" to "5 pm", "09:30" to "9:30 am"; on a 24-hour clock "17:00" and "09:30" as they are.
+func readableTime(_ hhmm: String) -> String? { readableTime(hhmm, style: ClockWords.style) }
+
+func readableTime(_ hhmm: String, style: ClockStyle) -> String? {
     let bits = hhmm.split(separator: ":").compactMap { Int($0) }
     guard bits.count == 2, (0 ... 23).contains(bits[0]), (0 ... 59).contains(bits[1]) else { return nil }
+    if style == .twentyFourHour { return clockTime(hour: bits[0], minute: bits[1], style: style) }
     if bits[1] == 0 {
         let twelve = bits[0] % 12 == 0 ? 12 : bits[0] % 12
         return "\(twelve) \(bits[0] < 12 ? "am" : "pm")"
     }
-    return clockTime(hour: bits[0], minute: bits[1])
+    return clockTime(hour: bits[0], minute: bits[1], style: style)
 }
 
 // MARK: - Rows
@@ -421,13 +435,19 @@ func noBriefWords(_ row: InboxRow, engine: EngineStatus, reader: Reader) -> Stri
     }
 }
 
-/// The Dock icon's badge: how many unread emails need you, or nil when none do.
+/// The Dock icon's badge: how many unread emails need you (or, as Settings picks, every unread email, or nothing), or nil when
+/// there are none.
 enum Badge {
-    static func label(for snapshot: InboxSnapshot) -> String? { label(for: snapshot.rows) }
+    static func label(for snapshot: InboxSnapshot, mode: DockBadge = .needsYou) -> String? { label(for: snapshot.rows, mode: mode) }
 
     /// The same for rows that already carry what was changed here (marked handled), so the badge follows at once.
-    static func label(for rows: [InboxRow]) -> String? {
-        let count = groupRows(rows).need.filter(\.thread.isUnread).count
+    static func label(for rows: [InboxRow], mode: DockBadge = .needsYou) -> String? {
+        let count: Int
+        switch mode {
+        case .needsYou: count = groupRows(rows).need.filter(\.thread.isUnread).count
+        case .allUnread: count = rows.filter(\.thread.isUnread).count
+        case .off: count = 0
+        }
         return count > 0 ? "\(count)" : nil
     }
 }

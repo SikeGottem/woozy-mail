@@ -1,4 +1,4 @@
-// Where the user was, remembered between launches: the side last on show (saved, but a launch always opens on Home), the list's filter and account filter, the receipts fold, and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
+// Where the user was, remembered between launches: the side last on show (saved; a launch opens on it only when Settings' Opens on says Where you left off), the list's filter and account filter, the receipts fold, and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
 import AppKit
 import Foundation
 import SwiftUI
@@ -35,6 +35,17 @@ struct AppState: Codable, Equatable {
 }
 
 extension AppModel {
+    /// The side a saved state names, nil for none it knows.
+    static func mode(named name: String) -> Mode? {
+        switch name {
+        case "home": .home
+        case "mail": .mail
+        case "calendar": .calendar
+        case "tasks": .tasks
+        default: nil
+        }
+    }
+
     /// The state as it is now, to be saved.
     var currentState: AppState {
         AppState(mode: mode == .home ? "home" : mode == .calendar ? "calendar" : mode == .tasks ? "tasks" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
@@ -51,6 +62,8 @@ extension AppModel {
     /// app opens on Home (or what the launch asked for), whatever was on show when it quit.
     func restoreState() {
         guard let defaults = stateDefaults, let saved = AppState.load(from: defaults) else { return }
+        // Kept aside for Settings' "Opens on: Where you left off"; only `startOnLaunch` acts on it.
+        savedMode = Self.mode(named: saved.mode)
         restoring = true
         defer { restoring = false }
         if let kept = ListFilter(rawValue: saved.filter) { filter = kept }

@@ -546,8 +546,21 @@ final class AppModel {
     /// True while the app is the active one: the calendar's ten-minute fetch runs then, on either side.
     var appActive = true
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
-    /// True in the live app only: the Dock icon shows how many unread emails need you.
+    /// True in the live app only: the Dock icon shows how many unread emails need you (or what Settings' Dock badge says).
     var setsDockBadge = false
+    /// True in the app (live and demo): Settings' clock choice is worn by every time word. Tests and pictures leave the words at
+    /// 12-hour, so none of them changes another's.
+    @ObservationIgnored var appliesClockEverywhere = false
+    /// Turns the updater's daily check on or off. Set by the app when it has an updater (the packaged app only).
+    @ObservationIgnored var setsUpdateChecks: ((Bool) -> Void)?
+    /// The side saved at the last quit, read by `restoreState` for Settings' "Opens on: Where you left off".
+    @ObservationIgnored var savedMode: Mode?
+    /// Mail Accounts' model, one for the window and Settings' Accounts page, so each sees what the other changed. Made by the app
+    /// on first use; stills set an offline one; tests and the bare model have none, and the page says so.
+    var accountsSettings: MailAccountsModel?
+    @ObservationIgnored var makeAccountsSettings: (() -> MailAccountsModel)?
+    /// The Settings page last on show, for this session: Settings opens on it again.
+    var settingsPage: SettingsPage = .general
     /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when it is the task list shared with the to-do bar.
     var todoName = "Woozy Todo"
     /// A newer version the updater found by itself and the person has not looked at yet: the title bar offers it.
@@ -579,6 +592,9 @@ final class AppModel {
 
     /// Where the side, filter and calendar period are remembered. Nil in tests and pictures.
     let stateDefaults: UserDefaults?
+    /// Settings' choices, kept in `stateDefaults` (so in memory only in the demo, tests and pictures). The one store: the calendar,
+    /// projects and compose models are handed this same instance. See Preferences.swift for how the rest of the app reads it.
+    let preferences: Preferences
     /// The theme the app wears. Read from `stateDefaults` at once, so a launch never shows Classic first.
     var themeID: String = Theme.classic.id
     /// A picked accent colour ("#RRGGBB") worn on every theme, or nil for the theme's own. Read from `stateDefaults` at once.
@@ -665,6 +681,7 @@ final class AppModel {
         self.projects.useDefaults(defaults)
         self.clock = clock
         self.stateDefaults = defaults
+        self.preferences = Preferences(defaults: defaults)
         self.themeID = Self.savedTheme(defaults)
         self.accentHex = Self.savedAccent(defaults)
         self.draftStore = drafts
@@ -688,6 +705,10 @@ final class AppModel {
         }
         self.calendar.isShowing = { [weak self] in self?.mode == .calendar }
         self.calendar.showCalendar = { [weak self] in self?.show(.calendar) }
+        self.calendar.preferences = preferences
+        self.projects.preferences = preferences
+        self.compose.preferences = preferences
+        preferences.onChange { [weak self] key in self?.preferenceChanged(key) }
         if drafts != nil {
             loadDrafts()
             watchDrafts()
@@ -792,7 +813,7 @@ final class AppModel {
         }
         // A newer message from someone else ends a handled mark, so the email can need him again.
         pruneHandled(next)
-        if setsDockBadge { NSApp.dockTile.badgeLabel = Badge.label(for: next.rows.map(withHandled)) }
+        updateDockBadge()
         for (key, link) in recentLinks {
             if let row = next.rows.first(where: { $0.id == key }), let current = row.link, current.done || !link.done { recentLinks[key] = nil }
         }

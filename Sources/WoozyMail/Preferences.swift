@@ -1,0 +1,491 @@
+// The preference store: every choice Settings offers beyond the theme, accent, Home and the profile, one typed property each, kept in the app's defaults under "prefs." keys (in memory for the demo, stills and tests), with one table of keys and defaults and the list of choices not wired yet.
+import Foundation
+import Observation
+import WoozyMailCore
+
+// MARK: - How the rest of the app reaches the store
+//
+// The plumbing rule, for everyone who wires a behaviour to a preference:
+//
+// 1. There is one store, `AppModel.preferences`, made in AppModel's init from the same defaults the model is given (nil in the
+//    demo, stills and tests, so nothing is kept). AppModel hands that same instance to the models inside the app target at once:
+//    `calendar.preferences`, `projects.preferences` and `compose.preferences` are already set. A model reads the property at the
+//    moment it acts (the length of a new event when the form opens, the sort when the table is drawn) and never copies a value
+//    at init, so a change in Settings applies from the next action on, with no relaunch and no message to send.
+// 2. Code outside the WoozyMail target cannot see this type (the mail service, the providers): AppModel pushes the value to it,
+//    from `preferences.onChange { key in … }`, once at launch and on each change. Views read the properties directly; the store
+//    is @Observable, so they redraw.
+// 3. Wiring a behaviour never changes this file's shape: read the property, then take its key out of `Preferences.notWiredYet`,
+//    which is what un-greys its row in Settings. A new preference is one case in `Key` (its page, its default) and one typed
+//    property; the defaults table is `Key.fallback`, and the tests walk it.
+// 4. Every default is exactly what the app did before Settings had the choice, so with nothing changed nothing changes.
+
+/// The pages of Settings, in the order their tabs run.
+enum SettingsPage: String, CaseIterable, Hashable, Sendable {
+    case general, accounts, mail, calendar, tasks, writing, appearance, shortcuts
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .accounts: "Accounts"
+        case .mail: "Mail"
+        case .calendar: "Calendar"
+        case .tasks: "Tasks"
+        case .writing: "Writing"
+        case .appearance: "Appearance"
+        case .shortcuts: "Shortcuts"
+        }
+    }
+}
+
+/// A value a preference holds, written to the defaults as a short string so every key reads the same way.
+protocol PreferenceValue: Equatable {
+    init?(preference: String)
+    var preference: String { get }
+}
+
+extension Bool: PreferenceValue {
+    init?(preference: String) {
+        switch preference {
+        case "true": self = true
+        case "false": self = false
+        default: return nil
+        }
+    }
+    var preference: String { self ? "true" : "false" }
+}
+
+extension Int: PreferenceValue {
+    init?(preference: String) { self.init(preference) }
+    var preference: String { String(self) }
+}
+
+/// A choice of a few, with the words Settings shows for each.
+protocol PreferenceChoice: PreferenceValue, CaseIterable, Hashable, RawRepresentable where RawValue == String, AllCases == [Self] {
+    var title: String { get }
+}
+
+extension PreferenceChoice {
+    init?(preference: String) { self.init(rawValue: preference) }
+    var preference: String { rawValue }
+}
+
+/// "Whichever was used last" or one thing picked by its id (an account, a calendar).
+enum LastOrPicked: PreferenceValue, Hashable, Sendable {
+    case lastUsed
+    case picked(String)
+
+    init?(preference: String) {
+        if preference == "lastUsed" { self = .lastUsed } else if preference.isEmpty { return nil } else { self = .picked(preference) }
+    }
+
+    var preference: String {
+        switch self {
+        case .lastUsed: "lastUsed"
+        case .picked(let id): id
+        }
+    }
+
+    /// The id picked, nil for "last used".
+    var id: String? { if case .picked(let id) = self { id } else { nil } }
+}
+
+// MARK: - The choices
+
+/// Where the app opens. `home` is where it always opened: Home when Home is shown, else Mail.
+enum OpensOn: String, PreferenceChoice, Sendable {
+    case home, mail, calendar, tasks, lastUsed
+    var title: String {
+        switch self {
+        case .home: "Home"
+        case .mail: "Mail"
+        case .calendar: "Calendar"
+        case .tasks: "Tasks"
+        case .lastUsed: "Where you left off"
+        }
+    }
+}
+
+/// What the Dock icon's badge counts.
+enum DockBadge: String, PreferenceChoice, Sendable {
+    case needsYou, allUnread, off
+    var title: String {
+        switch self {
+        case .needsYou: "Unread mail that needs you"
+        case .allUnread: "All unread mail"
+        case .off: "No badge"
+        }
+    }
+}
+
+/// How times are written. Read by the time words in Labels.swift through `ClockWords.style`.
+enum ClockStyle: String, PreferenceChoice, Sendable {
+    case twelveHour, twentyFourHour
+    var title: String { self == .twelveHour ? "12-hour, 2:30 pm" : "24-hour, 14:30" }
+}
+
+/// Where an archive from the open email lands.
+enum AfterArchive: String, PreferenceChoice, Sendable {
+    case nextEmail, backToList, automatic
+    var title: String {
+        switch self {
+        case .nextEmail: "The next email"
+        case .backToList: "Back to the list"
+        case .automatic: "Next when wide, the list when narrow"
+        }
+    }
+}
+
+enum ReplyDefault: String, PreferenceChoice, Sendable {
+    case replyAll, reply
+    var title: String { self == .replyAll ? "Everyone on the email" : "Only the sender" }
+}
+
+enum RemoteImages: String, PreferenceChoice, Sendable {
+    case load, block
+    var title: String { self == .load ? "Load them" : "Don't load them" }
+}
+
+/// The list's filter when the app opens.
+enum OpeningFilter: String, PreferenceChoice, Sendable {
+    case lastUsed, all, unread, important
+    var title: String {
+        switch self {
+        case .lastUsed: "Where you left off"
+        case .all: "All"
+        case .unread: "Unread"
+        case .important: "Important"
+        }
+    }
+}
+
+/// Receipts and newsletters' fold when the app opens.
+enum ReceiptsStart: String, PreferenceChoice, Sendable {
+    case lastUsed, folded, open
+    var title: String {
+        switch self {
+        case .lastUsed: "As you left them"
+        case .folded: "Folded away"
+        case .open: "Open"
+        }
+    }
+}
+
+/// Who writes replies ahead and on request.
+enum DraftWriter: String, PreferenceChoice, Sendable {
+    case claudeWhenAvailable, onDeviceOnly
+    var title: String { self == .claudeWhenAvailable ? "Claude, when it's set up" : "Only the model on this Mac" }
+}
+
+enum WeekStart: String, PreferenceChoice, Sendable {
+    case monday, sunday, saturday
+    var title: String {
+        switch self {
+        case .monday: "Monday"
+        case .sunday: "Sunday"
+        case .saturday: "Saturday"
+        }
+    }
+    /// `Calendar.firstWeekday`: 1 is Sunday.
+    var firstWeekday: Int {
+        switch self {
+        case .sunday: 1
+        case .monday: 2
+        case .saturday: 7
+        }
+    }
+}
+
+enum CalendarOpensOn: String, PreferenceChoice, Sendable {
+    case lastUsed, day, week, month
+    var title: String {
+        switch self {
+        case .lastUsed: "Where you left off"
+        case .day: "Day"
+        case .week: "Week"
+        case .month: "Month"
+        }
+    }
+}
+
+/// A new event's length: the last one picked, or a set number of minutes.
+enum EventLength: String, PreferenceChoice, Sendable {
+    case lastUsed, thirty = "30", sixty = "60", ninety = "90", twoHours = "120"
+    var title: String {
+        switch self {
+        case .lastUsed: "The last length you picked"
+        case .thirty: "30 min"
+        case .sixty: "1 h"
+        case .ninety: "1 h 30 min"
+        case .twoHours: "2 h"
+        }
+    }
+    /// Nil for the last length picked.
+    var minutes: Int? { Int(rawValue) }
+}
+
+enum TasksOpenOn: String, PreferenceChoice, Sendable {
+    case tree, table, board, lastUsed
+    var title: String {
+        switch self {
+        case .tree: "Tree"
+        case .table: "Table"
+        case .board: "Board"
+        case .lastUsed: "Where you left off"
+        }
+    }
+}
+
+/// Which way a project's tree runs for projects never set one way: the last way picked, or one way.
+enum TreeDirection: String, PreferenceChoice, Sendable {
+    case lastUsed, horizontal, vertical
+    var title: String {
+        switch self {
+        case .lastUsed: "The last way you picked"
+        case .horizontal: "Left to right"
+        case .vertical: "Top to bottom"
+        }
+    }
+    /// Nil for the last way picked.
+    var axis: FlowAxis? { FlowAxis(rawValue: rawValue) }
+}
+
+extension ProjectsModel.TableSort: PreferenceChoice {
+    var title: String { label }
+}
+
+// MARK: - The store
+
+@MainActor
+@Observable
+final class Preferences {
+    /// Every preference: its key in the defaults, its Settings page and its default. The one table tests walk.
+    enum Key: String, CaseIterable, Sendable {
+        // General
+        case opensOn = "prefs.opensOn"
+        case dockBadge = "prefs.dockBadge"
+        case clock = "prefs.clock"
+        case checksForUpdates = "prefs.checksForUpdates"
+        // Mail
+        case undoSendSeconds = "prefs.undoSendSeconds"
+        case undoSeconds = "prefs.undoSeconds"
+        case afterArchive = "prefs.afterArchive"
+        case marksReadOnOpen = "prefs.marksReadOnOpen"
+        case replyDefault = "prefs.replyDefault"
+        case remoteImages = "prefs.remoteImages"
+        case plainTextFirst = "prefs.plainTextFirst"
+        case refreshSeconds = "prefs.refreshSeconds"
+        case openingFilter = "prefs.openingFilter"
+        case receiptsStartOpen = "prefs.receiptsStartOpen"
+        case snoozeMorningHour = "prefs.snoozeMorningHour"
+        case snoozeWeekendHour = "prefs.snoozeWeekendHour"
+        case snoozeLaterHours = "prefs.snoozeLaterHours"
+        case newMailFrom = "prefs.newMailFrom"
+        // Writing
+        case draftsAhead = "prefs.draftsAhead"
+        case draftWriter = "prefs.draftWriter"
+        // Calendar
+        case weekStart = "prefs.weekStart"
+        case calendarOpensOn = "prefs.calendarOpensOn"
+        case eventLength = "prefs.eventLength"
+        case newEventHour = "prefs.newEventHour"
+        case dayStartsHour = "prefs.dayStartsHour"
+        case newEventCalendar = "prefs.newEventCalendar"
+        // Tasks
+        case tasksOpenOn = "prefs.tasksOpenOn"
+        case treeDirection = "prefs.treeDirection"
+        case tableSort = "prefs.tableSort"
+
+        var page: SettingsPage {
+            switch self {
+            case .opensOn, .dockBadge, .clock, .checksForUpdates: .general
+            case .undoSendSeconds, .undoSeconds, .afterArchive, .marksReadOnOpen, .replyDefault, .remoteImages, .plainTextFirst,
+                 .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours,
+                 .newMailFrom: .mail
+            case .draftsAhead, .draftWriter: .writing
+            case .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .newEventCalendar: .calendar
+            case .tasksOpenOn, .treeDirection, .tableSort: .tasks
+            }
+        }
+
+        /// The default, as it is written in the defaults: what the app did before Settings had the choice.
+        var fallback: String {
+            switch self {
+            case .opensOn: OpensOn.home.preference
+            case .dockBadge: DockBadge.needsYou.preference
+            case .clock: ClockStyle.twelveHour.preference
+            case .checksForUpdates: true.preference
+            case .undoSendSeconds: 8.preference
+            case .undoSeconds: 7.preference
+            case .afterArchive: AfterArchive.automatic.preference
+            case .marksReadOnOpen: true.preference
+            case .replyDefault: ReplyDefault.replyAll.preference
+            case .remoteImages: RemoteImages.load.preference
+            case .plainTextFirst: false.preference
+            case .refreshSeconds: 30.preference
+            case .openingFilter: OpeningFilter.lastUsed.preference
+            case .receiptsStartOpen: ReceiptsStart.lastUsed.preference
+            case .snoozeMorningHour: 8.preference
+            case .snoozeWeekendHour: 9.preference
+            case .snoozeLaterHours: 3.preference
+            case .newMailFrom: LastOrPicked.lastUsed.preference
+            case .draftsAhead: true.preference
+            case .draftWriter: DraftWriter.claudeWhenAvailable.preference
+            case .weekStart: WeekStart.monday.preference
+            case .calendarOpensOn: CalendarOpensOn.lastUsed.preference
+            case .eventLength: EventLength.lastUsed.preference
+            case .newEventHour: 9.preference
+            case .dayStartsHour: 7.preference
+            case .newEventCalendar: LastOrPicked.lastUsed.preference
+            case .tasksOpenOn: TasksOpenOn.tree.preference
+            case .treeDirection: TreeDirection.lastUsed.preference
+            case .tableSort: ProjectsModel.TableSort.treeOrder.preference
+            }
+        }
+
+        /// The only numbers a numeric key may hold; a kept value outside them reads as the default. Nil: not a number.
+        var numbers: [Int]? {
+            switch self {
+            case .undoSendSeconds: [0, 5, 8, 15, 30]
+            case .undoSeconds: [5, 7, 10, 15]
+            case .refreshSeconds: [30, 60, 300, 900]
+            case .snoozeLaterHours: [1, 2, 3, 4, 6]
+            case .snoozeMorningHour, .snoozeWeekendHour, .newEventHour, .dayStartsHour: Array(0...23)
+            default: nil
+            }
+        }
+    }
+
+    /// Choices drawn in Settings but not acted on yet: each row whose key is here is greyed with "Coming in this update". Whoever
+    /// wires one takes its key out of this list, and nothing else in Settings changes.
+    static let notWiredYet: Set<Key> = [
+        // Mail
+        .undoSendSeconds, .undoSeconds, .afterArchive, .marksReadOnOpen, .replyDefault, .remoteImages, .plainTextFirst,
+        .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours,
+        // Writing
+        .draftWriter,
+        // Calendar
+        .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .newEventCalendar,
+        // Tasks
+        .tasksOpenOn, .treeDirection, .tableSort,
+    ]
+
+    static func isWired(_ key: Key) -> Bool { !notWiredYet.contains(key) }
+
+    /// Where the choices are kept. Nil keeps them in memory only.
+    @ObservationIgnored let defaults: UserDefaults?
+    /// The values set, as written; a key not here is at its default.
+    private var kept: [Key: String] = [:]
+    @ObservationIgnored private var listeners: [@MainActor (Key) -> Void] = []
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        for key in Key.allCases {
+            if let value = defaults?.string(forKey: key.rawValue) { kept[key] = value }
+        }
+    }
+
+    /// Called after a preference is set or reset, with its key. For pushing a value to code that can't read the store.
+    func onChange(_ listener: @escaping @MainActor (Key) -> Void) { listeners.append(listener) }
+
+    /// The value for a key: what was set, if it reads as this type (and, for a number, is one of its choices), else the default.
+    func value<T: PreferenceValue>(_ key: Key, as type: T.Type = T.self) -> T {
+        if let written = kept[key], Self.allows(written, for: key), let value = T(preference: written) { return value }
+        guard let fallback = T(preference: key.fallback) else { preconditionFailure("\(key.rawValue)'s default doesn't read as \(T.self)") }
+        return fallback
+    }
+
+    /// Sets a value at once and writes it through.
+    func set<T: PreferenceValue>(_ key: Key, _ value: T) {
+        let written = value.preference
+        guard kept[key] != written else { return }
+        kept[key] = written
+        defaults?.set(written, forKey: key.rawValue)
+        tell(key)
+    }
+
+    /// True when a key holds something other than its default.
+    func isChanged(_ key: Key) -> Bool { kept[key].map { $0 != key.fallback && Self.allows($0, for: key) } ?? false }
+
+    /// Puts one page's preferences back to their defaults.
+    func reset(_ page: SettingsPage) {
+        for key in Key.allCases where key.page == page { clear(key) }
+    }
+
+    func resetAll() {
+        for key in Key.allCases { clear(key) }
+    }
+
+    private func clear(_ key: Key) {
+        defaults?.removeObject(forKey: key.rawValue)
+        guard kept.removeValue(forKey: key) != nil else { return }
+        tell(key)
+    }
+
+    private func tell(_ key: Key) { for listener in listeners { listener(key) } }
+
+    private static func allows(_ written: String, for key: Key) -> Bool {
+        guard let numbers = key.numbers else { return true }
+        return Int(written).map(numbers.contains) ?? false
+    }
+
+    // MARK: General
+
+    var opensOn: OpensOn { get { value(.opensOn) } set { set(.opensOn, newValue) } }
+    var dockBadge: DockBadge { get { value(.dockBadge) } set { set(.dockBadge, newValue) } }
+    var clock: ClockStyle { get { value(.clock) } set { set(.clock, newValue) } }
+    var checksForUpdates: Bool { get { value(.checksForUpdates) } set { set(.checksForUpdates, newValue) } }
+
+    // MARK: Mail
+
+    /// How long Undo send holds a sent email back; 0 sends at once.
+    var undoSendSeconds: Int { get { value(.undoSendSeconds) } set { set(.undoSendSeconds, newValue) } }
+    /// How long the Undo after archive, star, snooze and the like stays offered.
+    var undoSeconds: Int { get { value(.undoSeconds) } set { set(.undoSeconds, newValue) } }
+    var afterArchive: AfterArchive { get { value(.afterArchive) } set { set(.afterArchive, newValue) } }
+    var marksReadOnOpen: Bool { get { value(.marksReadOnOpen) } set { set(.marksReadOnOpen, newValue) } }
+    var replyDefault: ReplyDefault { get { value(.replyDefault) } set { set(.replyDefault, newValue) } }
+    var remoteImages: RemoteImages { get { value(.remoteImages) } set { set(.remoteImages, newValue) } }
+    /// Designed emails open as their plain text.
+    var plainTextFirst: Bool { get { value(.plainTextFirst) } set { set(.plainTextFirst, newValue) } }
+    var refreshSeconds: Int { get { value(.refreshSeconds) } set { set(.refreshSeconds, newValue) } }
+    var openingFilter: OpeningFilter { get { value(.openingFilter) } set { set(.openingFilter, newValue) } }
+    var receiptsStartOpen: ReceiptsStart { get { value(.receiptsStartOpen) } set { set(.receiptsStartOpen, newValue) } }
+    /// Snooze's "Tomorrow morning" (and "Next week") hour.
+    var snoozeMorningHour: Int { get { value(.snoozeMorningHour) } set { set(.snoozeMorningHour, newValue) } }
+    /// Snooze's "This weekend" hour.
+    var snoozeWeekendHour: Int { get { value(.snoozeWeekendHour) } set { set(.snoozeWeekendHour, newValue) } }
+    /// How many hours on Snooze's "Later today" is.
+    var snoozeLaterHours: Int { get { value(.snoozeLaterHours) } set { set(.snoozeLaterHours, newValue) } }
+    /// The account a new email starts from: the one last sent from, or one account by its id.
+    var newMailFrom: LastOrPicked { get { value(.newMailFrom) } set { set(.newMailFrom, newValue) } }
+
+    // MARK: Writing
+
+    /// Replies are written ahead for mail that needs you.
+    var draftsAhead: Bool { get { value(.draftsAhead) } set { set(.draftsAhead, newValue) } }
+    var draftWriter: DraftWriter { get { value(.draftWriter) } set { set(.draftWriter, newValue) } }
+
+    // MARK: Calendar
+
+    var weekStart: WeekStart { get { value(.weekStart) } set { set(.weekStart, newValue) } }
+    var calendarOpensOn: CalendarOpensOn { get { value(.calendarOpensOn) } set { set(.calendarOpensOn, newValue) } }
+    var eventLength: EventLength { get { value(.eventLength) } set { set(.eventLength, newValue) } }
+    /// The start offered for a new event on a day that isn't today.
+    var newEventHour: Int { get { value(.newEventHour) } set { set(.newEventHour, newValue) } }
+    /// The first hour in view on a day that isn't today.
+    var dayStartsHour: Int { get { value(.dayStartsHour) } set { set(.dayStartsHour, newValue) } }
+    var newEventCalendar: LastOrPicked { get { value(.newEventCalendar) } set { set(.newEventCalendar, newValue) } }
+
+    // MARK: Tasks
+
+    var tasksOpenOn: TasksOpenOn { get { value(.tasksOpenOn) } set { set(.tasksOpenOn, newValue) } }
+    var treeDirection: TreeDirection { get { value(.treeDirection) } set { set(.treeDirection, newValue) } }
+    var tableSort: ProjectsModel.TableSort { get { value(.tableSort) } set { set(.tableSort, newValue) } }
+}
+
+/// How the time words are written app-wide. The live app sets it from `Preferences.clock`; the demo, stills and tests leave it at
+/// 12-hour, and the words functions take an explicit style for tests, so no test changes it for another.
+enum ClockWords {
+    nonisolated(unsafe) static var style: ClockStyle = .twelveHour
+}

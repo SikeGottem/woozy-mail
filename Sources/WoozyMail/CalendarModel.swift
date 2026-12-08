@@ -7,6 +7,10 @@ import WoozyMailCore
 @MainActor
 @Observable
 final class CalendarModel {
+    /// Settings' choices: the app's one store, handed in by AppModel (a store of its own, kept nowhere, when made alone). Read a
+    /// preference where it is acted on; never copy it at init. See Preferences.swift for the rule.
+    @ObservationIgnored var preferences = Preferences()
+
     /// The new-event and change-event form.
     struct Form: Equatable {
         /// The event being changed, or nil for a new one.

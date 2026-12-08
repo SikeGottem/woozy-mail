@@ -19,6 +19,8 @@ struct SetupState: Equatable {
     var showsThemes = false
     /// Opened from the command bar's Accent colour…: the card brings that row into view.
     var atAccent = false
+    /// The fields as they were saved, so Settings' Writing page knows whether Save has anything to save and Cancel anything to undo.
+    private(set) var savedFields: [String]
 
     init(_ profile: VoiceProfile, canCancel: Bool) {
         fullName = profile.fullName
@@ -26,7 +28,20 @@ struct SetupState: Equatable {
         formal = Self.oneLine(profile.formalSignOff)
         style = profile.style
         self.canCancel = canCancel
+        savedFields = [fullName, casual, formal, style]
     }
+
+    /// Something typed differs from what is saved.
+    var isChanged: Bool { [fullName, casual, formal, style] != savedFields }
+
+    /// The fields back as they were saved (Settings' Writing page, Cancel).
+    mutating func revert() {
+        fullName = savedFields[0]; casual = savedFields[1]; formal = savedFields[2]; style = savedFields[3]
+        casualTouched = false; formalTouched = false
+    }
+
+    /// What is typed now is what is saved.
+    mutating func markSaved() { savedFields = [fullName, casual, formal, style] }
 
     /// "Cheers,\nAlex C" as "Cheers, Alex C".
     static func oneLine(_ signOff: String) -> String { signOff.replacingOccurrences(of: ",\n", with: ", ").replacingOccurrences(of: "\n", with: " ") }
@@ -74,21 +89,35 @@ extension AppModel {
         setup = SetupState(guess, canCancel: false)
     }
 
-    /// From the app menu: the same card as Settings, the theme above what is saved now.
-    func openSetup(atAccent: Bool = false) {
-        guard setup == nil else { return }
+    /// Settings, from ⌘, (and the app menu), the rail's gear and the command bar: on the page last on show this session, or on
+    /// `page`. Accent colour… lands on Appearance with the accent row in view. Already open, it turns to that page; over the
+    /// first launch's question it does nothing.
+    func openSetup(atAccent: Bool = false, page: SettingsPage? = nil) {
+        let target = atAccent ? SettingsPage.appearance : page
+        if let open = setup {
+            guard open.showsThemes else { return }
+            if let target { settingsPage = target }
+            setup?.atAccent = atAccent
+            return
+        }
+        if let target { settingsPage = target }
         let now = profileURL.flatMap { VoiceProfile.load(from: $0) } ?? currentProfile()
         setup = SetupState(now, canCancel: true)
         setup?.showsThemes = true
         setup?.atAccent = atAccent
     }
 
+    /// Closes Settings (Done, Esc). Writing that was typed and not saved is let go, as Cancel always did.
     func cancelSetup() {
         guard setup?.canCancel == true else { return }
         setup = nil
     }
 
+    /// Settings' Writing page, Cancel: the name, sign-offs and style go back to what is saved, and Settings stays open.
+    func revertSetup() { setup?.revert() }
+
     /// Save on the card: kept in the app's own folder, and used from the next reply on. Replies already written keep their words.
+    /// The first launch's card closes; Settings stays open on its Writing page.
     func saveSetup() {
         guard let setup, setup.canSave else { return }
         let profile = setup.profile
@@ -102,7 +131,7 @@ extension AppModel {
             }
         }
         useProfile(profile)
-        self.setup = nil
+        if setup.showsThemes { self.setup?.markSaved() } else { self.setup = nil }
         showToast("Saved. Replies are signed \(SetupState.oneLine(profile.casualSignOff)).")
     }
 

@@ -18,6 +18,8 @@ struct RootView: View {
 
     var body: some View {
         RootBody(model: model, panes: panes, snapshotWidth: snapshotWidth, reduceMotion: reduceMotion)
+            // The time words read Settings' clock choice outside SwiftUI: a change draws every screen again, with the new words.
+            .id(model.preferences.clock)
             .overlay { SetupCard(model: model) }
             .inked()
             .environment(\.theme, model.themeID)
