@@ -1,4 +1,4 @@
-// The app model's side of Settings' choices: acting on a preference the moment it changes (the Dock badge, the clock words, the updater, writing ahead, the account new mail starts from), and opening Settings on a page.
+// The app model's side of Settings' choices: acting on a preference the moment it changes (the Dock badge, the clock words, the updater, writing ahead, the account new mail starts from, the week's first day), and opening Settings on a page.
 import AppKit
 import Foundation
 import WoozyMailCore
@@ -13,6 +13,7 @@ extension AppModel {
         case .checksForUpdates: setsUpdateChecks?(preferences.checksForUpdates)
         case .draftsAhead: if preferences.draftsAhead { schedulePredrafts() }
         case .newMailFrom: compose.preferredAccountChanged()
+        case .weekStart: calendar.weekStartChanged()
         default: break
         }
     }

@@ -256,14 +256,14 @@ private struct MiniMonth: View {
         let today = Sydney.calendar.startOfDay(for: calendar.now)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                ForEach(Array(["M", "T", "W", "T", "F", "S", "S"].enumerated()), id: \.offset) { _, letter in
+                ForEach(Array(calendar.preferences.weekStart.columnInitials.enumerated()), id: \.offset) { _, letter in
                     Text(letter).type(.tiny, .medium).foregroundStyle(ink.secondary).frame(maxWidth: .infinity)
                 }
             }
             .accessibilityHidden(true)
             ForEach(0..<6, id: \.self) { week in
                 let days = Array(grid[(week * 7)..<(week * 7 + 7)])
-                // A week scrolled off its Monday marks its days one by one instead of a whole row.
+                // A week scrolled off its first day marks its days one by one instead of a whole row.
                 let shown = calendar.span == .week && calendar.isAligned && days.first == calendar.periodStart
                 HStack(spacing: 0) {
                     ForEach(days, id: \.self) { day in
@@ -1435,8 +1435,11 @@ enum CardPlacement {
 
 // MARK: - One event
 
-/// A time range short enough for a narrow block: "7 – 8 am", "10 am – 12 pm", "6:30 – 9 pm".
-func shortRange(_ start: Date, _ end: Date) -> String {
+/// A time range short enough for a narrow block: "7 – 8 am", "10 am – 12 pm", "6:30 – 9 pm"; "07:00 – 08:00" on a 24-hour clock.
+func shortRange(_ start: Date, _ end: Date) -> String { shortRange(start, end, style: ClockWords.style) }
+
+func shortRange(_ start: Date, _ end: Date, style: ClockStyle) -> String {
+    if style == .twentyFourHour { return "\(clockTime(start, style: style)) – \(clockTime(end, style: style))" }
     func bits(_ date: Date) -> (clock: String, half: String) {
         let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
         let hour = parts.hour ?? 0, minute = parts.minute ?? 0

@@ -31,7 +31,7 @@ extension AppModel {
     var suggestionSpan: (start: Date, end: Date)? {
         guard let stated = openSuggestion, let day = Sydney.date(fromDay: stated.date), let time = stated.time,
               let start = CalendarModel.time(time, on: day) else { return nil }
-        let end = stated.endTime.flatMap { CalendarModel.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(3600)
+        let end = stated.endTime.flatMap { CalendarModel.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(calendar.statedEventLength)
         return (start, end)
     }
 

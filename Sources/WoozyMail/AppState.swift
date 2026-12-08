@@ -69,7 +69,8 @@ extension AppModel {
         if let kept = ListFilter(rawValue: saved.filter) { filter = kept }
         accountFilter = saved.account
         bulkOpen = saved.bulkOpen
-        if let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
+        // A fixed "Opens on" was applied when the calendar got its store; only "Where you left off" puts the saved span back.
+        if preferences.calendarOpensOn == .lastUsed, let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
         if let period = saved.period(now: now) { calendar.show(period) }
     }
 }

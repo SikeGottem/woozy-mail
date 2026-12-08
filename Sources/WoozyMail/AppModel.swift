@@ -1335,7 +1335,7 @@ final class AppModel {
                 if openKey == key { actionError = words } else { showToast(words, duration: .seconds(4)) }
                 return
             }
-            let made = try await service.addEvent(threadKey: key, event: event)
+            let made = try await service.addEvent(threadKey: key, event: calendar.withStatedEnd(event))
             recentEvents[key] = made
             calendar.adopt(made)
             let when = deadlineLabel(day: event.date, time: event.time, now: now)?.full ?? event.date
@@ -1363,7 +1363,7 @@ final class AppModel {
     func prefill(for stated: BriefEvent, row: InboxRow) -> CalendarModel.Prefill? {
         guard let day = Sydney.date(fromDay: stated.date) else { return nil }
         if let time = stated.time, let start = CalendarModel.time(time, on: day) {
-            let end = stated.endTime.flatMap { CalendarModel.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(3600)
+            let end = stated.endTime.flatMap { CalendarModel.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(calendar.statedEventLength)
             return .init(title: stated.title, start: start, end: end, location: stated.place ?? "", notes: row.thread.subject,
                          accountEmail: row.account.email)
         }

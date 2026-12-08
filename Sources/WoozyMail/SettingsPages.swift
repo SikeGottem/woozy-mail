@@ -205,13 +205,16 @@ struct CalendarSettings: View {
                 SettingRow(label: "Starts at", note: "On a day that isn't today.", key: .newEventHour) {
                     ChoiceMenu.hours(prefs.newEventHour, in: 6...20, label: "New events start at") { prefs.newEventHour = $0 }
                 }
-                SettingRow(label: "Goes in", key: .newEventCalendar) {
+                SettingRow(label: "Goes in", note: model.calendar.calendars.isEmpty ? Self.noCalendarsYet : nil, key: .newEventCalendar) {
                     ChoiceMenu(value: shownCalendar, options: calendarOptions, label: "New events go in") { prefs.newEventCalendar = $0 }
                 }
             }
             ResetRow(preferences: prefs, page: .calendar)
         }
     }
+
+    /// The line under "Goes in" until the calendars have loaded, when the menu has only "the one you last used" to offer.
+    static let noCalendarsYet = "Your calendars show here once they've loaded."
 
     /// Only calendars an event can be written to.
     private var calendarOptions: [ChoiceMenu<LastOrPicked>.Option] {

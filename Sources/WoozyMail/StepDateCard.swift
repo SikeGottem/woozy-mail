@@ -69,7 +69,7 @@ struct StepDateCard: View {
     }
 }
 
-/// The calendar, drawn here: month and year with chevrons, Monday-first initials, and cells that fill the card's width (28 tall,
+/// The calendar, drawn here: month and year with chevrons, the week's initials from its first day (Monday unless Settings says otherwise), and cells that fill the card's width (28 tall,
 /// the smallest comfortable target). Today is in accent words, the due day a filled accent circle, the days of the months either
 /// side quiet. One click on a day saves it. The months are `MonthGrid`'s, in Sydney days.
 private struct MonthView: View {
@@ -87,7 +87,8 @@ private struct MonthView: View {
     }
 
     var body: some View {
-        let weeks = MonthGrid.weeks(containing: shown)
+        let weekStart = model.preferences.weekStart
+        let weeks = MonthGrid.weeks(containing: shown, firstWeekday: weekStart.firstWeekday)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text(Self.title(shown)).type(.note, .semibold).foregroundStyle(ink.primary)
@@ -97,8 +98,8 @@ private struct MonthView: View {
             }
             .frame(height: Height.compact)
             HStack(spacing: 0) {
-                ForEach(Array("MTWTFSS".enumerated()), id: \.offset) { _, letter in
-                    Text(String(letter)).type(.small).foregroundStyle(ink.secondary).frame(maxWidth: .infinity).frame(height: Space.xl)
+                ForEach(Array(weekStart.columnInitials.enumerated()), id: \.offset) { _, letter in
+                    Text(letter).type(.small).foregroundStyle(ink.secondary).frame(maxWidth: .infinity).frame(height: Space.xl)
                 }
             }
             .accessibilityHidden(true)

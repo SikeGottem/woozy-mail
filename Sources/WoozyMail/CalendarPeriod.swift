@@ -29,11 +29,12 @@ enum CalendarSpan: String, CaseIterable {
 
 /// Pure date sums for a period. Every one goes through the Sydney calendar, so a daylight saving change never shifts a day.
 enum CalendarPeriod {
-    nonisolated static func start(of span: CalendarSpan, containing date: Date) -> Date {
+    /// Where the period holding `date` begins. A week begins on `weekStart` (Settings' choice; the caller reads it when it acts).
+    nonisolated static func start(of span: CalendarSpan, containing date: Date, weekStart: WeekStart = .monday) -> Date {
         let calendar = Sydney.calendar
         switch span {
         case .day, .threeDays: return calendar.startOfDay(for: date)
-        case .week: return CalendarModel.monday(of: date)
+        case .week: return weekStart.firstDay(of: date)
         case .month:
             let parts = calendar.dateComponents([.year, .month], from: date)
             return calendar.date(from: DateComponents(year: parts.year, month: parts.month, day: 1)) ?? calendar.startOfDay(for: date)
@@ -51,8 +52,8 @@ enum CalendarPeriod {
         }
     }
 
-    /// The days drawn, each at 00:00: one, three, seven, or the 42 days of the month grid, Monday first.
-    nonisolated static func days(start: Date, span: CalendarSpan) -> [Date] {
+    /// The days drawn, each at 00:00: one, three, seven, or the 42 days of the month grid, from the week's first day on.
+    nonisolated static func days(start: Date, span: CalendarSpan, weekStart: WeekStart = .monday) -> [Date] {
         let calendar = Sydney.calendar
         let first: Date
         let count: Int
@@ -60,7 +61,7 @@ enum CalendarPeriod {
         case .day: first = start; count = 1
         case .threeDays: first = start; count = 3
         case .week: first = start; count = 7
-        case .month: first = CalendarModel.monday(of: start); count = 42
+        case .month: first = weekStart.firstDay(of: start); count = 42
         }
         return (0..<count).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
     }
