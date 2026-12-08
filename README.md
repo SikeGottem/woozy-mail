@@ -15,7 +15,8 @@ Nothing is ever sent, archived or deleted except by your own click.
 
 ## Home
 
-The app opens on **Home** (Command-0, first in the rail down the left edge): one calm screen with the top things from mail,
+Home is off to begin with, and the app opens on Mail. Switch on **Show the Home screen** in Settings and the app opens
+on **Home** (Command-0, first in the rail down the left edge): one calm screen with the top things from mail,
 the calendar and tasks. At the left the date, one sentence on the day ("3 people need you. 2 events left today.") and
 the next event. In the middle the emails that need you, as cards: click one (or J, K and Return) to open it in Mail. At
 the right the rest of today's events and each project's next step. It follows your mail, calendar and tasks as they

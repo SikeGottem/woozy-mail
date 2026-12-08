@@ -52,7 +52,8 @@ struct WoozyMailApp: App {
             model.loadHomePicture()
             if let kept = model.stateDefaults?.object(forKey: "home.wallpaper") as? Bool { model.usesWallpaper = kept }
         }
-        if let kept = model.stateDefaults?.object(forKey: "home.shown") as? Bool { model.showsHome = kept }
+        // Home is off until it is switched on in Settings: the app opens on Mail.
+        model.showsHome = model.stateDefaults?.object(forKey: "home.shown") as? Bool ?? false
         _model = State(initialValue: model)
         let updates = Updates.start()
         updates?.onOffer = { [weak model] version in model?.updateOffer = version }

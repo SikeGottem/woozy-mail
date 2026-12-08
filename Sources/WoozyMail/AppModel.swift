@@ -620,7 +620,7 @@ final class AppModel {
     var homeWallpaper: HomePicture?
     /// Home mirrors the desktop wallpaper. Kept in `stateDefaults` under "home.wallpaper"; on unless switched off.
     var usesWallpaper = true
-    /// Home is one of the screens. Kept in `stateDefaults` under "home.shown"; on unless switched off in Settings, and then
+    /// Home is one of the screens. Kept in `stateDefaults` under "home.shown". The app starts with it off until it is switched on in Settings (the model itself starts with it on, as tests and pictures expect); while off,
     /// the app opens on Mail, the switcher has no Home, and ⌘0 does nothing.
     var showsHome = true
     /// Which half of an Aerial's two-look still is on show.

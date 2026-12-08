@@ -169,7 +169,7 @@ struct HomeShownRow: View {
         HStack(spacing: Space.m) {
             Text("Home").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             SwitchToggle(title: "Show the Home screen", on: model.showsHome,
-                         help: "Off: Woozy Mail opens on Mail, and Home leaves the switcher at the top.") {
+                         help: "On: Woozy Mail opens on Home, a screen of the day's top things, first in the places at the left. Off: it opens on Mail.") {
                 model.setShowsHome(!model.showsHome)
             }
             Spacer(minLength: 0)
