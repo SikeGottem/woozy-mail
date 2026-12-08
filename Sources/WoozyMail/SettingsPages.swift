@@ -38,7 +38,7 @@ struct GeneralSettings: View {
                     ChoiceMenu(prefs.clock, label: "Clock") { prefs.clock = $0 }
                 }
                 SettingRow(label: "Updates", note: "Check for updates… in the app menu looks at once.", key: .checksForUpdates) {
-                    SwitchToggle(title: "Check for updates every day", on: prefs.checksForUpdates, help: "New versions come from GitHub") {
+                    SwitchToggle(title: "Check for updates by itself", on: prefs.checksForUpdates, help: "New versions come from GitHub") {
                         prefs.checksForUpdates.toggle()
                     }
                 }
@@ -194,7 +194,7 @@ struct CalendarSettings: View {
                 SettingRow(label: "Opens on", key: .calendarOpensOn) {
                     ChoiceMenu(prefs.calendarOpensOn, label: "Calendar opens on") { prefs.calendarOpensOn = $0 }
                 }
-                SettingRow(label: "Days start at", note: "The first hour in view on a day that isn't today.", key: .dayStartsHour) {
+                SettingRow(label: "Days start at", note: "The first hour in view when the calendar first shows a day or week without today in it.", key: .dayStartsHour) {
                     ChoiceMenu.hours(prefs.dayStartsHour, in: 0...12, label: "Days start at") { prefs.dayStartsHour = $0 }
                 }
             }
@@ -205,7 +205,7 @@ struct CalendarSettings: View {
                 SettingRow(label: "Starts at", note: "On a day that isn't today.", key: .newEventHour) {
                     ChoiceMenu.hours(prefs.newEventHour, in: 6...20, label: "New events start at") { prefs.newEventHour = $0 }
                 }
-                SettingRow(label: "Goes in", note: model.calendar.calendars.isEmpty ? Self.noCalendarsYet : nil, key: .newEventCalendar) {
+                SettingRow(label: "Goes in", note: model.calendar.calendars.isEmpty ? Self.noCalendarsYet : "An event from an email goes in that account's calendar.", key: .newEventCalendar) {
                     ChoiceMenu(value: shownCalendar, options: calendarOptions, label: "New events go in") { prefs.newEventCalendar = $0 }
                 }
             }
@@ -213,12 +213,12 @@ struct CalendarSettings: View {
         }
     }
 
-    /// The line under "Goes in" until the calendars have loaded, when the menu has only "the one you last used" to offer.
+    /// The line under "Goes in" until the calendars have loaded, when the menu has only "your main calendar" to offer.
     static let noCalendarsYet = "Your calendars show here once they've loaded."
 
     /// Only calendars an event can be written to.
     private var calendarOptions: [ChoiceMenu<LastOrPicked>.Option] {
-        [.init(value: .lastUsed, title: "The one you last used")]
+        [.init(value: .lastUsed, title: "Your main calendar")]
             + model.calendar.calendars.filter(\.canEdit).map { .init(value: .picked($0.id), title: $0.title, dot: ink.calendarMark(Color(hex: $0.colorHex))) }
     }
 

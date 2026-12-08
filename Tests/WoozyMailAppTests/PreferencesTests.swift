@@ -139,12 +139,9 @@ private func waitFor(_ condition: () -> Bool) async -> Bool {
         #expect(told.count == count, "resetting what is already the default tells nobody")
     }
 
-    @Test func onlyTheLaterPhasesAreLeftUnwired() {
-        let unwired = Preferences.notWiredYet
-        for key in [Preferences.Key.opensOn, .dockBadge, .clock, .checksForUpdates, .newMailFrom, .draftsAhead] {
-            #expect(!unwired.contains(key), "\(key.rawValue) is wired in phase A")
-        }
-        #expect(unwired.allSatisfy { [.mail, .calendar, .tasks, .writing].contains($0.page) })
+    @Test func everyChoiceInSettingsIsWired() {
+        #expect(Preferences.notWiredYet.isEmpty)
+        #expect(Preferences.Key.allCases.allSatisfy(Preferences.isWired))
     }
 }
 
