@@ -72,6 +72,9 @@ A colour theme only fills in colours, the ground, glass, radii, shadows and the 
 | `greyscale`, `grain` | Pictures the app draws itself (Home's picture, project icons) in greys; a static film grain over Home's picture, never under Increase Contrast or Reduce Transparency | off, 0 | on, 0.07 |
 | `dots` (`hues` / `ink`) | Account, project and list dots: hued circles, or squares in the theme's eight tones; done marks (`doneMark`) in ink instead of green. Calendar colours are the person's data and keep one hint | hues | ink |
 | `homePanel` (`deepColour` / `ground`) | Home: one deep colour from the theme, or the theme's own ground with its ink (a picture lies under a veil of the ground's colour) | deep colour | ground |
+| `duotone` | Pictures the app draws itself printed in two inks on the paper (`DuotonePicture`): `accent` over the midtones, `primary` over the shadows, multiplied as an overprint on a light paper. Takes the place of `greyscale`; Riso uses it | off | off |
+| `knockout` | With `selection: .inverted`, the open row's words are knocked out to the paper's colour on a solid block of `primary` (`Knockout`) instead of inverted greys; the contrast test checks paper on the block. Riso uses it | off | off |
+| `SheetLook.edgeOnTop` | The sheet's edge is drawn over its contents too, so a toolbar or list strip covering the sheet never breaks the line. Riso uses it | off | off |
 
 Depth needs no hook of its own: a theme's `sheet`, `objectShadows`, `floatingShadows` and `modalShadows` can be empty (none), soft, or a hard offset (a `ShadowLayer` with radius 0). Radii may all be 0. The rules' weight is `hairline` and `rule`.
 
@@ -90,6 +93,7 @@ Rules for a style theme: layout, spacing rhythm, words and behaviour never chang
 | Graphite | flat charcoal, always dark | lighter charcoal panels, radius 12, hairlines | soft blue, used sparingly | system, semibold titles |
 | Amber Glass | apricot-to-cream wash (deep amber-black in dark) | frosted cream glass, radius 20, faint white edge, very soft warm shadow | orange, with dark brown words on it | system, semibold titles |
 | Noir (style theme) | pure black, or its white twin | no sheets as such: a hairline edge, no shadow, radius 0, rules instead of cards, the open row inverted | one red: the primary's dot, unread, today, now, late; everything else ink | Helvetica Neue: light giant capitals for titles, capitals for labels, sentence case for running text |
+| Riso (style theme) | flat cream paper (a warm near-black paper in dark); two spot inks only, blue and red-orange, with flat screens of them and their overprint | cream paper outlined in a solid 1.5 pt blue line, no shadow anywhere, radius 18; orange-screen cards; the open row a solid blue block with its words knocked out to paper; blue toast; pictures a blue and orange duotone with paper grain | red-orange fills (the words on them are the two inks' overprint); blue for every word and line | Avenir Next (rounded system font if missing): heavy titles, bold labels, regular running text |
 
 Bento's in-flow cards (the brief, the waiting reply, notes) take its lilac tint, the source's colour for messages. Calendar colours are the person's own and stay as they are in every theme.
 

@@ -29,7 +29,7 @@ struct Theme: Identifiable, Sendable {
     }
 
     /// Every theme, in the order Settings shows them. Classic first: it is the default.
-    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass, .noir]
+    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass, .noir, .riso]
 
     static func named(_ id: String?) -> Theme { all.first { $0.id == id } ?? .classic }
 
@@ -236,6 +236,8 @@ struct SheetLook: Equatable {
     var shadows: [ShadowLayer]
     /// Nil: the sheet is `paper`. Otherwise drawn over the ground, so a theme can make its sheets glass.
     var glass: Color? = nil
+    /// True: the edge is drawn over the sheet's contents as well, so strips that cover the sheet never break the line.
+    var edgeOnTop = false
 }
 
 /// A theme's own toast: Classic leaves it nil and the toast is a floating card in the usual ink.
@@ -437,7 +439,9 @@ enum Contrast {
         }
         pairs.append(Pair(name: "words on accent", text: ink.onAccent, ground: ink.accent, under: ink.paper))
         // An inverted block (the open row in a style that inverts it) draws its words inverted on the ink.
-        if ink.style.selection == .inverted {
+        if ink.style.selection == .inverted, ink.style.knockout {
+            pairs += knockoutPairs(ink)
+        } else if ink.style.selection == .inverted {
             let block = Color(nsColor: blend(ink.primary, over: ink.paper))
             for (name, words) in [("words", ink.primary), ("notes", ink.secondary)] {
                 let c = Contrast.RGBA(words)
@@ -473,5 +477,16 @@ enum Contrast {
     private static func blend(_ top: Color, over base: Color) -> NSColor {
         let mixed = RGBA(top).over(RGBA(base))
         return NSColor(srgbRed: mixed.r, green: mixed.g, blue: mixed.b, alpha: 1)
+    }
+}
+
+extension Contrast {
+    /// An inverted block that knocks its words out to paper (`ThemeStyle.knockout`): the paper's colour, and the notes' share
+    /// of it, on the ink.
+    static func knockoutPairs(_ ink: MailInk) -> [Pair] {
+        let block = Color(nsColor: blend(ink.primary, over: ink.paper))
+        let notes = RGBA(ink.secondary).a
+        return [Pair(name: "words knocked out of a block", text: ink.paper, ground: block, under: block),
+                Pair(name: "notes knocked out of a block", text: ink.paper.opacity(notes), ground: block, under: block)]
     }
 }

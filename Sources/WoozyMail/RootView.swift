@@ -254,6 +254,15 @@ private struct RootBody: View {
             // The toast belongs to what the sheet shows, so it centres under the sheet in use.
             .overlay(alignment: .bottom) { if toasts { toastLayer } }
             .mask { sheet.fill(.black).padding(.top, Self.sheetGap).ignoresSafeArea(edges: .top) }
+            .overlay {
+                // A sheet whose edge is drawn line work keeps it over strips that cover the sheet (a toolbar, the tasks list).
+                if ink.sheet.edgeOnTop {
+                    sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth)
+                        .padding(.top, Self.sheetGap)
+                        .ignoresSafeArea(edges: .top)
+                        .allowsHitTesting(false)
+                }
+            }
             .background {
                 sheet.fill(ink.sheet.glass ?? ink.paper)
                     .overlay(sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
