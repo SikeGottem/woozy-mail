@@ -116,6 +116,20 @@ struct ThemeStyle: Equatable {
     }
     var hardShadow: HardShadow?
 
+    /// The panes on the window's ground (the list, the calendar's and the projects' columns, the mode switch) printed as one
+    /// solid flood of ink, their words knocked out of it (`Flood`, `floodPane()`). Nil: they lie on the ground, as Classic.
+    var flood: Flood?
+    /// The open row printed as a solid block of one ink with its words in another (`InkBlock`), in place of `knockout`'s.
+    var openBlock: InkBlock?
+    /// Events printed in the theme's inks instead of a tint of their calendar's colour: each calendar's hue is taken to a solid
+    /// block or a screen of one ink, with its words knocked out or printed over it (`EventInks`). Nil: Classic's tints.
+    var eventInks: EventInks?
+    /// The picked segment of a switch drawn as an inverted block (ink fill, the words in the paper's colour) whatever the
+    /// shapes, in a filled style whose `selection` inverts.
+    var blockSegments = false
+    /// The reading toolbar's group and the close disc drawn as a flat fill of the wash, as printed shapes, instead of glass.
+    var flatTools = false
+
     /// Classic: every default.
     static let classic = ThemeStyle()
 
@@ -261,7 +275,9 @@ struct RowSurface: ViewModifier {
                 }
             }
         case .inverted:
-            if open, ink.style.knockout {
+            if open, let block = ink.style.openBlock {
+                content.modifier(PrintedBlock(block: block, radius: radius))
+            } else if open, ink.style.knockout {
                 content.modifier(Knockout(block: ink.primary, radius: radius))
             } else if open {
                 // The row's own words are drawn in the outer ink, so the block inverts what it draws, in greys: ink words
@@ -365,7 +381,7 @@ extension View {
 extension MailInk {
     /// How much of an event's calendar colour fills its block: all of `EventLook`'s tint, or none in a ruled style, where the
     /// colour is kept only as a leading rule (the person's calendar colours are their data, so one hint stays).
-    var eventFill: Double { style.cards == .ruled ? 0 : 1 }
+    var eventFill: Double { style.cards == .ruled || style.eventInks != nil ? 0 : 1 }
 }
 
 /// In a ruled style, an event block is outlined in a hairline with its calendar's colour as a 2 pt rule at the leading edge.
@@ -528,7 +544,7 @@ extension MailInk {
 
     /// A picked segment drawn as an inverted block (ink fill, the words in the paper's colour): a square, filled style whose selection
     /// inverts.
-    var invertsPickedSegment: Bool { style.squareShapes && style.selection == .inverted && style.controls == .filled }
+    var invertsPickedSegment: Bool { (style.squareShapes || style.blockSegments) && style.selection == .inverted && style.controls == .filled }
 }
 
 // MARK: - Blocks
@@ -559,5 +575,217 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+// MARK: - Riso
+
+/// One block of ink and the words printed on it: knocked out to the paper, or the other ink laid over it (their overprint).
+/// `edge` is a line round a block that is only drawn, not filled (a screen on a dark paper); clear where it is filled.
+struct InkBlock: Equatable {
+    var colour: Color
+    var words: Color
+    /// The share of `words` the notes (times, second lines) are printed at.
+    var notes: Double = 1
+    var edge: Color = .clear
+
+    /// The block's mark (an open event's ring, an unanswered invite's dash): its edge where it has one, else its words.
+    var mark: Color { edge == .clear ? words : edge }
+}
+
+/// A pane printed as a flood of ink: the flood, a deeper second pass of it for boxes on it, the words knocked out of it and
+/// the marks laid on it. Every colour is fixed, so a picked accent never makes the flood's words unreadable.
+struct Flood: Equatable {
+    var block: Color
+    /// Boxes on the flood (the switch's track, fields, floating cards): the same ink printed twice, deeper.
+    var deep: Color
+    var words: Color
+    var notes: Double
+    /// Marks (the unread dot, the picked tab's bar, today): the second ink.
+    var mark: Color
+    /// Words on `mark`.
+    var onMark: Color
+    var accentWords: Color
+    var red: Color
+    var amber: Color
+    var green: Color
+    var rule: Color
+    var dots: [Color]
+    /// The open row on the flood.
+    var open: InkBlock
+    /// Calendars' marks and events on the flood.
+    var events: EventInks
+    /// Paper grain over the flood, never under Increase Contrast or Reduce Transparency.
+    var grain: Double = 0
+}
+
+/// Events in two inks: a calendar's hue is taken to the nearest of four prints. Blues are a solid block of the first ink,
+/// purples and pinks a solid block of the second; greens and teals (and greys) a screen of the first, reds, oranges and
+/// yellows a screen of the second. An event that is past, not answered, maybe, free or declined is printed as its ink's screen.
+struct EventInks: Equatable {
+    var first: InkBlock
+    var second: InkBlock
+    var firstScreen: InkBlock
+    var secondScreen: InkBlock
+    /// A screen calendar's dot: the screen taken deep enough to read as a mark.
+    var firstTint: Color
+    var secondTint: Color
+
+    /// The print an event of this calendar colour takes; `share` is its fill over the full tint.
+    func print(_ colour: Color, share: Double) -> InkBlock {
+        let (solid, screen) = prints(colour)
+        return share >= 0.95 ? solid : screen
+    }
+
+    /// A calendar's own mark: its solid ink, or its screen's tint.
+    func mark(for colour: Color) -> Color {
+        let (solid, screen) = prints(colour)
+        if solid != screen { return solid.colour }
+        return screen == firstScreen ? firstTint : secondTint
+    }
+
+    /// The solid and screen prints for a hue; a calendar printed only as a screen has its screen for both.
+    private func prints(_ colour: Color) -> (InkBlock, InkBlock) {
+        guard let hue = Self.hue(colour) else { return (firstScreen, firstScreen) }
+        switch hue {
+        case 190..<250: return (first, firstScreen)
+        case 250..<345: return (second, secondScreen)
+        case 70..<190: return (firstScreen, firstScreen)
+        default: return (secondScreen, secondScreen)
+        }
+    }
+
+    /// The hue in degrees, or nil for a grey.
+    static func hue(_ colour: Color) -> Double? {
+        let c = Contrast.RGBA(colour)
+        let high = max(c.r, c.g, c.b), low = min(c.r, c.g, c.b), span = high - low
+        guard high > 0, span / high >= 0.15 else { return nil }
+        var hue: Double
+        if high == c.r { hue = (c.g - c.b) / span } else if high == c.g { hue = 2 + (c.b - c.r) / span } else { hue = 4 + (c.r - c.g) / span }
+        hue *= 60
+        return hue < 0 ? hue + 360 : hue
+    }
+}
+
+extension MailInk {
+    /// The ink a pane printed as a flood draws in: its words knocked out of the flood, its boxes a deeper pass of the same ink,
+    /// its marks the second ink. This ink unchanged where there is no flood.
+    var onFlood: MailInk {
+        guard let flood = style.flood else { return self }
+        var ink = self
+        ink.isDark = true
+        ink.primary = flood.words
+        ink.secondary = flood.words.opacity(flood.notes)
+        ink.accent = flood.mark
+        ink.onAccent = flood.onMark
+        ink.accentText = flood.accentWords
+        ink.red = flood.red
+        ink.amber = flood.amber
+        ink.green = flood.green
+        ink.surface = flood.block
+        ink.sidebar = flood.block
+        ink.ground = .flat(flood.block)
+        ink.paper = flood.deep
+        ink.raised = flood.deep
+        ink.card = flood.deep
+        ink.wash = flood.deep
+        ink.rim = flood.rule
+        ink.rule = flood.rule
+        ink.hover = flood.words.opacity(0.12)
+        ink.selection = flood.words.opacity(0.2)
+        ink.buttonFill = flood.words.opacity(0.16)
+        ink.veil = flood.block.opacity(0.7)
+        ink.dots = flood.dots
+        ink.style.flood = nil
+        ink.style.openBlock = flood.open
+        ink.style.eventInks = flood.events
+        ink.style.grain = 0
+        return ink
+    }
+
+    /// The print of an event of this calendar colour, `share` its fill over the full tint; nil where events keep Classic's tint.
+    func eventBlock(_ colour: Color, share: Double) -> InkBlock? { style.eventInks?.print(colour, share: share) }
+
+    /// An event's ink for its words on its print: the words, the notes, and the block as its paper. Unchanged with no print.
+    func printing(_ block: InkBlock?) -> MailInk {
+        guard let block else { return self }
+        var ink = self
+        ink.primary = block.words
+        ink.secondary = block.words.opacity(block.notes)
+        ink.paper = block.colour
+        return ink
+    }
+
+    /// A calendar's own mark (its dot in a list, the legend): its colour, or the ink it is printed in.
+    func calendarMark(_ colour: Color) -> Color { style.eventInks?.mark(for: colour) ?? colour }
+}
+
+/// Lays the flood of ink under a pane on the window's ground and gives the pane the flood's ink. Nothing in a style without one.
+struct FloodPane: ViewModifier {
+    /// False: only the ink (the mode switch, which draws its own track).
+    var fill = true
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        if let flood = ink.style.flood {
+            let flooded = ink.onFlood
+            content
+                .environment(\.ink, flooded)
+                .foregroundStyle(flooded.primary)
+                .tint(flooded.accent)
+                .background { if fill { flood.block.ignoresSafeArea().allowsHitTesting(false) } }
+                // The grain lies over everything printed on the flood, as it does on a print, so no strip of it is smooth.
+                .overlay { if fill { FilmGrain(strength: flood.grain).ignoresSafeArea() } }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// A pane on the window's ground, printed as a flood in a style that has one.
+    func floodPane(fill: Bool = true) -> some View { modifier(FloodPane(fill: fill)) }
+}
+
+/// The open row as a solid block of one ink with every word and mark in it printed in the block's word colour: the words keep
+/// their shapes and their notes' share, and lose their own colours.
+struct PrintedBlock: ViewModifier {
+    var block: InkBlock
+    var radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .hidden()
+            .overlay { block.words.mask(content) }
+            .background(shape.fill(block.colour))
+    }
+}
+
+extension Contrast {
+    /// The flood's words and marks, the open row on it and every event print, for a style that has them; none otherwise.
+    static func printPairs(_ ink: MailInk) -> [Pair] {
+        var pairs: [Pair] = []
+        if ink.style.flood != nil {
+            pairs += Contrast.pairs(ink.onFlood).map { pair in
+                var pair = pair
+                pair.name = "flood: \(pair.name)"
+                return pair
+            }
+        }
+        if let open = ink.style.openBlock {
+            pairs.append(Pair(name: "words on the open block", text: open.words, ground: open.colour, under: open.colour))
+            pairs.append(Pair(name: "notes on the open block", text: open.words.opacity(RGBA(ink.secondary).a),
+                              ground: open.colour, under: open.colour))
+        }
+        if let events = ink.style.eventInks {
+            for (name, block) in [("first", events.first), ("second", events.second), ("first screen", events.firstScreen),
+                                  ("second screen", events.secondScreen)] {
+                pairs.append(Pair(name: "event words on the \(name) print", text: block.words, ground: block.colour, under: block.colour))
+                pairs.append(Pair(name: "event notes on the \(name) print", text: block.words.opacity(block.notes),
+                                  ground: block.colour, under: block.colour))
+            }
+        }
+        return pairs
     }
 }

@@ -141,6 +141,8 @@ private struct ThemePreview: View {
                 }
                 .padding(.top, 10)
                 .padding(.leading, 8)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .floodPane()
                 let shape = RoundedRectangle(cornerRadius: ink.radius.sheet / 2.5, style: .continuous)
                 VStack(alignment: .leading, spacing: 4) {
                     Capsule().fill(ink.primary).frame(width: 40, height: 4)

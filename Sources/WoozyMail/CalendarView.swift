@@ -84,7 +84,7 @@ struct CalendarColumn: View {
         Flow(spacing: Space.m, lineSpacing: Space.xs) {
             ForEach(calendar.calendars) { info in
                 let off = calendar.isHidden(info)
-                CalendarWord(title: info.title, color: Color(hex: info.colorHex), off: off,
+                CalendarWord(title: info.title, color: ink.calendarMark(Color(hex: info.colorHex)), off: off,
                              help: "\(off ? "Show this calendar" : "Hide this calendar")\(info.canEdit ? "" : ". View only")") {
                     calendar.toggle(info)
                 }
@@ -1223,12 +1223,18 @@ struct EventBlockFace: View {
     var wide = false
     /// A later event lying over an earlier one in a cascade: a paper edge sets it apart from the block under it.
     var cascaded = false
-    @Environment(\.ink) private var ink
+    @Environment(\.ink) private var pageInk
+    /// Printed in a theme's inks (Riso), or nil for its calendar's tint.
+    private var printed: InkBlock? {
+        pageInk.eventBlock(color, share: EventLook.of(event, dark: pageInk.isDark, past: past).fill / EventLook.tint(dark: pageInk.isDark))
+    }
+    private var ink: MailInk { pageInk.printing(printed) }
 
     var body: some View {
         let look = EventLook.of(event, dark: ink.isDark, past: past)
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let range = shortRange(event.start, event.end)
+        let mark = printed?.mark ?? color
         ViewThatFits(in: .vertical) {
             if wide {
                 words(look, lines: 3, details: [[range, event.location].compactMap { $0 }.joined(separator: ", ")])
@@ -1245,12 +1251,12 @@ struct EventBlockFace: View {
         .eventRules(color)
         .overlay {
             if look.dashed && !open {
-                shape.strokeBorder(color, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
+                shape.strokeBorder(mark, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash))
             } else {
-                shape.strokeBorder(open ? color : color.opacity(ink.increaseContrast && !event.isFree ? 0.9 : 0), lineWidth: open ? Stroke.ring : Stroke.outline)
+                shape.strokeBorder(open ? mark : (printed?.edge ?? color.opacity(ink.increaseContrast && !event.isFree ? 0.9 : 0)), lineWidth: open ? Stroke.ring : Stroke.outline)
             }
         }
-        .overlay { if cascaded { shape.strokeBorder(ink.paper, lineWidth: 1) } }
+        .overlay { if cascaded { shape.strokeBorder(pageInk.paper, lineWidth: 1) } }
         .clipShape(shape)
     }
 
@@ -1325,12 +1331,18 @@ private struct EventChip: View {
     @Bindable var model: AppModel
     var event: CalendarEvent
     var day: Date
-    @Environment(\.ink) private var ink
+    @Environment(\.ink) private var pageInk
     @State private var hovering = false
+    /// Printed in a theme's inks (Riso), or nil for its calendar's tint.
+    private var printed: InkBlock? {
+        pageInk.eventBlock(model.calendar.color(of: event),
+                           share: EventLook.of(event, dark: pageInk.isDark, past: event.end <= model.calendar.now).fill / EventLook.tint(dark: pageInk.isDark))
+    }
+    private var ink: MailInk { pageInk.printing(printed) }
 
     var body: some View {
         let calendar = model.calendar
-        let color = calendar.color(of: event)
+        let color = printed?.mark ?? calendar.color(of: event)
         let open = calendar.selected?.id == event.id
         let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
         // An event over several days is one bar: square and unlined where it carries on, titled on its first day on show.
@@ -1347,6 +1359,7 @@ private struct EventChip: View {
                 .padding(.vertical, 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(shape.fill(color.opacity(look.fill * (hovering ? 1.3 : 1) * ink.eventFill)))
+                .background { if let printed { shape.fill(printed.colour).overlay(shape.stroke(printed.edge, lineWidth: Stroke.outline)) } }
                 .eventRules(color)
                 .overlay {
                     if look.dashed && !open {
@@ -1527,7 +1540,7 @@ private struct EventCard: View {
                 if let info {
                     CardRow {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Dot(color: Color(hex: info.colorHex), size: 8)
+                            Dot(color: ink.calendarMark(Color(hex: info.colorHex)), size: 8)
                             Text(calendarWords(info.title)).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -1789,7 +1802,7 @@ struct EventFormCard: View {
     /// control that opens nothing.
     private func calendarLine(_ current: CalendarModel.Form) -> some View {
         let info = calendar.calendars.first { $0.id == current.calendarID }
-        let colour = Color(hex: info?.colorHex ?? "#888888")
+        let colour = ink.calendarMark(Color(hex: info?.colorHex ?? "#888888"))
         let name = info?.title ?? "Calendar"
         let tail = ", just you" + (current.editing?.isRecurring == true ? ", this time only" : "")
         return Group {

@@ -141,6 +141,38 @@ import WoozyMailCore
         }
     }
 
+    @Test func risoPrintsItsFloodsOpenRowAndEventsInTwoInksAndTheyAllRead() {
+        for dark in [false, true] {
+            for ic in [false, true] {
+                let ink = Theme.riso.ink(dark: dark, increaseContrast: ic)
+                #expect(ink.style.flood != nil && ink.style.eventInks != nil && ink.style.blockSegments && ink.style.flatTools)
+                #expect(ink.eventFill == 0, "events are printed, not tinted")
+                let pairs = Contrast.pairs(ink)
+                #expect(pairs.contains { $0.name.hasPrefix("flood: ") })
+                #expect(pairs.contains { $0.name == "flood: words on the open block" })
+                #expect(pairs.contains { $0.name.hasPrefix("event words on the") })
+                for pair in pairs { #expect(pair.ratio >= pair.minimum, "\(dark ? "dark" : "light")\(ic ? " IC" : ""): \(pair.name) \(pair.ratio)") }
+                // On the flood the words are knocked out to the paper and the open row is the second ink.
+                let flooded = ink.onFlood
+                #expect(Contrast.RGBA(flooded.primary) == Contrast.RGBA(.hex(0xFBF8F1)))
+                #expect(flooded.style.openBlock?.colour == ink.accent)
+                // A calendar's hue goes to one of the two inks.
+                let events = ink.style.eventInks!
+                #expect(ink.eventBlock(.hex(0x3478F6), share: 1) == events.first)
+                #expect(ink.eventBlock(.hex(0x8E5BD9), share: 1) == events.second)
+                #expect(ink.eventBlock(.hex(0x0F9D8F), share: 1) == events.firstScreen)
+                #expect(ink.eventBlock(.hex(0x8E5BD9), share: 0.5) == events.secondScreen)
+            }
+        }
+        // Every other theme keeps Classic's ground panes, rows and event tints.
+        for theme in Theme.all where theme.id != Theme.riso.id {
+            let ink = theme.ink(dark: false, increaseContrast: false)
+            #expect(ink.style.flood == nil && ink.style.openBlock == nil && ink.style.eventInks == nil && !ink.style.flatTools)
+            #expect(ink.onFlood == ink && ink.eventBlock(.hex(0x3478F6), share: 1) == nil)
+            #expect(ink.calendarMark(.hex(0x3478F6)) == .hex(0x3478F6))
+        }
+    }
+
     @Test func aPickedAccentReplacesNoirsRed() {
         let pink = AccentColour.parse("#FF2D95")!
         let ink = Theme.noir.ink(dark: true, increaseContrast: false, accent: pink)

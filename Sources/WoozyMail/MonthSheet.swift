@@ -150,9 +150,11 @@ private struct MonthLine: View {
 
     var body: some View {
         let calendar = model.calendar
-        let color = calendar.color(of: event)
-        let open = calendar.selected?.id == event.id
         let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
+        // Printed in a theme's inks (Riso): an all-day bar as its block, a timed one's dot in its ink.
+        let printed = ink.eventBlock(calendar.color(of: event), share: look.fill / EventLook.tint(dark: ink.isDark))
+        let color = event.isAllDay ? (printed?.mark ?? calendar.color(of: event)) : ink.calendarMark(calendar.color(of: event))
+        let open = calendar.selected?.id == event.id
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button { calendar.open(event) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -160,13 +162,14 @@ private struct MonthLine: View {
                     Circle().fill(look.dashed ? .clear : color).overlay(Circle().strokeBorder(color, lineWidth: Stroke.outline)).frame(width: 7, height: 7)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
                 }
-                Text(event.title).type(.small, .medium).foregroundStyle(ink.primary)
+                Text(event.title).type(.small, .medium).foregroundStyle(event.isAllDay ? (printed?.words ?? ink.primary) : ink.primary)
                     .strikethrough(look.struck).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
             .background(shape.fill(event.isAllDay ? color.opacity(look.fill * (hovering ? 1.3 : 1) * ink.eventFill) : (hovering ? ink.hover : .clear)))
+            .background { if event.isAllDay, let printed { shape.fill(printed.colour).overlay(shape.strokeBorder(printed.edge, lineWidth: Stroke.outline)) } }
             .overlay(shape.strokeBorder(open ? color : .clear, lineWidth: Stroke.focus))
             .contentShape(shape)
         }

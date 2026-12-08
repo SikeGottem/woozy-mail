@@ -65,6 +65,7 @@ private struct RootBody: View {
                             CalendarColumn(model: model)
                                 .frame(width: width(.calendarColumn, geometry.size.width))
                                 .frame(maxHeight: .infinity, alignment: .top)
+                                .floodPane()
                             onSheet(WeekSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
                         }
                     }
@@ -72,6 +73,7 @@ private struct RootBody: View {
                     // One pane at a time: the list, or the open email with a way back.
                     if model.screen == .inbox && !model.compose.isOpen {
                         ListColumn(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .floodPane()
                             .overlay(alignment: .bottom) { toastLayer }
                     } else {
                         ReadingPane(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -83,6 +85,7 @@ private struct RootBody: View {
                         ListColumn(model: model)
                             .frame(width: width(.mailList, geometry.size.width))
                             .frame(maxHeight: .infinity, alignment: .top)
+                            .floodPane()
                         // No rule between the panes: the list sits on the window's ground and the email on a white sheet
                         // laid on it, so the edge of the sheet is the divide.
                         onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
@@ -116,6 +119,7 @@ private struct RootBody: View {
                 .padding(.leading, snapshotWidth == nil ? 82 : 20)
                 .padding(.top, snapshotWidth == nil ? 4 : 8)
                 .ignoresSafeArea(edges: .top)
+                .floodPane(fill: false)
         }
         .frame(width: snapshotWidth)
         // Stills are cut to their width. The live window is not: the sheet runs up past the safe area into the title bar.
@@ -207,6 +211,7 @@ private struct RootBody: View {
             }
             .frame(width: left)
             .frame(maxHeight: .infinity, alignment: .top)
+            .floodPane()
             if email > 0 {
                 onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top), toasts: mail)
                     .frame(width: email)
@@ -239,6 +244,7 @@ private struct RootBody: View {
                 ProjectsColumn(model: model.projects)
                     .frame(width: self.width(.projects, width))
                     .frame(maxHeight: .infinity, alignment: .top)
+                    .floodPane()
                 onSheet(TasksSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
             }
         }

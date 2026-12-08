@@ -448,9 +448,9 @@ struct GlassIconButton: View {
                 .contentShape(Circle())
                 // Lines only: the thin mark alone, no glass disc.
                 .glass(Circle(), fallback: ink.style.controls == .lined ? .clear : ink.raised, interactive: true,
-                       bare: ink.style.controls == .lined || ink.style.outline != nil)
+                       bare: ink.style.controls == .lined || ink.style.outline != nil || ink.style.flatTools)
                 // A style of blocks: a raised disc in its outline on its hard shadow, no glass.
-                .background { if ink.style.outline != nil { Circle().fill(ink.raised) } }
+                .background { if ink.style.outline != nil { Circle().fill(ink.raised) } else if ink.style.flatTools { Circle().fill(ink.wash) } }
                 .blockOutline(ink, shape: Circle())
                 .hardShadow(ink, shape: Circle())
         }
@@ -526,6 +526,11 @@ struct ToolGroup<Content: View>: View {
                 .background(shape.fill(ink.raised))
                 .blockOutline(ink, shape: shape)
                 .hardShadow(ink, shape: shape)
+        } else if ink.style.flatTools {
+            // A print: the group is a flat screen of the ink, no glass.
+            HStack(spacing: 0) { content }
+                .padding(Space.hair)
+                .background(shape.fill(ink.wash))
         } else {
             HStack(spacing: 0) { content }
                 .padding(Space.hair)

@@ -471,6 +471,7 @@ enum Contrast {
             pairs.append(Pair(name: "toast action", text: toast.action, ground: toast.fill, under: toast.fill))
             pairs.append(Pair(name: "toast danger", text: toast.danger, ground: toast.fill, under: toast.fill))
         }
+        pairs += printPairs(ink)
         return pairs
     }
 
