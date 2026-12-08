@@ -14,7 +14,10 @@ struct Dot: View {
         if ink.style.dots == .ink || ink.style.squareShapes {
             Rectangle().fill(color).frame(width: size - 1, height: size - 1).frame(width: size, height: size).accessibilityHidden(true)
         } else {
-            Circle().fill(color).frame(width: size, height: size).accessibilityHidden(true)
+            Circle().fill(color).frame(width: size, height: size)
+                // A style of blocks rings its marks in the outline's colour, so a pale mark still reads on any ground.
+                .overlay { if let outline = ink.style.outline, color != .clear, size > 4 { Circle().strokeBorder(outline.colour, lineWidth: min(outline.width, 1.5)) } }
+                .accessibilityHidden(true)
         }
     }
 }
@@ -203,6 +206,8 @@ private struct MailButtonBody: View {
             .padding(.horizontal, 14)
             .frame(minHeight: size == .regular ? Height.regular : Height.compact)
             .background(shape.fill(ink.accent.opacity(pressed ? 0.84 : (hot ? 0.92 : 1))))
+            .blockOutline(ink, shape: shape)
+            .hardShadow(ink, shape: shape)
             .contentShape(shape)
             .focusRing(radius: radius)
             .scaleEffect(pressed ? Press.scale : 1)
@@ -442,7 +447,12 @@ struct GlassIconButton: View {
                 .frame(width: Height.regular, height: Height.regular)
                 .contentShape(Circle())
                 // Lines only: the thin mark alone, no glass disc.
-                .glass(Circle(), fallback: ink.style.controls == .lined ? .clear : ink.raised, interactive: true, bare: ink.style.controls == .lined)
+                .glass(Circle(), fallback: ink.style.controls == .lined ? .clear : ink.raised, interactive: true,
+                       bare: ink.style.controls == .lined || ink.style.outline != nil)
+                // A style of blocks: a raised disc in its outline on its hard shadow, no glass.
+                .background { if ink.style.outline != nil { Circle().fill(ink.raised) } }
+                .blockOutline(ink, shape: Circle())
+                .hardShadow(ink, shape: Circle())
         }
         .buttonStyle(FaceStyle(radius: ink.style.controls == .lined ? 0 : Height.regular / 2))
         .help(help)
@@ -509,6 +519,13 @@ struct ToolGroup<Content: View>: View {
             HStack(spacing: 0) { content }
                 .padding(Space.hair)
                 .overlay(shape.strokeBorder(ink.rule, lineWidth: Stroke.outline))
+        } else if ink.style.outline != nil {
+            // A style of blocks: the group is a raised block in its outline on its hard shadow, no glass.
+            HStack(spacing: 0) { content }
+                .padding(Space.hair)
+                .background(shape.fill(ink.raised))
+                .blockOutline(ink, shape: shape)
+                .hardShadow(ink, shape: shape)
         } else {
             HStack(spacing: 0) { content }
                 .padding(Space.hair)
@@ -571,7 +588,10 @@ struct Segmented<Value: Hashable>: View {
         }
         .padding(Space.hair)
         .background(ink.pill.fill(ink.style.controls == .lined ? .clear : ink.wash))
-        .overlay { if ink.increaseContrast && ink.style.controls == .filled { ink.pill.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+        // A style of blocks: the track is solid, the ground's colour, so nothing behind it shows through.
+        .background { if ink.style.outline != nil { ink.pill.fill(ink.ground.base) } }
+        .overlay { if ink.increaseContrast && ink.style.controls == .filled && ink.style.outline == nil { ink.pill.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+        .blockOutline(ink, shape: ink.pill, on: ink.style.controls == .filled)
         .fixedSize()
         .animation(Moves.spring(reduce: reduceMotion), value: selection)
         .accessibilityElement(children: .contain)
@@ -620,8 +640,8 @@ private struct SegmentButton: View {
                             .padding(.bottom, Space.xs)
                             .matchedGeometryEffect(id: "thumb", in: thumb)
                     } else {
-                        ink.pill.fill(ink.invertsPickedSegment ? ink.primary : ink.paper)
-                            .overlay(ink.pill.strokeBorder(ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                        ink.pill.fill(ink.invertsPickedSegment ? ink.primary : (ink.style.outline == nil ? ink.paper : ink.raised))
+                            .overlay(ink.pill.strokeBorder(ink.boxEdge(ink.increaseContrast ? ink.rule : ink.rim), lineWidth: ink.boxEdgeWidth(Stroke.edge(ink))))
                             .matchedGeometryEffect(id: "thumb", in: thumb)
                     }
                 }

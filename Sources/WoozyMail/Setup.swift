@@ -87,6 +87,8 @@ struct SetupCard: View {
         }
         .padding(Space.l)
         .background(RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous).fill(ink.paper))
+        .blockOutline(ink, shape: RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous))
+        .hardShadow(ink, shape: RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.setup?.showsThemes == true ? "Settings" : "Whose mail is this?")
     }

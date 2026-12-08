@@ -390,21 +390,23 @@ struct Elevated: ViewModifier {
                         .overlay(alignment: .bottom) { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
                 } else {
                     shape.fill(fill ?? .clear)
-                        .overlay { if ink.increaseContrast { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+                        .overlay { if ink.increaseContrast && ink.style.outline == nil { shape.strokeBorder(ink.rule, lineWidth: Stroke.outline) } }
+                        .blockOutline(ink, shape: shape, on: fill != nil)
+                        .hardShadow(ink, shape: shape, on: fill != nil)
                 }
             case .object:
                 shape.fill(fill ?? ink.raised)
                     // In dark mode the rim barely shows on paper, so the open row and the task row take the rule, as floating cards do.
-                    .overlay(shape.strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .overlay(shape.strokeBorder(ink.boxEdge(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim), lineWidth: ink.boxEdgeWidth(Stroke.edge(ink))))
                     .shadows(ink.objectShadows, shape: shape)
             case .floating:
                 shape.fill(fill ?? ink.raised)
                     // In dark mode raised is close to paper, so the edge is the rule.
-                    .overlay(shape.strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .overlay(shape.strokeBorder(ink.boxEdge(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim), lineWidth: ink.boxEdgeWidth(Stroke.edge(ink))))
                     .shadows(ink.floatingShadows, shape: shape)
             case .modal:
                 shape.fill(fill ?? ink.raised)
-                    .overlay(shape.strokeBorder(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim, lineWidth: Stroke.edge(ink)))
+                    .overlay(shape.strokeBorder(ink.boxEdge(ink.isDark || ink.increaseContrast ? ink.rule : ink.rim), lineWidth: ink.boxEdgeWidth(Stroke.edge(ink))))
                     .shadows(ink.modalShadows, shape: shape)
             }
         }

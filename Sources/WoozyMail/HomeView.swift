@@ -319,6 +319,8 @@ private struct HomeCard: View {
             .frame(minHeight: HomeSpace.card)
             .background(shape.fill(ink.style.cards == .ruled ? look.loudWords.opacity(hovering ? 0.06 : 0)
                                    : look.card.with(alpha: min(1, look.card.a + (hovering ? 0.06 : 0))).color))
+            .blockOutline(ink, shape: shape)
+            .hardShadow(ink, shape: shape)
             // A ruled style: the cards are rows on rules.
             .rowRule()
             .overlay {

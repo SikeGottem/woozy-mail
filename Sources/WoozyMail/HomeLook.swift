@@ -77,8 +77,10 @@ struct HomeLook: Equatable {
     static func onGround(ink: MailInk, picture: (bright: RGBA, dark: RGBA)?) -> HomeLook {
         let ground = RGBA(ink.paper).over(RGBA(ink.isDark ? 0 : 1, ink.isDark ? 0 : 1, ink.isDark ? 0 : 1))
         let words = RGBA(ink.primary)
+        // A style of blocks keeps its solid in-flow card fill, so the outlined cards stand on their hard shadows.
+        let card = ink.style.outline == nil ? RGBA(0, 0, 0, 0) : RGBA(ink.card)
         var look = HomeLook(ground: ground, deep: ground, darken: 1, veilOpacity: 0, brightest: ground, darkest: ground,
-                            card: RGBA(0, 0, 0, 0), words: words, veil: ground)
+                            card: card, words: words, veil: ground)
         guard let picture else { return look }
         look.darken = ink.isDark ? pictureDarken : 1
         let lit = scale(picture.bright, look.darken), dim = scale(picture.dark, look.darken)

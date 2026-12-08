@@ -98,6 +98,23 @@ struct ThemeStyle: Equatable {
     /// Shapes Classic draws round, drawn square: account, project and list dots (in their own hues), a segmented switch's
     /// track and thumb, and a switch's track and knob. Off: capsules and circles, as Classic draws them.
     var squareShapes = false
+    /// Boxes drawn as blocks: every box, card and control that is a shape (a button, a filled chip, a field, a switch's track,
+    /// the toolbar group, a floating card, the open row) is edged at `width` in `colour` instead of Classic's hairline or rim.
+    /// Nil keeps Classic's edges. Sheets take their edge from the ink's `sheet`.
+    struct Outline: Equatable {
+        var width: CGFloat
+        var colour: Color
+    }
+    var outline: Outline?
+
+    /// A hard shadow under buttons, filled chips, boxes, in-flow cards and the toolbar group: a solid block of `colour`,
+    /// `offset` down and to the right, with no blur. Nil is none, as Classic. Sheets and floating cards take theirs from the
+    /// ink's shadow lists.
+    struct HardShadow: Equatable {
+        var offset: CGFloat
+        var colour: Color
+    }
+    var hardShadow: HardShadow?
 
     /// Classic: every default.
     static let classic = ThemeStyle()
@@ -361,6 +378,10 @@ struct EventRules: ViewModifier {
             content
                 .overlay(Rectangle().strokeBorder(ink.rule, lineWidth: ink.hairline))
                 .overlay(alignment: .leading) { Rectangle().fill(colour).frame(width: 2) }
+        } else if let outline = ink.style.outline {
+            // A style of blocks: the block keeps its tint and is outlined like every other box.
+            content.overlay(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+                .strokeBorder(outline.colour, lineWidth: outline.width))
         } else {
             content
         }
@@ -508,4 +529,35 @@ extension MailInk {
     /// A picked segment drawn as an inverted block (ink fill, the words in the paper's colour): a square, filled style whose selection
     /// inverts.
     var invertsPickedSegment: Bool { style.squareShapes && style.selection == .inverted && style.controls == .filled }
+}
+
+// MARK: - Blocks
+
+extension MailInk {
+    /// A box's edge colour: the style's outline, or `classic` where Classic draws its own.
+    func boxEdge(_ classic: Color) -> Color { style.outline?.colour ?? classic }
+
+    /// A box's edge weight: the style's outline, or `classic` where Classic draws its own.
+    func boxEdgeWidth(_ classic: CGFloat) -> CGFloat { style.outline?.width ?? classic }
+}
+
+extension View {
+    /// The style's outline round `shape`, over the content. Nothing in a style without one.
+    @ViewBuilder func blockOutline(_ ink: MailInk, shape: some InsettableShape, on: Bool = true) -> some View {
+        if on, let outline = ink.style.outline {
+            overlay(shape.strokeBorder(outline.colour, lineWidth: outline.width).allowsHitTesting(false))
+        } else {
+            self
+        }
+    }
+
+    /// The style's hard shadow: a solid block of `shape`, offset down and right, behind everything already drawn. Nothing in
+    /// a style without one.
+    @ViewBuilder func hardShadow(_ ink: MailInk, shape: some Shape, on: Bool = true) -> some View {
+        if on, let hard = ink.style.hardShadow {
+            background(shape.fill(hard.colour).offset(x: hard.offset, y: hard.offset).allowsHitTesting(false))
+        } else {
+            self
+        }
+    }
 }
