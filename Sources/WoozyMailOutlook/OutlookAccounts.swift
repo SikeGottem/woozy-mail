@@ -94,14 +94,14 @@ public enum OutlookAccounts {
     /// An "Application (client) ID" as Entra shows it: a GUID. Anything else is refused before it is saved or sent.
     public static func isClientID(_ text: String) -> Bool {
         text.trimmingCharacters(in: .whitespaces)
-            .range(of: #"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"#, options: .regularExpression) != nil
+            .range(of: #"\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\z"#, options: .regularExpression) != nil
     }
 
     /// "organizations", "common", "consumers", a domain like "uni.example.edu", or a tenant GUID. Nothing that could change the
     /// sign-in URL's path.
     public static func isTenant(_ text: String) -> Bool {
         let value = text.trimmingCharacters(in: .whitespaces)
-        return !value.isEmpty && value.count <= 253 && value.range(of: #"^[A-Za-z0-9][A-Za-z0-9.\-]*$"#, options: .regularExpression) != nil
+        return !value.isEmpty && value.count <= 253 && value.range(of: #"\A[A-Za-z0-9][A-Za-z0-9.\-]*\z"#, options: .regularExpression) != nil
     }
 
     /// Saves the app registration's client id and tenant, keeping the mailboxes already listed.

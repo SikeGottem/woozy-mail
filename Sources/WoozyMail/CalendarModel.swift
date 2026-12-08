@@ -1699,7 +1699,9 @@ final class CalendarModel {
         deletedEvents[event.id] = nil
         gone[event.id] = now
         do {
-            try await source?.delete(event)
+            // No source (the accounts are being read again) is a failure, never a quiet success.
+            guard let source else { throw MailError("The calendar is still loading. Try again in a moment.") }
+            try await source.delete(event)
             gone[event.id] = now
         } catch {
             gone[event.id] = nil
@@ -1734,7 +1736,9 @@ final class CalendarModel {
         if selected?.id == event.id { selected = nil }
         do {
             gone[event.id] = now
-            try await source?.delete(event)
+            // No source (the accounts are being read again) is a failure, never a quiet success.
+            guard let source else { throw MailError("The calendar is still loading. Try again in a moment.") }
+            try await source.delete(event)
             gone[event.id] = now
             toast("Taken out of your calendar", nil, .seconds(2.6), nil)
         } catch {

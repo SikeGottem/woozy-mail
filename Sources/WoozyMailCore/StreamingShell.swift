@@ -102,6 +102,8 @@ private final class RunningChild: @unchecked Sendable {
 
     func stop(timedOut byClock: Bool) {
         let process = lock.withLock { () -> Process? in
+            // A stop that lands after the tool already finished changes nothing: its own result stands.
+            if let process = self.process, !process.isRunning { return nil }
             if byClock { timedOut = true } else { cancelled = true }
             return self.process
         }

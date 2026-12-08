@@ -33,7 +33,10 @@ extension AppModel {
     func isWaitingToSend(from accountID: String) -> Bool {
         let id = accountID.lowercased()
         if heldSends.contains(where: { $0.key.lowercased().hasPrefix(id + "/") }) { return true }
+        // Past its Undo time and with the provider: it is in neither held list any more, but it is still going.
+        if deliveringKeys.contains(where: { $0.lowercased().hasPrefix(id + "/") }) { return true }
         if compose.heldAccountID?.lowercased() == id { return true }
+        if compose.delivering?.accountID.lowercased() == id { return true }
         return compose.sending && compose.accountID.lowercased() == id
     }
 }

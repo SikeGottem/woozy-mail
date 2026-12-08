@@ -152,7 +152,7 @@ extension MailAccountsModel {
             case .gmail:
                 try MailAccounts.setGmail(account.email, hidden: true, home: home)
                 removalNote = ("\(account.email) is hidden from Woozy Mail and its mail has left this Mac. gog still keeps its Google sign-in, which other tools on this Mac may use. To sign it out of gog as well, run this in Terminal:",
-                               "gog auth remove \(account.email)")
+                               "gog auth remove '\(account.email)'")
             case .outlook:
                 try services.tokens.removeRefreshToken(for: account.email)
                 try OutlookAccounts.remove(email: account.email, home: home)

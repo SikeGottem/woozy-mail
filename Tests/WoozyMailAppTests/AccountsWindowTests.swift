@@ -167,7 +167,7 @@ private func writeOutlook(_ home: URL, accounts: [OutlookSettings.Account] = [],
         await settle { model.listed.first { $0.account.id == studio.id }?.hidden == true }
         #expect(changes.all.last?.forget == [studio.id])
         #expect(model.listed.first { $0.account.id == studio.id }?.hidden == true)
-        #expect(model.removalNote?.command == "gog auth remove studio@example.com")
+        #expect(model.removalNote?.command == "gog auth remove 'studio@example.com'")
         // Nothing was run against gog to remove it: only the hidden mark.
         #expect(!gog.calls.contains { $0.contains("remove") })
         // Hidden accounts are not read; the calendar and inbox use the same list.
@@ -463,6 +463,51 @@ private func writeOutlook(_ home: URL, accounts: [OutlookSettings.Account] = [],
         // The picked account going away falls back to one that is there.
         later.compose.accountsChanged([SampleMailService.personal])
         #expect(later.compose.accountID == SampleMailService.personal.id)
+    }
+
+    @Test func anEmailBeingWrittenIsNeverMovedToAnotherAccountByItself() async {
+        let (model, _) = await model()
+        let compose = model.compose
+        compose.accountsChanged(model.accounts)
+        compose.accountID = SampleMailService.northfield.id
+        compose.to = "maren@example.com"
+        compose.subject = "Hello"
+        compose.body = "Hi Maren"
+        // Its account is removed while the words are on screen: no other account is picked for it, and Send waits.
+        compose.accountsChanged([SampleMailService.personal])
+        #expect(compose.accountID.isEmpty)
+        #expect(compose.blocker == "No account to send from.")
+        // An empty pane has nothing to protect, so it takes an account that is there.
+        compose.to = ""; compose.subject = ""; compose.body = ""
+        compose.accountID = SampleMailService.northfield.id
+        compose.accountsChanged([SampleMailService.personal])
+        #expect(compose.accountID == SampleMailService.personal.id)
+    }
+
+    @Test func anAccountCannotBeRemovedWhileItsReplyIsOnItsWay() async throws {
+        let (model, sample) = await model()
+        sample.sendDelay = .milliseconds(400)
+        model.sendHold = .milliseconds(20)
+        let row = try #require(model.snapshot.rows.first { $0.account.id == SampleMailService.northfield.id })
+        model.open(row.id)
+        model.startDraft()
+        model.draft.text = "Hi,\n\nYes.\n\nCheers,\nAlex C"
+        await model.sendReply()
+        #expect(model.isWaitingToSend(from: SampleMailService.northfield.id), "held for Undo")
+        // Past the Undo time and not yet delivered: still not removable.
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.isWaitingToSend(from: SampleMailService.northfield.id), "with the provider")
+        #expect(!model.isWaitingToSend(from: SampleMailService.personal.id))
+        await settle { !model.isWaitingToSend(from: SampleMailService.northfield.id) }
+        #expect(!model.isWaitingToSend(from: SampleMailService.northfield.id))
+    }
+
+    @Test func aClientIDOrTenantEndingInANewLineIsRefused() {
+        #expect(OutlookAccounts.isClientID("0a1b2c3d-1111-2222-3333-444455556666"))
+        #expect(!OutlookAccounts.isClientID("0a1b2c3d-1111-2222-3333-444455556666\n"))
+        #expect(OutlookAccounts.isTenant("organizations"))
+        #expect(!OutlookAccounts.isTenant("organizations\n"))
+        #expect(!OutlookAccounts.isTenant("common/../evil"))
     }
 
     @Test func aForwardGoesFromTheAccountTheEmailCameTo() async throws {
