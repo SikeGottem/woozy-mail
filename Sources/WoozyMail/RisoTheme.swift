@@ -79,7 +79,7 @@ extension MailInk {
         riso.toast = ToastColours(fill: blueInk, text: cream, action: .hex(0xFFBC9E), danger: .hex(0xFFC2D2), done: .hex(0xA8EFCB),
                                   edge: .clear)
         riso.style = ThemeStyle(
-            display: .init(weight: .heavy, scale: 1.15, tracking: -0.01),
+            display: .init(weight: .heavy, scale: 1.0, tracking: -0.02),
             label: .init(weight: .bold, scale: 0.93, tracking: 0),
             body: .init(),
             controls: .filled,
