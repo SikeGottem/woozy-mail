@@ -251,6 +251,14 @@ private func waitFor(_ condition: () -> Bool) async -> Bool {
         model.compose.body = "Typed already"
         model.preferences.newMailFrom = .picked(SampleMailService.freelance.id)
         #expect(model.compose.accountID == SampleMailService.personal.id, "an email under way keeps its account")
+        // Its account goes while it is being written: it is left with none, not moved to the account Settings names.
+        model.compose.accountsChanged([SampleMailService.freelance, SampleMailService.northfield])
+        #expect(model.compose.accountID.isEmpty)
+        // An empty pane whose account goes takes the one Settings names.
+        model.compose.body = ""
+        model.compose.accountID = SampleMailService.personal.id
+        model.compose.accountsChanged([SampleMailService.freelance, SampleMailService.northfield])
+        #expect(model.compose.accountID == SampleMailService.freelance.id)
     }
 
     @Test func writingAheadOffWritesNoReplies() async {

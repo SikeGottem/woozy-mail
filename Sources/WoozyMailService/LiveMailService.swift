@@ -237,6 +237,8 @@ public actor LiveMailService: MailService {
                 to: thread.lastIncoming.map { [$0.from] } ?? [], subject: thread.subject, date: now(),
                 bodyText: reply.body, snippet: String(reply.body.prefix(140)), isFromMe: true))
         }
+        // The account may have been removed while the reply was on its way: its mail is not written back into the cache.
+        guard providers[accountID] != nil else { return }
         noteEdit(thread.key)
         Log.attempt("store", "upsert") { try store.upsert(updated, inInbox: store.isInInbox(key: thread.key)) }
         publish()

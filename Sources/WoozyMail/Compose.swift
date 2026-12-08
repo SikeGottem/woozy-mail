@@ -96,10 +96,16 @@ final class ComposeModel {
     }
 
     /// The accounts a new email can go from changed (or were first read). One already picked stays; otherwise the one Settings'
-    /// "New emails are sent from" names, else the one last sent from, else the first Gmail, else the first account.
+    /// "New emails are sent from" names, else the one last sent from, else the first Gmail, else the first account. An email
+    /// already being written whose account has gone is never moved to another account by itself: it is left with none, the From
+    /// row shows, and Send waits for a pick.
     func accountsChanged(_ found: [MailAccount]) {
         accounts = found
         guard !found.contains(where: { $0.id == accountID }) else { return }
+        if !accountID.isEmpty && !isEmpty {
+            accountID = ""
+            return
+        }
         accountID = Self.startingAccount(found, picked: preferences.newMailFrom.id, last: lastAccountDefaults?.string(forKey: Self.lastAccountKey)) ?? ""
     }
 
@@ -516,7 +522,8 @@ struct ComposeView: View {
         @Bindable var compose = model.compose
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Space.m) {
-                if compose.accounts.count > 1 {
+                // Also with one account left, when the email's own account has gone and nothing was picked in its place.
+                if compose.accounts.count > 1 || (compose.accountID.isEmpty && !compose.accounts.isEmpty) {
                     row("From") {
                         let current = compose.accounts.first { $0.id == compose.accountID }
                         // Words on the field's hairline, like the other rows: the account is picked, not typed.

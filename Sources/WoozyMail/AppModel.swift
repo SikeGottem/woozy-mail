@@ -537,6 +537,8 @@ final class AppModel {
     private(set) var heldSends: [HeldSend] = []
     /// Held replies on their way to the provider, kept for the drafts file until it has them, so a quit mid-send loses nothing.
     private var deliveringSends: [String: ParkedDraft] = [:]
+    /// The threads whose reply is past its Undo time and on its way to the provider.
+    var deliveringKeys: [String] { Array(deliveringSends.keys) }
     private var holdCounter = 0
     /// How long Send holds a reply or new email so Undo can take it back. Zero sends at once, as tests and pictures have it; the
     /// live app sets 8 seconds.
