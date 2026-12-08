@@ -54,7 +54,8 @@ extension MailInk {
             onAccent: overprint,
             raised: paper,
             shadow: .black,
-            veil: groundColour.opacity(0.7),
+            // Dimmed with the overprint, so what is behind a card stays a print and goes dark, not foggy.
+            veil: overprint.opacity(dark ? 0.62 : 0.5),
             dots: Self.risoDots(dark: dark, paper: paper, blue: blue, orange: orange),
             hairline: ic ? 1 : 0.75)
         // The orange as words: deep on cream, lifted on the dark paper.
@@ -79,7 +80,7 @@ extension MailInk {
                                   edge: .clear)
         riso.style = ThemeStyle(
             display: .init(weight: .heavy, scale: 1.15, tracking: -0.01),
-            label: .init(weight: .bold, tracking: 0.01),
+            label: .init(weight: .bold, scale: 0.93, tracking: 0),
             body: .init(),
             controls: .filled,
             primary: .filled,
@@ -87,7 +88,7 @@ extension MailInk {
             rowRules: false,
             selection: .inverted,
             focus: .ring,
-            iconWeight: .bold,
+            iconWeight: .semibold,
             links: .accent,
             greyscale: false,
             grain: ic ? 0 : 0.09,

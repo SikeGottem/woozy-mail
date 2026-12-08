@@ -101,8 +101,10 @@ struct LineField<F: Hashable>: View {
         .accessibilityLabel(bad ? "\(label), not a time yet" : label)
     }
 
-    /// The field's own prompt, clear: it keeps the field's measure, while the words seen are drawn behind it.
-    private var clearPrompt: Text { Text(placeholder).foregroundStyle(Color.clear) }
+    /// The field's own prompt, as blanks of about the placeholder's width: it keeps the field's measure, while the words seen
+    /// are drawn behind it. The Mac draws a prompt's words in its own grey whatever colour they are given, so a clear copy of
+    /// the words showed as a grey film over the ones behind.
+    private var clearPrompt: Text { Text(String(repeating: "\u{2007}", count: placeholder.count)) }
 
     /// The prompt of a field whose placeholder has its own weight: the placeholder in `secondary`, or a blank while it is bad.
     private var ownPrompt: Text { bad ? Text(" ") : Text(placeholder).foregroundStyle(ink.secondary) }
