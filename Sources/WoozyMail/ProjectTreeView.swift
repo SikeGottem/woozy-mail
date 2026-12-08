@@ -775,7 +775,7 @@ private struct StageCardView: View {
             }
             HStack(spacing: Space.s) {
                 if card.isDone {
-                    MarkerFace(shape: Circle(), state: .done, pulses: false).frame(width: FlowSizes.marker, height: FlowSizes.marker)
+                    MarkerFace(shape: ink.mark, state: .done, pulses: false).frame(width: FlowSizes.marker, height: FlowSizes.marker)
                         .allowsHitTesting(false)
                 }
                 if editing {
@@ -845,7 +845,7 @@ private struct OutsideCardView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: FlowSizes.markerGap) {
-            MarkerFace(shape: Circle(), state: outside.done ? .done : .waiting, pulses: false)
+            MarkerFace(shape: ink.mark, state: outside.done ? .done : .waiting, pulses: false)
                 .frame(width: FlowSizes.marker, height: FlowSizes.marker)
                 .padding(.top, (FlowSizes.line(.note, ink.face) - FlowSizes.marker) / 2)
             VStack(alignment: .leading, spacing: 0) {
@@ -1222,9 +1222,10 @@ private struct PulseEdge<S: InsettableShape>: View {
 /// The mark in front of a step.
 private struct StepMarker: View {
     var state: StepState
+    @Environment(\.ink) private var ink
 
     var body: some View {
-        MarkerFace(shape: Circle(), state: state)
+        MarkerFace(shape: ink.mark, state: state)
             .frame(width: FlowSizes.marker, height: FlowSizes.marker)
             .accessibilityHidden(true)
     }
@@ -1276,7 +1277,7 @@ private struct IdeaChip: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let face = HStack(spacing: Space.s) {
-            Circle().strokeBorder(ink.secondary, style: StrokeStyle(lineWidth: Stroke.focus, dash: [2, 2])).frame(width: 10, height: 10)
+            ink.mark.strokeBorder(ink.secondary, style: StrokeStyle(lineWidth: Stroke.focus, dash: [2, 2])).frame(width: 10, height: 10)
             Text(idea.title).type(.note).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.tail)
         }
         .padding(.horizontal, Edge.word)
@@ -1316,7 +1317,7 @@ private struct PlusLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: FlowSizes.markerGap) {
-            MarkerFace(shape: Circle(), state: .waiting, pulses: false)
+            MarkerFace(shape: ink.mark, state: .waiting, pulses: false)
                 .frame(width: FlowSizes.marker, height: FlowSizes.marker)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
                 .accessibilityHidden(true)

@@ -156,7 +156,7 @@ private struct DayCell: View {
             Text("\(cell.number)").type(.small, on || today ? .semibold : .regular)
                 .foregroundStyle(on ? ink.onAccent : (today ? ink.accentText : (cell.inMonth ? ink.primary : ink.secondary.opacity(0.5))))
                 .frame(width: Height.compact, height: Height.compact)
-                .background(Circle().fill(on ? ink.accent : (hovering ? ink.hover : .clear)))
+                .background(ink.mark.fill(on ? ink.accent : (hovering ? ink.hover : .clear)))
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
         }

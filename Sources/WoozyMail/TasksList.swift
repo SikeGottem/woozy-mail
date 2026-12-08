@@ -60,10 +60,12 @@ struct TasksList: View {
 
     private func row(_ item: TodoItem) -> some View {
         let done = tasks.isTicked(item)
+        let square = ink.style.printedMarks
         return HStack(alignment: .top, spacing: 0) {
             ZStack {
-                IconButton(icon: done ? "checkmark.circle.fill" : (item.inProgress ? "circle.dotted" : "circle"),
-                           label: done ? "Done" : "Tick off \(item.title)", help: done ? "Done" : "Tick it off", on: done, onColour: ink.green) {
+                IconButton(icon: square ? (done ? "checkmark.square.fill" : (item.inProgress ? "square.dashed" : "square"))
+                                        : (done ? "checkmark.circle.fill" : (item.inProgress ? "circle.dotted" : "circle")),
+                           label: done ? "Done" : "Tick off \(item.title)", help: done ? "Done" : "Tick it off", on: done, onColour: ink.tickDone) {
                     tasks.tick(item)
                 }
                 .disabled(done)

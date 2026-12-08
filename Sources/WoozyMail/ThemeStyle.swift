@@ -129,6 +129,13 @@ struct ThemeStyle: Equatable {
     var blockSegments = false
     /// The reading toolbar's group and the close disc drawn as a flat fill of the wash, as printed shapes, instead of glass.
     var flatTools = false
+    /// Panes laid as columns of one page: a hairline column rule at each sheet's leading edge (the sheet's own edge is the
+    /// ink's `sheet`). Off: none, as Classic.
+    var columnRules = false
+    /// Marks Classic draws round, printed square: task ticks, step markers, today's date and the now-line's end. Done ticks
+    /// are printed in ink instead of green, and an event lifted for editing is outlined without its tint. Off: circles and
+    /// tints, as Classic.
+    var printedMarks = false
 
     /// Classic: every default.
     static let classic = ThemeStyle()
@@ -787,5 +794,43 @@ extension Contrast {
             }
         }
         return pairs
+    }
+}
+// MARK: - Editorial
+
+/// A circle, or a square in a style that prints its marks (`printedMarks`). The circle is drawn exactly as `Circle`.
+struct MarkShape: InsettableShape {
+    var square: Bool
+    var inset: CGFloat = 0
+
+    func path(in rect: CGRect) -> Path {
+        let rect = rect.insetBy(dx: inset, dy: inset)
+        return square ? Rectangle().path(in: rect) : Circle().path(in: rect)
+    }
+
+    func inset(by amount: CGFloat) -> MarkShape { MarkShape(square: square, inset: inset + amount) }
+}
+
+extension MailInk {
+    /// A mark's shape: a circle, or square where marks are printed.
+    var mark: MarkShape { MarkShape(square: style.printedMarks) }
+
+    /// What a done tick is filled with: green, or ink where marks are printed.
+    var tickDone: Color { style.printedMarks ? primary : green }
+
+    /// How much of its calendar's tint an event lifted for editing keeps: all of it, or none where marks are printed (the
+    /// block is drawn by its outline alone).
+    var liftedFill: Double { style.printedMarks ? 0 : 1 }
+}
+
+/// A column rule at the leading edge, in a style with `columnRules`; nothing otherwise.
+struct ColumnRule: View {
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        if ink.style.columnRules {
+            Rectangle().fill(ink.rule).frame(width: ink.hairline).frame(maxHeight: .infinity)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }

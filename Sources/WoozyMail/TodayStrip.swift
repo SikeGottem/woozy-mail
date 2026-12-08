@@ -189,7 +189,7 @@ struct TodayStrip: View {
                 if isToday(day) {
                     let y = CGFloat(CalendarModel.wallHours(of: model.now, on: day)) * hour
                     HStack(spacing: 0) {
-                        Circle().fill(ink.red).frame(width: 6, height: 6)
+                        ink.mark.fill(ink.red).frame(width: 6, height: 6)
                         Rectangle().fill(ink.red).frame(height: 1.5)
                     }
                     .padding(.leading, Self.gutter - 3)
