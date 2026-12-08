@@ -88,6 +88,13 @@ struct ThemeStyle: Equatable {
     /// A static halftone dot screen over Home's picture at this strength (0 is none); never drawn under Increase Contrast or
     /// Reduce Transparency.
     var halftone: Double = 0
+    /// Pictures the app draws itself (Home's picture) printed as a duotone of the theme's two inks (`accent` over the
+    /// midtones, `primary` over the shadows) on its paper. Off: as they are (or in greys).
+    var duotone = false
+
+    /// An inverted block (the open row) knocks its words out to the paper's colour, so the block reads as one solid ink with
+    /// the words showing through, rather than its words inverted into greys.
+    var knockout = false
 
     /// Classic: every default.
     static let classic = ThemeStyle()
@@ -234,7 +241,9 @@ struct RowSurface: ViewModifier {
                 }
             }
         case .inverted:
-            if open {
+            if open, ink.style.knockout {
+                content.modifier(Knockout(block: ink.primary, radius: radius))
+            } else if open {
                 // The row's own words are drawn in the outer ink, so the block inverts what it draws, in greys: ink words
                 // read in the ground's colour on it, and nothing coloured is left in the block.
                 content.colorInvert().saturation(0).background(shape.fill(ink.primary))
@@ -327,7 +336,7 @@ extension View {
     /// A picture the app draws itself, in the theme's treatment (greys, in a style that asks for them).
     @ViewBuilder func pictureTreatment(_ style: ThemeStyle) -> some View {
         // Greys alone go flat under a veil, so the blacks and whites are pulled apart again.
-        if style.greyscale { grayscale(1).contrast(1.35) } else { self }
+        if style.duotone { modifier(DuotonePicture()) } else if style.greyscale { grayscale(1).contrast(1.35) } else { self }
     }
 }
 
@@ -422,4 +431,54 @@ struct HalftoneScreen: View {
         }
         return context.makeImage()
     }()
+}
+
+// MARK: - Two inks
+
+/// A picture printed in two inks: the paper, a plate of the accent over the midtones and shadows, and a plate of the primary
+/// over the shadows only, laid as overprints (multiplied on a light paper, laid over a dark one). Drawn in the shape of the
+/// picture, so a glyph keeps its outline. Static; never animated.
+struct DuotonePicture: ViewModifier {
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        ZStack {
+            ink.paper
+            ink.accent
+                .mask(plate(content, contrast: ink.isDark ? 1.3 : 1.1, brightness: 0.15))
+                .blendMode(ink.isDark ? .normal : .multiply)
+            ink.primary
+                .mask(plate(content, contrast: 1.8, brightness: ink.isDark ? -0.1 : -0.2))
+                .blendMode(ink.isDark ? .normal : .multiply)
+        }
+        .compositingGroup()
+        .mask(content)
+    }
+
+    /// Where one plate's ink goes: the picture's darkness on a light paper, its lightness on a dark one.
+    @ViewBuilder private func plate(_ content: Content, contrast: Double, brightness: Double) -> some View {
+        if ink.isDark {
+            content.grayscale(1).contrast(contrast).brightness(brightness).luminanceToAlpha()
+        } else {
+            content.grayscale(1).colorInvert().brightness(brightness).contrast(contrast).luminanceToAlpha()
+        }
+    }
+}
+
+/// The open row as one block of ink with its words knocked out to paper: the words are drawn inverted in greys, pushed to
+/// their lightest (or darkest on a dark paper), then printed in the paper's colour on the block.
+struct Knockout: ViewModifier {
+    var block: Color
+    var radius: CGFloat
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .colorInvert()
+            .saturation(0)
+            .contrast(ink.isDark ? 3 : 2.4)
+            .colorMultiply(ink.isDark ? .white : ink.paper)
+            .background(shape.fill(block))
+    }
 }
