@@ -501,6 +501,7 @@ private struct HomeBackdrop: View {
                     Color(white: look.darken).blendMode(.multiply)
                     look.veil.with(alpha: look.veilOpacity).color
                     FilmGrain(strength: ink.style.grain)
+                    HalftoneScreen(strength: ink.style.halftone)
                 }
             }
             .compositingGroup()

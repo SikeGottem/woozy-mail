@@ -73,6 +73,22 @@ struct ThemeStyle: Equatable {
     enum HomePanel { case deepColour, ground }
     var homePanel: HomePanel = .deepColour
 
+    /// Roles drawn in the system serif (New York) whatever the theme's face. Empty keeps the face for every role.
+    var serifRoles: Set<Role> = []
+
+    /// The label role in small capitals: its lowercase letters drawn as small caps by the font, the string untouched.
+    var smallCapsLabels = false
+
+    /// A rule this thick, in ink, above every section heading, as a printed page rules off a section. 0 is none.
+    var headRule: CGFloat = 0
+
+    /// Home's deep panel in the theme's own accent, taken only as deep as white words need, and flat (no fade to a deeper end).
+    var homeSpot = false
+
+    /// A static halftone dot screen over Home's picture at this strength (0 is none); never drawn under Increase Contrast or
+    /// Reduce Transparency.
+    var halftone: Double = 0
+
     /// Classic: every default.
     static let classic = ThemeStyle()
 
@@ -97,7 +113,7 @@ extension MailInk {
     /// Text of a style in a role: the face, size, weight, tracking and line spacing this theme draws it with.
     func font(_ style: TypeStyle, _ weight: Font.Weight = .regular, role: ThemeStyle.Role) -> Font {
         let type = self.style.type(role)
-        return face.font(size: style.size * type.scale, weight: type.weight ?? weight)
+        return roleFont(face(for: role).font(size: style.size * type.scale, weight: type.weight ?? weight), role: role)
     }
 
     func tracking(_ style: TypeStyle, role: ThemeStyle.Role) -> CGFloat {
@@ -110,7 +126,7 @@ extension MailInk {
 
     /// A free-sized figure (Home's date and next time) in the display role.
     func displayFont(size: CGFloat, weight: Font.Weight) -> Font {
-        face.font(size: size * style.display.scale, weight: style.display.weight ?? weight)
+        face(for: .display).font(size: size * style.display.scale, weight: style.display.weight ?? weight)
     }
 
     /// This ink drawn on an inverted block: the words take the ground's colour, the block is the ink. Red stays red only if it
@@ -341,4 +357,69 @@ struct EventRules: ViewModifier {
 
 extension View {
     func eventRules(_ colour: Color) -> some View { modifier(EventRules(colour: colour)) }
+}
+
+// MARK: - Serif roles, small caps, head rules and the halftone screen
+
+extension MailInk {
+    /// The face a role is drawn in: the theme's own, or the system serif (New York) for a role in `serifRoles`.
+    func face(for role: ThemeStyle.Role) -> TypeFace {
+        guard style.serifRoles.contains(role) else { return face }
+        var serif = face
+        serif.family = nil
+        serif.design = .serif
+        return serif
+    }
+
+    /// A role's font with the role's drawing features: small capitals for labels in a style that asks for them.
+    func roleFont(_ font: Font, role: ThemeStyle.Role) -> Font {
+        role == .label && style.smallCapsLabels ? font.lowercaseSmallCaps() : font
+    }
+}
+
+/// The rule above a section heading, in a style with a `headRule`; nothing otherwise.
+struct HeadRule: View {
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        if ink.style.headRule > 0 {
+            Rectangle().fill(ink.primary).frame(height: ink.style.headRule).allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+/// A static halftone screen: one tile of dots on a 45-degree grid, made once and drawn tiled, multiplied into the picture.
+/// Never animated, never under Increase Contrast or Reduce Transparency.
+struct HalftoneScreen: View {
+    var strength: Double
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.forceIncreaseContrast) private var forceContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if strength > 0, contrast != .increased, !forceContrast, !reduceTransparency, let tile = Self.tile {
+            Image(decorative: tile, scale: 1)
+                .resizable(resizingMode: .tile)
+                .opacity(min(1, strength))
+                .blendMode(.multiply)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// One 8-point cell holding a dot at its centre and a quarter at each corner: a screen turned 45 degrees when tiled.
+    private static let tile: CGImage? = {
+        let side = 8
+        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        let r = 1.7
+        for (x, y) in [(4.0, 4.0), (0, 0), (8, 0), (0, 8), (8, 8)] {
+            context.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+        }
+        return context.makeImage()
+    }()
 }

@@ -866,6 +866,7 @@ struct SectionHeader<Trailing: View>: View {
             Spacer(minLength: 0)
             trailing
         }
+        .overlay(alignment: .top) { HeadRule() }
         .padding(.top, Space.xl)
         .padding(.bottom, Space.s)
     }

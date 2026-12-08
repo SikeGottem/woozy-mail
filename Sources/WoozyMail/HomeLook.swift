@@ -65,7 +65,7 @@ struct HomeLook: Equatable {
         // Light: the theme's raised fill, nearly solid. Dark: plain white at a tenth, so a card still reads as a card on a dark
         // panel, with the theme's own light words on it.
         let card = ink.isDark ? RGBA(1, 1, 1, 0.1) : RGBA(ink.raised).with(alpha: 0.88)
-        let deep = Self.deeper(ground)
+        let deep = ink.style.homeSpot ? ground : Self.deeper(ground)
         // With no picture the panel runs from the ground to its deeper end, so that is the darkest a word or card sits on.
         if picture == nil { low = deep }
         return HomeLook(ground: ground, deep: deep, darken: picture == nil ? 1 : pictureDarken, veilOpacity: opacity,
@@ -100,6 +100,7 @@ struct HomeLook: Equatable {
     static func ground(ink: MailInk, picked: RGBA?) -> RGBA {
         let light = !ink.isDark
         if let picked { return deepened(picked) }
+        if ink.style.homeSpot { return deepened(RGBA(ink.accent)) }
         let tone: RGBA
         switch ink.themeID {
         case Theme.bento.id:

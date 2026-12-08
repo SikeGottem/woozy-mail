@@ -72,6 +72,11 @@ A colour theme only fills in colours, the ground, glass, radii, shadows and the 
 | `greyscale`, `grain` | Pictures the app draws itself (Home's picture, project icons) in greys; a static film grain over Home's picture, never under Increase Contrast or Reduce Transparency | off, 0 | on, 0.07 |
 | `dots` (`hues` / `ink`) | Account, project and list dots: hued circles, or squares in the theme's eight tones; done marks (`doneMark`) in ink instead of green. Calendar colours are the person's data and keep one hint | hues | ink |
 | `homePanel` (`deepColour` / `ground`) | Home: one deep colour from the theme, or the theme's own ground with its ink (a picture lies under a veil of the ground's colour) | deep colour | ground |
+| `serifRoles` (a set of roles) | Roles drawn in the system serif (New York) whatever the theme's face, also for Home's figures in the display role (Editorial: display and label) | none | none |
+| `smallCapsLabels` | The label role drawn in small capitals by the font (lowercase letters as small caps); the string is untouched (Editorial: on) | off | off |
+| `headRule` | A rule this thick, in ink, above every `SectionHeader`, like a masthead (Editorial: 2, 3 under Increase Contrast) | 0 | 0 |
+| `homeSpot` | Home's deep panel is the theme's own accent taken only as deep as white words need, flat with no fade (Editorial: on) | off | off |
+| `halftone` | A static halftone dot screen multiplied over Home's picture at this strength; never under Increase Contrast or Reduce Transparency (Editorial: 0.16) | 0 | 0 |
 
 Depth needs no hook of its own: a theme's `sheet`, `objectShadows`, `floatingShadows` and `modalShadows` can be empty (none), soft, or a hard offset (a `ShadowLayer` with radius 0). Radii may all be 0. The rules' weight is `hairline` and `rule`.
 
@@ -90,6 +95,7 @@ Rules for a style theme: layout, spacing rhythm, words and behaviour never chang
 | Graphite | flat charcoal, always dark | lighter charcoal panels, radius 12, hairlines | soft blue, used sparingly | system, semibold titles |
 | Amber Glass | apricot-to-cream wash (deep amber-black in dark) | frosted cream glass, radius 20, faint white edge, very soft warm shadow | orange, with dark brown words on it | system, semibold titles |
 | Noir (style theme) | pure black, or its white twin | no sheets as such: a hairline edge, no shadow, radius 0, rules instead of cards, the open row inverted | one red: the primary's dot, unread, today, now, late; everything else ink | Helvetica Neue: light giant capitals for titles, capitals for labels, sentence case for running text |
+| Editorial (style theme) | warm newsprint, or an ink-black page | a slightly lighter sheet edged with a rule, no shadow, square corners; tinted boxes for cards, rules between rows, a heavy rule above each section; Home one flat coral panel | one coral (`#C4442D`, words `#AD3822`); red is a separate wine red | New York serif titles set large and tight, serif small-caps labels, system sans for running text |
 
 Bento's in-flow cards (the brief, the waiting reply, notes) take its lilac tint, the source's colour for messages. Calendar colours are the person's own and stay as they are in every theme.
 
