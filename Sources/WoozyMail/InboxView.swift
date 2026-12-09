@@ -92,12 +92,12 @@ struct ListColumn: View {
             .padding(.trailing, Edge.box + Space.xs)
             // The next thing in the calendar today, one quiet line that opens the calendar. Not when the day's strip is beside
             // the email: it already shows the day.
-            if !model.oneScreen, let next = model.calendar.comingToday().first {
+            if !model.showsTodayStrip, let next = model.calendar.comingToday().first {
                 comingLine(next)
                     .padding(.leading, Edge.text)
                     .padding(.trailing, Edge.box + Space.xs)
                     .padding(.top, -Space.s)
-            } else if !model.oneScreen, case .failed = model.calendar.status {
+            } else if !model.showsTodayStrip, case .failed = model.calendar.status {
                 // Never "nothing on" when the calendar did not load.
                 HStack(spacing: Space.s) {
                     Text(Words.calendarNotLoaded).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
@@ -494,6 +494,11 @@ struct InboxRowView: View {
     private var offersHandled: Bool { (model.row(row.id).map(needsYou) ?? false) && model.canToggleHandled(row.id) }
     /// A snoozed row in Snoozed, which offers Wake now at all times.
     private var wakes: Bool { model.filter == .snoozed && snooze?.woke == false }
+    /// The line under the sender is drawn: always, unless Settings' "Second line" is off. A row still waiting in Snoozed keeps it
+    /// then, since it says when the row wakes and holds Wake now.
+    private var showsNote: Bool { Self.showsSecondLine(secondLine: model.preferences.secondLine, waitingToWake: wakes) }
+
+    static func showsSecondLine(secondLine: Bool, waitingToWake: Bool) -> Bool { secondLine || waitingToWake }
 
     var body: some View {
         let open = model.openKey == row.id
@@ -550,20 +555,23 @@ struct InboxRowView: View {
                         .opacity(hovering && !wakes ? 0 : 1)
                         .animation(Moves.hover, value: hovering)
                     }
-                    HStack(alignment: .top, spacing: Space.s) {
-                        // Unread is the dot and the name; the second line is the same quiet ink for every row.
-                        note.type(.note)
-                            .foregroundStyle(ink.secondary)
-                            .lineLimit(style == .bulk ? 1 : 2)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if wakes { Color.clear.frame(width: Self.wakeSlot, height: 1) }
+                    if showsNote {
+                        HStack(alignment: .top, spacing: Space.s) {
+                            // Unread is the dot and the name; the second line is the same quiet ink for every row.
+                            note.type(.note)
+                                .foregroundStyle(ink.secondary)
+                                .lineLimit(style == .bulk ? 1 : 2)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if wakes { Color.clear.frame(width: Self.wakeSlot, height: 1) }
+                        }
                     }
                 }
             }
             .padding(.trailing, Space.m)
             .padding(.vertical, Space.m)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // With no second line the row is the first line and its padding, and never less than a compact control.
+            .frame(maxWidth: .infinity, minHeight: Height.compact, alignment: .leading)
             .rowSurface(open: open, marked: selected && model.cursorShown, hovering: hovering, radius: ink.radius.control, openFill: ink.paper)
             .contentShape(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous))
         }

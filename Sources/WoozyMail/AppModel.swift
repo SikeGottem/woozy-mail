@@ -733,8 +733,8 @@ final class AppModel {
 
     /// Mail, Calendar or Tasks. Whatever is open on the other side (a new event's form, a reply) stays as it was.
     func show(_ asked: Mode) {
-        // With Home switched off, nothing lands there.
-        let mode = asked == .home && !showsHome ? Mode.mail : asked
+        // A place switched off (Home, Calendar or Tasks) is never landed on: it goes to Mail.
+        let mode = redirected(asked)
         guard self.mode != mode else { return }
         commandOpen = false
         // On one screen an open email that names a time comes along beside the week, which opens on that day.
@@ -777,6 +777,7 @@ final class AppModel {
 
     /// Shows an event made from an email in its week.
     func showInCalendar(_ link: EventLink) {
+        guard calendarIsOn else { return }
         show(.calendar)
         calendar.reveal(link)
     }
@@ -1380,8 +1381,10 @@ final class AppModel {
             recentEvents[key] = made
             calendar.adopt(made)
             let when = deadlineLabel(day: event.date, time: event.time, now: now)?.full ?? event.date
-            showToast("In your calendar: \(event.title), \(when)", action: "Undo", duration: undoTime,
-                      extra: (title: "Change", run: { [weak self] in self?.changeAddedEvent(key) })) { [weak self] in
+            // Change opens the event's form on the calendar, so it is offered only while Calendar is one of the places.
+            var change: (title: String, run: () -> Void)?
+            if calendarIsOn { change = (title: "Change", run: { [weak self] in self?.changeAddedEvent(key) }) }
+            showToast("In your calendar: \(event.title), \(when)", action: "Undo", duration: undoTime, extra: change) { [weak self] in
                 Task { await self?.undoEvent(key) }
             }
         } catch {
@@ -1391,7 +1394,7 @@ final class AppModel {
 
     /// Change in the toast after Add: shows the new event's week with its form open, ready to change.
     func changeAddedEvent(_ key: String) {
-        guard let made = recentEvents[key] ?? row(key)?.event,
+        guard calendarIsOn, let made = recentEvents[key] ?? row(key)?.event,
               let event = calendar.events.first(where: { $0.eventID == made.created.id }) else { return }
         show(.calendar)
         if oneScreen, openKey == key { emailBeside = true }
@@ -1415,7 +1418,7 @@ final class AppModel {
     /// Any Add to calendar button: a plain click adds at once; holding Option opens the real form, filled in, with the email
     /// staying beside the week.
     func addToCalendarClick(_ target: String? = nil) async {
-        if NSEvent.modifierFlags.contains(.option) { await changeBeforeAdding(target) } else { await addToCalendar(target) }
+        if NSEvent.modifierFlags.contains(.option), calendarIsOn { await changeBeforeAdding(target) } else { await addToCalendar(target) }
     }
 
     /// The email whose stated event the open calendar form was filled in from. Only meaningful while that form is open.
@@ -1431,7 +1434,8 @@ final class AppModel {
 
     /// Opens the event form for the event this email states, to change before it is added.
     func changeBeforeAdding(_ target: String? = nil) async {
-        guard let key = target ?? openKey, let row = row(key), row.event == nil else { return }
+        // The form is on the calendar's sheet: with Calendar switched off there is nowhere to show it.
+        guard calendarIsOn, let key = target ?? openKey, let row = row(key), row.event == nil else { return }
         var known = event(for: row)
         if known == nil, let found = try? await service.findEvent(threadKey: key) {
             known = found
@@ -2281,9 +2285,9 @@ final class AppModel {
             items.append(CommandItem(id: "archive-bulk", label: "Archive all receipts and newsletters", hint: "", action: .archiveBulk, search: "archive all receipts newsletters clear"))
         }
         if showsHome { items.append(showHomeItem) }
-        items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
-        if projects.isOn { items.append(showTasksItem) }
-        if calendar.formKept {
+        if calendarIsOn { items.append(showCalendarItem) }
+        if tasksIsOn { items.append(showTasksItem) }
+        if calendar.formKept, calendarIsOn {
             items.append(CommandItem(id: "resume-event", label: "Go on with your event", hint: "", action: .showCalendar, search: "event form kept"))
         }
         items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))

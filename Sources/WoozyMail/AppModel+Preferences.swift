@@ -1,4 +1,4 @@
-// The app model's side of Settings' choices: acting on a preference the moment it changes (the Dock badge, the clock words, the updater, writing ahead, the account new mail starts from, the week's first day, the Undo send time, and the poll interval and draft writer pushed to the mail service), and opening Settings on a page.
+// The app model's side of Settings' choices: acting on a preference the moment it changes (the Dock badge, the clock words, the updater, writing ahead, the account new mail starts from, the week's first day and whether it shows weekends, a place switched off while on show, the Undo send time, and the poll interval and draft writer pushed to the mail service), and opening Settings on a page.
 import AppKit
 import Foundation
 import WoozyMailCore
@@ -14,6 +14,8 @@ extension AppModel {
         case .draftsAhead: if preferences.draftsAhead { schedulePredrafts() }
         case .newMailFrom: compose.preferredAccountChanged()
         case .weekStart: calendar.weekStartChanged()
+        case .showsWeekends: calendar.weekendsChanged()
+        case .showsCalendar, .showsTasks: leaveSwitchedOffPlace()
         case .undoSendSeconds: if followsUndoSend { sendHold = .seconds(preferences.undoSendSeconds) }
         case .refreshSeconds: setsRefreshInterval?(preferences.refreshSeconds)
         case .draftWriter: setsDraftWriter?(preferences.draftWriter)

@@ -126,7 +126,8 @@ private struct RootBody: View {
                 if narrow { ModeSwitch(model: model) }
                 // In a window too narrow for the list to sit beside mail or in the calendar's column, it is behind one word.
                 // The Tasks screen has its own list, so the Today button stays away from it.
-                if model.tasks.isOn, model.mode != .tasks, model.mode != .home, model.mode == .mail ? !model.oneScreen : narrow { TasksButton(model: model) }
+                // With the Today strip switched off, wide Mail has no list of today's tasks either, so the button comes back there.
+                if model.tasks.isOn, model.mode != .tasks, model.mode != .home, model.mode == .mail ? !model.showsTodayStrip : narrow { TasksButton(model: model) }
                 // A newer version found without being asked for: one accent word that opens the updater's own window.
                 if narrow, let version = model.updateOffer {
                     TextButton(title: Updates.buttonTitle(version), tone: .accent, help: "Install Woozy Mail \(version) and reopen it") { model.showUpdate() }
@@ -162,7 +163,8 @@ private struct RootBody: View {
     private func oneScreenWidths(width: CGFloat) -> (left: CGFloat, strip: CGFloat) {
         let event = model.openSuggestion != nil
         if model.mode == .mail {
-            let wide = PaneMath.wideMail(window: width, list: panes.width(.mailListWide), strip: panes.width(.todayStrip), eventStrip: event)
+            let wide = PaneMath.wideMail(window: width, list: panes.width(.mailListWide), strip: panes.width(.todayStrip), eventStrip: event,
+                                         hasStrip: model.preferences.todayBesideMail)
             return (wide.list, wide.strip)
         }
         let beside = model.emailBesideShown
@@ -182,8 +184,10 @@ private struct RootBody: View {
                 let (left, strip) = oneScreenWidths(width: width)
                 if mail {
                     handle(.mailListWide, at: left, current: left, range: PaneMath.range(.mailListWide, window: width, others: strip))
-                    handle(.todayStrip, at: width - strip - Self.sheetGap / 2, current: strip, direction: -1, gap: true,
-                           range: PaneMath.range(.todayStrip, window: width, others: left))
+                    if model.preferences.todayBesideMail {
+                        handle(.todayStrip, at: width - strip - Self.sheetGap / 2, current: strip, direction: -1, gap: true,
+                               range: PaneMath.range(.todayStrip, window: width, others: left))
+                    }
                 } else {
                     let beside = model.emailBesideShown
                     handle(.calendarColumn, at: left, current: left,
@@ -233,15 +237,18 @@ private struct RootBody: View {
                     .frame(width: email)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .leading)))
             }
-            onSheet(ZStack(alignment: .top) {
-                if mail {
-                    TodayStrip(model: model).transition(.opacity)
-                } else {
-                    WeekSheet(model: model, shared: model.emailBesideShown).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .transition(.opacity)
-                }
-            }, toasts: !mail)
-            .frame(width: calendar)
+            // Mail without its Today strip has no third pane: the email takes the room.
+            if !mail || model.preferences.todayBesideMail {
+                onSheet(ZStack(alignment: .top) {
+                    if mail {
+                        TodayStrip(model: model).transition(.opacity)
+                    } else {
+                        WeekSheet(model: model, shared: model.emailBesideShown).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .transition(.opacity)
+                    }
+                }, toasts: !mail)
+                .frame(width: calendar)
+            }
         }
         .animation(Moves.spring(reduce: reduceMotion, 0.34), value: model.mode)
         .animation(Moves.spring(reduce: reduceMotion, 0.34), value: model.emailBesideShown)

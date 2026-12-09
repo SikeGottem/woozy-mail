@@ -235,7 +235,7 @@ struct SuggestedBlock: View {
                 Task { await model.addToCalendarClick() }
             }
             // Option-click on Add, or a right click on the block, opens the real form, filled in, to change before it is added.
-            .contextMenu { Button(Verb.changeFirst) { Task { await model.changeBeforeAdding() } }.disabled(adding) }
+            .contextMenu { Button(Verb.changeFirst) { Task { await model.changeBeforeAdding() } }.disabled(adding || !model.calendarIsOn) }
             .accessibilityLabel("\(stated.title), \(Words.span(span.start, span.end)), not in your calendar yet")
         }
     }

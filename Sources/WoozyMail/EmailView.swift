@@ -328,8 +328,10 @@ struct EmailView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill").icon(IconSize.control).foregroundStyle(ink.green).accessibilityHidden(true)
                     Text("In your calendar").type(.note).foregroundStyle(ink.secondary)
-                    TextButton(title: "Show", tone: .accent, help: "Show it in the calendar, ⌘2") { model.showInCalendar(made) }
-                        .padding(.leading, Space.xs)
+                    if model.calendarIsOn {
+                        TextButton(title: "Show", tone: .accent, help: "Show it in the calendar, ⌘2") { model.showInCalendar(made) }
+                            .padding(.leading, Space.xs)
+                    }
                 }
                 .frame(height: Height.compact)
             }
