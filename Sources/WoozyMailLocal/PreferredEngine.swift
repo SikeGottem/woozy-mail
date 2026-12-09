@@ -1,4 +1,4 @@
-// Chooses between the two engines: the on-device model reads and sorts mail, Claude writes reply drafts when it is signed in, and each stands in for the other when one is unavailable.
+// Chooses between the two engines: the on-device model reads and sorts mail, Claude writes reply drafts when it is signed in (unless Settings says only the model on this Mac writes), and each stands in for the other when one is unavailable.
 import Foundation
 import WoozyMailCore
 
@@ -8,10 +8,20 @@ import WoozyMailCore
 public struct PreferredEngine: BriefEngine {
     let local: BriefEngine
     let claude: BriefEngine
+    /// Settings' "Written by: Only the model on this Mac". On, Claude never writes, changes or composes a reply; reading mail
+    /// is unchanged. Read at the moment of each job, so a change applies to the next one.
+    let writer: WriterChoice
 
-    public init(local: BriefEngine, claude: BriefEngine) {
+    public init(local: BriefEngine, claude: BriefEngine, writer: WriterChoice = WriterChoice()) {
         self.local = local
         self.claude = claude
+        self.writer = writer
+    }
+
+    /// Claude may write this job: it is signed in and Settings lets it.
+    private func claudeWrites() async -> Bool {
+        guard !writer.onDeviceOnly else { return false }
+        return await claude.status() == .ready
     }
 
     /// Ready when either can read mail. Otherwise the on-device model's reason, since it is the one expected to be there.
@@ -37,7 +47,7 @@ public struct PreferredEngine: BriefEngine {
     }
 
     public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
-        if await claude.status() == .ready {
+        if await claudeWrites() {
             do {
                 return try await claude.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
             } catch {
@@ -45,13 +55,15 @@ public struct PreferredEngine: BriefEngine {
             }
         }
         guard await local.status() == .ready else {
-            throw MailError("Nothing on this Mac can draft a reply right now. Write it yourself, or sign in to Claude.")
+            throw MailError(writer.onDeviceOnly
+                ? "The model on this Mac can't draft a reply right now, and Settings keeps Claude from writing."
+                : "Nothing on this Mac can draft a reply right now. Write it yourself, or sign in to Claude.")
         }
         return try await local.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
     }
 
     public func adjust(draft: String, instruction: String, for thread: MailThread, voice: VoiceProfile) async throws -> String {
-        if await claude.status() == .ready {
+        if await claudeWrites() {
             do {
                 return try await claude.adjust(draft: draft, instruction: instruction, for: thread, voice: voice)
             } catch {
@@ -65,7 +77,7 @@ public struct PreferredEngine: BriefEngine {
     }
 
     public func compose(to name: String, subject: String, direction: String, known: Bool, voice: VoiceProfile) async throws -> String {
-        if await claude.status() == .ready {
+        if await claudeWrites() {
             do {
                 return try await claude.compose(to: name, subject: subject, direction: direction, known: known, voice: voice)
             } catch {
@@ -90,5 +102,19 @@ public struct PreferredEngine: BriefEngine {
     public func event(for thread: MailThread, account: MailAccount, today: Date) async throws -> BriefEvent? {
         guard await local.status() == .ready else { return try await claude.event(for: thread, account: account, today: today) }
         return try await local.event(for: thread, account: account, today: today)
+    }
+}
+
+/// Who may write replies, shared between the app (which sets it from Settings) and the engine (which reads it per job).
+public final class WriterChoice: @unchecked Sendable {
+    private let lock = NSLock()
+    private var onDevice: Bool
+
+    public init(onDeviceOnly: Bool = false) { onDevice = onDeviceOnly }
+
+    /// Only the model on this Mac writes: Claude is never asked for a draft, a change to one, or a new email.
+    public var onDeviceOnly: Bool {
+        get { lock.withLock { onDevice } }
+        set { lock.withLock { onDevice = newValue } }
     }
 }

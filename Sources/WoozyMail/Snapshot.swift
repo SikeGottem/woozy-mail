@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import WoozyMailCore
+import WoozyMailIMAP
 import WoozyMailTodo
 
 /// Thursday 26 November 2026, 2:10 pm in Sydney: the prototype's day, so every render is the same.
@@ -45,6 +46,16 @@ func stageComposeFrom(_ model: AppModel) async {
     model.compose.body = "Hi Sam,\n\nI'll be ten minutes late to Thursday's tutorial.\n\nKind Regards,\nAlex"
 }
 
+/// The sample newsletter with a picture from the web, opened with Settings' pictures from the web off, once its page is ready.
+@MainActor
+func stagePicturesOff(_ model: AppModel, _ service: SampleMailService) async {
+    let key = "\(SampleMailService.freelance.id)/bulk-1"
+    service.setBodyHTML(SampleMailService.sampleNewsletterWithPicture, threadKey: key, messageID: "bulk-1-1")
+    model.preferences.remoteImages = .block
+    model.open(key)
+    for _ in 0..<200 where !model.picturesOff("bulk-1-1", in: key) { try? await Task.sleep(for: .milliseconds(10)) }
+}
+
 /// `WOOZY_MAIL_SNAPSHOT_ONLY`: one name, or several split by commas, each may end in * to match a prefix ("bento-*").
 func stageCaseMatches(_ name: String, _ only: String?) -> Bool {
     guard let only else { return true }
@@ -59,20 +70,35 @@ func stageTheme(_ test: StageCase) -> String {
     test.theme ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_THEME"] ?? Theme.classic.id
 }
 
-/// Settings from the app menu, with the theme tiles; and a few key screens again in each theme that isn't Classic, named
+/// Settings, a still for each page; and a few key screens again in each theme that isn't Classic, named
 /// after it ("bento-inbox-light").
 @MainActor
 func themedCases(_ cases: [StageCase]) -> [StageCase] {
     let picked = ["inbox-light", "inbox-dark", "email-brief", "email-brief-dark", "reply-waiting", "reply-waiting-dark", "compose",
                   "calendar-week", "calendar-week-dark", "calendar-event", "calendar-month", "calendar-day", "tasks-tree", "tasks-tree-dark", "tasks-tree-arm-doing", "tasks-tree-arm-doing-dark", "tasks-tree-stage", "tasks-tree-vertical",
                   "tasks-table", "tasks-board", "tasks-board-light", "command-bar", "key-help-mail", "toast-stack", "setup-first-launch", "inbox-light-contrast"]
-    var settings = StageCase(name: "settings", height: 1080) { model, _ in model.openSetup() }
-    var themed = [settings]
-    settings.dark = true
-    settings.name = "settings-dark"
-    themed.append(settings)
-    // Live only: Settings in a short window, where the card must still reach Save.
-    themed.append(StageCase(name: "settings-short", height: 600, liveOnly: true) { model, _ in model.openSetup() })
+    // Settings, one still per page, drawn whole; General again in dark.
+    var themed = SettingsPage.allCases.map { page in
+        StageCase(name: "settings-\(page.rawValue)", height: settingsStillHeight(page)) { model, _ in await stageSettings(model, page) }
+    }
+    var dark = themed[0]
+    dark.dark = true
+    dark.name = "settings-general-dark"
+    themed.append(dark)
+    // Appearance wearing Look choices: larger serif words, then square corners in dark with more contrast.
+    themed.append(StageCase(name: "settings-appearance-serif-larger", height: settingsStillHeight(.appearance) + 80) { model, _ in
+        model.preferences.font = .serif
+        model.preferences.textSize = .larger
+        await stageSettings(model, .appearance)
+    })
+    themed.append(StageCase(name: "settings-appearance-square-dark", height: settingsStillHeight(.appearance)) { model, _ in
+        model.preferences.corners = .square
+        model.preferences.appearance = .dark
+        model.preferences.increaseContrast = true
+        await stageSettings(model, .appearance)
+    })
+    // Live only: Settings in a short window, where the page must scroll inside the card.
+    themed.append(StageCase(name: "settings-short", height: 600, liveOnly: true) { model, _ in await stageSettings(model, .writing) })
     // Live only: back to Classic from a theme that is always dark, in a light window: the window must come back light.
     themed.append(StageCase(name: "graphite-then-classic", theme: Theme.graphite.id, liveOnly: true) { model, _ in
         try? await Task.sleep(for: .milliseconds(300))
@@ -93,7 +119,7 @@ func themedCases(_ cases: [StageCase]) -> [StageCase] {
         }
     }
     for theme in Theme.all where theme.id != Theme.classic.id {
-        let names = ["settings", "settings-dark"] + picked
+        let names = SettingsPage.allCases.map { "settings-\($0.rawValue)" } + ["settings-general-dark"] + picked
             + picked.filter(needsTwin).map { "\($0)-dark" }
         for name in names {
             guard var test = (themed + all).first(where: { $0.name == name }) else { continue }
@@ -103,6 +129,37 @@ func themedCases(_ cases: [StageCase]) -> [StageCase] {
         }
     }
     return themed
+}
+
+/// How tall a Settings still is: the window around the whole page, drawn without its scroll.
+func settingsStillHeight(_ page: SettingsPage) -> CGFloat {
+    switch page {
+    case .general, .calendar, .tasks: 860
+    case .accounts: 1300
+    case .mail: 1420
+    case .writing: 1100
+    case .appearance: 1240
+    case .shortcuts: 2600
+    }
+}
+
+/// Settings open on a page, with the sample accounts for the From row and, on Accounts, a Mail Accounts model that reaches
+/// nothing: a temporary home, passwords in memory, the sample's three accounts listed and working.
+@MainActor
+func stageSettings(_ model: AppModel, _ page: SettingsPage) async {
+    await model.loadAccounts()
+    if page == .accounts {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-stills-accounts", isDirectory: true)
+        var services = AccountServices.offline(home: home)
+        let listed = [SampleMailService.freelance, SampleMailService.personal, SampleMailService.northfield]
+            .map { MailAccounts.Listed(account: $0, hidden: false) }
+        services.listAccounts = { listed }
+        services.health = { _ in .working }
+        let accounts = MailAccountsModel(home: home, passwords: InMemoryPasswordStore(), tester: { _, _ in }, services: services)
+        await accounts.refreshList()
+        model.accountsSettings = accounts
+    }
+    model.openSetup(page: page)
 }
 
 /// Every screen both picture modes stage. `--snapshot` skips the live-only ones.
@@ -450,6 +507,22 @@ func stageCases() -> [StageCase] {
             await model.addToCalendar()
             model.apply(service.current)
         },
+        // Settings' calendar choices worn: a Sunday start in the week and in the month, and the week on a 24-hour clock (the clock
+        // words are set by hand here: only the live app wears Settings' clock everywhere, and `runSnapshots` puts it back).
+        StageCase(name: "calendar-week-sunday-start") { model, _ in
+            model.show(.calendar)
+            model.preferences.weekStart = .sunday
+        },
+        StageCase(name: "calendar-month-sunday-start") { model, _ in
+            model.show(.calendar)
+            model.calendar.setSpan(.month)
+            model.preferences.weekStart = .sunday
+        },
+        StageCase(name: "calendar-week-24-hour") { model, _ in
+            model.show(.calendar)
+            model.preferences.clock = .twentyFourHour
+            ClockWords.style = .twentyFourHour
+        },
         StageCase(name: "task-one-click") { model, service in
             model.open(nadia)
             await model.startTask()
@@ -463,6 +536,9 @@ func stageCases() -> [StageCase] {
             model.open("\(SampleMailService.freelance.id)/bulk-1")
             try? await Task.sleep(for: .milliseconds(1200))
         },
+        // Settings' pictures from the web off: the newsletter (here with a picture from the web) says its pictures are off.
+        StageCase(name: "email-pictures-off") { model, service in await stagePicturesOff(model, service) },
+        StageCase(name: "email-pictures-off-dark", dark: true) { model, service in await stagePicturesOff(model, service) },
         StageCase(name: "live-toast", liveOnly: true) { model, _ in await model.archive(maren) },
         StageCase(name: "inbox-filter-starred") { model, _ in
             model.starOverrides[nadia] = true
@@ -1223,8 +1299,11 @@ func runSnapshots(to directory: URL) async -> Int32 {
         await model.tasks.refresh()
         // Each case says when a draft is written, so the empty reply pane can still be shown.
         model.autoDraft = false
+        ClockWords.style = .twelveHour
         model.setTheme(stageTheme(test))
         model.setAccent(test.accent ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_ACCENT"])
+        // `WOOZY_MAIL_LOOK=serif,larger,square,dark`: every screen wearing Settings' Look choices, by their kept names.
+        model.preferences.wearLook(ProcessInfo.processInfo.environment["WOOZY_MAIL_LOOK"])
         model.apply(service.current)
         await test.drive(model, service)
         if !test.keepsSnapshot { model.apply(service.current) }

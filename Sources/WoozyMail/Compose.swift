@@ -9,6 +9,10 @@ import WoozyMailCore
 @Observable
 final class ComposeModel {
     enum Field: Hashable { case to, cc, bcc }
+    /// Settings' choices: the app's one store, handed in by AppModel (a store of its own, kept nowhere, when made alone). Read a
+    /// preference where it is acted on; never copy it at init. See Preferences.swift for the rule.
+    @ObservationIgnored var preferences = Preferences()
+
 
     private(set) var isOpen = false
     var accountID = ""
@@ -91,9 +95,10 @@ final class ComposeModel {
         }
     }
 
-    /// The accounts a new email can go from changed (or were first read). One already picked stays; otherwise the one last sent
-    /// from, else the first Gmail, else the first account. An email already being written whose account has gone is never moved
-    /// to another account by itself: it is left with none, the From row shows, and Send waits for a pick.
+    /// The accounts a new email can go from changed (or were first read). One already picked stays; otherwise the one Settings'
+    /// "New emails are sent from" names, else the one last sent from, else the first Gmail, else the first account. An email
+    /// already being written whose account has gone is never moved to another account by itself: it is left with none, the From
+    /// row shows, and Send waits for a pick.
     func accountsChanged(_ found: [MailAccount]) {
         accounts = found
         guard !found.contains(where: { $0.id == accountID }) else { return }
@@ -101,8 +106,19 @@ final class ComposeModel {
             accountID = ""
             return
         }
-        let last = lastAccountDefaults?.string(forKey: Self.lastAccountKey)
-        accountID = (found.first { $0.id == last } ?? found.first { $0.kind == .gmail } ?? found.first)?.id ?? ""
+        accountID = Self.startingAccount(found, picked: preferences.newMailFrom.id, last: lastAccountDefaults?.string(forKey: Self.lastAccountKey)) ?? ""
+    }
+
+    /// Settings' "New emails are sent from" changed: a new email not yet begun starts from the account now picked.
+    func preferredAccountChanged() {
+        guard !isOpen || isEmpty, let picked = preferences.newMailFrom.id, accounts.contains(where: { $0.id == picked }) else { return }
+        accountID = picked
+    }
+
+    /// The account a new email starts from: the one picked in Settings while it is still connected, else the last sent from,
+    /// else the first Gmail, else the first.
+    static func startingAccount(_ found: [MailAccount], picked: String?, last: String?) -> String? {
+        (found.first { $0.id == picked } ?? found.first { $0.id == last } ?? found.first { $0.kind == .gmail } ?? found.first)?.id
     }
 
     /// Closes the pane and keeps what was typed.

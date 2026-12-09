@@ -1,4 +1,4 @@
-// The Theme section of Settings: each theme as a small live preview tile with its name, worn at once on a click, a line when the theme's own font isn't on this Mac, the accent colour row with the system colour wheel, and the Home picture row.
+// Settings' Appearance parts: each theme as a small live preview tile with its name, worn at once on a click, a line when the theme's own font isn't on this Mac, the accent colour control with the system colour wheel, Home on or off, and Home's picture and wallpaper controls.
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -9,7 +9,6 @@ struct ThemePicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Text("Theme").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary).accessibilityAddTraits(.isHeader)
             // A grid, so any number of themes wraps to more rows at one tile size.
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: Space.m, alignment: .top)], alignment: .leading, spacing: Space.m) {
                 ForEach(Theme.all) { theme in
@@ -19,17 +18,12 @@ struct ThemePicker: View {
             if !model.theme.hasItsFont(), let font = model.theme.font {
                 Text(font.howToGet).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            AccentRow(model: model)
-                .padding(.top, Space.xs)
-                .id(AccentRow.id)
-            // Only where there is a folder to keep it in: never in the demo.
-            HomeShownRow(model: model)
-            if model.homePictures != nil, model.showsHome { HomePictureRow(model: model) }
         }
     }
 }
 
-/// One accent colour for every theme: the Mac's colour wheel, worn live as it moves, and a way back to the theme's own.
+/// One accent colour for every theme: the Mac's colour wheel, worn live as it moves, and a way back to the theme's own. The
+/// control only: Settings' row gives it its label.
 struct AccentRow: View {
     static let id = "accent-row"
     @Bindable var model: AppModel
@@ -38,7 +32,6 @@ struct AccentRow: View {
 
     var body: some View {
         HStack(spacing: Space.m) {
-            Text("Accent colour").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             if isSnapshot {
                 // Pictures can't draw the AppKit well: the colour in a small round swatch.
                 Circle().fill(shown).frame(width: 22, height: 22)
@@ -160,16 +153,15 @@ private struct ThemePreview: View {
     }
 }
 
-/// Home on or off: off, the app opens on Mail and the switcher has no Home.
+/// Home on or off: off, the switcher has no Home and nothing opens on it. The control only.
 struct HomeShownRow: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
 
     var body: some View {
         HStack(spacing: Space.m) {
-            Text("Home").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             SwitchToggle(title: "Show the Home screen", on: model.showsHome,
-                         help: "On: Woozy Mail opens on Home, a screen of the day's top things, first in the places at the left. Off: it opens on Mail.") {
+                         help: "Home is a screen of the day's top things, first in the places at the left") {
                 model.setShowsHome(!model.showsHome)
             }
             Spacer(minLength: 0)
@@ -179,26 +171,19 @@ struct HomeShownRow: View {
 }
 
 /// Home's own picture: pick an image (copied into the app's folder, shown softly blurred under the veil), or go back to the
-/// theme's colours.
+/// theme's colours. The control only.
 struct HomePictureRow: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
 
     var body: some View {
         HStack(spacing: Space.m) {
-            Text("Home picture").type(.note, .semibold, role: .label).foregroundStyle(ink.secondary)
             TextButton(title: model.homePicture == nil ? "Home picture…" : "Change picture…", tone: .accent,
                        help: "Lay Home on a picture of your own. It is copied into Woozy Mail's folder.") { pick() }
             if model.homePicture != nil {
                 TextButton(title: "Remove picture", tone: .quiet, help: "Back to the theme's colours") { model.removeHomePicture() }
             }
             Spacer(minLength: 0)
-            if model.homePicture == nil {
-                SwitchToggle(title: "Use my desktop wallpaper", on: model.usesWallpaper,
-                             help: "Home lies on your Mac's desktop picture, softly blurred. Off: the theme's colour.") {
-                    model.setUsesWallpaper(!model.usesWallpaper)
-                }
-            }
         }
         .frame(minHeight: Height.compact)
     }

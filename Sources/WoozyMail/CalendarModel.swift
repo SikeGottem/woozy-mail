@@ -7,6 +7,15 @@ import WoozyMailCore
 @MainActor
 @Observable
 final class CalendarModel {
+    /// Settings' choices: the app's one store, handed in by AppModel (a store of its own, kept nowhere, when made alone). Read a
+    /// preference where it is acted on; never copy it at init. See Preferences.swift for the rule.
+    ///
+    /// `init` runs before the store arrives, so a store set afterwards is the launch: the week is anchored to its first day and
+    /// the calendar opens on its "Opens on" span. Both do nothing when they change nothing.
+    @ObservationIgnored var preferences = Preferences() {
+        didSet { if preferences !== oldValue { applyLaunchPreferences() } }
+    }
+
     /// The new-event and change-event form.
     struct Form: Equatable {
         /// The event being changed, or nil for a new one.
@@ -148,7 +157,7 @@ final class CalendarModel {
     private(set) var jumpSerial = 0
     /// How far a sideways scroll has pushed the first day off the leading edge, in day widths: 0 up to 1.
     private(set) var scrollFraction: Double = 0
-    /// True when the period sits where a jump would put it: not scrolled part of a day, and a week starting on its Monday.
+    /// True when the period sits where a jump would put it: not scrolled part of a day, and a week starting on its first day.
     private(set) var isAligned = true
     private(set) var calendars: [CalendarInfo] = []
     private(set) var events: [CalendarEvent] = []
@@ -199,7 +208,7 @@ final class CalendarModel {
     /// Bumped once a minute, so everything drawn from `now` (the now line, today's circle) redraws.
     private(set) var minute = 0
     private(set) var scrollTarget: ScrollTarget?
-    /// The length a new event starts with: the last one saved or picked, else an hour.
+    /// The last length saved or picked, else an hour: what a new event starts with unless Settings fixes the length.
     private(set) var defaultLength: TimeInterval
 
     /// The grid's and the little month's frames in the window, top-left origin, for the swipe monitor. Not observed: they
@@ -273,11 +282,34 @@ final class CalendarModel {
         let today = Sydney.calendar.startOfDay(for: clock())
         self.focusDay = today
         self.lastToday = today
+        // A week starts on Monday here; the store AppModel hands in after init re-anchors it (see `preferences`).
         self.periodStart = CalendarPeriod.start(of: chosen, containing: today)
         self.hidden = Set(defaults?.stringArray(forKey: Self.hiddenKey) ?? [])
         let length = defaults?.double(forKey: Self.lengthKey) ?? 0
         self.defaultLength = length >= 15 * 60 ? length : 3600
         self.lastCalendarID = defaults?.string(forKey: Self.lastCalendarKey)
+    }
+
+    /// What Settings says at launch: a fixed "Opens on" span (kept span, `calendar.span`, is left as it was, so "Where you left
+    /// off" still has it), and the period anchored to the week's first day. Nothing is drawn yet, so nothing slides.
+    private func applyLaunchPreferences() {
+        if let opening = preferences.calendarOpensOn.span, opening != chosenSpan { chosenSpan = opening }
+        anchorPeriod()
+    }
+
+    /// "Week starts on" changed: the week on show begins on the new first day, keeping the day the keys act on in view.
+    func weekStartChanged() {
+        // Only a week begins on the first day. Day and 3 days start where they are, and a month's grid is drawn from the setting.
+        guard span == .week else { noteAlignment(); return }
+        let anchor = contains(focusDay) ? focusDay : periodStart
+        setPeriod(CalendarPeriod.start(of: .week, containing: anchor, weekStart: preferences.weekStart), focus: anchor)
+    }
+
+    /// Puts `periodStart` where a jump to the day it holds would put it, when it isn't there.
+    private func anchorPeriod() {
+        let start = CalendarPeriod.start(of: span, containing: focusDay, weekStart: preferences.weekStart)
+        if start != periodStart { periodStart = start }
+        noteAlignment()
     }
 
     private static let hiddenKey = "calendar.hidden"
@@ -286,19 +318,15 @@ final class CalendarModel {
 
     // MARK: The period on show
 
-    nonisolated static func monday(of date: Date) -> Date {
-        let calendar = Sydney.calendar
-        let day = calendar.startOfDay(for: date)
-        // Calendar weekday: 1 is Sunday. Monday starts the week.
-        let back = (calendar.component(.weekday, from: day) + 5) % 7
-        return calendar.date(byAdding: .day, value: -back, to: day) ?? day
-    }
+    /// The Monday of the week holding `date`. The week on show begins on Settings' choice instead (`WeekStart.firstDay(of:)`);
+    /// this is for what is laid out from a Monday whatever that choice is (the sample calendar's days).
+    nonisolated static func monday(of date: Date) -> Date { WeekStart.monday.firstDay(of: date) }
 
     /// Day, 3 days, Week or Month: Week becomes three days in a narrow window.
     var span: CalendarSpan { narrow && chosenSpan == .week ? .threeDays : chosenSpan }
 
     /// The days drawn, each at 00:00: 1, 3 or 7 columns, or the 42 days of the month grid.
-    var days: [Date] { CalendarPeriod.days(start: periodStart, span: span) }
+    var days: [Date] { CalendarPeriod.days(start: periodStart, span: span, weekStart: preferences.weekStart) }
 
     /// The time grid's columns: the days on show and the one after, which a sideways scroll brings in from the trailing edge.
     var stripDays: [Date] {
@@ -308,15 +336,15 @@ final class CalendarModel {
 
     /// Sets `isAligned` only when it flips, so a scroll does not redraw what reads it on every small move.
     private func noteAlignment() {
-        let aligned = scrollFraction == 0 && periodStart == CalendarPeriod.start(of: span, containing: periodStart)
+        let aligned = scrollFraction == 0 && periodStart == CalendarPeriod.start(of: span, containing: periodStart, weekStart: preferences.weekStart)
         if aligned != isAligned { isAligned = aligned }
     }
 
     /// True when the day has a column on the time grid, the part-shown one a scroll brought in included.
     func isDrawn(_ day: Date) -> Bool { contains(day) || (scrollFraction > 0 && span != .month && day == periodEnd) }
 
-    /// The Monday of the week on show (in Month, of the grid's first row).
-    var weekStart: Date { Self.monday(of: periodStart) }
+    /// The first day of the week on show, by Settings' "Week starts on" (in Month, of the grid's first row).
+    var weekStart: Date { preferences.weekStart.firstDay(of: periodStart) }
 
     var periodEnd: Date { CalendarPeriod.end(start: periodStart, span: span) }
 
@@ -343,8 +371,8 @@ final class CalendarModel {
         return "\(Self.monthLong[(parts.month ?? 1) - 1]) \(parts.year ?? 0)"
     }
 
-    /// Six weeks of days covering the anchor's month, Monday first.
-    var monthGrid: [Date] { CalendarPeriod.days(start: CalendarPeriod.start(of: .month, containing: monthAnchor), span: .month) }
+    /// Six weeks of days covering the anchor's month, from the week's first day on.
+    var monthGrid: [Date] { CalendarPeriod.days(start: CalendarPeriod.start(of: .month, containing: monthAnchor), span: .month, weekStart: preferences.weekStart) }
 
     /// True when the period on show holds today.
     var showsToday: Bool { CalendarPeriod.contains(now, start: periodStart, span: span) }
@@ -384,7 +412,7 @@ final class CalendarModel {
     }
 
     private func jump(to date: Date) {
-        setPeriod(CalendarPeriod.start(of: span, containing: date), focus: date)
+        setPeriod(CalendarPeriod.start(of: span, containing: date, weekStart: preferences.weekStart), focus: date)
         scroll(toHour: jumpHour(for: date))
     }
 
@@ -463,21 +491,21 @@ final class CalendarModel {
             setPeriod(first, focus: first)
         case .week:
             // The first week that is mostly in that month.
-            let start = Self.monday(of: calendar.date(byAdding: .day, value: 3, to: first) ?? first)
+            let start = preferences.weekStart.firstDay(of: calendar.date(byAdding: .day, value: 3, to: first) ?? first)
             setPeriod(start, focus: max(first, start))
         case .day, .threeDays:
             // The same day of the month, or the month's last day when it is shorter.
             let wanted = calendar.component(.day, from: focusDay)
             let count = calendar.range(of: .day, in: .month, for: first)?.count ?? 28
             let day = calendar.date(byAdding: .day, value: min(wanted, count) - 1, to: first) ?? first
-            setPeriod(CalendarPeriod.start(of: span, containing: day), focus: day)
+            setPeriod(CalendarPeriod.start(of: span, containing: day, weekStart: preferences.weekStart), focus: day)
         }
     }
 
     func showToday() {
         dropIdleForm()
         let today = Sydney.calendar.startOfDay(for: now)
-        setPeriod(CalendarPeriod.start(of: span, containing: today), focus: today)
+        setPeriod(CalendarPeriod.start(of: span, containing: today, weekStart: preferences.weekStart), focus: today)
         focusDay = today
         scroll(toHour: Self.initialScrollHour(now: now))
     }
@@ -489,7 +517,7 @@ final class CalendarModel {
         let anchor = contains(focusDay) ? focusDay : periodStart
         chosenSpan = chosen
         defaults?.set(chosen.rawValue, forKey: Self.spanKey)
-        setPeriod(CalendarPeriod.start(of: span, containing: anchor), focus: anchor)
+        setPeriod(CalendarPeriod.start(of: span, containing: anchor, weekStart: preferences.weekStart), focus: anchor)
     }
 
     /// The window crossed 760 points: narrow shows Week as three days from the focused day, wide brings the week back.
@@ -497,14 +525,14 @@ final class CalendarModel {
         guard narrow != on else { return }
         let anchor = contains(focusDay) ? focusDay : periodStart
         narrow = on
-        setPeriod(CalendarPeriod.start(of: span, containing: anchor), focus: anchor)
+        setPeriod(CalendarPeriod.start(of: span, containing: anchor, weekStart: preferences.weekStart), focus: anchor)
     }
 
     /// A click on an empty part of a day: the keys act on it from now on.
     func focus(_ day: Date) {
         dropIdleForm()
         let start = Sydney.calendar.startOfDay(for: day)
-        if isDrawn(start) { focusDay = start } else { setPeriod(CalendarPeriod.start(of: span, containing: start), focus: start) }
+        if isDrawn(start) { focusDay = start } else { setPeriod(CalendarPeriod.start(of: span, containing: start, weekStart: preferences.weekStart), focus: start) }
     }
 
     /// A click on a day's name or number: that day on its own.
@@ -560,8 +588,9 @@ final class CalendarModel {
         return max(0, Double(parts.hour ?? 0) + Double(parts.minute ?? 0) / 60 - 2)
     }
 
-    /// The hour the grid should open on when it first appears: near now on a period holding today, else where it was, else 7 am.
-    var appearHour: Double { showsToday ? Self.initialScrollHour(now: now) : (scrollHour ?? 7) }
+    /// The hour the grid should open on when it first appears: near now on a period holding today, else where it was, else Settings'
+    /// "Days start at" (7 am).
+    var appearHour: Double { showsToday ? Self.initialScrollHour(now: now) : (scrollHour ?? Double(preferences.dayStartsHour)) }
 
     /// The hour a grid that is just appearing opens on: a scroll asked for before it was there (an event shown from mail), else
     /// `appearHour`. Takes the asked-for scroll, so it is not done twice.
@@ -940,7 +969,7 @@ final class CalendarModel {
     func availability(for event: BriefEvent, apart: String? = nil) -> String? {
         guard let day = Sydney.date(fromDay: event.date), let loaded, day >= loaded.from, day < loaded.to,
               let startText = event.time, let start = Self.time(startText, on: day) else { return nil }
-        let end = event.endTime.flatMap { Self.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(3600)
+        let end = event.endTime.flatMap { Self.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(statedEventLength)
         let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         func isItself(_ other: CalendarEvent) -> Bool {
             if let apart, other.eventID == apart { return true }
@@ -964,7 +993,7 @@ final class CalendarModel {
         let start = link.event.time.flatMap { Self.time($0, on: day) } ?? day
         let allDay = link.event.time == nil
         let end = allDay ? (Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day)
-            : (link.event.endTime.flatMap { Self.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(3600))
+            : (link.event.endTime.flatMap { Self.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(statedEventLength))
         let id = "\(link.created.calendarID)/\(link.created.id)"
         guard !events.contains(where: { $0.eventID == link.created.id }) else { return }
         // "primary" is how the mail side names the main calendar; here it has its real id.
@@ -1187,11 +1216,39 @@ final class CalendarModel {
 
     var editable: [CalendarInfo] { calendars.filter(\.canEdit) }
 
-    /// Where a new event starts on `day` when no time is given: the next half hour if it is today, else 9 am.
+    /// Where a new event starts on `day` when no time is given: the next half hour if it is today, else Settings' hour (9 am).
     func defaultStart(on day: Date) -> Date {
         let calendar = Sydney.calendar
         if calendar.isDate(day, inSameDayAs: now) { return Self.nextHalfHour(after: now) }
-        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+        return calendar.date(bySettingHour: preferences.newEventHour, minute: 0, second: 0, of: day) ?? day
+    }
+
+    /// How long a new event runs: Settings' fixed length, else `defaultLength`, the last one saved or picked.
+    var newEventLength: TimeInterval { preferences.eventLength.seconds ?? defaultLength }
+
+    /// How long an event runs when an email gives its start and no end: an hour, or Settings' fixed length. (With "the last length
+    /// you picked" it stays an hour, as it always was.)
+    var statedEventLength: TimeInterval { preferences.eventLength.seconds ?? 3600 }
+
+    /// An email's event with the end Settings' fixed length gives it, for the one-click add, whose write can't read Settings. Unchanged
+    /// when it has an end, is all day, or the length is "the last length you picked" (the write's own hour stands). An end that would
+    /// pass midnight is 23:59, the last minute the event's day has.
+    func withStatedEnd(_ event: BriefEvent) -> BriefEvent {
+        guard preferences.eventLength.seconds != nil, event.endTime == nil, let startText = event.time,
+              let day = Sydney.date(fromDay: event.date), let start = Self.time(startText, on: day) else { return event }
+        let end = start.addingTimeInterval(statedEventLength)
+        let sameDay = Sydney.calendar.isDate(end, inSameDayAs: start)
+        let parts = Sydney.calendar.dateComponents([.hour, .minute], from: end)
+        var made = event
+        made.endTime = sameDay ? String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0) : "23:59"
+        return made
+    }
+
+    /// The calendar Settings' "Goes in" names, while it is still loaded and can be written to; nil for "the one you last used"
+    /// or a pick that is gone or view only, which fall back to the usual rule.
+    var pickedCalendar: CalendarInfo? {
+        guard let id = preferences.newEventCalendar.id else { return nil }
+        return editable.first { $0.id == id }
     }
 
     /// Opens the form for a new event: from `start` to `end` (a drag), from `start` for the usual length (a click),
@@ -1199,12 +1256,12 @@ final class CalendarModel {
     func openNew(at start: Date? = nil, until end: Date? = nil) {
         // A form with typing in it is never replaced by a new one: it shakes instead.
         if let form, form.isDirty { refuse(); return }
-        guard let home = editable.first(where: \.isPrimary) ?? editable.first else {
+        guard let home = pickedCalendar ?? editable.first(where: \.isPrimary) ?? editable.first else {
             toast("None of your calendars can be changed from here.", nil, .seconds(4), nil)
             return
         }
         let begin = start ?? defaultStart(on: focusDay)
-        let finish = end.flatMap { $0 > begin ? $0 : nil } ?? begin.addingTimeInterval(defaultLength)
+        let finish = end.flatMap { $0 > begin ? $0 : nil } ?? begin.addingTimeInterval(newEventLength)
         // Opens at once, with nothing else on the sheet moving in the same update.
         instantly {
             if selected != nil { selected = nil }
@@ -1227,13 +1284,14 @@ final class CalendarModel {
     }
 
     /// The calendar a new event from an email goes to: the primary one of the account the email came to (the Freelance account
-    /// goes to its Freelance calendar), else the last one an event was added to, else the main one.
+    /// goes to its Freelance calendar), else the one Settings names, else the last one an event was added to, else the main one.
     func home(forAccount account: String?) -> CalendarInfo? {
         let mine = editable
         if let account {
             let own = mine.filter { $0.accountEmail.caseInsensitiveCompare(account) == .orderedSame }
             if let pick = own.first(where: \.isPrimary) ?? own.first { return pick }
         }
+        if let picked = pickedCalendar { return picked }
         if let last = lastCalendarID, let pick = mine.first(where: { $0.id == last }) { return pick }
         return mine.first(where: \.isPrimary) ?? mine.first
     }
@@ -1440,7 +1498,7 @@ final class CalendarModel {
         } else {
             // An all-day start sits at midnight; a timed one starts where a new event would on that day.
             if form.start == calendar.startOfDay(for: form.start) { form.start = defaultStart(on: form.start) }
-            form.end = form.start.addingTimeInterval(defaultLength)
+            form.end = form.start.addingTimeInterval(newEventLength)
         }
         self.form = form
     }
@@ -1577,7 +1635,7 @@ final class CalendarModel {
     }
 
     /// Brings `start` into view: the period holding it when its day is not on the sheet, else a scroll when its hour is out of
-    /// sight. Stays where it is when the day is already on the sheet, so a scrolled week does not jump back to its Monday.
+    /// sight. Stays where it is when the day is already on the sheet, so a scrolled week does not jump back to its first day.
     private func reveal(_ start: Date, allDay: Bool) {
         let day = Sydney.calendar.startOfDay(for: start)
         if !isDrawn(day) {

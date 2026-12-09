@@ -162,6 +162,8 @@ struct TodayStrip: View {
                     if h > 0 {
                         Text(readableTime(String(format: "%02d:00", h)) ?? "")
                             .type(.small).monospacedDigit().foregroundStyle(ink.secondary)
+                            // One line at any text size: a larger Look shrinks "10 pm" to fit the gutter rather than wrap it.
+                            .lineLimit(1).minimumScaleFactor(0.75)
                             .frame(width: Self.gutter - 6, alignment: .trailing)
                             .offset(y: CGFloat(h) * hour - 7)
                             .accessibilityHidden(true)

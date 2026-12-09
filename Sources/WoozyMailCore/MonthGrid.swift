@@ -1,4 +1,4 @@
-// The month maths for the date card's calendar: the weeks of a month as Sydney days, Monday first, always six rows so paging never changes the height.
+// The month maths for the date card's calendar: the weeks of a month as Sydney days, from the week's first day (Monday unless asked), always six rows so paging never changes the height.
 import Foundation
 
 /// One cell of a month grid.
@@ -13,11 +13,11 @@ public struct MonthDay: Hashable, Sendable {
 }
 
 public enum MonthGrid {
-    /// Six weeks of seven days for the month that holds `date`, Monday first. Days before the 1st and after the last belong to the
-    /// months either side (`inMonth` false).
-    public static func weeks(containing date: Date, calendar: Calendar = Sydney.calendar) -> [[MonthDay]] {
+    /// Six weeks of seven days for the month that holds `date`, each week beginning on `firstWeekday` (`Calendar`'s numbering: 1 is
+    /// Sunday, 2 Monday, 7 Saturday). Days before the 1st and after the last belong to the months either side (`inMonth` false).
+    public static func weeks(containing date: Date, firstWeekday: Int = 2, calendar: Calendar = Sydney.calendar) -> [[MonthDay]] {
         let first = firstOfMonth(date, calendar: calendar)
-        let lead = (calendar.component(.weekday, from: first) + 5) % 7
+        let lead = (calendar.component(.weekday, from: first) - firstWeekday + 7) % 7
         let month = calendar.component(.month, from: first)
         let start = calendar.date(byAdding: .day, value: -lead, to: first) ?? first
         return (0..<6).map { week in

@@ -1258,7 +1258,7 @@ struct SnoozeMenu: View {
     @State private var picked: Date?
 
     var body: some View {
-        let options = SnoozeTimes.options(now: model.now)
+        let options = model.snoozeOptions
         VStack(alignment: .leading, spacing: Space.hair) {
             // A menu has no footer, so it keeps a 28 close at the end of its title line; Esc closes it too.
             SectionHeader(title: "Snooze until") {
@@ -1309,7 +1309,7 @@ struct SnoozeMenu: View {
 
     /// A date and time of your own, starting tomorrow morning.
     @ViewBuilder private var picker: some View {
-        let start = SnoozeTimes.options(now: model.now).first { $0.label == "Tomorrow morning" }?.date ?? model.now.addingTimeInterval(86_400)
+        let start = model.snoozePickerStart
         let value = Binding(get: { picked ?? start }, set: { picked = $0 })
         VStack(alignment: .leading, spacing: Space.s) {
             if isSnapshot {

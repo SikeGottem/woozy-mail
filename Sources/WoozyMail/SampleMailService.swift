@@ -634,6 +634,16 @@ extension SampleMailService {
         lock.withLock { htmlBodies["\(threadKey)#\(messageID)"] }
     }
 
+    /// Puts an email's original HTML in (nil takes it out), for a still or a test.
+    func setBodyHTML(_ html: String?, threadKey: String, messageID: String) {
+        lock.withLock { htmlBodies["\(threadKey)#\(messageID)"] = html }
+    }
+
+    /// The newsletter with a picture from the web at its top, for what Settings' "Pictures from the web" does.
+    static let sampleNewsletterWithPicture = sampleNewsletter.replacingOccurrences(
+        of: #"<tr><td class="h""#,
+        with: #"<tr><td style="padding:8px 32px 0"><img alt="Faster variables" width="496" height="180" src="https://figma.example/whats-new.png"></td></tr><tr><td class="h""#)
+
     static let sampleNewsletter = """
     <html><head><style>.h{font:700 26px Helvetica,Arial,sans-serif;color:#111}.p{font:15px/22px Helvetica,Arial,sans-serif;color:#444}</style></head>
     <body style="margin:0;background:#f3f1ec">

@@ -7,7 +7,7 @@ A theme is one look for the whole app. It changes colours, the window's ground, 
 
 - `Theme` (`Sources/WoozyMail/Theme.swift`) is a value: an `id` kept in the app's defaults, a `name` for Settings, the View menu and the command bar, a one-line `summary`, an optional `ThemeFont`, `alwaysDark`, and `makeInk(dark, increaseContrast, face) -> MailInk`.
 - `MailInk` (`Ink.swift`) is everything a view reads: the colour roles, `ground`, `radius`, `sheet` (edge, shadows, optional glass), `objectShadows`, `floatingShadows`, `modalShadows`, `face` and `toast`. Views never write a colour, radius, shadow or font; they read `ink`.
-- `Inked` turns the chosen theme id (`\.theme` in the environment, set from `AppModel.themeID`) into the ink for the current appearance and Increase Contrast. `.type(_:_:)` draws text in `ink.face`; `ink.font(_:_:)` gives a `Font` for a view that needs one; `ink.face.nsFont(size:weight:)` measures text for layout in the same face.
+- `Inked` turns the chosen theme id (`\.theme` in the environment, set from `AppModel.themeID`) into the ink for the current appearance and Increase Contrast, then lays Settings' Look over it (`\.look`, from `Preferences.look`): Appearance and Increase contrast are chosen before the ink is made, and `MailInk.wearing` puts in another face (for every role), scales every size (`TypeFace.sizeScale`, in `font` and `nsFont` alike) and swaps the radii. A theme that is always dark keeps dark, and one with `squareShapes` keeps its corners (`MailInk.fixes`); the standard Look returns the ink untouched. `.type(_:_:)` draws text in `ink.face`; `ink.font(_:_:)` gives a `Font` for a view that needs one; `ink.face.nsFont(size:weight:)` measures text for layout in the same face.
 - `GroundFill` draws the ground. `GroundFill(patch: true)` and `SheetFill` are for strips that cover what scrolls under them: they draw the same wash (and glass) lined up with the window, so the strip doesn't show as a band.
 - `AppModel.setTheme(_:)` wears a theme at once and keeps it under `theme` in the app's defaults. The demo, tests and pictures have no defaults and wear Classic unless a stage case sets `theme:`.
 
@@ -30,7 +30,8 @@ A theme is one look for the whole app. It changes colours, the window's ground, 
 
 ## Checklist
 
-- [ ] Light, dark and Increase Contrast all given. A theme that is only dark says `alwaysDark: true` (the window, menus and the Mac's own controls follow).
+- [ ] Light, dark and Increase Contrast all given. A theme that is only dark says `alwaysDark: true` (the window, menus and the Mac's own controls follow, and Settings' Appearance row shows it as the theme's).
+- [ ] Look at it with Settings' Look on: `WOOZY_MAIL_LOOK=larger` and `WOOZY_MAIL_LOOK=serif,square` over its pictures. Nothing clips or overlaps at Larger; a theme with `squareShapes` keeps its own corners.
 - [ ] Exactly eight dots, in Classic's slot order (blue, purple, teal, indigo, slate, mauve, magenta, cyan) or that order's nearest hues, with no red, amber or green: a project's dot is FNV-1a of its name modulo 8, the same in Woozy Todo.
 - [ ] `accent` is for fills, marks and focus; `accentText` for words. Words on `accent` use `onAccent` at 4.5:1 or more. Never hard-code a colour where the accent goes: a picked accent replaces all three.
 - [ ] `primary`, `secondary`, `accentText`, `red` and `amber` clear **4.5:1** on the ground (its base and each wash stop), `paper`, `raised`, a `card` on paper, and glass over the lightest and darkest ground under it. `primary` and `secondary` clear it on `selection` and on a card on the ground. The test says which pair failed and by how much.

@@ -37,16 +37,27 @@ extension AppModel {
 
     // MARK: Launch
 
-    /// Where a launch lands: Home, unless it was asked for something specific. Remembered state never decides this.
-    static func launchMode(arguments: [String]) -> Mode {
+    /// Where a launch lands: what it was asked for (`--calendar`, `--tasks`, `--open-first`), else what Settings' "Opens on" says.
+    /// That is Home by default (Mail while Home is off, as `show` sees to); "Where you left off" is the side saved at the last quit,
+    /// which is the only time remembered state decides it.
+    static func launchMode(arguments: [String], opensOn: OpensOn = .home, lastMode: Mode? = nil) -> Mode {
         if arguments.contains("--calendar") { return .calendar }
         if arguments.contains("--tasks") { return .tasks }
         if arguments.contains("--open-first") { return .mail }
-        return .home
+        switch opensOn {
+        case .home: return .home
+        case .mail: return .mail
+        case .calendar: return .calendar
+        case .tasks: return .tasks
+        case .lastUsed: return lastMode ?? .home
+        }
     }
 
     func startOnLaunch(arguments: [String]) {
-        show(Self.launchMode(arguments: arguments))
+        var mode = Self.launchMode(arguments: arguments, opensOn: preferences.opensOn, lastMode: savedMode)
+        // Tasks from Settings with no projects to show: Mail. Asked for by name, it opens as it always did.
+        if mode == .tasks, !projects.isOn, !arguments.contains("--tasks") { mode = .mail }
+        show(mode)
     }
 
     // MARK: Keys

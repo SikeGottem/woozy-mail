@@ -67,7 +67,8 @@ extension AppModel {
 
     /// The next email to write ahead for: among the first few that need him, the first with no reply waiting.
     func nextToPredraft() -> InboxRow? {
-        guard predrafting, !isOffline else { return nil }
+        // Settings' "Write replies ahead" off: none is started (any already written stay).
+        guard predrafting, preferences.draftsAhead, !isOffline else { return nil }
         return groups.need.filter { !$0.thread.isReplied }.prefix(Self.predraftLimit).first { row in
             guard let incoming = row.thread.lastIncoming, !predraftSkipped.contains(incoming.id) else { return false }
             // One that failed waits a while before it is tried again.
@@ -126,7 +127,7 @@ extension AppModel {
         let ahead = predrafts[row.id]
         let kept = takeKeptDraft(row.id)
         predrafts[row.id] = nil
-        showToast("Draft discarded", action: Verb.undo, duration: Self.undoGrace) { [weak self] in
+        showToast("Draft discarded", action: Verb.undo, duration: undoTime) { [weak self] in
             guard let self else { return }
             if let incoming = row.thread.lastIncoming { self.predraftSkipped.remove(incoming.id) }
             if let ahead { self.predrafts[row.id] = ahead }
@@ -172,7 +173,7 @@ extension AppModel {
             draft.text = text
             draft.written = text
             draft.adjustLine = ""
-            showToast("Reply changed", action: Verb.undo, duration: Self.undoGrace) { [weak self] in
+            showToast("Reply changed", action: Verb.undo, duration: undoTime) { [weak self] in
                 guard let self, self.openKey == key, self.pane == .draft, !self.draft.sending, self.draft.text == text else { return }
                 self.draft.text = before
             }

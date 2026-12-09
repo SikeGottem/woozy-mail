@@ -397,7 +397,7 @@ final class AppModel {
         archivedRows.removeAll { $0.id == key }
         do {
             try await service.unarchive(threadKey: key)
-            showToast("Back in your inbox", action: Verb.undo, duration: Self.undoGrace) { [weak self] in
+            showToast("Back in your inbox", action: Verb.undo, duration: undoTime) { [weak self] in
                 Task { await self?.undoUnarchive(key, moved) }
             }
             await loadArchived()
@@ -513,10 +513,17 @@ final class AppModel {
     /// True once J, K or an arrow has moved the selection: only then is the selected row drawn, and only then does E archive it
     /// from the inbox. Opening, going back or folding hides it again.
     var cursorShown = false
-    /// How long Undo stays on offer, for every action that can be taken back.
+    /// How long Undo stays on offer when Settings' "Undo stays for" is untouched.
     static let undoGrace: Duration = .seconds(7)
-    /// How long an archive waits before it reaches the provider, so Undo can take it back. Zero archives at once (tests).
-    var archiveGrace: Duration = AppModel.undoGrace
+    /// How long Undo stays on offer, for every action of the mail side that can be taken back: Settings' "Undo stays for".
+    var undoTime: Duration { .seconds(preferences.undoSeconds) }
+    /// How long an archive waits before it reaches the provider, so Undo can take it back: `undoTime`, unless set. Zero
+    /// archives at once (tests).
+    var archiveGrace: Duration {
+        get { archiveGraceSet ?? undoTime }
+        set { archiveGraceSet = newValue }
+    }
+    @ObservationIgnored private var archiveGraceSet: Duration?
     /// The archives waiting out their grace time, as one Undo: a second archive in the wait joins the first ("2 archived"). Quit
     /// sends them first (`flushPending`).
     private var pendingArchive: (keys: [String], opened: String?, task: Task<Void, Never>, toast: Int)?
@@ -541,15 +548,35 @@ final class AppModel {
     var deliveringKeys: [String] { Array(deliveringSends.keys) }
     private var holdCounter = 0
     /// How long Send holds a reply or new email so Undo can take it back. Zero sends at once, as tests and pictures have it; the
-    /// live app sets 8 seconds.
+    /// app follows Settings' "Undo send" (`followUndoSend`).
     var sendHold: Duration = .zero { didSet { compose.sendHold = sendHold } }
+    /// True in the app: `sendHold` is Settings' "Undo send", set again whenever it changes. A send already held keeps its time.
+    @ObservationIgnored var followsUndoSend = false
     /// Set from the network monitor in the live app. Offline, Send keeps the reply instead of failing.
     var isOffline = false
     /// True while the app is the active one: the calendar's ten-minute fetch runs then, on either side.
     var appActive = true
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
-    /// True in the live app only: the Dock icon shows how many unread emails need you.
+    /// True in the live app only: the Dock icon shows how many unread emails need you (or what Settings' Dock badge says).
     var setsDockBadge = false
+    /// True in the app (live and demo): Settings' clock choice is worn by every time word. Tests and pictures leave the words at
+    /// 12-hour, so none of them changes another's.
+    @ObservationIgnored var appliesClockEverywhere = false
+    /// Turns the updater's daily check on or off. Set by the app when it has an updater (the packaged app only).
+    @ObservationIgnored var setsUpdateChecks: ((Bool) -> Void)?
+    /// Hands the live mail service Settings' "Check for new mail every", in seconds. Set by the app when it has a live service.
+    @ObservationIgnored var setsRefreshInterval: ((Int) -> Void)?
+    /// Hands the live mail service Settings' "Written by". Set by the app when it has a live service.
+    @ObservationIgnored var setsDraftWriter: ((DraftWriter) -> Void)?
+    /// The side saved at the last quit, read by `restoreState` for Settings' "Opens on: Where you left off".
+    @ObservationIgnored var savedMode: Mode?
+    /// Mail Accounts' model, one for the window and Settings' Accounts page, so each sees what the other changed. Made by the app
+    /// on first use; stills set an offline one; tests and the bare model have none, and the page says so.
+    /// Not observed: it is made while a view is being drawn (the window's), and Settings is drawn again as it opens anyway.
+    @ObservationIgnored var accountsSettings: MailAccountsModel?
+    @ObservationIgnored var makeAccountsSettings: (() -> MailAccountsModel)?
+    /// The Settings page last on show, for this session: Settings opens on it again.
+    var settingsPage: SettingsPage = .general
     /// Where Make task puts a task, as the words say it: "Woozy Todo", or "your tasks" when it is the task list shared with the to-do bar.
     var todoName = "Woozy Todo"
     /// A newer version the updater found by itself and the person has not looked at yet: the title bar offers it.
@@ -581,6 +608,9 @@ final class AppModel {
 
     /// Where the side, filter and calendar period are remembered. Nil in tests and pictures.
     let stateDefaults: UserDefaults?
+    /// Settings' choices, kept in `stateDefaults` (so in memory only in the demo, tests and pictures). The one store: the calendar,
+    /// projects and compose models are handed this same instance. See Preferences.swift for how the rest of the app reads it.
+    let preferences: Preferences
     /// The theme the app wears. Read from `stateDefaults` at once, so a launch never shows Classic first.
     var themeID: String = Theme.classic.id
     /// A picked accent colour ("#RRGGBB") worn on every theme, or nil for the theme's own. Read from `stateDefaults` at once.
@@ -667,6 +697,7 @@ final class AppModel {
         self.projects.useDefaults(defaults)
         self.clock = clock
         self.stateDefaults = defaults
+        self.preferences = Preferences(defaults: defaults)
         self.themeID = Self.savedTheme(defaults)
         self.accentHex = Self.savedAccent(defaults)
         self.draftStore = drafts
@@ -690,6 +721,10 @@ final class AppModel {
         }
         self.calendar.isShowing = { [weak self] in self?.mode == .calendar }
         self.calendar.showCalendar = { [weak self] in self?.show(.calendar) }
+        self.calendar.preferences = preferences
+        self.projects.preferences = preferences
+        self.compose.preferences = preferences
+        preferences.onChange { [weak self] key in self?.preferenceChanged(key) }
         if drafts != nil {
             loadDrafts()
             watchDrafts()
@@ -707,6 +742,7 @@ final class AppModel {
         self.mode = mode
         emailBeside = along != nil
         // Home shows the projects' next steps too, so they are read while it is on show.
+        if mode == .tasks { projects.tasksShown() }
         if mode == .tasks || mode == .home { startProjects() } else { stopProjects() }
         if mode != .home { homeCursor = nil }
         if mode == .calendar {
@@ -794,7 +830,7 @@ final class AppModel {
         }
         // A newer message from someone else ends a handled mark, so the email can need him again.
         pruneHandled(next)
-        if setsDockBadge { NSApp.dockTile.badgeLabel = Badge.label(for: next.rows.map(withHandled)) }
+        updateDockBadge()
         for (key, link) in recentLinks {
             if let row = next.rows.first(where: { $0.id == key }), let current = row.link, current.done || !link.done { recentLinks[key] = nil }
         }
@@ -1015,7 +1051,8 @@ final class AppModel {
         nextPromptKey = nil
         actionError = nil
         snoozeMenuKey = nil
-        if row.thread.isUnread {
+        // Settings' "Opening an email: Mark it as read". Off, only U and the menu mark it.
+        if row.thread.isUnread, preferences.marksReadOnOpen {
             unreadKeys.remove(key)
             readKeys.insert(key)
             let service = self.service
@@ -1061,18 +1098,39 @@ final class AppModel {
 
     // MARK: Designed emails
 
-    /// Ready-to-show pages for designed messages (newsletters, receipts), by message id. A message with no entry shows as text.
+    /// Ready-to-show pages for designed messages (newsletters, receipts), by message id, as built with pictures from the web
+    /// allowed. A message with no entry shows as text. Read them through `page(for:in:)`, which applies Settings' pictures choice.
     private(set) var htmlPages: [String: String] = [:]
+    /// The designed messages that have pictures from the web, which Settings' "Pictures from the web" can keep off.
+    private(set) var webPictureIDs: Set<String> = []
+    /// Threads whose pictures were let in with "Show pictures", for this session only.
+    private(set) var picturesShownKeys: Set<String> = []
     /// Messages already looked up, designed or not, so a sync doesn't ask again.
     private var pagesChecked: Set<String> = []
-    /// Threads the user switched to plain text.
-    private(set) var plainTextKeys: Set<String> = []
+    /// Threads switched to plain text (true) or to the sender's layout (false) with the email's own button. Any other thread
+    /// follows Settings' "Designed emails: Open them as plain text".
+    private(set) var plainTextChoices: [String: Bool] = [:]
 
-    func showsPlainText(_ key: String) -> Bool { plainTextKeys.contains(key) }
+    /// Pictures from the web load in this thread: Settings says load them, or "Show pictures" was clicked on it.
+    func loadsPictures(_ key: String) -> Bool { preferences.remoteImages == .load || picturesShownKeys.contains(key) }
 
-    func setPlainText(_ plain: Bool, for key: String) {
-        if plain { plainTextKeys.insert(key) } else { plainTextKeys.remove(key) }
+    /// "Show pictures": this thread's pictures load, until the app quits. Nothing else changes.
+    func showPictures(_ key: String) { picturesShownKeys.insert(key) }
+
+    /// True when a designed message of this thread has pictures from the web that are being kept off: the email says so.
+    func picturesOff(_ messageID: String, in key: String) -> Bool { webPictureIDs.contains(messageID) && !loadsPictures(key) }
+
+    /// The page to show for a designed message, built for whether its pictures may load now. A page is never shown under the
+    /// other choice: the one with pictures off is made from the kept page each time it is asked for, so the web view, which
+    /// loads again whenever its page differs, never keeps one rendered with the pictures in.
+    func page(for messageID: String, in key: String) -> String? {
+        guard let page = htmlPages[messageID] else { return nil }
+        return loadsPictures(key) ? page : BodyHTML.withoutWebPictures(page)
     }
+
+    func showsPlainText(_ key: String) -> Bool { plainTextChoices[key] ?? preferences.plainTextFirst }
+
+    func setPlainText(_ plain: Bool, for key: String) { plainTextChoices[key] = plain }
 
     /// Fetches the original HTML of the thread's incoming messages and prepares a page for each designed one. Used for the
     /// email being opened, which must not wait its turn behind the rest of the inbox.
@@ -1119,10 +1177,16 @@ final class AppModel {
     private func preparePage(threadKey: String, messageID: String, service: any MailService) async {
         guard let html = await service.bodyHTML(threadKey: threadKey, messageID: messageID) else { return }
         // Stripping a large email takes a moment; keep it off the main thread.
-        guard let page = await Task.detached(operation: { BodyHTML.isDesigned(html) ? BodyHTML.document(for: html) : nil }).value else { return }
-        if htmlPages.count >= Self.pagesKept { htmlPages.removeAll(); pagesChecked = [messageID] }
+        let built = await Task.detached(operation: { () -> (page: String, pictures: Bool)? in
+            guard BodyHTML.isDesigned(html) else { return nil }
+            let page = BodyHTML.document(for: html)
+            return (page, BodyHTML.hasWebPictures(page))
+        }).value
+        guard let built else { return }
+        if htmlPages.count >= Self.pagesKept { htmlPages.removeAll(); webPictureIDs.removeAll(); pagesChecked = [messageID] }
         PageTiming.mark("page built")
-        htmlPages[messageID] = page
+        htmlPages[messageID] = built.page
+        if built.pictures { webPictureIDs.insert(messageID) } else { webPictureIDs.remove(messageID) }
     }
 
     /// Esc: closes the command bar, else the open pane, else goes back to the inbox.
@@ -1247,7 +1311,7 @@ final class AppModel {
             let due = brief.deadline.flatMap { deadlineLabel($0, now: now)?.short }.map { ", due \($0)" } ?? ""
             // The bridge cannot update a task, so Change opens the form filled in from this task, and Add there takes this one back
             // out as it makes the changed one. Neither is offered when the task cannot be taken back.
-            showToast("Task added\(due): \(made.title)", action: made.changeID == nil ? nil : "Undo", duration: Self.undoGrace,
+            showToast("Task added\(due): \(made.title)", action: made.changeID == nil ? nil : "Undo", duration: undoTime,
                       extra: made.changeID == nil ? nil : ("Change", { [weak self] in Task { await self?.changeTask(key) } })) { [weak self] in
                 Task { await self?.undoTask(key) }
             }
@@ -1312,11 +1376,11 @@ final class AppModel {
                 if openKey == key { actionError = words } else { showToast(words, duration: .seconds(4)) }
                 return
             }
-            let made = try await service.addEvent(threadKey: key, event: event)
+            let made = try await service.addEvent(threadKey: key, event: calendar.withStatedEnd(event))
             recentEvents[key] = made
             calendar.adopt(made)
             let when = deadlineLabel(day: event.date, time: event.time, now: now)?.full ?? event.date
-            showToast("In your calendar: \(event.title), \(when)", action: "Undo", duration: Self.undoGrace,
+            showToast("In your calendar: \(event.title), \(when)", action: "Undo", duration: undoTime,
                       extra: (title: "Change", run: { [weak self] in self?.changeAddedEvent(key) })) { [weak self] in
                 Task { await self?.undoEvent(key) }
             }
@@ -1340,7 +1404,7 @@ final class AppModel {
     func prefill(for stated: BriefEvent, row: InboxRow) -> CalendarModel.Prefill? {
         guard let day = Sydney.date(fromDay: stated.date) else { return nil }
         if let time = stated.time, let start = CalendarModel.time(time, on: day) {
-            let end = stated.endTime.flatMap { CalendarModel.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(3600)
+            let end = stated.endTime.flatMap { CalendarModel.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(calendar.statedEventLength)
             return .init(title: stated.title, start: start, end: end, location: stated.place ?? "", notes: row.thread.subject,
                          accountEmail: row.account.email)
         }
@@ -1491,6 +1555,8 @@ final class AppModel {
     func startDraft() {
         guard let key = openKey, pane == .none, sendingKey == nil else { return }
         draft = DraftState()
+        // A new reply goes to whom Settings' "Reply goes to" says; one left earlier keeps its own, below.
+        draft.replyAll = preferences.replyDefault == .replyAll
         // A reply left earlier comes back as it was, so the empty "Nothing is written" state is skipped.
         let newest = row(key)?.thread.lastIncoming?.id
         draft.answering = newest
@@ -1584,7 +1650,7 @@ final class AppModel {
         // Words the user typed or changed would be lost: keep them, and offer them back.
         let typed = draft.text
         if !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, typed != draft.written {
-            showToast("Writing a new reply", action: "Undo", duration: Self.undoGrace) { [weak self] in
+            showToast("Writing a new reply", action: "Undo", duration: undoTime) { [weak self] in
                 guard let self, self.openKey == key, self.pane == .draft, !self.draft.sending else { return }
                 self.draftGeneration += 1
                 self.draft.writing = false
@@ -1890,7 +1956,7 @@ final class AppModel {
             openedRow = nil
             donePromptKey = nil
             screen = .inbox
-            if let next, advanceAfterArchive { open(next) } else { selectedKey = next }
+            if let next, opensNextAfterArchive { open(next) } else { selectedKey = next }
         } else if selectedKey == key {
             selectedKey = next
         }
@@ -1960,7 +2026,7 @@ final class AppModel {
 
     /// The batch waiting out its Undo time. Quitting during the wait leaves every one of them in the inbox.
     private var pendingBatch: (keys: [String], task: Task<Void, Never>, toast: Int)?
-    /// A batch is a bigger step than one email, so its Undo stays up longer.
+    /// A batch's Undo when Settings' "Undo stays for" is untouched. It follows `undoTime`, as one archive does.
     static let batchGrace: Duration = AppModel.undoGrace
 
     /// Archive all: every receipt and newsletter the list is showing leaves in one go (with a search or the Unread filter on,
@@ -1993,7 +2059,7 @@ final class AppModel {
             await commitBatch(keys)
             return
         }
-        let grace = Self.batchGrace
+        let grace = undoTime
         let task = Task { [weak self] in
             try? await Task.sleep(for: grace)
             guard !Task.isCancelled, let self, self.pendingBatch?.keys == keys else { return }
@@ -2034,8 +2100,18 @@ final class AppModel {
         showToast("Back in your inbox")
     }
 
-    /// True in the two-pane window: archiving the open email opens the next one. False when the window shows one pane at a time.
+    /// True in the two-pane window, false when the window shows one pane at a time. The window says so.
     var advanceAfterArchive = true
+
+    /// Archiving or snoozing the open email opens the next one, by Settings' "After archiving": automatic is the next email in
+    /// the two-pane window and the list in a narrow one.
+    var opensNextAfterArchive: Bool {
+        switch preferences.afterArchive {
+        case .automatic: advanceAfterArchive
+        case .nextEmail: true
+        case .backToList: false
+        }
+    }
 
     /// Opens the email and its reply pane. From a row's menu.
     func reply(to key: String) {
@@ -2167,7 +2243,7 @@ final class AppModel {
                                          search: "done handled dismiss no reply needed"))
             }
             if !isArchived(key) {
-                for option in SnoozeTimes.options(now: now) {
+                for option in snoozeOptions {
                     items.append(CommandItem(id: "snooze-\(option.label)", label: "Snooze until \(option.label.lowercased())", hint: SnoozeTimes.words(option.date, now: now),
                                              action: .snooze(option.date, option.label), search: "snooze later hide"))
                 }

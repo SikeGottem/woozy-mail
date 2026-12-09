@@ -14,7 +14,8 @@ public actor LiveMailService: MailService {
     static let firstBriefBackoff: TimeInterval = 120
     static let maxBriefBackoff: TimeInterval = 6 * 3600
 
-    public nonisolated let pollInterval: TimeInterval
+    /// Seconds between passes. Changed while running by `setPollInterval` (Settings' "Check for new mail every").
+    public private(set) var pollInterval: TimeInterval
     /// Set when the cache file could not be opened and the service is running on a throwaway in-memory cache instead.
     public nonisolated let storeProblem: String?
 
@@ -113,10 +114,30 @@ public actor LiveMailService: MailService {
     /// Starts polling: one pass now, then one every `pollInterval`. Calling it again does nothing.
     public func start() {
         guard loopTask == nil else { return }
-        let interval = pollInterval
-        loopTask = Task { [weak self] in
+        loopTask = pollLoop(passFirst: true)
+    }
+
+    /// Takes a new time between passes at once, without a relaunch. While polling, the wait under way is dropped and the next
+    /// pass comes one new interval from now (no extra pass now); stopped, it is kept for `start()`. Under a second reads as one.
+    public func setPollInterval(_ seconds: TimeInterval) {
+        let next = max(seconds, 1)
+        guard next != pollInterval else { return }
+        pollInterval = next
+        guard let running = loopTask else { return }
+        running.cancel()
+        loopTask = pollLoop(passFirst: false)
+    }
+
+    /// A pass, then a wait of `pollInterval` as it is at that moment, until cancelled.
+    private func pollLoop(passFirst: Bool) -> Task<Void, Never> {
+        Task { [weak self] in
+            var pass = passFirst
             while !Task.isCancelled {
-                if let service = self { await service.refreshNow() } else { return }
+                if pass {
+                    if let service = self { await service.refreshNow() } else { return }
+                }
+                pass = true
+                guard let interval = await self?.pollInterval else { return }
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             }
         }

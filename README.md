@@ -15,14 +15,15 @@ Nothing is ever sent, archived or deleted except by your own click.
 
 ## Home
 
-Home is off to begin with, and the app opens on Mail. Switch on **Show the Home screen** in Settings and the app opens
+Home is off to begin with, and the app opens on Mail. Switch on **Show the Home screen** in Settings (General) and the app opens
 on **Home** (Command-0, first in the rail down the left edge): one calm screen with the top things from mail,
 the calendar and tasks. At the left the date, one sentence on the day ("3 people need you. 2 events left today.") and
 the next event. In the middle the emails that need you, as cards: click one (or J, K and Return) to open it in Mail. At
 the right the rest of today's events and each project's next step. It follows your mail, calendar and tasks as they
-change. To lay it on a photo of your own, use **Home picture…** in Settings; the picture is copied into the app's folder
+change. To lay it on a photo of your own, use **Home picture…** in Settings (Appearance); the picture is copied into the app's folder
 and the veil over it darkens as far as the words need to stay readable. **Remove picture** goes back to the theme's
-colours. Opening with `--calendar`, `--tasks` or `--open-first` starts on that side instead.
+colours. Settings' **Opens on** can start the app on Mail, Calendar, Tasks or where you left off instead; opening with
+`--calendar`, `--tasks` or `--open-first` starts on that side whatever it says.
 
 ## Download
 
@@ -51,7 +52,21 @@ on updates come by themselves.
 
 The app asks **whose mail this is**: your name, how you sign off to people you know and to formal contacts, and a few
 lines on how you write. Drafts are written to sound like that and signed that way. Change it any time from
-**Woozy Mail > Settings…** (Command-comma), where the theme is picked too. It is kept in `~/.woozy-mail/profile.json`.
+**Woozy Mail > Settings…** (Command-comma), on the **Writing** tab, with Save. It is kept in `~/.woozy-mail/profile.json`.
+
+## Settings
+
+**Woozy Mail > Settings…** (Command-comma, or the gear at the bottom of the rail) has a tab for each part: **General**
+(where the app opens, Home, the Dock badge, the to-do bar, 12 or 24-hour times, the daily update check), **Accounts**
+(the accounts themselves, as in Mail Accounts, and which one new emails are sent from), **Mail** (how long Undo send and
+Undo last, whom Reply goes to, whether opening an email marks it read, pictures from the web, designed emails as plain
+text, what comes after archiving, how often new mail is checked, the list's opening filter and receipts fold, and the
+snooze times), **Calendar** (the day a week starts on, what the calendar opens on, and how long, when and where a new
+event starts), **Tasks** (what Tasks opens on, which way trees run, how the table is sorted), **Writing** (whose mail
+this is, replies written ahead, and who writes them), **Appearance** (theme, accent colour, the Look: light or dark,
+font, text size, corners and contrast, and Home's picture) and
+**Shortcuts** (every key, read only). A choice is worn and kept the moment it is made; only your name and sign-offs
+wait for **Save**. **Reset this tab** puts a tab's choices back as they came.
 
 ## Connect your Gmail
 
@@ -82,7 +97,8 @@ Your Google password and tokens stay with gog and Google; Woozy Mail never sees 
 
 ## Connect more accounts
 
-Every account feeds the one inbox. **Woozy Mail > Mail Accounts…** is the one place for them: each account with its
+Every account feeds the one inbox. **Woozy Mail > Mail Accounts…** (or the **Accounts** tab of Settings, which shows the
+same thing) is the place for them: each account with its
 address, kind, name and dot colour, and whether its last fetch worked. **Rename** changes the name beside its dot, the eight
 dots pick its colour, and **Remove** takes it out. Adding, renaming and removing reach the running app at once; there is no
 need to reopen it.
@@ -174,7 +190,7 @@ need the separate Woozy Todo engine and are simply not shown without it. Details
 
 iCloud Mail, Fastmail, Yahoo and most other mail services (a company or school server, a custom domain) work over IMAP
 for reading and SMTP for sending. Open **Woozy Mail > Mail Accounts…** (or **Add a mail account** on the card shown
-when nothing is connected), type your address and an **app password**, and click **Add account**. For iCloud, Fastmail
+when nothing is connected, which opens Settings on Accounts), type your address and an **app password**, and click **Add account**. For iCloud, Fastmail
 and Yahoo the servers are filled in for you; for any other address they are guessed (`imap.` and `smtp.` in front of your
 domain), so check them under **Advanced**. **Test** signs in to both servers and signs out without sending anything.
 The new account is read at once, without reopening Woozy Mail.
@@ -200,7 +216,8 @@ no POP and no import from Apple Mail: [docs/IMAP.md](docs/IMAP.md).
 
 - **Better-written drafts with Claude.** If the `claude` command-line tool is installed and signed in
   (`claude auth login`), reply drafts are written by Claude instead of the on-device model. Claude is given the email
-  text and nothing else: no tools, no files. If it fails, the on-device model writes the draft.
+  text and nothing else: no tools, no files. If it fails, the on-device model writes the draft. To keep drafts on this
+  Mac, set **Written by** to **Only the model on this Mac** in Settings (Writing); emails are still read the same way.
 - **Outlook / Microsoft 365.** Needs a one-time app registration; see
   [Connect Outlook or Microsoft 365](#connect-outlook-or-microsoft-365). It has not been tried against a real mailbox,
   and a work or university account may block it.

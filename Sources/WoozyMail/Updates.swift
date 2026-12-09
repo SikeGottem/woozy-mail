@@ -26,12 +26,12 @@ final class Updates {
     /// Told each time `offered` changes, so the window can show or drop its button.
     @ObservationIgnored var onOffer: (String?) -> Void = { _ in }
 
-    /// Nil when this launch should not check for updates.
-    static func start(arguments: [String] = CommandLine.arguments, bundle: Bundle = .main) -> Updates? {
-        isWanted(arguments: arguments, feed: bundle.object(forInfoDictionaryKey: "SUFeedURL")) ? Updates() : nil
+    /// Nil when this launch should not check for updates. `checks` is Settings' "Check for updates every day".
+    static func start(arguments: [String] = CommandLine.arguments, bundle: Bundle = .main, checks: Bool = true) -> Updates? {
+        isWanted(arguments: arguments, feed: bundle.object(forInfoDictionaryKey: "SUFeedURL")) ? Updates(checks: checks) : nil
     }
 
-    private init() {
+    private init(checks: Bool) {
         let driver = DriverDelegate()
         self.driver = driver
         controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: driver, userDriverDelegate: driver)
@@ -47,11 +47,20 @@ final class Updates {
                 self.onOffer(version)
             }
         }
-        // Sparkle's own timer waits a full interval after the first launch before it looks. Looking as the app opens as well
-        // means someone who opens it the day a version comes out is offered it then; Sparkle shows what it finds this soon
-        // after launch at once, in front.
-        if controller.updater.automaticallyChecksForUpdates { controller.updater.checkForUpdatesInBackground() }
+        Self.startChecking(controller.updater, checks: checks)
     }
+
+    /// At launch: Settings' choice is given to the updater before anything else (it wins over what Sparkle kept itself, since it
+    /// is given again at every launch), then, when it is on, one look as the app opens. Sparkle's own timer waits a full interval
+    /// after the first launch before it looks; looking as the app opens as well means someone who opens it the day a version comes
+    /// out is offered it then, and Sparkle shows what it finds this soon after launch at once, in front.
+    static func startChecking(_ updater: some UpdateChecking, checks: Bool) {
+        updater.automaticallyChecksForUpdates = checks
+        if updater.automaticallyChecksForUpdates { updater.checkForUpdatesInBackground() }
+    }
+
+    /// Settings' switch changed: the daily check is on or off from now on. Nothing is looked for here.
+    func setChecks(_ on: Bool) { controller.updater.automaticallyChecksForUpdates = on }
 
     /// Installs an update that is already downloaded and reopens the app; else looks for one, or brings one already found
     /// to the front.
@@ -59,6 +68,15 @@ final class Updates {
         if let install = driver.install { install() } else { controller.checkForUpdates(nil) }
     }
 }
+
+/// What the launch needs of the updater: its daily-check switch and a quiet look. Sparkle's updater is one; tests use a fake.
+@MainActor
+protocol UpdateChecking: AnyObject {
+    var automaticallyChecksForUpdates: Bool { get set }
+    func checkForUpdatesInBackground()
+}
+
+extension SPUUpdater: UpdateChecking {}
 
 /// Hears from Sparkle when a check nobody asked for finds a version, and when that version has been looked at or the check ends.
 private final class DriverDelegate: NSObject, SPUStandardUserDriverDelegate, SPUUpdaterDelegate {

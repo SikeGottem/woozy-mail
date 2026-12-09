@@ -1,4 +1,4 @@
-// The SwiftUI app: one window holding RootView, Check for updates… and Settings… in the app menu, the Mail, Message, View (with Show the To-Do Bar), Calendar and Help menus (with Show Home, ⌘0, and Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
+// The SwiftUI app: one window holding RootView (Settings is drawn over it), Check for updates… and Settings… in the app menu, the Mail, Message, View (with Show the To-Do Bar), Calendar and Help menus (with Show Home, ⌘0, and Show Tasks, ⌘3), the app delegate that keeps the window's loss from quitting and flushes what is waiting on quit, and the key monitor that turns key presses into AppModel.handle calls.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -21,7 +21,14 @@ struct WoozyMailApp: App {
         let model = AppModel(service: makeService(arguments: arguments), calendar: makeCalendar(arguments: arguments),
                              tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()),
                              handled: demo ? nil : HandledStore.inFolder(MailHome.url()))
-        model.sendHold = .seconds(8)
+        // Send holds for Settings' Undo send time (8 seconds unless changed), so Undo can take it back.
+        model.followUndoSend()
+        // The live service polls as often as Settings says and drafts with whom it says, from launch and on each change.
+        if let live = model.service as? LaunchingMailService {
+            model.setsRefreshInterval = { [weak live] seconds in live?.setPollInterval(seconds: seconds) }
+            model.setsDraftWriter = { [weak live] choice in live?.setDraftWriter(choice) }
+            model.pushServicePreferences()
+        }
         // A new email starts from the account last sent from. The demo remembers nothing.
         model.compose.lastAccountDefaults = demo ? nil : .standard
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
@@ -57,10 +64,15 @@ struct WoozyMailApp: App {
         }
         // Home is off until it is switched on in Settings: the app opens on Mail.
         model.showsHome = model.stateDefaults?.object(forKey: "home.shown") as? Bool ?? false
+        // Settings' clock choice is worn by every time word in the app (the demo's choice lasts until it quits).
+        model.applyClockEverywhere()
+        // One Mail Accounts model for the window and Settings' Accounts page, made when first wanted.
+        model.makeAccountsSettings = { [unowned model] in Self.accountsModel(app: model) }
         _model = State(initialValue: model)
-        let updates = Updates.start()
+        let updates = Updates.start(checks: model.preferences.checksForUpdates)
         updates?.onOffer = { [weak model] version in model?.updateOffer = version }
         model.showUpdate = { [weak updates] in updates?.checkNow() }
+        model.setsUpdateChecks = { [weak updates] on in updates?.setChecks(on) }
         _updates = State(initialValue: updates)
         AppDelegate.model = model
         KeyMonitor.shared.install(model: model)
@@ -242,11 +254,12 @@ struct WoozyMailApp: App {
         // Every account: list, rename, colour, remove, and add Gmail, Outlook or IMAP. Its own small window; what changes here reaches
         // the main window without a relaunch. The demo's window reaches nothing outside the app.
         Window("Mail Accounts", id: MailAccountsWindow.id) {
-            MailAccountsView(model: Self.accountsModel(app: model))
+            MailAccountsView(model: model.accountsSettingsModel() ?? Self.accountsModel(app: model))
                 .inked()
                 .environment(\.theme, model.themeID)
                 .environment(\.accentHex, model.accentHex)
-                .background(ThemeWindowAppearance(dark: model.theme.alwaysDark))
+                .environment(\.look, model.preferences.look)
+                .background(ThemeWindowAppearance(dark: ThemeWindowAppearance.asked(theme: model.theme, look: model.preferences.look)))
         }
         .windowResizability(.contentSize)
     }

@@ -31,7 +31,7 @@ Calls `woozyctl add-task` (the engine every Claude session already uses), so the
 - After replying on a linked thread: a one-click "Mark task done?" prompt. The Woozy contract says completion is never inferred, so it asks instead of completing silently.
 
 ## Claude engine
-- A background helper polls Gmail for new mail (about every 30 s) and runs the tool-less `claude` CLI on each new message, the same pattern as `triage/model_step.py`.
+- A background helper polls Gmail for new mail (every 30 s, or as Settings' "Check for new mail every" says) and runs the tool-less `claude` CLI on each new message, the same pattern as `triage/model_step.py`.
 - Email text is untrusted data. The call that reads it has no tools and can only return a brief in a fixed JSON shape.
 - Briefs are cached locally, so opening an email is instant.
 - Works only while the Mac is awake and `claude` is signed in. If the login lapses the app says so and still works as a plain mail client.

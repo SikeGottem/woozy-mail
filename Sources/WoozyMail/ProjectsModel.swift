@@ -11,6 +11,18 @@ import WoozyTodoCore
 @MainActor
 @Observable
 final class ProjectsModel {
+    /// Settings' choices: the app's one store, handed in by AppModel (a store of its own, kept nowhere, when made alone). Read a
+    /// preference where it is acted on; never copy it at init. See Preferences.swift for the rule.
+    @ObservationIgnored var preferences = Preferences() {
+        didSet {
+            // A new table sort picked in Settings is worn at once, as the sort the table is in now.
+            preferences.onChange { [weak self] key in
+                guard let self, key == .tableSort else { return }
+                self.table.sort = self.preferences.tableSort
+            }
+        }
+    }
+
     enum Status: Equatable {
         /// Not read yet.
         case idle
@@ -157,7 +169,30 @@ final class ProjectsModel {
     /// The open project's flow.
     private(set) var layout: FlowLayout?
     var screen: Screen = .tree {
-        didSet { if screen != oldValue { closeStep(); cancelAddAfter() } }
+        didSet {
+            guard screen != oldValue else { return }
+            closeStep()
+            cancelAddAfter()
+            directionDefaults?.set(screen.rawValue, forKey: Self.screenKey)
+        }
+    }
+    /// The screen last shown, kept in the defaults for "Tasks opens on: Where you left off" (nothing kept in the demo, tests, pictures).
+    static let screenKey = "tasksScreen"
+    @ObservationIgnored private var openedThisLaunch = false
+
+    /// The Tasks screen is shown: the first time in a launch it takes Settings' "Tasks opens on" (a fixed screen, or the last one
+    /// shown) and "The table is sorted by". After that the person's own switching and sorting rules, as before.
+    func tasksShown() {
+        guard !openedThisLaunch else { return }
+        openedThisLaunch = true
+        switch preferences.tasksOpenOn {
+        case .tree: screen = .tree
+        case .table: screen = .table
+        case .board: screen = .board
+        case .lastUsed:
+            if let kept = directionDefaults?.string(forKey: Self.screenKey), let last = Screen(rawValue: kept) { screen = last }
+        }
+        table.sort = preferences.tableSort
     }
     var table = TableState()
     /// The step whose floating card is open.
@@ -168,7 +203,7 @@ final class ProjectsModel {
     var dropTarget: DropTarget?
     /// The step whose plus is open: a line beside it to type a new step that comes after it.
     private(set) var addingAfterID: Int?
-    /// Which way each project's flow runs, as the person last set it, by project id; projects never set take `defaultDirection`
+    /// Which way each project's flow runs, as the person last set it, by project id; projects never set take Settings' fixed way, else `defaultDirection`
     /// (the last choice made). Kept in `directionDefaults` (none in the demo, tests and pictures, which run across).
     private(set) var directions: [Int: FlowAxis] = [:]
     private(set) var defaultDirection: FlowAxis = .horizontal
@@ -1242,7 +1277,9 @@ final class ProjectsModel {
     }
 
     /// Which way a project's flow runs.
-    func direction(for projectID: Int?) -> FlowAxis { projectID.flatMap { directions[$0] } ?? defaultDirection }
+    func direction(for projectID: Int?) -> FlowAxis {
+        projectID.flatMap { directions[$0] } ?? preferences.treeDirection.axis ?? defaultDirection
+    }
 
     /// Which way the open project's flow runs.
     var direction: FlowAxis { direction(for: selectedProjectID) }

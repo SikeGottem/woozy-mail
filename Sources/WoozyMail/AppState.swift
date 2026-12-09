@@ -1,4 +1,4 @@
-// Where the user was, remembered between launches: the side last on show (saved, but a launch always opens on Home), the list's filter and account filter, the receipts fold, and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
+// Where the user was, remembered between launches: the side last on show (saved; a launch opens on it only when Settings' Opens on says Where you left off), the list's filter and account filter, the receipts fold (each of those two put back only when Settings says Where you left off), and the calendar's span and period (the period only when saved in the last 12 hours), plus the window's frame by name.
 import AppKit
 import Foundation
 import SwiftUI
@@ -35,6 +35,17 @@ struct AppState: Codable, Equatable {
 }
 
 extension AppModel {
+    /// The side a saved state names, nil for none it knows.
+    static func mode(named name: String) -> Mode? {
+        switch name {
+        case "home": .home
+        case "mail": .mail
+        case "calendar": .calendar
+        case "tasks": .tasks
+        default: nil
+        }
+    }
+
     /// The state as it is now, to be saved.
     var currentState: AppState {
         AppState(mode: mode == .home ? "home" : mode == .calendar ? "calendar" : mode == .tasks ? "tasks" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
@@ -47,16 +58,30 @@ extension AppModel {
         currentState.save(to: defaults)
     }
 
-    /// Puts back what was saved: the filter, the fold, and the calendar's span and (if recent) its period. Never the side: the
-    /// app opens on Home (or what the launch asked for), whatever was on show when it quit.
+    /// Puts back what was saved: the filter and the fold (or what Settings' "The list opens on" and "Receipts and newsletters"
+    /// name instead, saved state or not), the account filter, and the calendar's span and (if recent) its period. Never the
+    /// side: the app opens on Home (or what the launch asked for), whatever was on show when it quit.
     func restoreState() {
-        guard let defaults = stateDefaults, let saved = AppState.load(from: defaults) else { return }
+        let saved = stateDefaults.flatMap(AppState.load)
+        // Kept aside for Settings' "Opens on: Where you left off"; only `startOnLaunch` acts on it.
+        savedMode = saved.flatMap { Self.mode(named: $0.mode) }
         restoring = true
         defer { restoring = false }
-        if let kept = ListFilter(rawValue: saved.filter) { filter = kept }
+        switch preferences.openingFilter {
+        case .lastUsed: if let kept = saved.flatMap({ ListFilter(rawValue: $0.filter) }) { filter = kept }
+        case .all: filter = .all
+        case .unread: filter = .unread
+        case .important: filter = .important
+        }
+        switch preferences.receiptsStartOpen {
+        case .lastUsed: if let saved { bulkOpen = saved.bulkOpen }
+        case .folded: bulkOpen = false
+        case .open: bulkOpen = true
+        }
+        guard let saved else { return }
         accountFilter = saved.account
-        bulkOpen = saved.bulkOpen
-        if let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
+        // A fixed "Opens on" was applied when the calendar got its store; only "Where you left off" puts the saved span back.
+        if preferences.calendarOpensOn == .lastUsed, let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
         if let period = saved.period(now: now) { calendar.show(period) }
     }
 }
