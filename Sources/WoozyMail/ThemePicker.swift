@@ -59,6 +59,66 @@ struct AccentRow: View {
     }
 }
 
+/// The colours of your own on the theme worn: a well for each of background, panels, text and accent, kept for this theme
+/// in the appearance on show, each with a way back to the theme's own.
+struct ThemeColourRow: View {
+    @Bindable var model: AppModel
+    var role: ThemeColours.Role
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    var body: some View {
+        let hex = model.colours(dark: ink.askedDark)[role]
+        HStack(spacing: Space.m) {
+            if isSnapshot {
+                // Pictures can't draw the AppKit well: the colour in a small round swatch.
+                Circle().fill(shown).frame(width: 22, height: 22)
+                    .overlay(Circle().strokeBorder(ink.rule, lineWidth: ink.hairline))
+            } else {
+                ColorPicker(role.title, selection: picked, supportsOpacity: false)
+                    .labelsHidden()
+                    .help("Pick any colour for \(model.theme.name)'s \(role.title.lowercased()).")
+            }
+            if hex != nil {
+                TextButton(title: "Use the theme's", tone: .quiet, help: "Back to \(model.theme.name)'s own \(role.title.lowercased())") {
+                    model.setThemeColour(role, nil, dark: ink.askedDark)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: Height.compact)
+    }
+
+    /// The colour as picked (not as adjusted), or what the theme draws there now.
+    private var shown: Color {
+        if let picked = AccentColour.parse(model.colours(dark: ink.askedDark)[role]) { return picked.color }
+        switch role {
+        case .background: return ink.style.flood?.block ?? ink.ground.base
+        case .panels: return ink.paper
+        case .text: return ink.primary
+        case .accent: return ink.accent
+        }
+    }
+
+    private var picked: Binding<Color> {
+        Binding(get: { shown }, set: { model.setThemeColour(role, AccentColour.hex(Contrast.RGBA($0)), dark: ink.askedDark) })
+    }
+}
+
+/// Every colour picked for the theme worn, in the appearance on show, back to the theme's own.
+struct ThemeColoursReset: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        if !model.colours(dark: ink.askedDark).isEmpty {
+            TextButton(title: "Use \(model.theme.name)'s own colours", tone: .quiet, help: "Every colour picked for \(model.theme.name) back to the theme's") {
+                model.resetThemeColours(dark: ink.askedDark)
+            }
+        }
+    }
+}
+
 /// One theme: a little window drawn in that theme (its ground, a sheet with two lines of words and an accent mark), then its name.
 private struct ThemeTile: View {
     var theme: Theme

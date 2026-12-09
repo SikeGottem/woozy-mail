@@ -119,3 +119,19 @@ Rules for a style theme: layout, spacing rhythm, words and behaviour never chang
 Bento's in-flow cards (the brief, the waiting reply, notes) take its lilac tint, the source's colour for messages. Calendar colours are the person's own and stay as they are in every theme but Riso, which prints each calendar in the nearest of its two inks (a solid block or a screen), so calendars still tell apart.
 
 Satoshi is from Fontshare (Indian Type Foundry) under the ITF Free Font License. The app never ships it: it is used only when the person has installed it.
+
+## Colours of your own
+
+Settings, Appearance has a section named after the theme worn: Background, Panels, Text and Accent, each a colour well with a way
+back to the theme's own. The picks are kept per theme and per appearance (`ThemeColours.key`: `riso`, `riso.dark`) in the defaults
+under `theme.colours`, and laid over the theme's ink by `MailInk.recoloured` (`ThemeColours.swift`), which `Theme.ink(colours:)` calls
+before the accent is fitted.
+
+- Panels set the sheets (`paper`, `surface`, `raised`, `card`) and decide whether the ink counts as dark.
+- Text is kept as picked if it clears 4.5:1 on the panels, else moved in lightness until it does. Notes, rules, washes and the
+  sheet's edge are rebuilt from it; red, amber, green and the dots are moved until they read.
+- Background sets the ground. If the words would not read on it, it is moved in lightness until they do. In a theme with a flood
+  (Riso) the background is the flood's ink, and the flood's own words, boxes and marks are refitted to it.
+- Accent is this theme's own and beats the one picked for every theme.
+
+`WOOZY_MAIL_COLOURS=<background>,<panels>,<text>,<accent>` (hex each, `-` to skip) pictures a theme in picked colours with `--liveshot`.

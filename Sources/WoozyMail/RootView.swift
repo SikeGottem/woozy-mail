@@ -24,6 +24,7 @@ struct RootView: View {
             .inked()
             .environment(\.theme, model.themeID)
             .environment(\.accentHex, model.accentHex)
+            .environment(\.themeColours, model.themeColours)
             .environment(\.look, model.preferences.look)
             // A theme that is always dark (or Settings' Appearance) asks the window for it too, so the Mac's own controls and menus
             // match; leaving it gives the window back the appearance it had.

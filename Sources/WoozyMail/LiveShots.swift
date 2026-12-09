@@ -38,6 +38,12 @@ func runLiveShots(to directory: URL) async -> Int32 {
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: test.dark ? .darkAqua : .aqua)
+        // `WOOZY_MAIL_COLOURS=background,panels,text,accent` (hex each, "-" to skip one) pictures a theme in colours of one's own.
+        if let asked = ProcessInfo.processInfo.environment["WOOZY_MAIL_COLOURS"] {
+            let hexes = asked.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            let dark = test.dark || Theme.named(model.themeID).alwaysDark
+            for (role, hex) in zip(ThemeColours.Role.allCases, hexes) where hex != "-" { model.setThemeColour(role, hex, dark: dark) }
+        }
         let panes = PaneStore()
         for (boundary, width) in test.paneWidths { panes.set(boundary, to: width) }
         panes.showsHints = !test.paneWidths.isEmpty

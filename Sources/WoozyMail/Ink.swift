@@ -35,6 +35,9 @@ struct MailInk: Equatable {
 
     /// The theme this ink came from.
     var themeID = "classic"
+    /// The appearance it was asked for, before any picked colours (which may make a light theme dark): what a theme's own
+    /// colours are kept under.
+    var askedDark = false
     /// Words that are accent-coloured (text buttons, links). The accent itself is for fills, marks and focus.
     var accentText: Color = .clear
     /// The window's ground, which the list sits straight on: a step darker than the sheet, so the open email reads as the one
@@ -428,13 +431,15 @@ struct Inked: ViewModifier {
     @Environment(\.theme) private var theme
     @Environment(\.accentHex) private var accentHex
     @Environment(\.look) private var look
+    @Environment(\.themeColours) private var themeColours
 
     func body(content: Content) -> some View {
         let chosen = Theme.named(theme)
         // Settings' Appearance beats the Mac's light or dark; a theme that is always dark beats both.
         let dark = look.appearance == .system ? scheme == .dark : look.appearance == .dark
         let ink = chosen.ink(dark: dark, increaseContrast: forceContrast || look.increaseContrast || contrast == .increased,
-                             accent: AccentColour.parse(accentHex)).wearing(look)
+                             accent: AccentColour.parse(accentHex),
+                             colours: themeColours[ThemeColours.key(theme: chosen.id, dark: dark || chosen.alwaysDark)]).wearing(look)
         content
             .environment(\.ink, ink)
             .environment(\.colorScheme, ink.isDark ? .dark : (look.appearance == .light ? .light : scheme))

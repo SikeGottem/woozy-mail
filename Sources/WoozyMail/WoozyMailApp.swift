@@ -265,6 +265,7 @@ struct WoozyMailApp: App {
                 .inked()
                 .environment(\.theme, model.themeID)
                 .environment(\.accentHex, model.accentHex)
+                .environment(\.themeColours, model.themeColours)
                 .environment(\.look, model.preferences.look)
                 .background(ThemeWindowAppearance(dark: ThemeWindowAppearance.asked(theme: model.theme, look: model.preferences.look)))
         }

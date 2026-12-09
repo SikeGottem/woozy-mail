@@ -615,6 +615,8 @@ final class AppModel {
     var themeID: String = Theme.classic.id
     /// A picked accent colour ("#RRGGBB") worn on every theme, or nil for the theme's own. Read from `stateDefaults` at once.
     var accentHex: String?
+    /// Colours picked for a theme in one appearance, by `ThemeColours.key`. Read from `stateDefaults` at once.
+    var themeColours: [String: ThemeColours] = [:]
     /// True while `restoreState` puts things back, so it doesn't save half-restored state over what it is reading.
     var restoring = false
     /// Where unsent writing is kept across a quit. Nil in demo, tests and pictures.
@@ -700,6 +702,7 @@ final class AppModel {
         self.preferences = Preferences(defaults: defaults)
         self.themeID = Self.savedTheme(defaults)
         self.accentHex = Self.savedAccent(defaults)
+        self.themeColours = Self.savedThemeColours(defaults)
         self.draftStore = drafts
         self.calendar = calendar ?? CalendarModel(clock: clock)
         self.compose = ComposeModel(service: service)

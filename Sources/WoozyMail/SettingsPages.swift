@@ -365,6 +365,7 @@ struct AppearanceSettings: View {
                 }
                 .id(AccentRow.id)
             }
+            ThemeColourSettings(model: model)
             LookSettings(model: model)
             // Only where there is a folder to keep a picture in: never in the demo.
             if model.homePictures != nil, model.showsHome {
@@ -380,6 +381,26 @@ struct AppearanceSettings: View {
                 }
             }
             ResetRow(preferences: model.preferences, page: .appearance)
+        }
+    }
+}
+
+/// Colours of your own on the theme worn: background, panels, text and accent, kept for that theme in the appearance on show.
+struct ThemeColourSettings: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        SettingsSection(title: "\(model.theme.name)'s colours") {
+            Text("Yours for \(model.theme.name) in \(ink.askedDark ? "dark" : "light"). Words are moved lighter or darker only as far as they need to stay readable.")
+                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(ThemeColours.Role.allCases, id: \.self) { role in
+                SettingRow(label: role.title) {
+                    ThemeColourRow(model: model, role: role)
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                }
+            }
+            ThemeColoursReset(model: model)
         }
     }
 }

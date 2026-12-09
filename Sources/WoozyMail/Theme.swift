@@ -40,9 +40,21 @@ struct Theme: Identifiable, Sendable {
     }
 
     /// The ink for one appearance; with a picked `accent`, that colour made readable here in place of the theme's.
-    func ink(dark: Bool, increaseContrast: Bool, accent: Contrast.RGBA? = nil, installed: (String) -> Bool = FontProbe.isInstalled) -> MailInk {
+    /// With `colours`, the background, panels and text picked for this theme are laid over it first (`recoloured`), and the
+    /// accent is then made readable on those: the theme's own picked accent, else `accent`, else the theme's.
+    func ink(dark: Bool, increaseContrast: Bool, accent: Contrast.RGBA? = nil, colours: ThemeColours? = nil,
+             installed: (String) -> Bool = FontProbe.isInstalled) -> MailInk {
         var ink = makeInk(dark || alwaysDark, increaseContrast, face(installed: installed))
         ink.themeID = id
+        ink.askedDark = dark || alwaysDark
+        let own = Contrast.RGBA(ink.accent)
+        var accent = accent
+        if let colours, !colours.isEmpty {
+            let before = ink
+            ink = ink.recoloured(colours)
+            // New surfaces: the accent is fitted to them again, even when it is the theme's own.
+            accent = AccentColour.parse(colours.accent) ?? accent ?? (ink == before ? nil : Contrast.RGBA(own.r, own.g, own.b))
+        }
         if let accent { ink = ink.withAccent(accent) }
         return ink
     }
