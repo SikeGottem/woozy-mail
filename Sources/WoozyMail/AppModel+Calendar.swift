@@ -67,6 +67,7 @@ extension AppModel {
     /// File > New Event, from either side: the calendar comes forward with the form open on the focused day. A form already
     /// being filled in is shown as it was, never replaced.
     func newEvent() {
+        guard calendarIsOn else { return }
         // An email open that states an event gives the form its words, whichever side is on show.
         let stated = openSuggestion.flatMap { event in openRow.flatMap { prefill(for: event, row: $0) } }
         let key = openKey
@@ -108,7 +109,7 @@ extension AppModel {
         items.append(CommandItem(id: "refresh-calendar", label: "Refresh calendar", hint: "⌘R", action: .refreshCalendar, search: "sync fetch"))
         if showsHome { items.append(showHomeItem) }
         items.append(CommandItem(id: "show-mail", label: "Show mail", hint: "⌘1", action: .showMail, search: "inbox email switch"))
-        if projects.isOn { items.append(showTasksItem) }
+        if tasksIsOn { items.append(showTasksItem) }
         items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))
         let query = commandQuery.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return items }
@@ -138,7 +139,7 @@ extension AppModel {
 
     /// Shows the event's period with the event open: its form when it can be changed here, else its card.
     func openEvent(_ id: String) {
-        guard let event = calendar.events.first(where: { $0.id == id }) else { return }
+        guard calendarIsOn, let event = calendar.events.first(where: { $0.id == id }) else { return }
         show(.calendar)
         calendar.show(event.start)
         calendar.open(event, toggle: false)

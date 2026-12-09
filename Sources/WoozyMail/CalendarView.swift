@@ -15,11 +15,11 @@ struct ModeSwitch: View {
         let changing = model.calendar.editingID != nil
         Segmented(selection: model.mode,
                   options: (model.showsHome ? [.init(value: .home, title: "Home", help: "Home, ⌘0")] : []) +
-                           [.init(value: .mail, title: "Mail", help: "Mail, ⌘1"),
-                            .init(value: .calendar, title: "Calendar",
+                           [.init(value: .mail, title: "Mail", help: "Mail, ⌘1")] +
+                           (model.calendarIsOn ? [.init(value: .calendar, title: "Calendar",
                                   help: failed ? "Event not saved, ⌘2" : kept ? (changing ? "Go back to the event you were changing, ⌘2" : "Go back to the event you were adding, ⌘2") : "Calendar, ⌘2",
                                   dot: failed ? "event not saved" : kept ? (changing ? "event change in progress" : "new event in progress") : nil,
-                                  dotFailed: failed)] + (model.projects.isOn ? [.init(value: .tasks, title: "Tasks", help: "Tasks, ⌘3")] : []),
+                                  dotFailed: failed)] : []) + (model.tasksIsOn ? [.init(value: .tasks, title: "Tasks", help: "Tasks, ⌘3")] : []),
                   size: .compact, label: model.showsHome ? "Home, mail, calendar or tasks" : "Mail, calendar or tasks") { model.show($0) }
     }
 }
@@ -382,7 +382,8 @@ struct WeekSheet: View {
         return HStack(spacing: gap) {
             HStack(spacing: Space.s) {
                 if title && (compact || calendar.span != .month) {
-                    Text(CalendarPeriod.title(start: calendar.periodStart, span: calendar.span, now: model.now, short: true))
+                    Text(CalendarPeriod.title(start: calendar.periodStart, span: calendar.span, now: model.now, short: true,
+                                               weekends: calendar.preferences.showsWeekends))
                         // In a narrow window the left column is hidden, so this is the screen's one title.
                         .type(compact ? .title : .body, compact ? .bold : .semibold, role: .display)
                         .foregroundStyle(ink.primary).lineLimit(1).fixedSize()

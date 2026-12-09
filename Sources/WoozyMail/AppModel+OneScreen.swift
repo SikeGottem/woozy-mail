@@ -75,6 +75,7 @@ extension AppModel {
 extension AppModel {
     /// A click on the strip: the calendar takes the screen, on the day the strip was showing.
     func openCalendar(on day: Date) {
+        guard calendarIsOn else { return }
         let came = cameFromOpenEmail
         show(.calendar)
         // An email that came along beside the week has already put the calendar on its day.
@@ -88,6 +89,7 @@ extension AppModel {
 
     /// A click on an event in the strip: the calendar takes the screen with that event open.
     func openCalendar(showing event: CalendarEvent) {
+        guard calendarIsOn else { return }
         let came = cameFromOpenEmail
         show(.calendar)
         if came { emailBeside = true }

@@ -52,8 +52,15 @@ enum CalendarPeriod {
         }
     }
 
-    /// The days drawn, each at 00:00: one, three, seven, or the 42 days of the month grid, from the week's first day on.
-    nonisolated static func days(start: Date, span: CalendarSpan, weekStart: WeekStart = .monday) -> [Date] {
+    /// True for a Saturday or a Sunday in Sydney.
+    nonisolated static func isWeekend(_ day: Date) -> Bool {
+        let weekday = Sydney.calendar.component(.weekday, from: day)
+        return weekday == 1 || weekday == 7
+    }
+
+    /// The days drawn, each at 00:00: one, three, seven, or the 42 days of the month grid, from the week's first day on. A week
+    /// without `weekends` is its five weekdays, Monday to Friday, whichever day the week starts on; the month keeps all 42.
+    nonisolated static func days(start: Date, span: CalendarSpan, weekStart: WeekStart = .monday, weekends: Bool = true) -> [Date] {
         let calendar = Sydney.calendar
         let first: Date
         let count: Int
@@ -63,7 +70,8 @@ enum CalendarPeriod {
         case .week: first = start; count = 7
         case .month: first = weekStart.firstDay(of: start); count = 42
         }
-        return (0..<count).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
+        let all = (0..<count).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
+        return span == .week && !weekends ? all.filter { !isWeekend($0) } : all
     }
 
     /// The first moment after the period: the day after its last day, or the 1st of the next month.
@@ -76,8 +84,8 @@ enum CalendarPeriod {
 
     /// "Thursday 26 November 2026" for a day, "23 – 29 November 2026" for three days or a week, "November 2026" for a month.
     /// `short` gives the toolbar's label: "Thu 26 Nov", "26 – 28 Nov" and "Nov 2026", with the year on a day or week only
-    /// when it is not this year's.
-    nonisolated static func title(start: Date, span: CalendarSpan, now: Date, short: Bool = false) -> String {
+    /// when it is not this year's. A week without `weekends` is titled by the days it draws, "23 – 27 November 2026".
+    nonisolated static func title(start: Date, span: CalendarSpan, now: Date, short: Bool = false, weekends: Bool = true) -> String {
         let calendar = Sydney.calendar
         let a = calendar.dateComponents([.day, .month, .year], from: start)
         let months = short ? Words.monthShort : CalendarModel.monthLong
@@ -89,8 +97,10 @@ enum CalendarPeriod {
         case .month:
             return "\(months[(a.month ?? 1) - 1]) \(a.year ?? 0)"
         case .threeDays, .week:
+            let shown = span == .week && !weekends ? days(start: start, span: .week, weekends: false) : []
             let last = calendar.date(byAdding: .day, value: span == .week ? 6 : 2, to: start) ?? start
-            let b = calendar.dateComponents([.day, .month, .year], from: last)
+            let a = calendar.dateComponents([.day, .month, .year], from: shown.first ?? start)
+            let b = calendar.dateComponents([.day, .month, .year], from: shown.last ?? last)
             if a.month == b.month { return "\(a.day ?? 1) – \(b.day ?? 1) \(months[(b.month ?? 1) - 1])\(year(b.year))" }
             return "\(a.day ?? 1) \(Words.monthShort[(a.month ?? 1) - 1]) – \(b.day ?? 1) \(Words.monthShort[(b.month ?? 1) - 1])\(year(b.year))"
         }

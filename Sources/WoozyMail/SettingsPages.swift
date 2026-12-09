@@ -20,6 +20,19 @@ struct GeneralSettings: View {
                     HomeShownRow(model: model)
                 }
             }
+            SettingsSection(title: "Places") {
+                SettingRow(label: "Calendar", note: "Off, Calendar leaves the places at the left, the View menu and the command bar.", key: .showsCalendar) {
+                    SwitchToggle(title: "Show Calendar", on: prefs.showsCalendar, help: nil) { prefs.showsCalendar.toggle() }
+                }
+                SettingRow(label: "Tasks", note: model.projects.isOn ? "Off, Tasks leaves the same places." : "Comes with Woozy Todo.",
+                           key: .showsTasks, enabled: model.projects.isOn) {
+                    SwitchToggle(title: "Show Tasks", on: prefs.showsTasks, help: nil) { prefs.showsTasks.toggle() }
+                }
+                SettingRow(label: "Projects in the places", note: "Your active projects under Tasks, a click from each one's tree.", key: .railProjects,
+                           enabled: model.projects.isOn && prefs.showsTasks) {
+                    SwitchToggle(title: "List active projects", on: prefs.railProjects, help: nil) { prefs.railProjects.toggle() }
+                }
+            }
             SettingsSection(title: "Dock and menu bar") {
                 SettingRow(label: "Dock badge", key: .dockBadge) {
                     ChoiceMenu(prefs.dockBadge, label: "Dock badge") { prefs.dockBadge = $0 }
@@ -47,9 +60,12 @@ struct GeneralSettings: View {
         }
     }
 
-    /// Home is offered only while it is shown, Tasks only with projects to show; what is kept is shown as it acts.
+    /// Only the places there are: Home while it is shown, Calendar and Tasks while they are on (Tasks with projects to show);
+    /// what is kept is shown as it acts.
     private var opensOnChoices: [OpensOn] {
-        OpensOn.allCases.filter { ($0 != .home || model.showsHome) && ($0 != .tasks || model.projects.isOn) }
+        OpensOn.allCases.filter {
+            ($0 != .home || model.showsHome) && ($0 != .calendar || model.calendarIsOn) && ($0 != .tasks || model.tasksIsOn)
+        }
     }
 
     private var opensOn: OpensOn {
@@ -149,6 +165,15 @@ struct MailSettings: View {
                     ChoiceMenu(prefs.receiptsStartOpen, label: "Receipts and newsletters") { prefs.receiptsStartOpen = $0 }
                 }
             }
+            SettingsSection(title: "Layout") {
+                SettingRow(label: "Second line", note: "Under each sender: what the email asks of you, or its subject.", key: .secondLine) {
+                    SwitchToggle(title: "Show it in the list", on: prefs.secondLine, help: nil) { prefs.secondLine.toggle() }
+                }
+                SettingRow(label: "Today beside mail", note: "In a wide window, today's calendar at the right of the open email. Off, the email takes that room.",
+                           key: .todayBesideMail) {
+                    SwitchToggle(title: "Show the strip of today", on: prefs.todayBesideMail, help: nil) { prefs.todayBesideMail.toggle() }
+                }
+            }
             SettingsSection(title: "Snooze") {
                 SettingRow(label: "Tomorrow morning is", key: .snoozeMorningHour) {
                     ChoiceMenu.hours(prefs.snoozeMorningHour, in: 5...12, label: "Tomorrow morning is") { prefs.snoozeMorningHour = $0 }
@@ -193,6 +218,9 @@ struct CalendarSettings: View {
                 }
                 SettingRow(label: "Opens on", key: .calendarOpensOn) {
                     ChoiceMenu(prefs.calendarOpensOn, label: "Calendar opens on") { prefs.calendarOpensOn = $0 }
+                }
+                SettingRow(label: "Weekends", note: "Off, the week is Monday to Friday. The month keeps all seven days, and nothing is deleted.", key: .showsWeekends) {
+                    SwitchToggle(title: "Show Saturday and Sunday", on: prefs.showsWeekends, help: nil) { prefs.showsWeekends.toggle() }
                 }
                 SettingRow(label: "Days start at", note: "The first hour in view when the calendar first shows a day or week without today in it.", key: .dayStartsHour) {
                     ChoiceMenu.hours(prefs.dayStartsHour, in: 0...12, label: "Days start at") { prefs.dayStartsHour = $0 }

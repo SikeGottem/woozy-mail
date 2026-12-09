@@ -136,7 +136,7 @@ final class SwipeMonitor {
         let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
         let phase = Self.phase(of: event)
         let momentum = event.momentumPhase != []
-        if overGrid, calendar.span != .month {
+        if overGrid, calendar.scrollsSideways {
             // The days follow the fingers. No animation: each event is already one small move.
             guard let points = lock.feed(dx: dx, dy: dy, phase: phase, momentum: momentum, precise: event.hasPreciseScrollingDeltas) else { return false }
             if calendar.dayWidth > 1, points != 0 {

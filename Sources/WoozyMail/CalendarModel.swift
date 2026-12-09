@@ -325,12 +325,20 @@ final class CalendarModel {
     /// Day, 3 days, Week or Month: Week becomes three days in a narrow window.
     var span: CalendarSpan { narrow && chosenSpan == .week ? .threeDays : chosenSpan }
 
-    /// The days drawn, each at 00:00: 1, 3 or 7 columns, or the 42 days of the month grid.
-    var days: [Date] { CalendarPeriod.days(start: periodStart, span: span, weekStart: preferences.weekStart) }
+    /// The days drawn, each at 00:00: 1, 3 or 7 columns (5 for a week without weekends), or the 42 days of the month grid.
+    var days: [Date] { CalendarPeriod.days(start: periodStart, span: span, weekStart: preferences.weekStart, weekends: preferences.showsWeekends) }
+
+    /// The week on show is Monday to Friday: Settings' "Show weekends" is off. A day, three days (the narrow window's week) and
+    /// the month are never cut short.
+    var hidesWeekends: Bool { span == .week && !preferences.showsWeekends }
+
+    /// A sideways scroll moves the days a fraction at a time over the day, 3 days and week grids. A week of weekdays only steps by
+    /// whole weeks instead, since the days a scroll would pass over are not there.
+    var scrollsSideways: Bool { span != .month && !hidesWeekends }
 
     /// The time grid's columns: the days on show and the one after, which a sideways scroll brings in from the trailing edge.
     var stripDays: [Date] {
-        guard span != .month else { return days }
+        guard span != .month, !hidesWeekends else { return days }
         return days + [periodEnd]
     }
 
@@ -341,7 +349,10 @@ final class CalendarModel {
     }
 
     /// True when the day has a column on the time grid, the part-shown one a scroll brought in included.
-    func isDrawn(_ day: Date) -> Bool { contains(day) || (scrollFraction > 0 && span != .month && day == periodEnd) }
+    func isDrawn(_ day: Date) -> Bool {
+        if hidesWeekends { return contains(day) && !CalendarPeriod.isWeekend(day) }
+        return contains(day) || (scrollFraction > 0 && span != .month && day == periodEnd)
+    }
 
     /// The first day of the week on show, by Settings' "Week starts on" (in Month, of the grid's first row).
     var weekStart: Date { preferences.weekStart.firstDay(of: periodStart) }
@@ -349,7 +360,7 @@ final class CalendarModel {
     var periodEnd: Date { CalendarPeriod.end(start: periodStart, span: span) }
 
     /// "Thursday 26 November 2026", "23 – 29 November 2026", "30 Nov – 6 Dec 2026" or "November 2026".
-    var title: String { CalendarPeriod.title(start: periodStart, span: span, now: now) }
+    var title: String { CalendarPeriod.title(start: periodStart, span: span, now: now, weekends: preferences.showsWeekends) }
 
     /// The title, under the name the week view first had.
     var weekTitle: String { title }
@@ -401,8 +412,26 @@ final class CalendarModel {
         } else if !contains(focusDay) {
             focusDay = start
         }
+        settleFocus()
         selected = nil
         Task { await loadIfNeeded() }
+    }
+
+    /// A week without weekends has no column for a Saturday or a Sunday: the keys act on the nearest day that is drawn instead
+    /// (the Friday before, or the Monday after in a week that starts on Sunday).
+    private func settleFocus() {
+        guard hidesWeekends, CalendarPeriod.isWeekend(focusDay) else { return }
+        let drawn = days
+        guard let nearest = drawn.min(by: { abs($0.timeIntervalSince(focusDay)) < abs($1.timeIntervalSince(focusDay)) }) else { return }
+        focusDay = nearest
+    }
+
+    /// "Show weekends" changed: the week on show is drawn again with five or seven days, keeping the day the keys act on in view
+    /// (a weekend day it can no longer be on moves to the nearest weekday).
+    func weekendsChanged() {
+        guard chosenSpan == .week else { return }
+        let anchor = contains(focusDay) ? focusDay : periodStart
+        setPeriod(CalendarPeriod.start(of: span, containing: anchor, weekStart: preferences.weekStart), focus: anchor)
     }
 
     /// Jumps to the period holding `date` and focuses that day: the little month, an event from mail, a saved event.
@@ -412,6 +441,11 @@ final class CalendarModel {
     }
 
     private func jump(to date: Date) {
+        // A weekend day has no column in a week without weekends: asked for by name (an event, a date), it is shown as a day.
+        if hidesWeekends, CalendarPeriod.isWeekend(date) {
+            chosenSpan = .day
+            defaults?.set(CalendarSpan.day.rawValue, forKey: Self.spanKey)
+        }
         setPeriod(CalendarPeriod.start(of: span, containing: date, weekStart: preferences.weekStart), focus: date)
         scroll(toHour: jumpHour(for: date))
     }
@@ -428,7 +462,7 @@ final class CalendarModel {
     /// A sideways scroll over the time grid: the days move by `amount` day widths (later in time when positive) and stay
     /// wherever they are left. Nothing snaps to a week. The grid keeps its up-and-down scroll.
     func scroll(days amount: Double) {
-        guard span != .month, amount != 0, amount.isFinite, sketch == nil, moving == nil, dropIdleForm() else { return }
+        guard scrollsSideways, amount != 0, amount.isFinite, sketch == nil, moving == nil, dropIdleForm() else { return }
         let position = scrollFraction + max(-30, min(30, amount))
         let whole = position.rounded(.down)
         scrollFraction = position - whole
@@ -507,6 +541,7 @@ final class CalendarModel {
         let today = Sydney.calendar.startOfDay(for: now)
         setPeriod(CalendarPeriod.start(of: span, containing: today, weekStart: preferences.weekStart), focus: today)
         focusDay = today
+        settleFocus()
         scroll(toHour: Self.initialScrollHour(now: now))
     }
 
@@ -545,7 +580,11 @@ final class CalendarModel {
     func moveFocus(days n: Int) {
         dropIdleForm()
         let calendar = Sydney.calendar
-        let target = calendar.date(byAdding: .day, value: n, to: focusDay) ?? focusDay
+        var target = calendar.date(byAdding: .day, value: n, to: focusDay) ?? focusDay
+        // Over a week without weekends, Right from Friday lands on Monday, and Left from Monday on Friday.
+        while hidesWeekends, CalendarPeriod.isWeekend(target), n != 0 {
+            target = calendar.date(byAdding: .day, value: n > 0 ? 1 : -1, to: target) ?? target
+        }
         var start = periodStart
         var guardCount = 0
         while !CalendarPeriod.contains(target, start: start, span: span), guardCount < 60 {

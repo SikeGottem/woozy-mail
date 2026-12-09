@@ -25,15 +25,17 @@ struct NavRail: View {
             RailCell(icon: "envelope", title: "Mail",
                      help: waiting == 0 ? "Mail, ⌘1" : (waiting == 1 ? "Mail: 1 person needs you, ⌘1" : "Mail: \(waiting) people need you, ⌘1"),
                      on: model.mode == .mail, count: model.mode == .mail ? 0 : waiting) { model.show(.mail) }
-            RailCell(icon: "\(today).calendar", title: "Calendar",
-                     help: failed ? "Event not saved, ⌘2" : kept ? (changing ? "Go back to the event you were changing, ⌘2" : "Go back to the event you were adding, ⌘2") : "Calendar, ⌘2",
-                     on: model.mode == .calendar,
-                     dot: failed ? "event not saved" : kept ? (changing ? "event change in progress" : "new event in progress") : nil,
-                     dotFailed: failed) { model.show(.calendar) }
-            if model.projects.isOn {
+            if model.calendarIsOn {
+                RailCell(icon: "\(today).calendar", title: "Calendar",
+                         help: failed ? "Event not saved, ⌘2" : kept ? (changing ? "Go back to the event you were changing, ⌘2" : "Go back to the event you were adding, ⌘2") : "Calendar, ⌘2",
+                         on: model.mode == .calendar,
+                         dot: failed ? "event not saved" : kept ? (changing ? "event change in progress" : "new event in progress") : nil,
+                         dotFailed: failed) { model.show(.calendar) }
+            }
+            if model.tasksIsOn {
                 RailCell(icon: "checklist", title: "Tasks", help: "Tasks, ⌘3", on: model.mode == .tasks) { model.show(.tasks) }
             }
-            if model.projects.isOn, !pinned.isEmpty {
+            if model.listsProjectsInRail, !pinned.isEmpty {
                 VStack(spacing: Space.hair) {
                     ForEach(pinned) { project in
                         RailProject(project: project, on: model.mode == .tasks && model.projects.selectedProjectID == project.id) { open(project) }

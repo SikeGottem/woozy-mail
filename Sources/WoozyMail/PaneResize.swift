@@ -85,7 +85,9 @@ enum PaneMath {
     }
 
     /// The wide layout in Mail: the strip first (it keeps its width when the window shrinks), then the list with what is left.
-    static func wideMail(window: CGFloat, list: CGFloat?, strip: CGFloat?, eventStrip: Bool) -> (list: CGFloat, strip: CGFloat) {
+    /// With no strip (Settings' "Today beside mail" off) the list is held against the email alone and the strip is 0 wide.
+    static func wideMail(window: CGFloat, list: CGFloat?, strip: CGFloat?, eventStrip: Bool, hasStrip: Bool = true) -> (list: CGFloat, strip: CGFloat) {
+        guard hasStrip else { return (width(.mailListWide, window: window, stored: list), 0) }
         let strip = width(.todayStrip, window: window, stored: strip, others: PaneBoundary.mailListWide.floor, eventStrip: eventStrip)
         let list = width(.mailListWide, window: window, stored: list, others: strip)
         return (list, strip)

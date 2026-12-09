@@ -343,6 +343,9 @@ final class Preferences {
         case dockBadge = "prefs.dockBadge"
         case clock = "prefs.clock"
         case checksForUpdates = "prefs.checksForUpdates"
+        case showsCalendar = "prefs.showsCalendar"
+        case showsTasks = "prefs.showsTasks"
+        case railProjects = "prefs.railProjects"
         // Mail
         case undoSendSeconds = "prefs.undoSendSeconds"
         case undoSeconds = "prefs.undoSeconds"
@@ -357,6 +360,8 @@ final class Preferences {
         case snoozeMorningHour = "prefs.snoozeMorningHour"
         case snoozeWeekendHour = "prefs.snoozeWeekendHour"
         case snoozeLaterHours = "prefs.snoozeLaterHours"
+        case todayBesideMail = "prefs.todayBesideMail"
+        case secondLine = "prefs.secondLine"
         // Accounts
         case newMailFrom = "prefs.newMailFrom"
         // Writing
@@ -368,6 +373,7 @@ final class Preferences {
         case eventLength = "prefs.eventLength"
         case newEventHour = "prefs.newEventHour"
         case dayStartsHour = "prefs.dayStartsHour"
+        case showsWeekends = "prefs.showsWeekends"
         case newEventCalendar = "prefs.newEventCalendar"
         // Tasks
         case tasksOpenOn = "prefs.tasksOpenOn"
@@ -382,13 +388,14 @@ final class Preferences {
 
         var page: SettingsPage {
             switch self {
-            case .opensOn, .dockBadge, .clock, .checksForUpdates: .general
+            case .opensOn, .dockBadge, .clock, .checksForUpdates, .showsCalendar, .showsTasks, .railProjects: .general
             case .undoSendSeconds, .undoSeconds, .afterArchive, .marksReadOnOpen, .replyDefault, .remoteImages, .plainTextFirst,
-                 .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours: .mail
+                 .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours,
+                 .todayBesideMail, .secondLine: .mail
             // Drawn beside the accounts it names.
             case .newMailFrom: .accounts
             case .draftsAhead, .draftWriter: .writing
-            case .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .newEventCalendar: .calendar
+            case .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .showsWeekends, .newEventCalendar: .calendar
             case .tasksOpenOn, .treeDirection, .tableSort: .tasks
             case .appearance, .font, .textSize, .corners, .increaseContrast: .appearance
             }
@@ -400,7 +407,7 @@ final class Preferences {
             case .opensOn: OpensOn.home.preference
             case .dockBadge: DockBadge.needsYou.preference
             case .clock: ClockStyle.twelveHour.preference
-            case .checksForUpdates: true.preference
+            case .checksForUpdates, .showsCalendar, .showsTasks, .railProjects: true.preference
             case .undoSendSeconds: 8.preference
             case .undoSeconds: 7.preference
             case .afterArchive: AfterArchive.automatic.preference
@@ -414,6 +421,7 @@ final class Preferences {
             case .snoozeMorningHour: 8.preference
             case .snoozeWeekendHour: 9.preference
             case .snoozeLaterHours: 3.preference
+            case .todayBesideMail, .secondLine, .showsWeekends: true.preference
             case .newMailFrom: LastOrPicked.lastUsed.preference
             case .draftsAhead: true.preference
             case .draftWriter: DraftWriter.claudeWhenAvailable.preference
@@ -516,6 +524,13 @@ final class Preferences {
     var dockBadge: DockBadge { get { value(.dockBadge) } set { set(.dockBadge, newValue) } }
     var clock: ClockStyle { get { value(.clock) } set { set(.clock, newValue) } }
     var checksForUpdates: Bool { get { value(.checksForUpdates) } set { set(.checksForUpdates, newValue) } }
+    /// Calendar is one of the places. Off, it leaves the rail, the switch, the View menu and the command bar, and a request for it
+    /// goes to Mail (`AppModel.redirected`).
+    var showsCalendar: Bool { get { value(.showsCalendar) } set { set(.showsCalendar, newValue) } }
+    /// Tasks is one of the places (where there are projects to show at all), in the same ways.
+    var showsTasks: Bool { get { value(.showsTasks) } set { set(.showsTasks, newValue) } }
+    /// The rail lists the active projects under the places.
+    var railProjects: Bool { get { value(.railProjects) } set { set(.railProjects, newValue) } }
 
     // MARK: Mail
 
@@ -538,6 +553,10 @@ final class Preferences {
     var snoozeWeekendHour: Int { get { value(.snoozeWeekendHour) } set { set(.snoozeWeekendHour, newValue) } }
     /// How many hours on Snooze's "Later today" is.
     var snoozeLaterHours: Int { get { value(.snoozeLaterHours) } set { set(.snoozeLaterHours, newValue) } }
+    /// In a wide window, Mail keeps the strip of today at the right. Off, the reading pane takes that room.
+    var todayBesideMail: Bool { get { value(.todayBesideMail) } set { set(.todayBesideMail, newValue) } }
+    /// Each row in the mail list has the line under the sender (what the email wants, or its subject).
+    var secondLine: Bool { get { value(.secondLine) } set { set(.secondLine, newValue) } }
     // MARK: Accounts
 
     /// The account a new email starts from: the one last sent from, or one account by its id.
@@ -558,6 +577,8 @@ final class Preferences {
     var newEventHour: Int { get { value(.newEventHour) } set { set(.newEventHour, newValue) } }
     /// The first hour in view on a day that isn't today.
     var dayStartsHour: Int { get { value(.dayStartsHour) } set { set(.dayStartsHour, newValue) } }
+    /// Saturday and Sunday are columns of the week view. Off, the week is Monday to Friday whatever day it starts on.
+    var showsWeekends: Bool { get { value(.showsWeekends) } set { set(.showsWeekends, newValue) } }
     var newEventCalendar: LastOrPicked { get { value(.newEventCalendar) } set { set(.newEventCalendar, newValue) } }
 
     // MARK: Tasks

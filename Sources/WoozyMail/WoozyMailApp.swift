@@ -136,6 +136,7 @@ struct WoozyMailApp: App {
                 if model.mode == .calendar {
                     Button("New Event") { model.newEvent() }
                         .keyboardShortcut("n", modifiers: .command)
+                        .disabled(!model.calendarIsOn)
                     Button("New Email") { model.startCompose() }
                         .keyboardShortcut("n", modifiers: [.command, .shift])
                 } else {
@@ -143,6 +144,7 @@ struct WoozyMailApp: App {
                         .keyboardShortcut("n", modifiers: .command)
                     Button("New Event") { model.newEvent() }
                         .keyboardShortcut("n", modifiers: [.command, .shift])
+                        .disabled(!model.calendarIsOn)
                 }
             }
             CommandMenu("Mail") {
@@ -170,9 +172,10 @@ struct WoozyMailApp: App {
                     .keyboardShortcut("1", modifiers: .command)
                 Button("Show Calendar") { model.show(.calendar) }
                     .keyboardShortcut("2", modifiers: .command)
+                    .disabled(!model.calendarIsOn)
                 Button("Show Tasks") { model.show(.tasks) }
                     .keyboardShortcut("3", modifiers: .command)
-                    .disabled(!model.projects.isOn)
+                    .disabled(!model.tasksIsOn)
             }
             // Only Command shortcuts go on menu items: a plain letter there would fire while typing in a field. The letter keys
             // are in the key sheet and the command bar.
@@ -209,6 +212,7 @@ struct WoozyMailApp: App {
                 ForEach([CalendarSpan.day, .week, .month], id: \.self) { span in
                     Toggle(span.label, isOn: Binding(get: { model.mode == .calendar && model.calendar.span == span },
                                                      set: { _ in model.show(.calendar); model.calendar.setSpan(span) }))
+                        .disabled(!model.calendarIsOn)
                 }
                 Divider()
                 ForEach(FlowAxis.allCases, id: \.self) { axis in
@@ -218,6 +222,7 @@ struct WoozyMailApp: App {
                                                                 model.projects.screen = .tree
                                                                 model.projects.setDirection(axis)
                                                             }))
+                        .disabled(!model.tasksIsOn)
                 }
                 Divider()
                 // The pill at the top of the screen. Remembered; off quits it until switched on again.
@@ -233,12 +238,14 @@ struct WoozyMailApp: App {
                 Divider()
             }
             CommandMenu("Calendar") {
-                Button("New Event") { model.newEvent() }
-                Button("Today") { model.show(.calendar); model.calendar.showToday() }
+                Button("New Event") { model.newEvent() }.disabled(!model.calendarIsOn)
+                Button("Today") { model.show(.calendar); model.calendar.showToday() }.disabled(!model.calendarIsOn)
                 Button("Previous") { model.show(.calendar); model.calendar.step(-1) }
                     .keyboardShortcut("[", modifiers: .command)
+                    .disabled(!model.calendarIsOn)
                 Button("Next") { model.show(.calendar); model.calendar.step(1) }
                     .keyboardShortcut("]", modifiers: .command)
+                    .disabled(!model.calendarIsOn)
                 Divider()
                 Menu("Calendars") {
                     ForEach(model.calendar.calendars) { info in

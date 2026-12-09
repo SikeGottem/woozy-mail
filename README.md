@@ -57,11 +57,11 @@ lines on how you write. Drafts are written to sound like that and signed that wa
 ## Settings
 
 **Woozy Mail > Settings…** (Command-comma, or the gear at the bottom of the rail) has a tab for each part: **General**
-(where the app opens, Home, the Dock badge, the to-do bar, 12 or 24-hour times, the daily update check), **Accounts**
+(where the app opens, Home, whether Calendar and Tasks are places at all and whether the rail lists projects, the Dock badge, the to-do bar, 12 or 24-hour times, the daily update check), **Accounts**
 (the accounts themselves, as in Mail Accounts, and which one new emails are sent from), **Mail** (how long Undo send and
 Undo last, whom Reply goes to, whether opening an email marks it read, pictures from the web, designed emails as plain
-text, what comes after archiving, how often new mail is checked, the list's opening filter and receipts fold, and the
-snooze times), **Calendar** (the day a week starts on, what the calendar opens on, and how long, when and where a new
+text, what comes after archiving, how often new mail is checked, the list's opening filter and receipts fold, its second
+line, the strip of today beside mail, and the snooze times), **Calendar** (the day a week starts on, what the calendar opens on, whether the week shows weekends, and how long, when and where a new
 event starts), **Tasks** (what Tasks opens on, which way trees run, how the table is sorted), **Writing** (whose mail
 this is, replies written ahead, and who writes them), **Appearance** (theme, accent colour, the Look: light or dark,
 font, text size, corners and contrast, and Home's picture) and

@@ -134,6 +134,11 @@ extension AppModel {
 
     // MARK: Command bar
 
+    /// The command bar's "Show calendar", offered while Calendar is one of the places.
+    var showCalendarItem: CommandItem {
+        CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch")
+    }
+
     var showHomeItem: CommandItem {
         CommandItem(id: "show-home", label: "Show home", hint: "⌘0", action: .showHome, search: "home dashboard today overview switch")
     }
@@ -146,8 +151,8 @@ extension AppModel {
         }
         items.append(CommandItem(id: "refresh-home", label: "Refresh", hint: "⌘R", action: .refresh, search: "sync fetch"))
         items.append(CommandItem(id: "show-mail", label: "Show mail", hint: "⌘1", action: .showMail, search: "inbox email switch"))
-        items.append(CommandItem(id: "show-calendar", label: "Show calendar", hint: "⌘2", action: .showCalendar, search: "calendar events week switch"))
-        if projects.isOn { items.append(showTasksItem) }
+        if calendarIsOn { items.append(showCalendarItem) }
+        if tasksIsOn { items.append(showTasksItem) }
         items.append(CommandItem(id: "keys", label: "Keys", hint: "?", action: .keys, search: "keyboard shortcuts help"))
         let words = commandQuery.trimmingCharacters(in: .whitespaces).lowercased()
         guard !words.isEmpty else { return items }

@@ -85,6 +85,21 @@ func themedCases(_ cases: [StageCase]) -> [StageCase] {
     dark.dark = true
     dark.name = "settings-general-dark"
     themed.append(dark)
+    // The new choices switched off, each on its own page.
+    themed.append(StageCase(name: "settings-general-places-off", height: settingsStillHeight(.general)) { model, _ in
+        model.preferences.showsCalendar = false
+        model.preferences.showsTasks = false
+        await stageSettings(model, .general)
+    })
+    themed.append(StageCase(name: "settings-mail-list-off", height: settingsStillHeight(.mail)) { model, _ in
+        model.preferences.secondLine = false
+        model.preferences.todayBesideMail = false
+        await stageSettings(model, .mail)
+    })
+    themed.append(StageCase(name: "settings-calendar-no-weekends", height: settingsStillHeight(.calendar)) { model, _ in
+        model.preferences.showsWeekends = false
+        await stageSettings(model, .calendar)
+    })
     // Appearance wearing Look choices: larger serif words, then square corners in dark with more contrast.
     themed.append(StageCase(name: "settings-appearance-serif-larger", height: settingsStillHeight(.appearance) + 80) { model, _ in
         model.preferences.font = .serif
@@ -134,9 +149,11 @@ func themedCases(_ cases: [StageCase]) -> [StageCase] {
 /// How tall a Settings still is: the window around the whole page, drawn without its scroll.
 func settingsStillHeight(_ page: SettingsPage) -> CGFloat {
     switch page {
-    case .general, .calendar, .tasks: 860
+    case .general: 1080
+    case .calendar: 920
+    case .tasks: 860
     case .accounts: 1300
-    case .mail: 1420
+    case .mail: 1760
     case .writing: 1100
     case .appearance: 1240
     case .shortcuts: 2600
@@ -172,6 +189,18 @@ func stageCases() -> [StageCase] {
         StageCase(name: "inbox-dark", dark: true),
         StageCase(name: "inbox-light-contrast", contrast: true) { model, _ in model.open(nadia) },
         StageCase(name: "inbox-bulk-open") { model, _ in model.toggleBulk() },
+        // Settings' places and list choices off: no Calendar or Tasks in the rail; no strip of today beside the open email; no
+        // second line in the list. Each is its own picture, so each can be read alone.
+        StageCase(name: "places-calendar-off") { model, _ in model.preferences.showsCalendar = false },
+        StageCase(name: "places-tasks-off") { model, _ in model.preferences.showsTasks = false },
+        StageCase(name: "places-rail-projects-off") { model, _ in model.preferences.railProjects = false },
+        StageCase(name: "places-rail-projects-on") { _, _ in },
+        StageCase(name: "mail-no-strip") { model, _ in
+            model.preferences.todayBesideMail = false
+            model.open(maren)
+        },
+        StageCase(name: "mail-with-strip") { model, _ in model.open(maren) },
+        StageCase(name: "mail-no-second-line") { model, _ in model.preferences.secondLine = false },
         StageCase(name: "email-brief") { model, _ in model.open(nadia) },
         StageCase(name: "email-brief-dark", dark: true) { model, _ in model.open(nadia) },
         // Mark as handled: in the toolbar of an email under Needs you, then the list with Kofi's email moved to Just for reading.
@@ -517,6 +546,21 @@ func stageCases() -> [StageCase] {
             model.show(.calendar)
             model.calendar.setSpan(.month)
             model.preferences.weekStart = .sunday
+        },
+        // Settings' Show weekends off: the week is five columns, Monday to Friday, whichever day the week starts on.
+        StageCase(name: "calendar-week-no-weekends") { model, _ in
+            model.show(.calendar)
+            model.preferences.showsWeekends = false
+        },
+        StageCase(name: "calendar-week-no-weekends-sunday-start") { model, _ in
+            model.show(.calendar)
+            model.preferences.weekStart = .sunday
+            model.preferences.showsWeekends = false
+        },
+        StageCase(name: "calendar-month-no-weekends") { model, _ in
+            model.show(.calendar)
+            model.calendar.setSpan(.month)
+            model.preferences.showsWeekends = false
         },
         StageCase(name: "calendar-week-24-hour") { model, _ in
             model.show(.calendar)
