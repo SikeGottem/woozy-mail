@@ -732,6 +732,7 @@ final class AppModel {
         self.projects.preferences = preferences
         self.compose.preferences = preferences
         preferences.onChange { [weak self] key in self?.preferenceChanged(key) }
+        pushNotificationPreferences()
         if drafts != nil {
             loadDrafts()
             watchDrafts()
@@ -1136,7 +1137,7 @@ final class AppModel {
     func trackersBlocked(_ messageID: String) -> Int { blockedTracker(messageID)?.count ?? 0 }
 
     private func blockedTracker(_ messageID: String) -> (page: String, count: Int, pictures: Bool)? {
-        Trackers.isBlocking() ? trackerPages[messageID] : nil
+        preferences.blockTrackers ? trackerPages[messageID] : nil
     }
 
     private func hasWebPictures(_ messageID: String) -> Bool {

@@ -346,6 +346,10 @@ final class Preferences {
         case showsCalendar = "prefs.showsCalendar"
         case showsTasks = "prefs.showsTasks"
         case railProjects = "prefs.railProjects"
+        case notifications = "prefs.notifications"
+        case quietHours = "prefs.quietHours"
+        case quietFrom = "prefs.quietFrom"
+        case quietTo = "prefs.quietTo"
         // Mail
         case undoSendSeconds = "prefs.undoSendSeconds"
         case undoSeconds = "prefs.undoSeconds"
@@ -353,6 +357,7 @@ final class Preferences {
         case marksReadOnOpen = "prefs.marksReadOnOpen"
         case replyDefault = "prefs.replyDefault"
         case remoteImages = "prefs.remoteImages"
+        case blockTrackers = "prefs.blockTrackers"
         case plainTextFirst = "prefs.plainTextFirst"
         case refreshSeconds = "prefs.refreshSeconds"
         case openingFilter = "prefs.openingFilter"
@@ -388,8 +393,9 @@ final class Preferences {
 
         var page: SettingsPage {
             switch self {
-            case .opensOn, .dockBadge, .clock, .checksForUpdates, .showsCalendar, .showsTasks, .railProjects: .general
-            case .undoSendSeconds, .undoSeconds, .afterArchive, .marksReadOnOpen, .replyDefault, .remoteImages, .plainTextFirst,
+            case .opensOn, .dockBadge, .clock, .checksForUpdates, .showsCalendar, .showsTasks, .railProjects,
+                 .notifications, .quietHours, .quietFrom, .quietTo: .general
+            case .undoSendSeconds, .undoSeconds, .afterArchive, .marksReadOnOpen, .replyDefault, .remoteImages, .blockTrackers, .plainTextFirst,
                  .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours,
                  .todayBesideMail, .secondLine: .mail
             // Drawn beside the accounts it names.
@@ -414,6 +420,11 @@ final class Preferences {
             case .marksReadOnOpen: true.preference
             case .replyDefault: ReplyDefault.replyAll.preference
             case .remoteImages: RemoteImages.load.preference
+            case .blockTrackers: true.preference
+            case .notifications: NotifyScope.needsYou.preference
+            case .quietHours: false.preference
+            case .quietFrom: 22.preference
+            case .quietTo: 7.preference
             case .plainTextFirst: false.preference
             case .refreshSeconds: 30.preference
             case .openingFilter: OpeningFilter.lastUsed.preference
@@ -449,7 +460,7 @@ final class Preferences {
             case .undoSeconds: [5, 7, 10, 15]
             case .refreshSeconds: [30, 60, 300, 900]
             case .snoozeLaterHours: [1, 2, 3, 4, 6]
-            case .snoozeMorningHour, .snoozeWeekendHour, .newEventHour, .dayStartsHour: Array(0...23)
+            case .snoozeMorningHour, .snoozeWeekendHour, .newEventHour, .dayStartsHour, .quietFrom, .quietTo: Array(0...23)
             default: nil
             }
         }
@@ -531,6 +542,12 @@ final class Preferences {
     var showsTasks: Bool { get { value(.showsTasks) } set { set(.showsTasks, newValue) } }
     /// The rail lists the active projects under the places.
     var railProjects: Bool { get { value(.railProjects) } set { set(.railProjects, newValue) } }
+    /// Which new mail shows a banner.
+    var notifications: NotifyScope { get { value(.notifications) } set { set(.notifications, newValue) } }
+    /// No banners between `quietFrom` and `quietTo` (whole hours); the Dock badge still counts.
+    var quietHours: Bool { get { value(.quietHours) } set { set(.quietHours, newValue) } }
+    var quietFrom: Int { get { value(.quietFrom) } set { set(.quietFrom, newValue) } }
+    var quietTo: Int { get { value(.quietTo) } set { set(.quietTo, newValue) } }
 
     // MARK: Mail
 
@@ -542,6 +559,8 @@ final class Preferences {
     var marksReadOnOpen: Bool { get { value(.marksReadOnOpen) } set { set(.marksReadOnOpen, newValue) } }
     var replyDefault: ReplyDefault { get { value(.replyDefault) } set { set(.replyDefault, newValue) } }
     var remoteImages: RemoteImages { get { value(.remoteImages) } set { set(.remoteImages, newValue) } }
+    /// Tracking pixels are taken out of designed emails, even while pictures load.
+    var blockTrackers: Bool { get { value(.blockTrackers) } set { set(.blockTrackers, newValue) } }
     /// Designed emails open as their plain text.
     var plainTextFirst: Bool { get { value(.plainTextFirst) } set { set(.plainTextFirst, newValue) } }
     var refreshSeconds: Int { get { value(.refreshSeconds) } set { set(.refreshSeconds, newValue) } }

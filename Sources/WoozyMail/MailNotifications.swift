@@ -5,13 +5,13 @@ import UserNotifications
 import WoozyMailCore
 
 /// Which new mail gets a banner. Settings' "Notifications" row (General).
-enum NotifyScope: String, CaseIterable, Sendable {
+enum NotifyScope: String, PreferenceChoice, Sendable {
     case needsYou, allUnread, off
     var title: String {
         switch self {
         case .needsYou: "New mail that needs you"
         case .allUnread: "All new mail"
-        case .off: "None"
+        case .off: "No banners"
         }
     }
 }
@@ -63,7 +63,7 @@ protocol MailNotifying: AnyObject {
 final class NoNotifier: MailNotifying {
     func post(_ banner: MailBanner) {}
     func remove(ids: [String]) {}
-    func permission() async -> NotificationPermission { .denied }
+    func permission() async -> NotificationPermission { .notDetermined }
     func requestPermission() async -> Bool { false }
 }
 

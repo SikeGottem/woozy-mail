@@ -19,10 +19,6 @@ enum Trackers {
         var count: Int
     }
 
-    /// Settings' "Block trackers" (Mail page, under pictures from the web). The lead wires this to the preference; until then
-    /// trackers are blocked, which is the default.
-    nonisolated(unsafe) static var isBlocking: @Sendable () -> Bool = { true }
-
     /// The note under the pictures line: nothing for none.
     static func note(_ count: Int) -> String? {
         count <= 0 ? nil : (count == 1 ? "Blocked 1 tracker" : "Blocked \(count) trackers")

@@ -1,4 +1,4 @@
-// Settings' pages: General (where the app opens, Home, the Dock badge, the to-do bar, the clock, updates), Accounts (Mail Accounts itself, and the account new mail starts from), Mail, Calendar, Tasks, Writing (whose mail this is, with Save, and replies written ahead) and Appearance (theme, accent, the Look, Home's picture).
+// Settings' pages: General (where the app opens, Home, notifications, the Dock badge, the to-do bar, the clock, updates), Accounts (Mail Accounts itself, and the account new mail starts from), Mail, Calendar, Tasks, Writing (whose mail this is, with Save, and replies written ahead) and Appearance (theme, accent, the Look, Home's picture).
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -8,6 +8,8 @@ import WoozyMailCore
 struct GeneralSettings: View {
     @Bindable var model: AppModel
     @Environment(\.isSnapshot) private var isSnapshot
+    /// macOS has banners from Woozy Mail turned off: the Notifications row says where to turn them on.
+    @State private var bannersDenied = false
 
     var body: some View {
         let prefs = model.preferences
@@ -33,6 +35,29 @@ struct GeneralSettings: View {
                     SwitchToggle(title: "List active projects", on: prefs.railProjects, help: nil) { prefs.railProjects.toggle() }
                 }
             }
+            SettingsSection(title: "Notifications") {
+                SettingRow(label: "Banners for", note: bannersDenied ? "Banners are off for Woozy Mail in System Settings, Notifications." : nil,
+                           key: .notifications) {
+                    ChoiceMenu(prefs.notifications, label: "Banners for") { scope in
+                        prefs.notifications = scope
+                        guard scope != .off else { return }
+                        Task { bannersDenied = await model.requestNotificationPermission() == .denied }
+                    }
+                }
+                SettingRow(label: "Quiet hours", note: "No banners in these hours. The Dock badge still counts.", key: .quietHours,
+                           enabled: prefs.notifications != .off) {
+                    SwitchToggle(title: "Keep quiet at night", on: prefs.quietHours, help: nil) { prefs.quietHours.toggle() }
+                }
+                if prefs.quietHours && prefs.notifications != .off {
+                    SettingRow(label: "From", key: .quietFrom) {
+                        ChoiceMenu.hours(prefs.quietFrom, in: 0...23, label: "Quiet from") { prefs.quietFrom = $0 }
+                    }
+                    SettingRow(label: "Until", key: .quietTo) {
+                        ChoiceMenu.hours(prefs.quietTo, in: 0...23, label: "Quiet until") { prefs.quietTo = $0 }
+                    }
+                }
+            }
+            .task { if !isSnapshot { bannersDenied = await model.notificationPermission() == .denied } }
             SettingsSection(title: "Dock and menu bar") {
                 SettingRow(label: "Dock badge", key: .dockBadge) {
                     ChoiceMenu(prefs.dockBadge, label: "Dock badge") { prefs.dockBadge = $0 }
@@ -145,6 +170,9 @@ struct MailSettings: View {
                 }
                 SettingRow(label: "Pictures from the web", note: "Loading them can tell the sender you opened the email.", key: .remoteImages) {
                     ChoiceMenu(prefs.remoteImages, label: "Pictures from the web") { prefs.remoteImages = $0 }
+                }
+                SettingRow(label: "Trackers", note: "The tiny pictures senders use to see that you opened an email.", key: .blockTrackers) {
+                    SwitchToggle(title: "Block them", on: prefs.blockTrackers, help: nil) { prefs.blockTrackers.toggle() }
                 }
                 SettingRow(label: "Designed emails", key: .plainTextFirst) {
                     SwitchToggle(title: "Open them as plain text", on: prefs.plainTextFirst, help: nil) { prefs.plainTextFirst.toggle() }

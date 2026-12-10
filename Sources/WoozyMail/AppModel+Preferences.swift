@@ -9,6 +9,7 @@ extension AppModel {
     func preferenceChanged(_ key: Preferences.Key) {
         switch key {
         case .dockBadge: updateDockBadge()
+        case .notifications, .quietHours, .quietFrom, .quietTo: pushNotificationPreferences()
         case .clock: if appliesClockEverywhere { ClockWords.style = preferences.clock }
         case .checksForUpdates: setsUpdateChecks?(preferences.checksForUpdates)
         case .draftsAhead: if preferences.draftsAhead { schedulePredrafts() }
@@ -34,6 +35,12 @@ extension AppModel {
     func pushServicePreferences() {
         setsRefreshInterval?(preferences.refreshSeconds)
         setsDraftWriter?(preferences.draftWriter)
+    }
+
+    /// Hands Settings' banner choices to the new-mail watch: at launch and on each change.
+    func pushNotificationPreferences() {
+        newMail.scope = preferences.notifications
+        newMail.quietHours = preferences.quietHours ? QuietHours(from: preferences.quietFrom, to: preferences.quietTo) : nil
     }
 
     /// What the Dock icon's badge says now, by Settings' Dock badge choice.

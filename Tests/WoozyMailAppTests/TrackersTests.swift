@@ -166,8 +166,7 @@ import WoozyMailService
 
     @Test func turningBlockingOffBringsTheOriginalPageBack() async {
         let model = await open(SampleMailService.sampleNewsletterWithTrackers)
-        Trackers.isBlocking = { false }
-        defer { Trackers.isBlocking = { true } }
+        model.preferences.blockTrackers = false
         #expect(model.trackersBlocked("bulk-1-1") == 0)
         #expect(model.page(for: "bulk-1-1", in: key)?.contains("sendgrid") == true)
     }
