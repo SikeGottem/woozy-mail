@@ -437,7 +437,7 @@ private func tempStore() -> DraftStore {
         #expect(spy.count("send") == 0, "nothing goes during the hold")
         #expect(model.toast?.text == "Sending to Nadia" && model.toast?.action == "Undo" && model.toast?.countdown == true)
         #expect(await waitFor { spy.count("send") == 1 })
-        #expect(await waitFor { model.toast?.text == "Sent to Nadia" })
+        #expect(await waitFor { model.toast?.text == "Sent to Nadia. Remind me if no reply?" })
     }
 
     @Test func undoSendsNothingAndBringsTheReplyBack() async {

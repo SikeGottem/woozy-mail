@@ -283,6 +283,8 @@ func freshBrief(_ row: InboxRow) -> Brief? {
 
 /// The inbox in the order it is drawn.
 struct InboxGroups: Equatable {
+    /// He wrote last and nobody has answered by the time he set ("Remind me if no reply"): first, above everything.
+    var noReply: [InboxRow] = []
     /// Someone is waiting (replied ones stay, dimmed).
     var need: [InboxRow] = []
     /// Claude hasn't read these (or its brief is out of date): sender and subject, in the main list.
@@ -301,7 +303,7 @@ struct InboxGroups: Equatable {
     var awaitingBrief: Int { unread.filter { !$0.thread.isReplied }.count }
 
     /// Every row the keyboard can move through, top to bottom. Bulk rows only when the fold is open.
-    func navigable(bulkOpen: Bool) -> [InboxRow] { main + fyi + (bulkOpen ? bulk : []) }
+    func navigable(bulkOpen: Bool) -> [InboxRow] { noReply + main + fyi + (bulkOpen ? bulk : []) }
 }
 
 /// True for a row drawn under Needs you: someone is waiting, it is not folded with receipts, and he has not marked it handled.
@@ -312,6 +314,8 @@ func needsYou(_ row: InboxRow) -> Bool {
 func groupRows(_ rows: [InboxRow]) -> InboxGroups {
     var groups = InboxGroups()
     for row in rows {
+        // A reminder come back leads the list, whatever the mail is: he asked to see it again.
+        if row.followUp != nil { groups.noReply.append(row); continue }
         // A starred thread was picked out by hand, so it is never folded away with receipts and newsletters.
         if row.thread.isBulk && !row.thread.isStarred { groups.bulk.append(row); continue }
         switch freshBrief(row)?.kind {

@@ -1,4 +1,4 @@
-// The local SQLite cache behind the inbox: threads, Claude's briefs, thread-to-task links, snoozes and sync facts, stored as versioned JSON blobs.
+// The local SQLite cache behind the inbox: threads, Claude's briefs, thread-to-task links, snoozes, follow-up reminders and sync facts, stored as versioned JSON blobs.
 import Foundation
 import WoozyMailCore
 
@@ -45,6 +45,7 @@ final class MailStore {
                 PRIMARY KEY (thread_key, message_id));
             CREATE TABLE IF NOT EXISTS snoozes (
                 thread_key TEXT PRIMARY KEY, until REAL NOT NULL, snoozed_at REAL NOT NULL, woke INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS follow_ups (thread_key TEXT PRIMARY KEY, due REAL NOT NULL, since REAL NOT NULL);
             """)
             // Threads first seen in a search (or the Sent list) are kept to open and answer, but they never left the inbox, so the
             // Archived list leaves them out. Added to caches made before search existed.
@@ -122,13 +123,14 @@ final class MailStore {
         }
     }
 
-    /// Takes a removed account's mail out of this Mac's cache: its threads, kept HTML, briefs and snoozes. Task and calendar links
+    /// Takes a removed account's mail out of this Mac's cache: its threads, kept HTML, briefs, snoozes and reminders. Task and calendar links
     /// stay (they are only ids), so an account added back finds its tasks linked again.
     func forgetAccount(_ accountID: String) throws {
         try db.transaction {
             let keys = "SELECT key FROM threads WHERE account_id = ?"
             try db.run("DELETE FROM briefs WHERE thread_key IN (\(keys))", [.text(accountID)])
             try db.run("DELETE FROM snoozes WHERE thread_key IN (\(keys))", [.text(accountID)])
+            try db.run("DELETE FROM follow_ups WHERE thread_key IN (\(keys))", [.text(accountID)])
             try db.run("DELETE FROM html_bodies WHERE account_id = ?", [.text(accountID)])
             try db.run("DELETE FROM threads WHERE account_id = ?", [.text(accountID)])
         }
@@ -305,6 +307,27 @@ final class MailStore {
 
     func deleteSnooze(threadKey: String) throws {
         try db.run("DELETE FROM snoozes WHERE thread_key = ?", [.text(threadKey)])
+    }
+
+    // MARK: Follow-ups
+
+    func save(_ followUp: FollowUp) throws {
+        try db.run("""
+        INSERT INTO follow_ups (thread_key, due, since) VALUES (?, ?, ?)
+        ON CONFLICT(thread_key) DO UPDATE SET due = excluded.due, since = excluded.since
+        """, [.text(followUp.threadKey), .double(followUp.due.timeIntervalSince1970), .double(followUp.since.timeIntervalSince1970)])
+    }
+
+    /// Thread key to its "Remind me if no reply".
+    func followUps() -> [String: FollowUp] {
+        let rows = (try? db.rows("SELECT thread_key, due, since FROM follow_ups") { row in
+            FollowUp(threadKey: row.text(0) ?? "", due: Date(timeIntervalSince1970: row.double(1)), since: Date(timeIntervalSince1970: row.double(2)))
+        }) ?? []
+        return Dictionary(rows.map { ($0.threadKey, $0) }, uniquingKeysWith: { _, last in last })
+    }
+
+    func deleteFollowUp(threadKey: String) throws {
+        try db.run("DELETE FROM follow_ups WHERE thread_key = ?", [.text(threadKey)])
     }
 
     // MARK: Sender rules

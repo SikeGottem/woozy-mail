@@ -57,6 +57,7 @@ extension AppModel {
             readKeys.insert(key)
             await service.markRead(threadKey: key)
             update(key) { $0.thread.isUnread = false }
+            offerUndoRead(key)
             return
         }
         if openKey == key {
@@ -83,8 +84,27 @@ extension AppModel {
         }
     }
 
+    /// "Marked as read" with Undo, after Mark as read by hand (U or the menu). Opening an email marks it read with no toast.
+    /// Undo marks it unread again; a refusal puts it back and says so.
+    private func offerUndoRead(_ key: String) {
+        showToast("Marked as read", action: Verb.undo, duration: undoTime) { [weak self] in
+            Task {
+                guard let self else { return }
+                self.readKeys.remove(key)
+                self.unreadKeys.insert(key)
+                do {
+                    try await self.service.markUnread(threadKey: key)
+                    self.update(key) { $0.thread.isUnread = true }
+                } catch {
+                    self.unreadKeys.remove(key)
+                    self.showToast(error.localizedDescription, duration: .seconds(4))
+                }
+            }
+        }
+    }
+
     /// Changes a row kept outside the snapshot (archived, found by search, Sent) the way the service just changed it.
-    private func update(_ key: String, _ change: (inout InboxRow) -> Void) {
+    func update(_ key: String, _ change: (inout InboxRow) -> Void) {
         for index in archivedRows.indices where archivedRows[index].id == key { change(&archivedRows[index]) }
         for index in searchResults.indices where searchResults[index].id == key { change(&searchResults[index]) }
         for index in sentRows.indices where sentRows[index].id == key { change(&sentRows[index]) }
@@ -456,6 +476,7 @@ extension AppModel {
         guard row(key) != nil else { return }
         snoozeSelection = 0
         snoozePicking = picking
+        closeFollowUpMenu()
         snoozeMenuKey = key
     }
 

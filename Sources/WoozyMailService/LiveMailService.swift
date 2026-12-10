@@ -262,6 +262,8 @@ public actor LiveMailService: MailService {
         guard providers[accountID] != nil else { return }
         noteEdit(thread.key)
         Log.attempt("store", "upsert") { try store.upsert(updated, inInbox: store.isInInbox(key: thread.key)) }
+        // A reply he sends is the nudge: the reminder that waited on the thread is done. The app offers a new one.
+        Log.attempt("store", "deleteFollowUp") { try store.deleteFollowUp(threadKey: thread.key) }
         publish()
     }
 
@@ -489,6 +491,10 @@ public actor LiveMailService: MailService {
         noteEdit(threadKey)
         Log.attempt("store", "setInInbox") { try store.setInInbox(key: threadKey, false) }
         Log.attempt("store", "deleteSnooze") { try store.deleteSnooze(threadKey: threadKey) }
+        // A reminder still waiting goes on waiting out of the inbox; one that has come back is done with.
+        if let followUp = store.followUps()[threadKey], FollowingUp.isDue(followUp, now: now()) {
+            Log.attempt("store", "deleteFollowUp") { try store.deleteFollowUp(threadKey: threadKey) }
+        }
         publish()
     }
 
@@ -540,6 +546,19 @@ public actor LiveMailService: MailService {
 
     public func unsnooze(threadKey: String) async {
         Log.attempt("store", "deleteSnooze") { try store.deleteSnooze(threadKey: threadKey) }
+        publish()
+    }
+
+    /// Kept on this Mac only. Any kept thread can wait on a reply, in the inbox or not; a time already passed is allowed, so
+    /// Undo of Done waiting can put back a reminder that had come back.
+    public func setFollowUp(_ followUp: FollowUp) async throws {
+        guard store.thread(key: followUp.threadKey) != nil else { throw Self.missingThread }
+        try store.save(followUp)
+        publish()
+    }
+
+    public func clearFollowUp(threadKey: String) async {
+        Log.attempt("store", "deleteFollowUp") { try store.deleteFollowUp(threadKey: threadKey) }
         publish()
     }
 
@@ -886,6 +905,7 @@ public actor LiveMailService: MailService {
         let at = now()
         let inbox = Set(store.inboxThreads(withOlder: Set(store.snoozes().keys)).map(\.key))
         if store.snoozes().values.contains(where: { !$0.woke && $0.until <= at && inbox.contains($0.threadKey) }) { publish() }
+        else if store.followUps().values.contains(where: { FollowingUp.isDue($0, now: at) }) { publish() }
     }
 
     /// Snoozed threads leave `rows` for `snoozed` until they wake; one that has woken leads its group, unread on this Mac.
@@ -906,8 +926,20 @@ public actor LiveMailService: MailService {
         }
         let split = Snoozing.apply(store.snoozes(), to: rows, now: now)
         for woke in split.woke { Log.attempt("store", "save") { try store.save(woke) } }
-        return InboxSnapshot(
-            rows: split.rows,
+        // Reminders that have come back: a thread out of the inbox (archived, Sent) shows again here, on this Mac only.
+        let followUps = store.followUps()
+        let inRows = Set(split.rows.map(\.id)).union(split.snoozed.map(\.id))
+        let kept = followUps.values.filter { !inRows.contains($0.threadKey) && FollowingUp.isDue($0, now: now) }.compactMap { followUp -> InboxRow? in
+            guard let stored = store.thread(key: followUp.threadKey), let account = accounts[stored.accountID] else { return nil }
+            let (thread, rule) = InboxRow.applying(rules, to: stored)
+            var row = InboxRow(thread: thread, account: account, brief: nil, link: links[thread.key], event: events[thread.key])
+            row.senderRule = rule
+            return row
+        }
+        let waiting = FollowingUp.apply(followUps, to: split.rows, kept: kept, now: now)
+        for key in waiting.answered { Log.attempt("store", "deleteFollowUp") { try store.deleteFollowUp(threadKey: key) } }
+        var snapshot = InboxSnapshot(
+            rows: waiting.rows,
             engine: meta.engine,
             lastSync: meta.lastSync,
             readUpTo: rows.compactMap { $0.brief?.generatedAt }.max(),
@@ -915,6 +947,8 @@ public actor LiveMailService: MailService {
             snoozed: split.snoozed,
             olderNotFetched: store.olderInboxCount()
         )
+        snapshot.followUps = followUps.filter { !waiting.answered.contains($0.key) }
+        return snapshot
     }
 
     // MARK: Helpers

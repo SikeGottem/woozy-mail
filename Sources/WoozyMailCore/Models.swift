@@ -600,6 +600,8 @@ public struct InboxRow: Hashable, Identifiable, Sendable {
     public var event: EventLink?
     /// Set while the row is snoozed on this Mac, and once it has woken until it is next opened.
     public var snooze: Snooze?
+    /// Set once "Remind me if no reply" on this thread has come back unanswered, on this Mac: the row leads under No reply yet.
+    public var followUp: FollowUp?
     /// The newest incoming message's id when he marked the email as handled by hand. A newer message from someone else
     /// leaves it behind, so the email can need him again.
     public var handled: String?
@@ -627,6 +629,8 @@ public struct InboxSnapshot: Hashable, Sendable {
     /// Inbox threads older than the fetch reaches: still in the mailbox, not in `rows`. The list says how many, so a short list
     /// is never read as the whole inbox.
     public var olderNotFetched: Int
+    /// Every "Remind me if no reply" kept on this Mac, waiting or come back, by thread key: also those on mail out of the inbox.
+    public var followUps: [String: FollowUp] = [:]
     public init(rows: [InboxRow] = [], engine: EngineStatus = .ready, lastSync: Date? = nil, readUpTo: Date? = nil, accountErrors: [String: String] = [:],
                 snoozed: [InboxRow] = [], olderNotFetched: Int = 0) {
         self.rows = rows; self.engine = engine; self.lastSync = lastSync; self.readUpTo = readUpTo; self.accountErrors = accountErrors

@@ -384,6 +384,8 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     }
     func snooze(threadKey: String, until: Date) async throws { try await live.snooze(threadKey: threadKey, until: until) }
     func unsnooze(threadKey: String) async { await live.unsnooze(threadKey: threadKey) }
+    func setFollowUp(_ followUp: FollowUp) async throws { try await live.setFollowUp(followUp) }
+    func clearFollowUp(threadKey: String) async { await live.clearFollowUp(threadKey: threadKey) }
     func projects() async -> [String] { await live.projects() }
     func setSenderRule(_ rule: SenderRule?, for address: String) async { await live.setSenderRule(rule, for: address) }
     func bodyHTML(threadKey: String, messageID: String) async -> String? { await live.bodyHTML(threadKey: threadKey, messageID: messageID) }
