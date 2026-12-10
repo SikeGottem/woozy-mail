@@ -1109,6 +1109,9 @@ final class AppModel {
     private(set) var htmlPages: [String: String] = [:]
     /// The designed messages that have pictures from the web, which Settings' "Pictures from the web" can keep off.
     private(set) var webPictureIDs: Set<String> = []
+    /// Designed messages that had tracking pixels: the page built without them, how many went, and whether it still has pictures
+    /// from the web. Used while Settings' "Block trackers" is on; the page in `htmlPages` keeps them for when it is off.
+    private(set) var trackerPages: [String: (page: String, count: Int, pictures: Bool)] = [:]
     /// Threads whose pictures were let in with "Show pictures", for this session only.
     private(set) var picturesShownKeys: Set<String> = []
     /// Messages already looked up, designed or not, so a sync doesn't ask again.
@@ -1124,13 +1127,25 @@ final class AppModel {
     func showPictures(_ key: String) { picturesShownKeys.insert(key) }
 
     /// True when a designed message of this thread has pictures from the web that are being kept off: the email says so.
-    func picturesOff(_ messageID: String, in key: String) -> Bool { webPictureIDs.contains(messageID) && !loadsPictures(key) }
+    func picturesOff(_ messageID: String, in key: String) -> Bool { hasWebPictures(messageID) && !loadsPictures(key) }
+
+    /// How many tracking pixels were taken out of this message's page, for the quiet note; 0 when blocking is off.
+    func trackersBlocked(_ messageID: String) -> Int { blockedTracker(messageID)?.count ?? 0 }
+
+    private func blockedTracker(_ messageID: String) -> (page: String, count: Int, pictures: Bool)? {
+        Trackers.isBlocking() ? trackerPages[messageID] : nil
+    }
+
+    private func hasWebPictures(_ messageID: String) -> Bool {
+        if let blocked = blockedTracker(messageID) { return blocked.pictures }
+        return webPictureIDs.contains(messageID)
+    }
 
     /// The page to show for a designed message, built for whether its pictures may load now. A page is never shown under the
     /// other choice: the one with pictures off is made from the kept page each time it is asked for, so the web view, which
     /// loads again whenever its page differs, never keeps one rendered with the pictures in.
     func page(for messageID: String, in key: String) -> String? {
-        guard let page = htmlPages[messageID] else { return nil }
+        guard let page = blockedTracker(messageID)?.page ?? htmlPages[messageID] else { return nil }
         return loadsPictures(key) ? page : BodyHTML.withoutWebPictures(page)
     }
 
@@ -1183,13 +1198,21 @@ final class AppModel {
     private func preparePage(threadKey: String, messageID: String, service: any MailService) async {
         guard let html = await service.bodyHTML(threadKey: threadKey, messageID: messageID) else { return }
         // Stripping a large email takes a moment; keep it off the main thread.
-        let built = await Task.detached(operation: { () -> (page: String, pictures: Bool)? in
+        let built = await Task.detached(operation: { () -> (page: String, pictures: Bool, clean: (page: String, count: Int, pictures: Bool)?)? in
             guard BodyHTML.isDesigned(html) else { return nil }
             let page = BodyHTML.document(for: html)
-            return (page, BodyHTML.hasWebPictures(page))
+            // Tracking pixels out first, so what is left can be told apart: both pages are kept, since Settings can change.
+            let stripped = Trackers.strip(html)
+            var clean: (page: String, count: Int, pictures: Bool)?
+            if stripped.count > 0 {
+                let cleanPage = BodyHTML.document(for: stripped.html)
+                clean = (cleanPage, stripped.count, BodyHTML.hasWebPictures(cleanPage))
+            }
+            return (page, BodyHTML.hasWebPictures(page), clean)
         }).value
         guard let built else { return }
-        if htmlPages.count >= Self.pagesKept { htmlPages.removeAll(); webPictureIDs.removeAll(); pagesChecked = [messageID] }
+        if htmlPages.count >= Self.pagesKept { htmlPages.removeAll(); webPictureIDs.removeAll(); trackerPages.removeAll(); pagesChecked = [messageID] }
+        trackerPages[messageID] = built.clean
         PageTiming.mark("page built")
         htmlPages[messageID] = built.page
         if built.pictures { webPictureIDs.insert(messageID) } else { webPictureIDs.remove(messageID) }

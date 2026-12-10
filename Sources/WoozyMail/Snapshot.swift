@@ -593,6 +593,9 @@ func stageCases() -> [StageCase] {
         // Settings' pictures from the web off: the newsletter (here with a picture from the web) says its pictures are off.
         StageCase(name: "email-pictures-off") { model, service in await stagePicturesOff(model, service) },
         StageCase(name: "email-pictures-off-dark", dark: true) { model, service in await stagePicturesOff(model, service) },
+        // Pictures load, and the tracking pixels in the newsletter are taken out and counted.
+        StageCase(name: "email-trackers-blocked") { model, service in await stageTrackersBlocked(model, service) },
+        StageCase(name: "email-trackers-blocked-dark", dark: true) { model, service in await stageTrackersBlocked(model, service) },
         StageCase(name: "live-toast", liveOnly: true) { model, _ in await model.archive(maren) },
         StageCase(name: "inbox-filter-starred") { model, _ in
             model.starOverrides[nadia] = true
