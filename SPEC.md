@@ -12,7 +12,7 @@ A Mac desktop mail client for one person. One calm list, one email at a time, tw
 | Layout | One list. Click a row and the email opens full width with the brief on top. No sidebar. |
 | Claude's prep | Brief only: one-line summary, what they are asking, any deadline, 2-3 reply directions |
 | Drafting | Never automatic. **Draft reply** opens a compose pane; Claude writes only then, from the brief and the direction picked |
-| Sending | Only on the user's click. Nothing sends, archives or deletes by itself |
+| Sending | Only on the user's click. Nothing sends, archives or deletes by itself. Send later keeps an email to go at a time the user clicks; it waits in Scheduled, can be edited or cancelled until then, and goes once at that time (no Undo send hold) |
 | Claude engine | Claude subscription on this Mac (the `claude` CLI, no API key) |
 | To-do link | **Make task** writes straight into Woozy Todo |
 

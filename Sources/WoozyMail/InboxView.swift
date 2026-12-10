@@ -316,6 +316,7 @@ struct ListColumn: View {
         case .starred: return "Nothing starred."
         case .important: return "Nothing is marked important in Gmail."
         case .snoozed: return "Nothing snoozed."
+        case .scheduled: return "Nothing scheduled."
         case .sent: return "Nothing sent in the last 60 days."
         case .archived: return "Nothing archived."
         }
@@ -336,11 +337,15 @@ struct ListColumn: View {
 
     private var rows: some View {
         let groups = model.groups
-        let nothing = groups.main.isEmpty && groups.fyi.isEmpty && groups.bulk.isEmpty
+        // Scheduled draws its own list, with its own empty words.
+        let nothing = groups.main.isEmpty && groups.fyi.isEmpty && groups.bulk.isEmpty && model.filter != .scheduled
         let list = model.filter.list
         return LazyVStack(alignment: .leading, spacing: 2) {
+            if model.filter == .scheduled {
+                ScheduledList(model: model)
+            }
             // What all of Gmail holds for these words comes first, directly under the search field.
-            if model.searching {
+            if model.searching, model.filter != .scheduled {
                 AllMailResults(model: model)
             }
             // With nothing here matching, the all-mail line or its results stand in for the empty sentence.
@@ -537,6 +542,9 @@ struct InboxRowView: View {
                             if model.hasKeptDraft(row.id) || model.predraft(for: row) != nil {
                                 mark("pencil.line")
                             }
+                            if model.scheduledReply(row.id) != nil {
+                                mark("clock")
+                            }
                             if replied {
                                 mark("arrowshape.turn.up.left")
                             }
@@ -727,6 +735,7 @@ struct InboxRowView: View {
     private var stateWords: [String] {
         var words: [String] = []
         if model.hasKeptDraft(row.id) { words.append("Your draft is kept") } else if model.predraft(for: row) != nil { words.append("Reply drafted") }
+        if let scheduled = model.scheduledReply(row.id) { words.append(SendLaterTimes.replySends(scheduled.sendAt, now: model.now)) }
         if replied { words.append("Replied") }
         if let link = row.link { words.append(link.done ? "Done in \(model.todoName)" : "In \(model.todoName)") }
         return words
@@ -762,6 +771,7 @@ struct InboxRowView: View {
         if let snooze { parts.append(snooze.woke ? "Back from snooze" : "Snoozed until \(SnoozeTimes.words(snooze.until, now: model.now))") }
         if style == .noReply, let followUp = row.followUp { parts.append(FollowingUp.words(followUp, now: model.now)) }
         if model.hasKeptDraft(row.id) { parts.append("Draft kept") } else if model.predraft(for: row) != nil { parts.append("Reply drafted") }
+        if let scheduled = model.scheduledReply(row.id) { parts.append(SendLaterTimes.replySends(scheduled.sendAt, now: model.now)) }
         parts.append(name)
         switch style {
         case .need, .fyi: parts.append(title)

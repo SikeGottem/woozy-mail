@@ -9,6 +9,7 @@ extension AppModel {
     /// The reply written ahead for this row, while it still answers the newest message and nothing he typed has replaced it.
     func predraft(for row: InboxRow) -> Predraft? {
         guard let made = predrafts[row.id], made.messageID == row.thread.lastIncoming?.id, !row.thread.isReplied, !hasKeptDraft(row.id),
+              scheduledReply(row.id) == nil,
               !withHandled(row).isHandled else { return nil }
         return made
     }

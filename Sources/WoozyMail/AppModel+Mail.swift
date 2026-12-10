@@ -124,7 +124,7 @@ extension AppModel {
     /// What goes in front of the words, so a search inside a filter stays inside it.
     static func searchPrefix(_ filter: ListFilter) -> String {
         switch filter {
-        case .all, .snoozed: ""
+        case .all, .snoozed, .scheduled: ""
         case .unread: "is:unread "
         case .important: "is:important "
         case .starred: "is:starred "
@@ -158,7 +158,8 @@ extension AppModel {
     /// first hits show at once and the rest follow. Reads only.
     func searchAllMail() {
         let query = listQuery.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return }
+        // Scheduled emails are on this Mac only: the search narrows that list and asks Gmail nothing.
+        guard !query.isEmpty, filter != .scheduled else { return }
         autoSearchTask?.cancel()
         autoSearchTask = nil
         searchTask?.cancel()

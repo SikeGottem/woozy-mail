@@ -21,6 +21,8 @@ struct WoozyMailApp: App {
         let model = AppModel(service: makeService(arguments: arguments), calendar: makeCalendar(arguments: arguments),
                              tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()),
                              handled: demo ? nil : HandledStore.inFolder(MailHome.url()))
+        // Emails set to go later are kept in the app's own folder; the demo keeps them in memory.
+        model.useScheduledStore(demo ? nil : ScheduledStore.inFolder(MailHome.url()))
         // Send holds for Settings' Undo send time (8 seconds unless changed), so Undo can take it back.
         model.followUndoSend()
         // The live service polls as often as Settings says and drafts with whom it says, from launch and on each change.
@@ -99,6 +101,8 @@ struct WoozyMailApp: App {
                     if !CommandLine.arguments.contains("--demo") { model.loadWallpaper() }
                     model.start()
                     model.watchNetwork()
+                    // What is scheduled is checked every 30 seconds; nothing goes before the first sync of the launch.
+                    model.startScheduledClock()
                     // Fetched from the start, so mail can say what an event clashes with before the calendar is opened.
                     model.calendar.start()
                     clock = clock ?? Task { await model.runCalendarClock() }
@@ -121,6 +125,10 @@ struct WoozyMailApp: App {
                 // A reply held for Undo send goes before the Mac sleeps, so it isn't stuck until it wakes.
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
                     Task { await model.flushSends() }
+                }
+                // Scheduled emails that fell due while the Mac slept go once it wakes (offline, once it is back online).
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+                    Task { await model.checkScheduled() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     model.appActive = true
@@ -372,6 +380,7 @@ final class KeyMonitor {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if flags == [.command, .shift], isReturn { return .commandShiftReturn }
         if flags == .command {
             if isReturn { return .commandReturn }
             switch chars {

@@ -837,7 +837,8 @@ private let jonah = "\(SampleMailService.personal.id)/jonah"
         let send = try #require(source.range(of: "func send() async"))
         let call = try #require(source.range(of: "service.sendNew("))
         #expect(call.lowerBound > send.lowerBound)
-        for file in try appSources() where !["Compose.swift", "SampleMailService.swift", "AppEnvironment.swift"].contains(file.lastPathComponent) {
+        // A scheduled send is the one other place: ScheduledSendTests checks it is reached only through `deliverScheduled`.
+        for file in try appSources() where !["Compose.swift", "SampleMailService.swift", "AppEnvironment.swift", "AppModel+Scheduled.swift"].contains(file.lastPathComponent) {
             let text = try String(contentsOf: file, encoding: .utf8)
             #expect(!text.contains("sendNew("), "\(file.lastPathComponent)")
         }

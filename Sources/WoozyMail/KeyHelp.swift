@@ -85,6 +85,7 @@ enum KeyHelp {
             return [
                 Section(title: "The reply", rows: [
                     Row(caps: ["⌘", "Return"], words: "Send", keys: [.commandReturn]),
+                    Row(caps: ["⌘", "⇧", "Return"], words: "Send later", keys: [.commandShiftReturn]),
                     Row(caps: ["Esc"], words: "Close it. The reply is kept", keys: [.escape]),
                 ]),
                 anywhereInMail,
@@ -93,6 +94,7 @@ enum KeyHelp {
             return [
                 Section(title: "A new email", rows: [
                     Row(caps: ["⌘", "Return"], words: "Send", keys: [.commandReturn]),
+                    Row(caps: ["⌘", "⇧", "Return"], words: "Send later", keys: [.commandShiftReturn]),
                     Row(caps: ["Esc"], words: "Close it. What you wrote is kept", keys: [.escape]),
                     Row(caps: ["⌘", "K"], words: "Command bar", keys: [.commandK]),
                     Row(caps: ["⌘", "F"], words: "Search the list", keys: [.commandF]),

@@ -230,6 +230,9 @@ struct SendRow<Trailing: View>: View {
     var attachDisabled: Bool
     var send: () -> Void
     var attach: () -> Void
+    /// Opens Send later (ScheduledViews.swift), when it is offered; `laterOn` while its menu is open.
+    var later: (() -> Void)? = nil
+    var laterOn = false
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
@@ -238,6 +241,9 @@ struct SendRow<Trailing: View>: View {
                 .disabled(!enabled && !busy)
                 .accessibilityLabel(sendLabel ?? title)
                 .accessibilityHint(sendHint)
+            if let later {
+                SendLaterButton(on: laterOn, action: later).disabled(!enabled || busy)
+            }
             IconButton(icon: "paperclip", label: "Attach files", help: attachHelp, action: attach)
                 .disabled(attachDisabled)
             Spacer(minLength: Space.s)
@@ -323,7 +329,8 @@ struct DraftPane: View {
             SendRow(title: draft.sending ? Verb.sending : Verb.send, busy: draft.sending, enabled: model.canSend,
                     sendLabel: "Send to \(model.replyWords(row).sendTo)", sendHint: "Sends this reply. Command Return.",
                     attachHelp: "Attach files. You can also drop them on the reply.", attachDisabled: draft.sending,
-                    send: { Task { await model.sendReply() } }, attach: { FilePanels.pickFiles { model.addReplyFiles($0) } }) {
+                    send: { Task { await model.sendReply() } }, attach: { FilePanels.pickFiles { model.addReplyFiles($0) } },
+                    later: { model.toggleSendLater(.reply(row.id)) }, laterOn: model.scheduled.menu == .reply(row.id)) {
                 // Under the box it describes, so it never pushes the sentence's blank onto a line of its own.
                 if draft.kept != nil && draft.text == draft.kept {
                     Text("Kept from earlier").type(.note).foregroundStyle(ink.secondary).fixedSize()

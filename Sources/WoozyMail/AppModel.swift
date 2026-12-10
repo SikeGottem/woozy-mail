@@ -218,7 +218,7 @@ final class AppModel {
     /// Keys the app answers to. `typing` says a text field or editor has focus, so single letters and arrows belong to it.
     enum Key: Equatable, CaseIterable {
         case up, down, j, k, returnKey, escape, t, r, e, slash
-        case commandK, commandReturn, commandR, commandZ
+        case commandK, commandReturn, commandR, commandZ, commandShiftReturn
         case left, right, n, d, w, m, delete, h
         case commandD
         case commandLeftBracket, commandRightBracket
@@ -325,9 +325,9 @@ final class AppModel {
     }
     /// What the list is narrowed to. Search and filters only hide rows; they never change mail.
     enum ListFilter: String, CaseIterable {
-        case all = "All", unread = "Unread", important = "Important", starred = "Starred", snoozed = "Snoozed", sent = "Sent", archived = "Archived"
+        case all = "All", unread = "Unread", important = "Important", starred = "Starred", snoozed = "Snoozed", scheduled = "Scheduled", sent = "Sent", archived = "Archived"
         /// The filters that fold into More when the line is short of room.
-        static let more: [ListFilter] = [.snoozed, .sent, .archived]
+        static let more: [ListFilter] = [.snoozed, .scheduled, .sent, .archived]
         /// The list's one heading for a flat filter, which shows its rows newest first without the inbox's groups.
         var heading: String? {
             switch self {
@@ -342,7 +342,7 @@ final class AppModel {
             case .starred: .starred
             case .sent: .sent
             case .archived: .archived
-            case .all, .unread, .snoozed: nil
+            case .all, .unread, .snoozed, .scheduled: nil
             }
         }
     }
@@ -515,6 +515,8 @@ final class AppModel {
     private(set) var pageEvents: [String: BriefEvent] = [:]
     /// Invitations read from emails' calendar files, and answers on their way (AppModel+Invites.swift).
     let invites = InviteBook()
+    /// Emails and replies set to go later, and the Send later menu (AppModel+Scheduled.swift).
+    let scheduled = ScheduledBook()
     /// Threads whose event page is being fetched and read right now.
     private(set) var readingPage: Set<String> = []
     /// Threads whose event is on its way into the calendar right now.
@@ -859,6 +861,8 @@ final class AppModel {
         }
         // A newer message from someone else ends a handled mark, so the email can need him again.
         pruneHandled(next)
+        // The first sync of a launch lets scheduled emails go.
+        noteScheduledSync(next)
         updateDockBadge()
         noticeNewMail(next)
         for (key, link) in recentLinks {
@@ -948,6 +952,9 @@ final class AppModel {
             return InboxGroups(fyi: snapshot.snoozed.filter { inboxOverride[$0.id] == nil }.map(withLink).filter(keep))
         case .sent:
             return InboxGroups(fyi: sentRows.map(withLink).filter(keep))
+        case .scheduled:
+            // Scheduled emails are not threads: the list draws them itself (ScheduledList).
+            return InboxGroups()
         case .all, .unread:
             break
         }
@@ -1004,6 +1011,7 @@ final class AppModel {
     }
     var paneSubline: String {
         if filter == .all { return sublineText }
+        if filter == .scheduled { return scheduledSubline }
         if let list = filter.list, labelRows(list).isEmpty, labelState(list) == .looking || labelState(list) == .idle { return "Getting \(list.mailWords)" }
         let rows = groups.navigable(bulkOpen: true)
         guard !rows.isEmpty else { return filter == .unread ? "Nothing unread." : "Nothing here." }
@@ -2346,7 +2354,7 @@ final class AppModel {
         items.append(filter == .unread
             ? CommandItem(id: "filter", label: "Show all mail", hint: "", action: .filterAll, search: "filter unread")
             : CommandItem(id: "filter", label: "Show only unread", hint: "", action: .filterUnread, search: "filter unread"))
-        for other in [ListFilter.important, .starred, .snoozed, .sent, .archived] where other != filter {
+        for other in [ListFilter.important, .starred, .snoozed, .scheduled, .sent, .archived] where other != filter {
             items.append(CommandItem(id: "filter-\(other.rawValue)", label: "Show \(other.rawValue.lowercased())", hint: "", action: .filter(other),
                                      search: "filter list \(other.rawValue)"))
         }
@@ -2481,6 +2489,8 @@ final class AppModel {
     /// The mail keys: the list, an open email, the reply and a new email. The calendar hands E, S, U, F, R and B here while an
     /// email is beside the week.
     func handleMail(_ key: Key, typing: Bool) -> Bool {
+        // Command-Shift-Return opens Send later; its menu answers its own keys while it is open, even with the caret in the box.
+        if let used = handleSendLater(key) { return used }
         // The snooze menu answers its own keys while it is open.
         if snoozeMenuKey != nil, !typing, let used = handleSnoozeMenu(key) { return used }
         if followUpMenu.key != nil, !typing, let used = handleFollowUpMenu(key) { return used }
