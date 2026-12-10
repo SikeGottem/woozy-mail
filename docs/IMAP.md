@@ -40,9 +40,9 @@ read and write has a 30-second timeout.
 | Star | `\Flagged` |
 | Archive | moved to the mailbox with SPECIAL-USE `\Archive`, else one named "Archive", else a new "Archive". Without MOVE: copied, then only those originals expunged (UIDPLUS); a copy left by an interrupted archive is reused only when provably the same message |
 | Unarchive | moved back from there to INBOX |
-| Search | server-side `SEARCH TEXT` in INBOX, Archive and Sent, grouped into whole threads, delivered 12 at a time |
+| Search | the query is parsed (`MailQuery`: from:, to:, subject:, is:unread/read/starred, before:, after:, in:, quoted phrases, words) into server-side `SEARCH` keys (FROM, TO/CC, SUBJECT, TEXT per word, UNSEEN/SEEN, FLAGGED, BEFORE/SINCE) in INBOX, Archive and Sent (or the folders `in:` names), grouped into whole threads, delivered 12 at a time. `has:attachment` is checked after the threads are built; Gmail-only operators find nothing |
 | Send | SMTP, with Message-ID, Date, In-Reply-To and References, UTF-8 headers as encoded words, the text as quoted-printable, files as multipart/mixed; Bcc only in the envelope; then a copy APPENDed to SPECIAL-USE `\Sent` |
-| Bulk / automated | List-Id, List-Unsubscribe, Precedence bulk/list/junk or a no-reply sender make a thread bulk; Auto-Submitted marks a message automated |
+| Bulk / automated | List-Id, List-Unsubscribe, Precedence bulk/list/junk or a no-reply sender make a thread bulk; Auto-Submitted marks a message automated. List-Unsubscribe and List-Unsubscribe-Post are kept on the message for the Unsubscribe line |
 
 ## Why there is no POP
 
