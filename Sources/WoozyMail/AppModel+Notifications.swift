@@ -15,6 +15,10 @@ extension AppModel {
             if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) { AppDelegate.reopen?() }
         }
         live.onOpen = { [weak self] keys in self?.openFromBanner(keys) }
+        // Event alerts and task reminders go through the same notifier, and only here.
+        alerts.notifier = live
+        live.onOpenAlert = { [weak self] target in self?.openFromAlert(target) }
+        watchAlerts()
     }
 
     /// Called from `apply` with each snapshot. Rows carry what was done here first (read, handled, hidden), as the list shows them.

@@ -266,7 +266,14 @@ public struct GogCalendarSource: CalendarSource {
             isFree: (object["transparency"] as? String) == "transparent",
             guestCount: guests.filter { ($0["self"] as? Bool) != true }.count,
             myResponse: me?["responseStatus"] as? String,
-            meetingURL: meetingURL(object, place: place, notes: notes))
+            meetingURL: meetingURL(object, place: place, notes: notes), alertMinutes: alertMinutes(object))
+    }
+
+    /// The event's own popup alert nearest its start, in minutes before. Nil when it uses the calendar's default or sets none.
+    static func alertMinutes(_ object: [String: Any]) -> Int? {
+        guard let reminders = object["reminders"] as? [String: Any], (reminders["useDefault"] as? Bool) != true else { return nil }
+        let popups = ((reminders["overrides"] as? [[String: Any]]) ?? []).filter { ($0["method"] as? String) == "popup" }
+        return popups.compactMap { ($0["minutes"] as? NSNumber)?.intValue }.filter { $0 >= 0 }.min()
     }
 
     /// The call to join: Google's own Meet link, else a video entry in its conference data, else a Meet, Zoom or Teams link
