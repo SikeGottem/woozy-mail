@@ -190,8 +190,10 @@ final class NewMailWatch {
     private(set) var shown: [String: [String]] = [:]
     /// Brings the app and its window forward on a banner click. Set by the packaged app; tests leave it alone.
     var bringForward: () -> Void = {}
-    /// An email a banner click asked for before the inbox had it (a click that opened the app).
-    var waitingToOpen: String?
+    /// An email a banner click asked for before the inbox had it (a click that opened the app), with when. It is opened only if it
+    /// arrives within `openWait`: a click on an old banner for mail archived since must not open it whenever it comes back.
+    var waitingToOpen: (key: String, clicked: Date)?
+    var openWait: TimeInterval = 120
 
     init(launchedAt: Date? = nil) { self.launchedAt = launchedAt }
 

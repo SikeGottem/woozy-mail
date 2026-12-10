@@ -21,9 +21,13 @@ extension AppModel {
     func noticeNewMail(_ next: InboxSnapshot) {
         let rows = next.rows.filter { !hiddenKeys.contains($0.id) }.map(withLink)
         newMail.pass(rows: rows, snoozed: next.snoozed, engineReady: next.engine == .ready, lastSync: next.lastSync, now: now)
-        if let key = newMail.waitingToOpen, row(key) != nil {
-            newMail.waitingToOpen = nil
-            open(key)
+        if let waiting = newMail.waitingToOpen {
+            if now.timeIntervalSince(waiting.clicked) > newMail.openWait {
+                newMail.waitingToOpen = nil
+            } else if row(waiting.key) != nil {
+                newMail.waitingToOpen = nil
+                open(waiting.key)
+            }
         }
     }
 
@@ -34,7 +38,7 @@ extension AppModel {
         guard let first = keys.first else { return }
         if keys.count == 1 {
             // A click that opened the app comes before the inbox is loaded: it opens once it is.
-            if row(first) != nil { open(first) } else { newMail.waitingToOpen = first }
+            if row(first) != nil { open(first) } else { newMail.waitingToOpen = (first, now) }
             return
         }
         if screen == .inbox, let key = keys.first(where: { row($0) != nil }) { selectedKey = key }

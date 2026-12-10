@@ -255,9 +255,11 @@ private func sydney(hour: Int) -> Date {
 
 @MainActor
 @Suite struct NewMailBannersInTheApp {
-    private func make() -> (AppModel, SampleMailService, FakeNotifier) {
+    private final class Clock { var now = snapshotNow }
+
+    private func make(clock: Clock = Clock()) -> (AppModel, SampleMailService, FakeNotifier) {
         let sample = SampleMailService(now: snapshotNow, draftDelay: .zero)
-        let model = AppModel(service: sample, clock: { snapshotNow })
+        let model = AppModel(service: sample, clock: { clock.now })
         model.openURL = { _ in }
         model.autoDraft = false
         let fake = FakeNotifier()
@@ -306,6 +308,18 @@ private func sydney(hour: Int) -> Date {
         #expect(model.screen == .inbox)
         model.apply(next)
         #expect(model.screen == .email(key))
+    }
+
+    @Test func aClickOnAnOldBannerForMailNoLongerThereNeverOpensItLater() {
+        let clock = Clock()
+        let (model, sample, _) = make(clock: clock)
+        let (next, key) = withNewEmail(sample.current)
+        model.openFromBanner([key])
+        clock.now = snapshotNow.addingTimeInterval(600)
+        model.apply(sample.current)
+        model.apply(next)
+        #expect(model.screen == .inbox, "a sync never opens an email on its own")
+        #expect(model.newMail.waitingToOpen == nil)
     }
 
     @Test func settingsAsksForPermissionOnlyWhenNobodyHasDecided() async {
