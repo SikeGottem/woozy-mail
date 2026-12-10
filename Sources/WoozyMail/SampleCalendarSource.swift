@@ -42,9 +42,9 @@ final class SampleCalendarSource: CalendarSource, @unchecked Sendable {
         }
         for week in [-1, 0, 1] {
             let shift = week * 7
-            add(Self.uni, "ECON1010 lecture", at(shift, 10), at(shift, 12), place: "Mathews Theatre A", repeats: true)
-            add(Self.uni, "DSGN1000 studio", at(shift + 1, 13), at(shift + 1, 16), place: "Studio 2", repeats: true)
-            add(Self.uni, "ECON1010 tutorial", at(shift + 2, 9), at(shift + 2, 10, 30), place: "Quad G040", repeats: true)
+            add(Self.uni, "Economics lecture", at(shift, 10), at(shift, 12), place: "Theatre A", repeats: true)
+            add(Self.uni, "Design studio", at(shift + 1, 13), at(shift + 1, 16), place: "Studio 2", repeats: true)
+            add(Self.uni, "Economics tutorial", at(shift + 2, 9), at(shift + 2, 10, 30), place: "Room G04", repeats: true)
             add(Self.personal, "Gym", at(shift, 7), at(shift, 8), repeats: true)
             add(Self.personal, "Gym", at(shift + 2, 7), at(shift + 2, 8), repeats: true)
             add(Self.personal, "Gym", at(shift + 4, 7), at(shift + 4, 8), repeats: true)

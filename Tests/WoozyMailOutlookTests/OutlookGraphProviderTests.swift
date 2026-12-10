@@ -29,16 +29,16 @@ private func page(_ messages: [String], next: String? = nil) -> HTTPResponse {
     return HTTPResponse(status: 200, json: #"{"value":[\#(messages.joined(separator: ","))]\#(link)}"#)
 }
 
-private let tutorAsk = message("m1", conversation: "CONV-A", from: "tutor@northfield.example", name: "Priya Tutor", subject: "ECON1010 group report",
+private let tutorAsk = message("m1", conversation: "CONV-A", from: "tutor@northfield.example", name: "Priya Tutor", subject: "Economics group report",
                                at: "2026-11-24T01:00:00Z", body: "Hi Alex,\nCan you send your section by Friday 28 November?\nThanks,\nPriya")
-private let myReply = message("m2", conversation: "CONV-A", from: "Alias@student.northfield.example", name: "Alex Chen", subject: "RE: ECON1010 group report",
+private let myReply = message("m2", conversation: "CONV-A", from: "Alias@student.northfield.example", name: "Alex Chen", subject: "RE: Economics group report",
                               at: "2026-11-24T03:00:00Z",
                               body: "Will do.\n\n________________________________\nFrom: Priya Tutor <tutor@northfield.example>\nSent: Monday\nCan you send your section",
                               unique: "Will do.")
-private let tutorFollowUp = message("m3", conversation: "CONV-A", from: "tutor@northfield.example", name: "Priya Tutor", subject: "RE: ECON1010 group report",
+private let tutorFollowUp = message("m3", conversation: "CONV-A", from: "tutor@northfield.example", name: "Priya Tutor", subject: "RE: Economics group report",
                                     at: "2026-11-25T02:00:00.1234567Z",
                                     body: "Also add the references.\n\nOn Tue, 24 Nov 2026 at 2:00 pm, Alex Chen wrote:\n> Will do.", read: false)
-private let draft = message("m4", conversation: "CONV-A", from: "z1234567@ad.northfield.example", subject: "RE: ECON1010 group report",
+private let draft = message("m4", conversation: "CONV-A", from: "z1234567@ad.northfield.example", subject: "RE: Economics group report",
                             at: "2026-11-25T05:00:00Z", body: "half-written", draft: true)
 private let newsletter = message("n1", conversation: "CONV-B", from: "noreply@campus.example.com", name: "Campus News", subject: "This week on campus",
                                  at: "2026-11-25T00:00:00Z", body: "Events<https://track.example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa> this week", inference: "other")
@@ -70,7 +70,7 @@ private func signedInProvider(_ http: FakeHTTP, tokens: HTTPResponse...) -> Outl
     let a = threads[0]
     #expect(a.accountID == "z1234567@ad.northfield.example")
     #expect(a.key == "z1234567@ad.northfield.example/CONV-A")
-    #expect(a.subject == "ECON1010 group report")
+    #expect(a.subject == "Economics group report")
     #expect(a.messages.map(\.id) == ["m1", "m2", "m3"])  // oldest first, draft left out
     #expect(a.messages.map(\.isFromMe) == [false, true, false])  // the reply came from an alias
     #expect(a.messages[0].from.displayName == "Priya Tutor")

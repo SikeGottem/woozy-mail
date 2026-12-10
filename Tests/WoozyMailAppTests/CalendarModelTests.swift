@@ -132,7 +132,7 @@ private func event(_ title: String, _ start: Date, _ end: Date, calendar: String
     @Test func mailIsToldWhatAnEventClashesWith() async {
         let (model, _) = await makeCalendar()
         let clash = BriefEvent(title: "Call", date: "2026-11-23", time: "11:00", quote: "Monday at 11am")
-        #expect(model.availability(for: clash) == "Clashes with ECON1010 lecture, 10:00 am to 12:00 pm.")
+        #expect(model.availability(for: clash) == "Clashes with Economics lecture, 10:00 am to 12:00 pm.")
         let free = BriefEvent(title: "Site walk", date: "2026-12-01", time: "10:30", quote: "Tuesday 1 Dec at 10:30am")
         #expect(model.availability(for: free) == "You're free then.")
         #expect(model.availability(for: BriefEvent(title: "Due", date: "2026-11-27", quote: "by Friday")) == nil, "an all-day entry clashes with nothing")
@@ -180,7 +180,7 @@ private func event(_ title: String, _ start: Date, _ end: Date, calendar: String
         let (model, _) = await makeCalendar()
         let checkIn = model.events.first { $0.title == "Fernhill rebrand check-in" }!
         #expect(!model.canChange(checkIn), "it has guests, who could be emailed about a change")
-        let lecture = model.events.first { $0.title == "ECON1010 lecture" }!
+        let lecture = model.events.first { $0.title == "Economics lecture" }!
         #expect(!model.canChange(lecture), "the Northfield calendar is view only")
         model.delete(checkIn)
         #expect(model.events.contains { $0.id == checkIn.id })
@@ -693,7 +693,7 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         model.moveChanged(cookout, translation: CGSize(width: 0, height: 100), columnWidth: 100, hourHeight: 50, kind: .move)
         await model.moveEnded()
         #expect(model.events.first { $0.id == cookout.id }?.start == at(5, 14))
-        let lecture = model.events.first { $0.title == "ECON1010 lecture" }!
+        let lecture = model.events.first { $0.title == "Economics lecture" }!
         model.moveChanged(lecture, translation: CGSize(width: 0, height: 100), columnWidth: 100, hourHeight: 50, kind: .move)
         #expect(model.moving == nil, "a view-only event never moves")
     }
@@ -814,7 +814,7 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         #expect(model.handle(.returnKey, typing: false))
         #expect(model.calendar.form?.editing?.id == cookout.id, "Return opens Change")
         model.calendar.closeForm()
-        model.calendar.selected = model.calendar.events.first { $0.title == "ECON1010 lecture" }
+        model.calendar.selected = model.calendar.events.first { $0.title == "Economics lecture" }
         #expect(model.handle(.returnKey, typing: false))
         #expect(model.toast?.text == "This one can only be changed in Google Calendar.")
     }

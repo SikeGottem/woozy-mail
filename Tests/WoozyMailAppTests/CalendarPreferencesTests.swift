@@ -320,11 +320,11 @@ private func freshDefaults() -> UserDefaults { UserDefaults(suiteName: "woozy-ca
 
     @Test func aFixedLengthReachesTheClashCheck() async {
         let model = await makeCalendar()
-        // Tuesday 24 November: the DSGN1000 studio runs 1 to 4 pm, and nothing runs from noon to one.
+        // Tuesday 24 November: the Design studio runs 1 to 4 pm, and nothing runs from noon to one.
         let walk = BriefEvent(title: "Site walk", date: "2026-11-24", time: "12:00", quote: "Tue 24 Nov")
         #expect(model.availability(for: walk) == "You're free then.")
         model.preferences.eventLength = .twoHours
-        #expect(model.availability(for: walk)?.hasPrefix("Clashes with DSGN1000") == true)
+        #expect(model.availability(for: walk)?.hasPrefix("Clashes with Design studio") == true)
     }
 
     @Test func theStartOnAnotherDayIsNineAmUnlessSettingsSaysElse() async {
