@@ -1,5 +1,6 @@
 // The app's failure log: one plain line for each thing that went wrong, with email addresses taken out and never any mail content, appended to a private file the app names at launch. It writes nothing until then, so tests and pictures leave no trace.
 import Foundation
+import Synchronization
 
 public enum Log {
     /// Something failed. `area` is the part of the app ("gmail Personal", "store", "send"), `what` is what was being done in a
@@ -20,10 +21,13 @@ public enum Log {
         do { try work() } catch { failure(area, what, error) }
     }
 
+    private static let emailRegex = try! NSRegularExpression(pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#)
+
     /// One line, at most 300 characters, with anything shaped like an email address replaced by "<address>".
     public static func scrub(_ text: String) -> String {
         let oneLine = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-        let plain = oneLine.replacingOccurrences(of: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, with: "<address>", options: .regularExpression)
+        let ns = oneLine as NSString
+        let plain = emailRegex.stringByReplacingMatches(in: oneLine, range: NSRange(location: 0, length: ns.length), withTemplate: "<address>")
         return plain.count > 300 ? String(plain.prefix(300)) + "…" : plain
     }
 
@@ -31,7 +35,7 @@ public enum Log {
     /// `["gmail", "thread", "get", "18c2…", "--json"]`. It stops at the first argument that is not a plain lowercase word, so an
     /// id, a search or a flag's value is never in the log.
     public static func verb(_ arguments: [String]) -> String {
-        arguments.prefix { $0.range(of: "^[a-z]+$", options: .regularExpression) != nil }.prefix(3).joined(separator: " ")
+        arguments.prefix { !$0.isEmpty && $0.utf8.allSatisfy { $0 >= 97 && $0 <= 122 } }.prefix(3).joined(separator: " ")
     }
 
     /// Where lines go from now on. The app calls this once at launch; nil turns the log off again.
@@ -82,11 +86,12 @@ final class LogWriter: @unchecked Sendable {
     }
 
     private static func stamp(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_AU_POSIX")
-        formatter.timeZone = LocalTime.timeZone
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
+        let parts = LocalTime.calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(
+            format: "%04d-%02d-%02d %02d:%02d:%02d",
+            parts.year ?? 0, parts.month ?? 0, parts.day ?? 0,
+            parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0
+        )
     }
 }
 
@@ -95,29 +100,75 @@ final class LogWriter: @unchecked Sendable {
 public final class LogFile: Sendable {
     public let url: URL
     private let maxBytes: Int
-    private let lock = NSLock()
+    private let state = Mutex<FileState>(FileState())
+
+    private struct FileState: @unchecked Sendable {
+        var directoryReady = false
+        var handle: FileHandle?
+        var currentBytes = 0
+    }
 
     public init(url: URL, maxBytes: Int = 1_000_000) {
         self.url = url
         self.maxBytes = maxBytes
     }
 
-    public func append(_ line: String) {
-        lock.withLock {
-            let manager = FileManager.default
-            try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let size = (try? manager.attributesOfItem(atPath: url.path))?[.size] as? Int, size > maxBytes {
-                let old = url.appendingPathExtension("1")
-                try? manager.removeItem(at: old)
-                try? manager.moveItem(at: url, to: old)
-            }
-            if !manager.fileExists(atPath: url.path) {
-                manager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
-            }
-            guard let handle = try? FileHandle(forWritingTo: url) else { return }
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data((line + "\n").utf8))
+    deinit {
+        state.withLock { state in
+            try? state.handle?.close()
+            state.handle = nil
         }
+    }
+
+    public func append(_ line: String) {
+        let payload = Data((line + "\n").utf8)
+        state.withLock { state in
+            let manager = FileManager.default
+            if !state.directoryReady {
+                try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                state.directoryReady = true
+            }
+            if state.handle == nil {
+                if let size = (try? manager.attributesOfItem(atPath: url.path))?[.size] as? Int {
+                    if size > maxBytes {
+                        rotate(using: manager)
+                        state.currentBytes = 0
+                    } else {
+                        state.currentBytes = size
+                    }
+                } else {
+                    state.currentBytes = 0
+                }
+                if !manager.fileExists(atPath: url.path) {
+                    manager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                }
+                guard let opened = try? FileHandle(forWritingTo: url) else { return }
+                _ = try? opened.seekToEnd()
+                state.handle = opened
+            } else if state.currentBytes > maxBytes {
+                try? state.handle?.close()
+                state.handle = nil
+                rotate(using: manager)
+                manager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                state.currentBytes = 0
+                guard let opened = try? FileHandle(forWritingTo: url) else { return }
+                state.handle = opened
+            }
+            guard let handle = state.handle else { return }
+            do {
+                try handle.write(contentsOf: payload)
+                state.currentBytes += payload.count
+            } catch {
+                try? handle.close()
+                state.handle = nil
+                state.directoryReady = false
+            }
+        }
+    }
+
+    private func rotate(using manager: FileManager) {
+        let old = url.appendingPathExtension("1")
+        try? manager.removeItem(at: old)
+        try? manager.moveItem(at: url, to: old)
     }
 }

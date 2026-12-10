@@ -50,6 +50,21 @@ public struct StoreProjectDetail: Equatable, Sendable {
     public var external: [StoreExternalStep]
 }
 
+/// One consistent read of every visible project, its steps and external links, and loose open tasks, from a single SQLite read transaction.
+public struct StoreProjectsSnapshot: Equatable, Sendable {
+    public let projects: [StoreProject]
+    public let details: [Int64: StoreProjectDetail]
+    public let loose: [StoreStep]
+    public let fingerprint: String
+
+    public init(projects: [StoreProject], details: [Int64: StoreProjectDetail], loose: [StoreStep], fingerprint: String) {
+        self.projects = projects
+        self.details = details
+        self.loose = loose
+        self.fingerprint = fingerprint
+    }
+}
+
 /// What a write gave back, and its change id for Undo (nil when it changed nothing).
 public struct StoreWrite<Value: Sendable>: Sendable {
     public var value: Value
@@ -95,18 +110,72 @@ public final class ProjectStore: @unchecked Sendable {
 
     public func project(id: Int64) throws -> StoreProjectDetail {
         try reading { connection in
-            guard let project = try Self.summaries(connection, only: id).first else { throw Self.noProject }
-            let steps = try Self.steps(connection, where: "t.project_id = ?", [.int(id)])
+            let deps = try Self.projectDependencies(connection, projectID: id)
+            guard let project = try Self.summaries(connection, only: id, graph: deps.graph, statusByID: deps.statusByID).first else { throw Self.noProject }
+            let steps = try Self.steps(connection, where: "t.project_id = ?", [.int(id)], graph: deps.graph, existingDeps: deps.existing)
             let inside = Set(steps.map(\.id))
             let outside = Set(steps.flatMap(\.after)).subtracting(inside).sorted()
-            var external: [StoreExternalStep] = []
-            for other in outside {
-                if let row = try connection.rows(
-                    "SELECT t.title, t.status, p.name FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?", [.int(other)], {
-                        StoreExternalStep(id: other, title: $0.text(0) ?? "", status: $0.text(1) ?? "todo", projectName: $0.text(2))
-                    }).first { external.append(row) }
-            }
+            let external = try Self.externalSteps(connection, ids: outside)
             return StoreProjectDetail(project: project, steps: steps, external: external)
+        }
+    }
+
+    /// Single-transaction batch read of all visible projects, all project details, and loose tasks, with the DB fingerprint captured at read start.
+    public func snapshot(includeArchived: Bool = false) throws -> StoreProjectsSnapshot {
+        try reading { connection in
+            let fp = database.fingerprint()
+            let graph = try Self.graph(connection)
+            let depStatuses = try Self.dependencyStatuses(connection)
+            let existingDeps = Set(depStatuses.keys)
+            let projects = try Self.summaries(connection, graph: graph, statusByID: depStatuses)
+                .filter { includeArchived || $0.status != "archived" }
+                .sorted { a, b in
+                    let rank = { (status: String) in Self.projectStatuses.firstIndex(of: status) ?? 0 }
+                    return (rank(a.status), a.name.lowercased(), a.id) < (rank(b.status), b.name.lowercased(), b.id)
+                }
+
+            let allProjectSteps: [StoreStep]
+            if projects.isEmpty {
+                allProjectSteps = []
+            } else if includeArchived {
+                allProjectSteps = try Self.steps(connection, where: "t.project_id IS NOT NULL", graph: graph, existingDeps: existingDeps)
+            } else {
+                allProjectSteps = try Self.steps(
+                    connection,
+                    where: "t.project_id IN (SELECT id FROM projects WHERE status != 'archived')",
+                    graph: graph,
+                    existingDeps: existingDeps
+                )
+            }
+            let stepsByProject = Dictionary(grouping: allProjectSteps, by: { $0.projectID! })
+
+            var outsideByProject: [Int64: [Int64]] = [:]
+            var allOutside: Set<Int64> = []
+            for project in projects {
+                let steps = stepsByProject[project.id] ?? []
+                let inside = Set(steps.map(\.id))
+                let outside = Set(steps.flatMap(\.after)).subtracting(inside).sorted()
+                outsideByProject[project.id] = outside
+                allOutside.formUnion(outside)
+            }
+            let externalByID = Dictionary(
+                uniqueKeysWithValues: try Self.externalSteps(connection, ids: allOutside.sorted()).map { ($0.id, $0) }
+            )
+
+            var details: [Int64: StoreProjectDetail] = [:]
+            details.reserveCapacity(projects.count)
+            for project in projects {
+                let steps = stepsByProject[project.id] ?? []
+                let external = (outsideByProject[project.id] ?? []).compactMap { externalByID[$0] }
+                details[project.id] = StoreProjectDetail(project: project, steps: steps, external: external)
+            }
+
+            let loose = try Self.steps(connection, where: """
+                t.project_id IS NULL AND t.status IN ('todo', 'in_progress')
+                AND NOT EXISTS (SELECT 1 FROM tasks parent WHERE parent.id = t.parent_id AND parent.id != t.id AND parent.status IN ('todo', 'in_progress'))
+                """, graph: graph, existingDeps: existingDeps)
+
+            return StoreProjectsSnapshot(projects: projects, details: details, loose: loose, fingerprint: fp)
         }
     }
 
@@ -135,9 +204,9 @@ public final class ProjectStore: @unchecked Sendable {
         }
     }
 
-    /// The bar's Today lane, worked out by the bar's own snapshot query, so the two lists can't disagree.
+    /// The bar's Today lane, worked out by the bar's own Today query, so the two lists can't disagree.
     public func today(now: Date = Date()) throws -> [TodoTask] {
-        try SQLiteConnection.retryingBusy(budgetMilliseconds: database.busyTimeoutMilliseconds) { try database.loadSnapshot(now: now).today }
+        try SQLiteConnection.retryingBusy(budgetMilliseconds: database.busyTimeoutMilliseconds) { try database.loadTodayTasks(now: now) }
     }
 
     // MARK: Writing projects
@@ -415,10 +484,12 @@ public final class ProjectStore: @unchecked Sendable {
     /// Link removals, link additions and one reorder as one transaction and one change. The loop check runs on the result.
     public func applyPlan(add: [(task: Int64, after: Int64)], remove: [(task: Int64, after: Int64)], order: [Int64]) throws -> String? {
         try write { connection, change in
+            var graph = try Self.graph(connection)
             for link in remove {
-                guard try Self.graph(connection)[link.task]?.contains(link.after) == true else { continue }
+                guard graph[link.task]?.contains(link.after) == true else { continue }
                 try change.links(of: link.task)
                 try connection.run("DELETE FROM task_dependencies WHERE task_id = ? AND dependency_task_id = ?", [.int(link.task), .int(link.after)])
+                graph[link.task]?.remove(link.after)
                 let status = try database.taskStatus(connection, taskID: link.task) ?? "todo"
                 try database.writeLog(connection, taskID: link.task, action: "dependency_removed", from: status, to: status,
                                       note: "No longer waits on #\(link.after), from an accepted plan in Woozy Mail.")
@@ -427,15 +498,15 @@ public final class ProjectStore: @unchecked Sendable {
                 guard link.task != link.after, try Self.title(connection, link.task) != nil, try Self.title(connection, link.after) != nil else {
                     throw ProjectStoreError("The plan names a step that isn't there.")
                 }
-                guard try Self.graph(connection)[link.task]?.contains(link.after) != true else { continue }
+                guard graph[link.task]?.contains(link.after) != true else { continue }
                 try change.links(of: link.task)
                 try connection.run("INSERT INTO task_dependencies (task_id, dependency_task_id) VALUES (?, ?)", [.int(link.task), .int(link.after)])
+                graph[link.task, default: []].insert(link.after)
                 let status = try database.taskStatus(connection, taskID: link.task) ?? "todo"
                 try database.writeLog(connection, taskID: link.task, action: "dependency_added", from: status, to: status,
                                       note: "Now waits on #\(link.after), from an accepted plan in Woozy Mail.")
             }
             // Checked once the whole plan is in: no step may end up waiting on itself.
-            let graph = try Self.graph(connection)
             for link in add where Self.reaches(link.after, link.task, in: graph) {
                 throw Self.loop(try Self.title(connection, link.after) ?? "", try Self.title(connection, link.task) ?? "")
             }
@@ -606,21 +677,42 @@ public final class ProjectStore: @unchecked Sendable {
         }
     }
 
-    static func summaries(_ connection: SQLiteConnection, only id: Int64? = nil) throws -> [StoreProject] {
+    static func summaries(_ connection: SQLiteConnection, only id: Int64? = nil,
+                          graph preloadedGraph: [Int64: Set<Int64>]? = nil,
+                          statusByID preloadedStatusByID: [Int64: String]? = nil) throws -> [StoreProject] {
         var projects = try connection.rows("SELECT id, name, icon, color, status FROM projects" + (id == nil ? "" : " WHERE id = ?"),
                                            id.map { [.int($0)] } ?? []) {
             StoreProject(id: $0.int(0), name: $0.text(1) ?? "", icon: $0.text(2), color: $0.text(3), status: $0.text(4) ?? "active")
         }
         guard !projects.isEmpty else { return [] }
-        let steps = try connection.rows(
-            """
-            SELECT id, project_id, status, section, COALESCE(sort_order, 0), title FROM tasks
-            WHERE project_id IS NOT NULL AND NOT (COALESCE(section, '') = 'someday' AND status IN ('todo', 'in_progress'))
-            """) { (id: $0.int(0), project: $0.int(1), status: $0.text(2) ?? "todo", order: $0.int(4), title: $0.text(5) ?? "") }
-        let statusByID = Dictionary(try connection.rows("SELECT id, status FROM tasks WHERE id IN (SELECT dependency_task_id FROM task_dependencies)") {
-            ($0.int(0), $0.text(1) ?? "todo")
-        }, uniquingKeysWith: { a, _ in a })
-        let graph = try Self.graph(connection)
+        let stepsSQL = id == nil
+            ? """
+              SELECT id, project_id, status, section, COALESCE(sort_order, 0), title FROM tasks
+              WHERE project_id IS NOT NULL AND NOT (COALESCE(section, '') = 'someday' AND status IN ('todo', 'in_progress'))
+              """
+            : """
+              SELECT id, project_id, status, section, COALESCE(sort_order, 0), title FROM tasks
+              WHERE project_id = ? AND NOT (COALESCE(section, '') = 'someday' AND status IN ('todo', 'in_progress'))
+              """
+        let steps = try connection.rows(stepsSQL, id.map { [.int($0)] } ?? []) {
+            (id: $0.int(0), project: $0.int(1), status: $0.text(2) ?? "todo", order: $0.int(4), title: $0.text(5) ?? "")
+        }
+        guard !steps.isEmpty else { return projects }
+
+        let graph: [Int64: Set<Int64>]
+        let statusByID: [Int64: String]
+        if let preloadedGraph, let preloadedStatusByID {
+            graph = preloadedGraph
+            statusByID = preloadedStatusByID
+        } else if let id {
+            let scoped = try Self.projectDependencies(connection, projectID: id)
+            graph = scoped.graph
+            statusByID = scoped.statusByID
+        } else {
+            statusByID = try Self.dependencyStatuses(connection)
+            graph = try Self.graph(connection)
+        }
+
         let byProject = Dictionary(grouping: steps, by: \.project)
         for index in projects.indices {
             let mine = byProject[projects[index].id] ?? []
@@ -636,9 +728,16 @@ public final class ProjectStore: @unchecked Sendable {
         return projects
     }
 
-    static func steps(_ connection: SQLiteConnection, where filter: String, _ values: [SQLValue] = []) throws -> [StoreStep] {
-        let graph = try Self.graph(connection)
-        let existing = Set(try connection.rows("SELECT id FROM tasks WHERE id IN (SELECT dependency_task_id FROM task_dependencies)") { $0.int(0) })
+    static func steps(_ connection: SQLiteConnection, where filter: String, _ values: [SQLValue] = [],
+                      graph preloadedGraph: [Int64: Set<Int64>]? = nil,
+                      existingDeps preloadedExisting: Set<Int64>? = nil) throws -> [StoreStep] {
+        let graph = try preloadedGraph ?? Self.graph(connection)
+        let existing: Set<Int64>
+        if let preloadedExisting {
+            existing = preloadedExisting
+        } else {
+            existing = Set(try connection.rows("SELECT id FROM tasks WHERE id IN (SELECT dependency_task_id FROM task_dependencies)") { $0.int(0) })
+        }
         return try connection.rows(
             """
             SELECT t.id, t.title, t.status, t.priority, t.due_date, t.due_time, COALESCE(t.sort_order, 0), t.section, t.project_id, t.description
@@ -652,6 +751,62 @@ public final class ProjectStore: @unchecked Sendable {
                              isIdea: projectID != nil && row.text(7) == "someday" && openStatuses.contains(status), projectID: projectID,
                              description: row.text(9))
         }
+    }
+
+    static func externalSteps(_ connection: SQLiteConnection, ids: [Int64]) throws -> [StoreExternalStep] {
+        guard !ids.isEmpty else { return [] }
+        var found: [Int64: StoreExternalStep] = [:]
+        found.reserveCapacity(ids.count)
+        let chunkSize = 500
+        var start = 0
+        while start < ids.count {
+            let end = min(start + chunkSize, ids.count)
+            let chunk = Array(ids[start..<end])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+            let rows = try connection.rows(
+                "SELECT t.id, t.title, t.status, p.name FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id IN (\(placeholders))",
+                chunk.map { .int($0) }
+            ) {
+                StoreExternalStep(id: $0.int(0), title: $0.text(1) ?? "", status: $0.text(2) ?? "todo", projectName: $0.text(3))
+            }
+            for row in rows { found[row.id] = row }
+            start = end
+        }
+        return ids.compactMap { found[$0] }
+    }
+
+    static func dependencyStatuses(_ connection: SQLiteConnection) throws -> [Int64: String] {
+        Dictionary(
+            try connection.rows("SELECT id, status FROM tasks WHERE id IN (SELECT dependency_task_id FROM task_dependencies)") {
+                ($0.int(0), $0.text(1) ?? "todo")
+            },
+            uniquingKeysWith: { a, _ in a }
+        )
+    }
+
+    /// Dependency graph, existing dependency IDs, and their statuses scoped to tasks belonging to a single project.
+    static func projectDependencies(_ connection: SQLiteConnection, projectID: Int64) throws -> (graph: [Int64: Set<Int64>], statusByID: [Int64: String], existing: Set<Int64>) {
+        var graph: [Int64: Set<Int64>] = [:]
+        var statusByID: [Int64: String] = [:]
+        var existing: Set<Int64> = []
+        let rows = try connection.rows(
+            """
+            SELECT d.task_id, d.dependency_task_id, dep.id, dep.status
+            FROM task_dependencies d
+            JOIN tasks t ON t.id = d.task_id
+            LEFT JOIN tasks dep ON dep.id = d.dependency_task_id
+            WHERE t.project_id = ?
+            """,
+            [.int(projectID)]
+        ) { (taskID: $0.int(0), depID: $0.int(1), depExists: !$0.isNull(2), depStatus: $0.text(3)) }
+        for row in rows {
+            graph[row.taskID, default: []].insert(row.depID)
+            if row.depExists {
+                existing.insert(row.depID)
+                statusByID[row.depID] = row.depStatus ?? "todo"
+            }
+        }
+        return (graph, statusByID, existing)
     }
 
     /// Every task's dependency set: task id to the ids it waits on.
@@ -801,7 +956,7 @@ final class ChangeRecorder {
     /// Call before changing what a task waits on.
     func links(of id: Int64) throws {
         guard linkBefore[id] == nil else { return }
-        linkBefore[id] = try ProjectStore.graph(connection)[id] ?? []
+        linkBefore[id] = Set(try connection.rows("SELECT dependency_task_id FROM task_dependencies WHERE task_id = ?", [.int(id)]) { $0.int(0) })
     }
 
     /// Nil when nothing actually changed.
@@ -816,12 +971,14 @@ final class ChangeRecorder {
             let after = try ProjectStore.image(connection, "projects", id)
             if before != after { projects[id] = .init(before: before, after: after) }
         }
-        let graph = try ProjectStore.graph(connection)
         var links: [Int64: RecordedChange.LinkPair] = [:]
-        for (id, before) in linkBefore {
-            let after = graph[id] ?? []
-            // A task the change made and then left with no links still counts: its images say it was made.
-            if before != after || tasks[id]?.before == nil && tasks[id] != nil { links[id] = .init(before: before, after: after) }
+        if !linkBefore.isEmpty {
+            let graph = try ProjectStore.graph(connection)
+            for (id, before) in linkBefore {
+                let after = graph[id] ?? []
+                // A task the change made and then left with no links still counts: its images say it was made.
+                if before != after || tasks[id]?.before == nil && tasks[id] != nil { links[id] = .init(before: before, after: after) }
+            }
         }
         guard !tasks.isEmpty || !projects.isEmpty || !links.isEmpty else { return nil }
         return RecordedChange(tasks: tasks, projects: projects, links: links, repeats: repeats.intersection(tasks.keys),

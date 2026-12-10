@@ -103,6 +103,7 @@ CREATE TABLE tasks (
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now'))
     , category TEXT, energy_required TEXT DEFAULT 'medium', parent_id INTEGER REFERENCES tasks(id), blocked_reason TEXT, actual_minutes INTEGER, context TEXT, completed_by TEXT, is_focus INTEGER DEFAULT 0, assigned_to TEXT DEFAULT 'me', delegated_to TEXT, delegate_status TEXT, delegate_notes TEXT, difficulty_score INTEGER, difficulty_override INTEGER, milestone_id INTEGER REFERENCES milestones(id) ON DELETE SET NULL);
+CREATE INDEX idx_automation_intake_linked ON automation_intake(source, linked_task_id);
 CREATE INDEX idx_automation_intake_queue
 ON automation_intake(state, priority DESC, occurred_at DESC);
 CREATE INDEX idx_deadlines_due ON deadlines(due_date);
@@ -111,11 +112,26 @@ CREATE INDEX idx_milestones_status ON milestones(status);
 CREATE INDEX idx_people_name ON people(name);
 CREATE INDEX idx_task_deps_dep ON task_dependencies(dependency_task_id);
 CREATE INDEX idx_task_deps_task ON task_dependencies(task_id);
+CREATE INDEX idx_task_logs_action_task ON task_logs(action, task_id, id);
 CREATE INDEX idx_task_logs_date ON task_logs(created_at);
 CREATE INDEX idx_task_logs_task ON task_logs(task_id);
 CREATE INDEX idx_tasks_due ON tasks(due_date);
 CREATE INDEX idx_tasks_milestone ON tasks(milestone_id);
+CREATE INDEX idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX idx_tasks_project ON tasks(project_id);
 CREATE INDEX idx_tasks_status ON tasks(status);
+CREATE INDEX idx_tasks_status_completed ON tasks(status, completed_at);
 """#
+
+    /// Additive indexes applied idempotently when opening an existing database for writes.
+    static let performanceIndexes: [(name: String, sql: String)] = [
+        ("idx_automation_intake_linked",
+         "CREATE INDEX IF NOT EXISTS idx_automation_intake_linked ON automation_intake(source, linked_task_id)"),
+        ("idx_task_logs_action_task",
+         "CREATE INDEX IF NOT EXISTS idx_task_logs_action_task ON task_logs(action, task_id, id)"),
+        ("idx_tasks_status_completed",
+         "CREATE INDEX IF NOT EXISTS idx_tasks_status_completed ON tasks(status, completed_at)"),
+        ("idx_tasks_parent",
+         "CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)"),
+    ]
 }

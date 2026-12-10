@@ -268,15 +268,19 @@ public enum TaskSticky {
 }
 
 extension TodoDatabase {
-    /// Every open task's sticky, newest row each.
+    /// Every open task's sticky, newest row each. Constrained to open task IDs first so we never scan the entire task_logs table.
     func taskStickies(_ connection: SQLiteConnection) throws -> [Int64: String] {
         let rows = try connection.rows(
             """
             SELECT l.id, l.task_id, l.note FROM task_logs l
-            WHERE l.action = ? AND l.id IN (SELECT MAX(id) FROM task_logs WHERE action = ? GROUP BY task_id)
-              AND l.task_id IN (SELECT id FROM tasks WHERE status IN ('todo', 'in_progress'))
+            WHERE l.id IN (
+                SELECT MAX(l2.id) FROM task_logs l2
+                WHERE l2.task_id IN (SELECT id FROM tasks WHERE status IN ('todo', 'in_progress'))
+                  AND l2.action = ?
+                GROUP BY l2.task_id
+            )
             """,
-            [.text(TaskSticky.action), .text(TaskSticky.action)]
+            [.text(TaskSticky.action)]
         ) { (id: $0.int(0), taskID: $0.int(1), note: $0.text(2)) }
         return TaskSticky.newest(rows)
     }

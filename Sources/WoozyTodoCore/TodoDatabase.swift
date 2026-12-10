@@ -49,37 +49,11 @@ public struct TodoDatabase: Sendable {
         let connection = try connect(readOnly: true)
         var snapshot = PanelSnapshot()
 
-        let open = try connection.rows(
-            """
-            SELECT t.id, t.title, t.section, t.status, t.priority, t.due_date, t.blocked_reason, COALESCE(t.sort_order, 0),
-                   p.name, t.context, t.description, origin.sender, origin.labels_json, t.due_time, t.estimated_minutes, t.recurring,
-                   (SELECT MAX(l.created_at) FROM task_logs l WHERE l.task_id = t.id AND l.to_status = 'in_progress'
-                      AND COALESCE(l.from_status, '') != 'in_progress'),
-                   t.parent_id
-            FROM tasks t
-            LEFT JOIN projects p ON p.id = t.project_id
-            LEFT JOIN automation_intake origin ON origin.id = (
-                SELECT MAX(ai.id) FROM automation_intake ai WHERE ai.linked_task_id = t.id AND ai.source = 'triage')
-            WHERE t.status IN ('todo', 'in_progress')
-            """
-        ) { row in
-            (task: TodoTask(id: row.int(0), title: row.text(1) ?? "", section: row.text(2), status: row.text(3) ?? "todo",
-                            priority: row.text(4) ?? "medium", dueDate: row.text(5), dueTime: row.text(13),
-                            estimatedMinutes: row.text(14).flatMap { Int($0) }, blockedReason: row.text(6),
-                            projectName: row.text(8), context: row.text(9), taskDescription: row.text(10),
-                            originSender: Self.cleanSender(row.text(11)), originURL: Self.httpsLink(labelsJSON: row.text(12)), recurring: row.text(15), startedAt: Self.logDate(row.text(16)),
-                            parentID: row.isNull(17) ? nil : row.int(17)),
-             sortOrder: row.int(7))
-        }.sorted(by: Self.taskOrder)
-
+        let open = try loadOpenTasks(connection)
         let keptOut = try keptOutOfToday(connection, now: now)
         // A step that waits on another open task (a project's tree says what it comes after) can't be started yet, so it stays
         // off the list until what it waits on is done. One he put in Today by hand, or has started, is his call and stays.
-        let waiting = Set(try connection.rows(
-            """
-            SELECT DISTINCT d.task_id FROM task_dependencies d JOIN tasks earlier ON earlier.id = d.dependency_task_id
-            WHERE earlier.status IN ('todo', 'in_progress')
-            """) { $0.int(0) })
+        let waiting = try openWaitingTaskIDs(connection)
         let notYet = Set(open.map(\.task).filter { waiting.contains($0.id) && $0.section != "today" && $0.status != "in_progress" }.map(\.id))
         let listed = open.filter { !notYet.contains($0.task.id) }
         // Nothing is written: a task whose day has come only shows here, so nothing moves without a click.
@@ -122,6 +96,63 @@ public struct TodoDatabase: Sendable {
         snapshot.suggestionsMore = max(0, intake.count - suggestionDisplayLimit)
         snapshot.hiddenSuggestionIsReal = intake.dropFirst(suggestionDisplayLimit).contains { !$0.isQuestion }
         return snapshot
+    }
+
+    /// Lightweight Today-only read: returns the exact same Today lane tasks as `loadSnapshot(now:).today` while skipping
+    /// `doneToday`, `taskStickies`, `isBrandNew`, and `automation_intake` suggestion queries.
+    public func loadTodayTasks(now: Date = Date()) throws -> [TodoTask] {
+        let connection = try connect(readOnly: true)
+        try connection.execute("BEGIN")
+        defer { try? connection.execute("COMMIT") }
+        let candidates = try loadOpenTasks(connection, onlyTodayCandidatesFor: now)
+        guard !candidates.isEmpty else { return [] }
+        let keptOut = try keptOutOfToday(connection, now: now)
+        let waiting = try openWaitingTaskIDs(connection)
+        let listed = candidates.filter { !(waiting.contains($0.task.id) && $0.task.section != "today" && $0.task.status != "in_progress") }
+        return todayLaneTasks(listed.map(\.task), keptOut: keptOut, now: now)
+    }
+
+    private func loadOpenTasks(_ connection: SQLiteConnection, onlyTodayCandidatesFor now: Date? = nil) throws -> [(task: TodoTask, sortOrder: Int64)] {
+        let extraFilter: String
+        let values: [SQLValue]
+        if let now {
+            extraFilter = " AND (t.section = 'today' OR (t.due_date IS NOT NULL AND t.due_date <= ?))"
+            values = [.text(isoDay(now))]
+        } else {
+            extraFilter = ""
+            values = []
+        }
+        return try connection.rows(
+            """
+            SELECT t.id, t.title, t.section, t.status, t.priority, t.due_date, t.blocked_reason, COALESCE(t.sort_order, 0),
+                   p.name, t.context, t.description, origin.sender, origin.labels_json, t.due_time, t.estimated_minutes, t.recurring,
+                   (SELECT MAX(l.created_at) FROM task_logs l WHERE l.task_id = t.id AND l.to_status = 'in_progress'
+                      AND COALESCE(l.from_status, '') != 'in_progress'),
+                   t.parent_id
+            FROM tasks t
+            LEFT JOIN projects p ON p.id = t.project_id
+            LEFT JOIN automation_intake origin ON origin.id = (
+                SELECT MAX(ai.id) FROM automation_intake ai WHERE ai.linked_task_id = t.id AND ai.source = 'triage')
+            WHERE t.status IN ('todo', 'in_progress')\(extraFilter)
+            """,
+            values
+        ) { row in
+            (task: TodoTask(id: row.int(0), title: row.text(1) ?? "", section: row.text(2), status: row.text(3) ?? "todo",
+                            priority: row.text(4) ?? "medium", dueDate: row.text(5), dueTime: row.text(13),
+                            estimatedMinutes: row.text(14).flatMap { Int($0) }, blockedReason: row.text(6),
+                            projectName: row.text(8), context: row.text(9), taskDescription: row.text(10),
+                            originSender: Self.cleanSender(row.text(11)), originURL: Self.httpsLink(labelsJSON: row.text(12)), recurring: row.text(15), startedAt: Self.logDate(row.text(16)),
+                            parentID: row.isNull(17) ? nil : row.int(17)),
+             sortOrder: row.int(7))
+        }.sorted(by: Self.taskOrder)
+    }
+
+    private func openWaitingTaskIDs(_ connection: SQLiteConnection) throws -> Set<Int64> {
+        Set(try connection.rows(
+            """
+            SELECT DISTINCT d.task_id FROM task_dependencies d JOIN tasks earlier ON earlier.id = d.dependency_task_id
+            WHERE earlier.status IN ('todo', 'in_progress')
+            """) { $0.int(0) })
     }
 
     /// Tasks he has kept out of Today for this Sydney day, from task_logs. The latest row for a task decides, so an undo brings it back.

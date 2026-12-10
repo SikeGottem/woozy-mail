@@ -11,11 +11,16 @@ public enum BodyText {
 
     // MARK: Tidy
 
+    private static let spacedLinkRegex = try! NSRegularExpression(pattern: #"\(\s+<?(https?://[^\s<>)]+)>?\s+\)"#)
+    private static let listItemRegex = try! NSRegularExpression(pattern: #"^([-*•·>]|\d{1,2}[.)])\s"#)
+
     /// The last pass both mail cleaners run. `reflow` rejoins lines a sender's mail program wrapped at a fixed width; it is for
     /// plain-text sources only, since text made from HTML already has one line per paragraph.
     public static func tidy(_ text: String, reflow: Bool, limit: Int = BodyText.limit) -> String {
         // Some plain-text mail writes a link as "words ( https://… )"; close the gap so it reads "words (site)".
-        let spaced = normaliseSpaces(text).replacingOccurrences(of: #"\(\s+<?(https?://[^\s<>)]+)>?\s+\)"#, with: "($1)", options: .regularExpression)
+        let normalised = normaliseSpaces(text)
+        let ns = normalised as NSString
+        let spaced = spacedLinkRegex.stringByReplacingMatches(in: normalised, range: NSRange(location: 0, length: ns.length), withTemplate: "($1)")
         var lines = spaced.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         // A line of nothing but rule or arrow characters is decoration left over from a layout.
         lines = lines.map { line in line.unicodeScalars.allSatisfy { decoration.contains($0) } ? "" : line }
@@ -82,7 +87,10 @@ public enum BodyText {
     }
 
     private static func startsListItem(_ line: String) -> Bool {
-        line.range(of: #"^([-*•·>]|\d{1,2}[.)])\s"#, options: .regularExpression) != nil
+        guard let first = line.first else { return false }
+        guard first == "-" || first == "*" || first == "•" || first == "·" || first == ">" || first.isNumber else { return false }
+        let ns = line as NSString
+        return listItemRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) != nil
     }
 
     /// Cuts at a line or word end and leaves `cutMark` on a line of its own, so nothing ends mid-word and the view can say so.

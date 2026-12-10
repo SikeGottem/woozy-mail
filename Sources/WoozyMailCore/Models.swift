@@ -538,28 +538,44 @@ public struct DraftContext: Hashable, Sendable {
     }
     public static let none = DraftContext()
 
+    private static let quotedHeaderRegex = try! NSRegularExpression(pattern: #"^On .+ wrote:$"#)
+    private static let greetingRegex = try! NSRegularExpression(pattern: #"^(hi|hey|hello|dear|morning|good morning|good afternoon)\b"#, options: [.caseInsensitive])
+    private static let signOffRegex = try! NSRegularExpression(pattern: #"^(cheers|kind regards|regards|best|best regards|thanks|thank you|many thanks|warm regards|talk soon)[,.!]?$"#, options: [.caseInsensitive])
+
+    private static func firstMatch(_ regex: NSRegularExpression, in text: String) -> NSTextCheckingResult? {
+        let ns = text as NSString
+        return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length))
+    }
+
     /// The greeting word and sign-off of the newest message the user wrote to `email` in `threads`, newest thread first. Only a
     /// short opening line ("Hey Maren,") and a short closing block ending in his name count: anything else is left for the default.
     public static func habits(with email: String, in threads: [MailThread]) -> (greeting: String?, signOff: String?) {
-        let email = email.lowercased()
-        let mine = threads.flatMap(\.messages).filter { $0.isFromMe && $0.to.contains { $0.email.lowercased() == email } }
-            .sorted { $0.date > $1.date }
+        var mine: [MailMessage] = []
+        for thread in threads {
+            for message in thread.messages where message.isFromMe && message.to.contains(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame }) {
+                mine.append(message)
+            }
+        }
+        if mine.count > 1 {
+            mine.sort { $0.date > $1.date }
+        }
         for message in mine.prefix(5) {
             let lines = message.bodyText.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             // Stop at the quoted email below his own words.
-            let own = Array(lines.prefix { !$0.hasPrefix(">") && $0.range(of: #"^On .+ wrote:$"#, options: .regularExpression) == nil })
+            let own = Array(lines.prefix { !$0.hasPrefix(">") && firstMatch(quotedHeaderRegex, in: $0) == nil })
             var greeting: String?
             if let first = own.first(where: { !$0.isEmpty }),
-               let match = first.range(of: #"^(hi|hey|hello|dear|morning|good morning|good afternoon)\b"#, options: [.regularExpression, .caseInsensitive]),
-               first.count <= 40 {
-                let word = String(first[match])
+               first.count <= 40,
+               let match = firstMatch(greetingRegex, in: first),
+               let range = Range(match.range, in: first) {
+                let word = String(first[range])
                 greeting = word.prefix(1).uppercased() + word.dropFirst().lowercased()
             }
             var signOff: String?
             let tail = own.filter { !$0.isEmpty }.suffix(2)
             if tail.count == 2, let close = tail.first, let name = tail.last,
-               close.range(of: #"^(cheers|kind regards|regards|best|best regards|thanks|thank you|many thanks|warm regards|talk soon)[,.!]?$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+               firstMatch(signOffRegex, in: close) != nil,
                VoiceProfile.current.signs(name) {
                 signOff = close + "\n" + name
             }

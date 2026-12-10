@@ -57,7 +57,60 @@ struct SQLRow {
 }
 
 final class SQLiteConnection {
+    private struct FileIdentity: Hashable {
+        let path: String
+        let dev: dev_t
+        let ino: ino_t
+    }
+
+    private struct SchemaCacheKey: Hashable {
+        let file: FileIdentity
+        let schemaVersion: Int64
+    }
+
+    /// Process-wide cache of validated schemas (keyed by path/dev/ino/schema_version) and upgraded index files (keyed by path/dev/ino).
+    private final class MetaCache: @unchecked Sendable {
+        static let shared = MetaCache()
+        private let lock = NSLock()
+        private var validatedSchemas: Set<SchemaCacheKey> = []
+        private var indexedFiles: Set<FileIdentity> = []
+        private static let maxEntries = 256
+
+        func isSchemaValidated(_ key: SchemaCacheKey) -> Bool {
+            lock.withLock { validatedSchemas.contains(key) }
+        }
+
+        func markSchemaValidated(_ key: SchemaCacheKey) {
+            lock.withLock {
+                if validatedSchemas.count >= Self.maxEntries { validatedSchemas.removeAll(keepingCapacity: true) }
+                validatedSchemas.insert(key)
+            }
+        }
+
+        func isIndexed(_ file: FileIdentity) -> Bool {
+            lock.withLock { indexedFiles.contains(file) }
+        }
+
+        func markIndexed(_ file: FileIdentity) {
+            lock.withLock {
+                if indexedFiles.count >= Self.maxEntries { indexedFiles.removeAll(keepingCapacity: true) }
+                indexedFiles.insert(file)
+            }
+        }
+
+        func clear() {
+            lock.withLock {
+                validatedSchemas.removeAll()
+                indexedFiles.removeAll()
+            }
+        }
+    }
+
+    private static let statementCacheLimit = 64
+
     private var handle: OpaquePointer?
+    private var statementCache: [String: OpaquePointer] = [:]
+    private var statementOrder: [String] = []
 
     /// The whole time a transaction may keep trying, retries included: the same budget as the busy timeout.
     let busyTimeoutMilliseconds: Int32
@@ -66,21 +119,22 @@ final class SQLiteConnection {
         self.busyTimeoutMilliseconds = busyTimeoutMilliseconds
         guard FileManager.default.fileExists(atPath: url.path) else { throw TodoError.unavailable }
         let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX
+        let identity = Self.fileIdentity(for: url.path)
         do {
-            try open(url.path, flags: flags, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
+            try open(url.path, flags: flags, readOnly: readOnly, identity: identity, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
         } catch {
             // SQLite can't open a WAL database read-only once its last connection has removed -wal and -shm, and nothing else
             // would ever make the read work again. With no WAL the main file is complete, so immutable is accurate.
             guard readOnly, lastOpenCode & 0xff == SQLITE_CANTOPEN, Self.walIsMissingOrEmpty(url) else { throw error }
             let uri = "\(url.absoluteString)?mode=ro&immutable=1"
-            try open(uri, flags: flags | SQLITE_OPEN_URI, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
+            try open(uri, flags: flags | SQLITE_OPEN_URI, readOnly: readOnly, identity: identity, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
         }
     }
 
     /// The code the last open failed on, once the connection it came from has gone.
     private var lastOpenCode: Int32 = SQLITE_OK
 
-    private func open(_ path: String, flags: Int32, busyTimeoutMilliseconds: Int32) throws {
+    private func open(_ path: String, flags: Int32, readOnly: Bool, identity: FileIdentity?, busyTimeoutMilliseconds: Int32) throws {
         let code = sqlite3_open_v2(path, &handle, flags, nil)
         guard code == SQLITE_OK, handle != nil else {
             lastOpenCode = code
@@ -92,13 +146,32 @@ final class SQLiteConnection {
         sqlite3_extended_result_codes(handle, 1)
         do {
             try execute("PRAGMA busy_timeout=\(busyTimeoutMilliseconds)")
-            try validateSchema()
+            try execute("PRAGMA temp_store=MEMORY")
+            try execute("PRAGMA cache_size=-4000")
+            if !readOnly {
+                try execute("PRAGMA foreign_keys=ON")
+                let journalMode = try rows("PRAGMA journal_mode") { $0.text(0) ?? "" }.first?.lowercased()
+                if journalMode == "wal" {
+                    try execute("PRAGMA synchronous=NORMAL")
+                }
+            }
+            try validateSchema(identity: identity)
+            if !readOnly {
+                try ensurePerformanceIndexes(identity: identity)
+            }
         } catch {
             lastOpenCode = sqlite3_errcode(handle)
+            clearStatementCache()
             sqlite3_close_v2(handle)
             handle = nil
             throw error
         }
+    }
+
+    private static func fileIdentity(for path: String) -> FileIdentity? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return FileIdentity(path: path, dev: info.st_dev, ino: info.st_ino)
     }
 
     private static func walIsMissingOrEmpty(_ url: URL) -> Bool {
@@ -106,7 +179,16 @@ final class SQLiteConnection {
         return (size?.int64Value ?? 0) == 0
     }
 
-    deinit { sqlite3_close_v2(handle) }
+    deinit {
+        clearStatementCache()
+        sqlite3_close_v2(handle)
+    }
+
+    static func clearCachesForTesting() {
+        MetaCache.shared.clear()
+    }
+
+    var cachedStatementCount: Int { statementCache.count }
 
     var lastInsertRowID: Int64 { sqlite3_last_insert_rowid(handle) }
     var changes: Int { Int(sqlite3_changes(handle)) }
@@ -118,14 +200,14 @@ final class SQLiteConnection {
 
     func run(_ sql: String, _ values: [SQLValue] = []) throws {
         let statement = try prepare(sql, values)
-        defer { sqlite3_finalize(statement) }
+        defer { releaseStatement(statement, for: sql) }
         let code = sqlite3_step(statement)
         guard code == SQLITE_DONE || code == SQLITE_ROW else { throw Self.map(code) }
     }
 
     func rows<T>(_ sql: String, _ values: [SQLValue] = [], _ map: (SQLRow) -> T) throws -> [T] {
         let statement = try prepare(sql, values)
-        defer { sqlite3_finalize(statement) }
+        defer { releaseStatement(statement, for: sql) }
         var result: [T] = []
         while true {
             let code = sqlite3_step(statement)
@@ -172,11 +254,18 @@ final class SQLiteConnection {
     }
 
     private func prepare(_ sql: String, _ values: [SQLValue]) throws -> OpaquePointer {
-        var raw: OpaquePointer?
-        let code = sqlite3_prepare_v2(handle, sql, -1, &raw, nil)
-        guard code == SQLITE_OK, let statement = raw else {
-            sqlite3_finalize(raw)
-            throw Self.map(code)
+        let statement: OpaquePointer
+        if let cached = statementCache.removeValue(forKey: sql) {
+            if let idx = statementOrder.firstIndex(of: sql) { statementOrder.remove(at: idx) }
+            statement = cached
+        } else {
+            var raw: OpaquePointer?
+            let code = sqlite3_prepare_v2(handle, sql, -1, &raw, nil)
+            guard code == SQLITE_OK, let compiled = raw else {
+                sqlite3_finalize(raw)
+                throw Self.map(code)
+            }
+            statement = compiled
         }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for (offset, value) in values.enumerated() {
@@ -196,6 +285,31 @@ final class SQLiteConnection {
         return statement
     }
 
+    private func releaseStatement(_ statement: OpaquePointer, for sql: String) {
+        sqlite3_reset(statement)
+        sqlite3_clear_bindings(statement)
+        guard statementCache[sql] == nil else {
+            sqlite3_finalize(statement)
+            return
+        }
+        if statementCache.count >= Self.statementCacheLimit, let oldest = statementOrder.first {
+            statementOrder.removeFirst()
+            if let evicted = statementCache.removeValue(forKey: oldest) {
+                sqlite3_finalize(evicted)
+            }
+        }
+        statementCache[sql] = statement
+        statementOrder.append(sql)
+    }
+
+    private func clearStatementCache() {
+        for statement in statementCache.values {
+            sqlite3_finalize(statement)
+        }
+        statementCache.removeAll(keepingCapacity: false)
+        statementOrder.removeAll(keepingCapacity: false)
+    }
+
     private static let requiredColumns: [String: Set<String>] = [
         "tasks": ["id", "title", "status", "priority", "due_date", "section", "sort_order", "blocked_reason",
                   "completed_at", "completed_by", "context", "updated_at", "project_id", "description"],
@@ -205,10 +319,54 @@ final class SQLiteConnection {
         "projects": ["id", "name", "status"],
     ]
 
-    private func validateSchema() throws {
+    private func schemaVersion() throws -> Int64 {
+        try rows("PRAGMA schema_version") { $0.int(0) }.first ?? 0
+    }
+
+    private func validateSchema(identity: FileIdentity?) throws {
+        let version = try schemaVersion()
+        if let identity, MetaCache.shared.isSchemaValidated(SchemaCacheKey(file: identity, schemaVersion: version)) {
+            return
+        }
         for (table, required) in Self.requiredColumns {
             let names = try rows("SELECT name FROM pragma_table_info(?)", [.text(table)]) { $0.text(0) ?? "" }
             guard Set(names).isSuperset(of: required) else { throw TodoError.schemaDrift }
+        }
+        if let identity {
+            MetaCache.shared.markSchemaValidated(SchemaCacheKey(file: identity, schemaVersion: version))
+        }
+    }
+
+    private func ensurePerformanceIndexes(identity: FileIdentity?) throws {
+        if let identity, MetaCache.shared.isIndexed(identity) {
+            return
+        }
+        let existing = Set(try rows(
+            """
+            SELECT name FROM sqlite_master
+            WHERE type = 'index' AND name IN (
+                'idx_automation_intake_linked',
+                'idx_task_logs_action_task',
+                'idx_tasks_status_completed',
+                'idx_tasks_parent'
+            )
+            """
+        ) { $0.text(0) ?? "" })
+        let missing = DatabaseSchema.performanceIndexes.filter { !existing.contains($0.name) }
+        if !missing.isEmpty {
+            try transaction {
+                for item in missing {
+                    try execute(item.sql)
+                }
+            }
+            clearStatementCache()
+            if let identity {
+                let updatedVersion = try schemaVersion()
+                MetaCache.shared.markSchemaValidated(SchemaCacheKey(file: identity, schemaVersion: updatedVersion))
+            }
+        }
+        if let identity {
+            MetaCache.shared.markIndexed(identity)
         }
     }
 

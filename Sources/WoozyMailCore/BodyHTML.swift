@@ -5,30 +5,55 @@ public enum BodyHTML {
     /// Raw HTML kept per message is capped here; a bigger one falls back to plain text.
     public static let limit = 1_500_000
 
+    private static let stripPatterns: [NSRegularExpression] = [
+        #"(?is)<script\b.*?</script\s*>"#,
+        #"(?is)<script\b[^>]*>"#,
+        #"(?is)<(iframe|object|embed|applet|frame|frameset)\b.*?</\1\s*>"#,
+        #"(?is)<(iframe|object|embed|applet|frame|frameset)\b[^>]*>"#,
+        #"(?is)</?form\b[^>]*>"#,
+        #"(?is)<base\b[^>]*>"#,
+        #"(?is)<link\b[^>]*>"#,
+        #"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>"#,
+        // Inline handlers cannot run with scripting off, but there is no reason to keep them.
+        #"(?i)\son[a-z]+\s*=\s*"[^"]*""#,
+        #"(?i)\son[a-z]+\s*=\s*'[^']*'"#,
+    ].map { try! NSRegularExpression(pattern: $0) }
+
+    private static let quoteElementRegex = try! NSRegularExpression(
+        pattern: #"(?is)<[a-z][^>]*\b(class\s*=\s*["'][^"']*\b(gmail_quote|gmail_extra|yahoo_quoted)\b|type\s*=\s*["']?cite\b)"#
+    )
+    private static let webPictureRegex = try! NSRegularExpression(
+        pattern: #"(?is)(<(img|source|input)\b[^>]*\b(src|srcset)\s*=\s*["']?\s*https:)|(url\(\s*["']?\s*https:)|(\sbackground\s*=\s*["']?\s*https:)"#
+    )
+    private static let imgTagRegex = try! NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: [.caseInsensitive])
+    private static let tinyAttrRegex = try! NSRegularExpression(pattern: #"\b(width|height)\s*=\s*["']?[0-2](px)?["'\s>/]"#, options: [.caseInsensitive])
+    private static let tinyStyleRegex = try! NSRegularExpression(pattern: #"(width|height)\s*:\s*[0-2](px)?\s*[;"']"#, options: [.caseInsensitive])
+    private static let hiddenStyleRegex = try! NSRegularExpression(pattern: #"display\s*:\s*none|visibility\s*:\s*hidden"#, options: [.caseInsensitive])
+    private static let documentPrefix = "<!doctype html><html><head><meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
+
     /// True for newsletters, receipts and other laid-out mail: several layout tables together with images or set backgrounds.
     /// A note someone typed in Gmail or Outlook is not, and reads better as plain text in the app's own type.
     public static func isDesigned(_ html: String) -> Bool {
-        let lower = html.lowercased()
-        let tables = lower.components(separatedBy: "<table").count - 1
+        var tables = 0
+        var searchStart = html.startIndex
+        while tables < 3, let range = html.range(of: "<table", options: .caseInsensitive, range: searchStart..<html.endIndex) {
+            tables += 1
+            searchStart = range.upperBound
+        }
         guard tables >= 3 else { return false }
-        return lower.contains("<img") || lower.contains("bgcolor") || lower.contains("background")
+        return html.range(of: "<img", options: .caseInsensitive) != nil
+            || html.range(of: "bgcolor", options: .caseInsensitive) != nil
+            || html.range(of: "background", options: .caseInsensitive) != nil
     }
 
     /// The email as a complete page for a web view with scripting off. Untrusted input: everything active is stripped here and
     /// then forbidden again by the page's content security policy, so neither layer is trusted alone.
     public static func document(for html: String) -> String {
-        var body = html
-        for pattern in [
-            #"(?is)<script\b.*?</script\s*>"#, #"(?is)<script\b[^>]*>"#,
-            #"(?is)<(iframe|object|embed|applet|frame|frameset)\b.*?</\1\s*>"#, #"(?is)<(iframe|object|embed|applet|frame|frameset)\b[^>]*>"#,
-            #"(?is)</?form\b[^>]*>"#, #"(?is)<base\b[^>]*>"#, #"(?is)<link\b[^>]*>"#,
-            #"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>"#,
-            // Inline handlers cannot run with scripting off, but there is no reason to keep them.
-            #"(?i)\son[a-z]+\s*=\s*"[^"]*""#, #"(?i)\son[a-z]+\s*=\s*'[^']*'"#,
-        ] {
-            body = body.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        let mutable = NSMutableString(string: html)
+        for regex in stripPatterns {
+            regex.replaceMatches(in: mutable, range: NSRange(location: 0, length: mutable.length), withTemplate: "")
         }
-        body = dropTrackingPixels(body)
+        let body = dropTrackingPixels(mutable as String)
         // A reply's quoted earlier mail is hidden, as in the plain-text view. A forward is the message itself, so it stays.
         let hideQuotes = body.range(of: "forwarded message", options: .caseInsensitive) == nil
         // The page's own class `wm-quotes` (set by the app when asked to Show quoted text) lifts the rule; nothing in an email can.
@@ -55,8 +80,8 @@ public enum BodyHTML {
     /// True when a page from `document(for:)` hides some quoted earlier mail, so the app can offer Show quoted text.
     public static func hidesQuotes(in page: String) -> Bool {
         guard page.contains("html:not(.wm-quotes)") else { return false }
-        let pattern = #"(?is)<[a-z][^>]*\b(class\s*=\s*["'][^"']*\b(gmail_quote|gmail_extra|yahoo_quoted)\b|type\s*=\s*["']?cite\b)"#
-        return page.range(of: pattern, options: .regularExpression) != nil
+        let ns = page as NSString
+        return quoteElementRegex.firstMatch(in: page, range: NSRange(location: 0, length: ns.length)) != nil
     }
 
     /// The page's rule for pictures when they may come from the web: over https, or written into the email itself.
@@ -74,22 +99,39 @@ public enum BodyHTML {
     /// True when the email has a picture that would come from the web (over https; nothing else would load), once tracking
     /// pixels are gone: an image, a set of image sources, or a background.
     public static func hasWebPictures(_ html: String) -> Bool {
-        let pattern = #"(?is)(<(img|source|input)\b[^>]*\b(src|srcset)\s*=\s*["']?\s*https:)|(url\(\s*["']?\s*https:)|(\sbackground\s*=\s*["']?\s*https:)"#
-        return dropTrackingPixels(html).range(of: pattern, options: .regularExpression) != nil
+        let target = html.hasPrefix(documentPrefix) ? html : dropTrackingPixels(html)
+        let ns = target as NSString
+        return webPictureRegex.firstMatch(in: target, range: NSRange(location: 0, length: ns.length)) != nil
     }
 
     /// Removes images that exist only to report an open: one or two pixels in either direction, or hidden outright.
     static func dropTrackingPixels(_ html: String) -> String {
-        guard let image = try? NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: [.caseInsensitive]) else { return html }
-        var out = html
         let ns = html as NSString
-        for match in image.matches(in: html, range: NSRange(location: 0, length: ns.length)).reversed() {
-            let tag = ns.substring(with: match.range).lowercased()
-            let tiny = tag.range(of: #"\b(width|height)\s*=\s*["']?[0-2](px)?["'\s>/]"#, options: .regularExpression) != nil
-                || tag.range(of: #"(width|height)\s*:\s*[0-2](px)?\s*[;"']"#, options: .regularExpression) != nil
-            let hidden = tag.range(of: #"display\s*:\s*none|visibility\s*:\s*hidden"#, options: .regularExpression) != nil
-            if tiny || hidden, let range = Range(match.range, in: out) { out.removeSubrange(range) }
+        let fullRange = NSRange(location: 0, length: ns.length)
+        var out: NSMutableString?
+        var lastEnd = 0
+        imgTagRegex.enumerateMatches(in: html, range: fullRange) { match, _, _ in
+            guard let match else { return }
+            let range = match.range
+            let isPixel = tinyAttrRegex.firstMatch(in: html, range: range) != nil
+                || tinyStyleRegex.firstMatch(in: html, range: range) != nil
+                || hiddenStyleRegex.firstMatch(in: html, range: range) != nil
+            if isPixel {
+                let builder = out ?? {
+                    let buffer = NSMutableString(capacity: ns.length)
+                    out = buffer
+                    return buffer
+                }()
+                if range.location > lastEnd {
+                    builder.append(ns.substring(with: NSRange(location: lastEnd, length: range.location - lastEnd)))
+                }
+                lastEnd = range.location + range.length
+            }
         }
-        return out
+        guard let out else { return html }
+        if lastEnd < ns.length {
+            out.append(ns.substring(from: lastEnd))
+        }
+        return out as String
     }
 }
