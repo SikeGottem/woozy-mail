@@ -1,4 +1,4 @@
-// Tests event alerts and task reminders with the fake notifier: what is set and when, replaced on a change, taken back when gone, declined and all-day events, the 48-hour window, quiet hours, Join only with a call, reminders only with a due time, and a click opening the right side.
+// Tests event alerts and task reminders with the fake notifier: what is set and when, replaced on a change, taken back when gone, declined and all-day events, the 48-hour window, quiet hours, Join only with a call, reminders only with a due time, the watch following calendar changes, and a click opening the right side.
 import Foundation
 import Testing
 import UserNotifications
@@ -64,7 +64,7 @@ private func makeAlerts(_ settings: AlertSettings = AlertSettings()) -> (Upcomin
         #expect(ScheduledAlert.joinURL(from: ["join": "http://meet.example.com/x"]) == nil, "only https")
     }
 
-    @Test func theRequestGoesOffAtTheRightMomentInAnyZone() throws {
+    @Test func theRequestCarriesItsMomentWithSydneysZone() throws {
         let alert = ScheduledAlert(id: "event:x", fireDate: at(hours: 2), title: "T", body: "B", target: .event(id: "x", start: at(hours: 2)))
         let trigger = try #require(alert.request().trigger as? UNCalendarNotificationTrigger)
         #expect(!trigger.repeats)
@@ -203,6 +203,21 @@ private struct FixedCalendar: CalendarSource {
     func delete(_ event: CalendarEvent) async throws { throw MailError("no") }
 }
 
+/// A calendar whose events can change between fetches.
+private final class ChangingCalendar: CalendarSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [CalendarEvent]
+    init(_ events: [CalendarEvent]) { held = events }
+    func set(_ events: [CalendarEvent]) { lock.withLock { held = events } }
+    func calendars() async throws -> [CalendarInfo] { [CalendarInfo(id: "cal", accountEmail: "me@example.com", title: "Work", isPrimary: true)] }
+    func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent] {
+        lock.withLock { held }.filter { $0.end > from && $0.start < to }
+    }
+    func create(_ draft: EventDraft, in calendar: CalendarInfo) async throws -> CalendarEvent { throw MailError("no") }
+    func update(_ event: CalendarEvent, to draft: EventDraft) async throws -> CalendarEvent { throw MailError("no") }
+    func delete(_ event: CalendarEvent) async throws { throw MailError("no") }
+}
+
 /// Today with fixed tasks: no file is read.
 private struct FixedTasks: TaskListSource {
     var tasks: [TodoItem]
@@ -230,5 +245,28 @@ private struct FixedTasks: TaskListSource {
         #expect(model.mode == .calendar)
         model.openFromAlert(.task(id: 7))
         #expect(model.mode == .tasks || model.mode == .home)
+    }
+
+    @Test func theWatchSetsAlertsAgainWhenTheCalendarChanges() async throws {
+        let source = ChangingCalendar([event("a"), event("b", start: at(hours: 5))])
+        let calendar = CalendarModel(source: source, clock: { now })
+        let model = AppModel(service: SampleMailService(now: now, draftDelay: .zero), calendar: calendar, clock: { now })
+        await calendar.refresh()
+        let fake = FakeNotifier()
+        model.alerts.notifier = fake
+        model.watchAlerts()
+        #expect(fake.scheduled.map(\.id).sorted() == ["event:cal/a", "event:cal/b"])
+
+        // b is deleted elsewhere: the next fetch takes its alert back.
+        source.set([event("a")])
+        await calendar.refresh()
+        for _ in 0..<20 where fake.removed.isEmpty { await Task.yield() }
+        #expect(fake.removed == ["event:cal/b"])
+
+        // a moves: the watch was set again, so its alert moves too.
+        source.set([event("a", start: at(hours: 6))])
+        await calendar.refresh()
+        for _ in 0..<20 where fake.scheduled.count < 3 { await Task.yield() }
+        #expect(fake.scheduled.last?.fireDate == at(hours: 6).addingTimeInterval(-600))
     }
 }
