@@ -390,3 +390,13 @@ private func signedInProvider(_ http: FakeHTTP, tokens: HTTPResponse...) -> Outl
     #expect(files.first?["contentBytes"] as? String == Data("hello".utf8).base64EncodedString())
     #expect(files.first?["@odata.type"] as? String == "#microsoft.graph.fileAttachment")
 }
+
+@Test func outlookKeepsTheQuotedEarlierMailItCuts() {
+    let reply = "Yes, Friday works.\n\n________________________________\nFrom: Sam Example <sam@example.test>\nSent: Thursday\nSubject: Friday?\n\nAre you free Friday?"
+    #expect(OutlookBodyCleaner.clean(reply, isHTML: false) == "Yes, Friday works.")
+    #expect(OutlookBodyCleaner.quoted(reply, isHTML: false)?.contains("Are you free Friday?") == true)
+    #expect(OutlookBodyCleaner.quoted("Just a note.", isHTML: false) == nil)
+    let html = #"<div>Yes.</div><div id="divRplyFwdMsg">From: Sam</div><div>Are you free Friday?</div>"#
+    #expect(OutlookBodyCleaner.clean(html, isHTML: true) == "Yes.")
+    #expect(OutlookBodyCleaner.quoted(html, isHTML: true)?.contains("Are you free Friday?") == true)
+}
