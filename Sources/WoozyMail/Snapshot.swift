@@ -1259,8 +1259,8 @@ func stageCases() -> [StageCase] {
             model.projects.openSheet(.edit(id: 1))
         },
     ]
-    // Invitation cards and the calendar card's answers (InviteStages.swift).
-    return cases + inviteStageCases() + themedCases(cases)
+    // Invitation cards and the calendar card's answers (InviteStages.swift), and quick add with the series questions.
+    return cases + inviteStageCases() + calendarQuickStageCases() + themedCases(cases)
 }
 
 /// The Tasks screen on the shared task database, made new in a temporary folder each time (never the app's own folder or the

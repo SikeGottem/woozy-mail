@@ -38,7 +38,8 @@ final class SampleCalendarSource: CalendarSource, @unchecked Sendable {
                                         start: start, end: end, isAllDay: allDay, location: place, notes: notes,
                                         webURL: URL(string: "https://calendar.example/event/\(id)"), isRecurring: repeats,
                                         originalStart: nil, isFree: free, guestCount: guests,
-                                        myResponse: response ?? (guests > 0 ? "accepted" : nil), meetingURL: meet.flatMap(URL.init(string:))))
+                                        myResponse: response ?? (guests > 0 ? "accepted" : nil), meetingURL: meet.flatMap(URL.init(string:)),
+                                        seriesID: repeats ? "series-\(info.id)-\(title)" : nil))
         }
         for week in [-1, 0, 1] {
             let shift = week * 7
@@ -120,6 +121,23 @@ final class SampleCalendarSource: CalendarSource, @unchecked Sendable {
                 events[index].myResponse = answer.rawValue
             }
         }
+    }
+
+    /// A repeating sample event can be changed or deleted one, from one on, or all at once, in memory.
+    func scopes(for event: CalendarEvent) -> [SeriesScope] {
+        event.isRecurring && event.seriesID != nil ? [.single, .future, .all] : [.single]
+    }
+
+    func update(_ event: CalendarEvent, to draft: EventDraft, scope: SeriesScope) async throws -> CalendarEvent {
+        guard scope != .single else { return try await update(event, to: draft) }
+        return lock.withLock {
+            events = events.map { event.reaches($0, scope: scope) ? CalendarModel.applying(draft, from: event, to: $0) : $0 }
+            return CalendarModel.applying(draft, from: event, to: event)
+        }
+    }
+
+    func delete(_ event: CalendarEvent, scope: SeriesScope) async throws {
+        lock.withLock { events.removeAll { event.reaches($0, scope: scope) } }
     }
 
     /// An event the sample mail added, so it is still there after the next fetch.

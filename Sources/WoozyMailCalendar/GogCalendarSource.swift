@@ -69,8 +69,51 @@ public struct GogCalendarSource: CalendarSource {
     }
 
     public func delete(_ event: CalendarEvent) async throws {
+        try await delete(event, scope: .single)
+    }
+
+    /// All three for an occurrence whose series and own date are known; otherwise only this one, as before.
+    public func scopes(for event: CalendarEvent) -> [SeriesScope] {
+        guard event.isRecurring, let series = event.seriesID, !series.isEmpty else { return [.single] }
+        let dated = event.originalStart?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        return dated ? [.single, .future, .all] : [.single]
+    }
+
+    /// A change to this occurrence, this and later ones, or all of them. For all of them with new times, the series' own first
+    /// date is read and moved by the same amount, so earlier occurrences are never dropped.
+    public func update(_ event: CalendarEvent, to draft: EventDraft, scope: SeriesScope) async throws -> CalendarEvent {
+        guard event.isRecurring, scope != .single else { return try await update(event, to: draft) }
+        guard scopes(for: event).contains(scope) else { throw MailError("Google Calendar can't change that many of this event's repeats from here.") }
+        let account = try account()
+        var times: (start: Date, end: Date)?
+        if scope == .all, Self.timesChanged(event, draft) {
+            let series = event.seriesID ?? ""
+            let result = try await run(Self.eventArguments(calendarID: event.calendarID, eventID: series, account: account), failure: "Couldn't read the repeating event")
+            guard let first = Self.parseReply(result.stdout, calendar: event.calendarID, account: accountEmail) else {
+                throw MailError("Google Calendar's copy of the repeating event couldn't be read, so nothing was changed.")
+            }
+            times = Self.seriesTimes(first: first, occurrence: event, draft: draft)
+        }
+        let arguments = try Self.updateArguments(event, draft: draft, account: account, scope: scope, seriesTimes: times)
+        _ = try await run(arguments, failure: "Couldn't change the events")
+        // Google answers with the series, not this occurrence: what is drawn is the draft, and a fetch brings the rest.
+        var changed = event
+        changed.title = GogCalendarBridge.oneLine(draft.title, limit: 200)
+        changed.start = draft.start
+        changed.end = draft.end
+        changed.isAllDay = draft.isAllDay
+        changed.location = draft.location.isEmpty ? nil : draft.location
+        changed.notes = draft.notes.isEmpty ? nil : draft.notes
+        changed.isFree = draft.showAsFree
+        return changed
+    }
+
+    public func delete(_ event: CalendarEvent, scope: SeriesScope) async throws {
+        guard !event.isRecurring || scope == .single || scopes(for: event).contains(scope) else {
+            throw MailError("Google Calendar can't delete that many of this event's repeats from here.")
+        }
         do {
-            _ = try await run(try Self.deleteArguments(event, account: account()), failure: "Couldn't delete the event")
+            _ = try await run(try Self.deleteArguments(event, account: account(), scope: scope), failure: "Couldn't delete the event")
         } catch where Self.isAlreadyGone(error) {
             // Google no longer has it (deleted on another device, or a moment ago): that is what was asked for.
         }
@@ -139,17 +182,52 @@ public struct GogCalendarSource: CalendarSource {
     /// Every field is sent, an empty place or notes clearing the old one, so the draft is exactly what the event becomes. gog's update
     /// has no notification flag, and no attendees are ever passed. For one occurrence of a repeating event, `--scope=single` with the
     /// occurrence's original start.
-    static func updateArguments(_ event: CalendarEvent, draft: EventDraft, account: String) throws -> [String] {
+    ///
+    /// With `scope` past one occurrence the series is named instead. For all of them the times go only when `seriesTimes` gives
+    /// them (the series' own first date, moved); otherwise they are left out, so the series keeps where it starts.
+    static func updateArguments(_ event: CalendarEvent, draft: EventDraft, account: String, scope: SeriesScope = .single,
+                                seriesTimes: (start: Date, end: Date)? = nil) throws -> [String] {
         let fields = try Fields(draft)
         var arguments = ["calendar", "update", "--account=\(account)", "--json", "--no-input", "--summary=\(fields.title)"]
-        arguments += fields.timeArguments
+        if scope == .all && event.isRecurring {
+            if let seriesTimes {
+                guard seriesTimes.end > seriesTimes.start else { throw MailError("The event has to end after it starts.") }
+                arguments += timeArguments(start: seriesTimes.start, end: seriesTimes.end, isAllDay: draft.isAllDay)
+            }
+        } else {
+            arguments += fields.timeArguments
+        }
         arguments += ["--location=\(fields.location)", "--description=\(fields.notes)"]
-        // Never a repeat rule or a Meet link: a change goes to one occurrence. An alert only when one is picked, and busy or free
-        // only when it differs from the event.
+        // Never a repeat rule or a Meet link. An alert only when one is picked, and busy or free only when it differs from the event.
         if let reminder = draft.reminder { arguments.append("--reminder=\(reminder.flag)") }
         if draft.showAsFree != event.isFree { arguments.append(draft.showAsFree ? "--transparency=free" : "--transparency=busy") }
-        arguments += try scopeArguments(event, doing: "changed")
-        return arguments + ["--", event.calendarID, event.eventID]
+        let scoped = try scopeArguments(event, scope: scope, doing: "changed")
+        return arguments + scoped.flags + ["--", event.calendarID, scoped.target]
+    }
+
+    /// Reads one event (here, a repeating event's series) by id.
+    static func eventArguments(calendarID: String, eventID: String, account: String) -> [String] {
+        ["calendar", "event", "--account=\(account)", "--json", "--", calendarID, eventID]
+    }
+
+    /// True when the draft moves or resizes the occurrence, or turns all day on or off.
+    static func timesChanged(_ event: CalendarEvent, _ draft: EventDraft) -> Bool {
+        draft.start != event.start || draft.end != event.end || draft.isAllDay != event.isAllDay
+    }
+
+    /// The series' new times when one occurrence was moved and the change goes to all of them: the series' first day moved by as
+    /// many days as the occurrence was, at the occurrence's new time of day and length. All day keeps whole days.
+    static func seriesTimes(first: CalendarEvent, occurrence: CalendarEvent, draft: EventDraft) -> (start: Date, end: Date) {
+        let calendar = Sydney.calendar
+        let shift = calendar.dateComponents([.day], from: calendar.startOfDay(for: occurrence.start), to: calendar.startOfDay(for: draft.start)).day ?? 0
+        let firstDay = calendar.date(byAdding: .day, value: shift, to: calendar.startOfDay(for: first.start)) ?? first.start
+        if draft.isAllDay {
+            let days = max(1, calendar.dateComponents([.day], from: calendar.startOfDay(for: draft.start), to: calendar.startOfDay(for: draft.end)).day ?? 1)
+            return (firstDay, calendar.date(byAdding: .day, value: days, to: firstDay) ?? firstDay)
+        }
+        let clock = calendar.dateComponents([.hour, .minute], from: draft.start)
+        let start = calendar.date(bySettingHour: clock.hour ?? 0, minute: clock.minute ?? 0, second: 0, of: firstDay) ?? firstDay
+        return (start, start.addingTimeInterval(draft.end.timeIntervalSince(draft.start)))
     }
 
     /// Only the times, and the scope for one occurrence of a repeating event. gog changes just the fields it is given, so the
@@ -158,21 +236,36 @@ public struct GogCalendarSource: CalendarSource {
         guard end > start else { throw MailError("The event has to end after it starts.") }
         var arguments = ["calendar", "update", "--account=\(account)", "--json", "--no-input"]
         arguments += timeArguments(start: start, end: end, isAllDay: event.isAllDay)
-        arguments += try scopeArguments(event, doing: "moved")
-        return arguments + ["--", event.calendarID, event.eventID]
+        let scoped = try scopeArguments(event, scope: .single, doing: "moved")
+        return arguments + scoped.flags + ["--", event.calendarID, scoped.target]
     }
 
     /// `--force` skips the confirmation and `--no-input` makes gog fail instead of waiting on a prompt.
-    static func deleteArguments(_ event: CalendarEvent, account: String) throws -> [String] {
-        ["calendar", "delete", "--account=\(account)", "--force", "--no-input", "--json"] + (try scopeArguments(event, doing: "deleted")) + ["--", event.calendarID, event.eventID]
+    static func deleteArguments(_ event: CalendarEvent, account: String, scope: SeriesScope = .single) throws -> [String] {
+        let scoped = try scopeArguments(event, scope: scope, doing: "deleted")
+        return ["calendar", "delete", "--account=\(account)", "--force", "--no-input", "--json"] + scoped.flags + ["--", event.calendarID, scoped.target]
     }
 
-    private static func scopeArguments(_ event: CalendarEvent, doing verb: String) throws -> [String] {
-        guard event.isRecurring else { return [] }
-        guard let original = event.originalStart?.trimmingCharacters(in: .whitespacesAndNewlines), !original.isEmpty else {
-            throw MailError("This repeating event's own date isn't known, so it wasn't \(verb). Changing it could affect every repeat.")
+    /// The scope flags and the event id to name. gog's own default scope is all, so an occurrence of a repeating event always
+    /// says its scope. Only this one names the occurrence itself, as it always has; this and following, and all of them, name
+    /// the series (gog cuts the series at the original start for this and following).
+    static func scopeArguments(_ event: CalendarEvent, scope: SeriesScope, doing verb: String) throws -> (flags: [String], target: String) {
+        guard event.isRecurring else { return ([], event.eventID) }
+        let series = event.seriesID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let original = event.originalStart?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        switch scope {
+        case .all:
+            guard let series else { throw MailError("This repeating event's series isn't known, so nothing was \(verb). Try again after a refresh.") }
+            return (["--scope=all"], series)
+        case .single, .future:
+            guard let original else {
+                throw MailError("This repeating event's own date isn't known, so it wasn't \(verb). Changing it could affect every repeat.")
+            }
+            if scope == .future && series == nil {
+                throw MailError("This repeating event's series isn't known, so nothing was \(verb). Try again after a refresh.")
+            }
+            return (["--scope=\(scope.rawValue)", "--original-start=\(original)"], scope == .future ? (series ?? event.eventID) : event.eventID)
         }
-        return ["--scope=single", "--original-start=\(original)"]
     }
 
     /// A draft checked and cleaned, with its time flags worked out.
@@ -266,9 +359,9 @@ public struct GogCalendarSource: CalendarSource {
             isFree: (object["transparency"] as? String) == "transparent",
             guestCount: guests.filter { ($0["self"] as? Bool) != true }.count,
             myResponse: me?["responseStatus"] as? String,
-            meetingURL: meetingURL(object, place: place, notes: notes), alertMinutes: alertMinutes(object))
+            meetingURL: meetingURL(object, place: place, notes: notes), alertMinutes: alertMinutes(object),
+            seriesID: recurring ? (object["recurringEventId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
         event.iCalUID = (object["iCalUID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        event.recurringEventID = recurring ? object["recurringEventId"] as? String : nil
         return event
     }
 
@@ -378,4 +471,8 @@ public struct GogCalendarSource: CalendarSource {
         }
         return result
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

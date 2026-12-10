@@ -379,6 +379,7 @@ final class KeyMonitor {
             case "r": return .commandR
             case "z": return .commandZ
             case "f": return .commandF
+            case "d": return .commandD
             case "[": return .commandLeftBracket
             case "]": return .commandRightBracket
             default: return nil

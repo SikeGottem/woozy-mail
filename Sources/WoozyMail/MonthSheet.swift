@@ -180,6 +180,7 @@ private struct MonthLine: View {
         .onHover { hovering = $0 }
         .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
         .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")
+        .eventMenu(model, event)
         .accessibilityLabel("\(event.title), \(event.isAllDay ? "all day" : clockTime(event.start))\(look.spoken.map { ", \($0)" } ?? "")")
     }
 }

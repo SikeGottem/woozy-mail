@@ -366,6 +366,9 @@ struct WeekSheet: View {
     /// beside it say the same), then New event's word, then the view switch (D, W and M still work).
     private var toolbar: some View {
         ViewThatFits(in: .horizontal) {
+            // The quick-add line goes first when room runs short, after the title.
+            toolbarRow(title: true, picker: true, word: true, quick: true)
+            toolbarRow(title: false, picker: true, word: true, quick: true)
             toolbarRow(title: true, picker: true, word: true)
             toolbarRow(title: false, picker: true, word: true)
             toolbarRow(title: false, picker: true, word: false)
@@ -377,7 +380,7 @@ struct WeekSheet: View {
         }
     }
 
-    private func toolbarRow(title: Bool, picker: Bool, word: Bool, gap: CGFloat = Space.m, arrows: IconButton.Size = .regular) -> some View {
+    private func toolbarRow(title: Bool, picker: Bool, word: Bool, quick: Bool = false, gap: CGFloat = Space.m, arrows: IconButton.Size = .regular) -> some View {
         let tight = compact || shared
         return HStack(spacing: gap) {
             HStack(spacing: Space.s) {
@@ -394,6 +397,7 @@ struct WeekSheet: View {
                 }
             }
             Spacer(minLength: 0)
+            if quick { QuickAddField(model: model) }
             let atToday = calendar.showsToday && calendar.isAligned
             TextButton(title: Verb.today, tone: .quiet, size: .regular, help: Verb.help(calendar.span == .day ? Verb.today : "This \(calendar.span.noun)", key: "T")) { calendar.showToday() }
                 // Drawn only while another period is on show; its room is kept, so the arrows never move.
@@ -1321,6 +1325,7 @@ private struct EventBlock: View {
             .onTapGesture { calendar.open(event) }
             .gesture(drag(.move), isEnabled: changeable)
             .help("\(event.title), \(eventTimeWords(event, now: calendar.now))\(event.location.map { ", \($0)" } ?? "")")
+            .eventMenu(model, event)
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(event.title), \(clockTime(event.start)) to \(clockTime(event.end))\(event.location.map { ", \($0)" } ?? "")\(event.meetingURL == nil ? "" : ", video call")\(look.spoken.map { ", \($0)" } ?? "")")
@@ -1395,6 +1400,7 @@ private struct EventChip: View {
         .onHover { hovering = $0 }
         .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
         .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")
+        .eventMenu(model, event)
         .accessibilityLabel("\(event.title), all day\(look.spoken.map { ", \($0)" } ?? "")")
     }
 }
@@ -1663,7 +1669,15 @@ struct EventFormCard: View {
                     Text(problem).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true)
                         .padding(.top, Space.m)
                 }
-                footer(current).padding(.top, Space.l)
+                Group {
+                    if let question = current.asking {
+                        SeriesAnswers(question: question, answer: { scope in commitTimes(); Task { await calendar.answer(scope) } },
+                                      cancel: { calendar.cancelQuestion() })
+                    } else {
+                        footer(current)
+                    }
+                }
+                .padding(.top, Space.l)
             }
             .floatingCard(width: EventCardFrame.width)
             .modifier(Shake(travel: shakes))
@@ -1825,7 +1839,7 @@ struct EventFormCard: View {
         let info = calendar.calendars.first { $0.id == current.calendarID }
         let colour = ink.calendarMark(Color(hex: info?.colorHex ?? "#888888"))
         let name = info?.title ?? "Calendar"
-        let tail = ", just you" + (current.editing?.isRecurring == true ? ", this time only" : "")
+        let tail = ", just you" + (current.editing.map(repeatWords) ?? "")
         return Group {
             if current.editing == nil, calendar.editable.count > 1 {
                 Dropdown(title: name, dot: colour, tail: tail, label: "Calendar") {
@@ -1848,6 +1862,12 @@ struct EventFormCard: View {
             }
         }
         .help("Nobody is invited. Add guests in Google Calendar.")
+    }
+
+    /// ", repeats" when Save will ask which of its events to change; ", this time only" when only this one can be.
+    private func repeatWords(_ event: CalendarEvent) -> String {
+        guard event.isRecurring else { return "" }
+        return calendar.seriesQuestion(for: event, deleting: false) == nil ? ", this time only" : ", repeats"
     }
 
     /// The optional lines that have a value or were just added, in a fixed order.
@@ -2009,10 +2029,10 @@ struct EventFormCard: View {
             }
             Spacer(minLength: Space.s)
             if let event = current.editing {
-                // Never a filled button. A repeating event loses only this day.
-                TextButton(title: event.isRecurring ? Verb.deleteThisOne : Verb.delete, tone: .destructive, help: "Delete, with Undo, ⌫") {
-                    calendar.closeForm()
-                    calendar.delete(event)
+                // Never a filled button. A repeating event asks which of its events; one that can only lose this day says so.
+                let asks = calendar.seriesQuestion(for: event, deleting: true) != nil
+                TextButton(title: event.isRecurring && !asks ? Verb.deleteThisOne : Verb.delete, tone: .destructive, help: "Delete, with Undo, ⌫") {
+                    calendar.requestDelete(event)
                 }
             }
         }

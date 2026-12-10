@@ -158,6 +158,8 @@ final class AppModel {
         case searchAll(String)
         case filter(ListFilter)
         case newEvent, today, stepPeriod(Int), span(CalendarSpan), toggleCalendar(String), refreshCalendar
+        /// A new event's form filled in from the typed words (AppModel+QuickAdd.swift).
+        case quickAdd(String)
         case showMail, showCalendar, goTo(Date), openEvent(String), keys, resumeReply(String)
         case showHome
         case showTasks, openProject(Int)
@@ -169,7 +171,7 @@ final class AppModel {
         /// True for what acts on the calendar, so running it from the mail side brings the calendar forward first.
         var isCalendar: Bool {
             switch self {
-            case .newEvent, .today, .stepPeriod, .span, .toggleCalendar, .refreshCalendar, .showCalendar, .goTo, .openEvent: true
+            case .newEvent, .quickAdd, .today, .stepPeriod, .span, .toggleCalendar, .refreshCalendar, .showCalendar, .goTo, .openEvent: true
             default: false
             }
         }
@@ -218,6 +220,7 @@ final class AppModel {
         case up, down, j, k, returnKey, escape, t, r, e, slash
         case commandK, commandReturn, commandR, commandZ
         case left, right, n, d, w, m, delete, h
+        case commandD
         case commandLeftBracket, commandRightBracket
         case s, u, f, b
         case question, commandF
@@ -2291,6 +2294,10 @@ final class AppModel {
         case .mail: mailCommandItems
         case .home: homeCommandItems
         }
+        // Typed words that say when make a new event from any side; the calendar's own list places it itself.
+        if mode != .calendar, let quick = quickAddCommandItem {
+            if case .searchAll = items.last?.action { items.insert(quick, at: items.count - 1) } else { items.append(quick) }
+        }
         // Theme entries go before the last "Search all mail for…", which always comes last.
         let themes = themeCommandItems(query: commandQuery)
         if case .searchAll = items.last?.action { items.insert(contentsOf: themes, at: items.count - 1) } else { items += themes }
@@ -2412,6 +2419,7 @@ final class AppModel {
             searchAllMail()
         case .filter(let picked): filter = picked
         case .newEvent: newEvent()
+        case .quickAdd(let text): quickAdd(text)
         case .today: calendar.showToday()
         case .stepPeriod(let n): calendar.step(n)
         case .span(let span): calendar.setSpan(span)

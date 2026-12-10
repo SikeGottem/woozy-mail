@@ -177,7 +177,7 @@ extension AppModel.CommandItem {
         case .forward: "arrowshape.turn.up.right"
         case .snooze: "clock"
         case .searchAll: "magnifyingglass"
-        case .newEvent: "calendar.badge.plus"
+        case .newEvent, .quickAdd: "calendar.badge.plus"
         case .stepPeriod(let step): step < 0 ? "chevron.left" : "chevron.right"
         case .toggleCalendar: "eye"
         case .today, .span, .showCalendar, .goTo, .openEvent: "calendar"

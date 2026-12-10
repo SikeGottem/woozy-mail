@@ -37,6 +37,8 @@ final class CalendarModel {
         var error: String?
         /// What the form held when it opened, so a click outside it only closes it when nothing was changed.
         var opened: Values?
+        /// Asked on Save or Delete of one occurrence of a repeating event: which of its events. Nil while not asking.
+        var asking: SeriesQuestion?
 
         struct Values: Equatable {
             var title: String, start: Date, end: Date, isAllDay: Bool, calendarID: String, location: String, notes: String
@@ -185,6 +187,8 @@ final class CalendarModel {
             if allDaySlot != run { allDaySlot = run }
         }
     }
+    /// What is typed in the toolbar's quick-add line (CalendarQuickViews.swift).
+    var quickAddText = ""
     /// True while `save()` runs, so two quick saves cannot both write.
     @ObservationIgnored private var saving = false
     /// Where a new timed event being filled in will sit. Changes only when its times do, not as its title is typed, so the
@@ -943,7 +947,7 @@ final class CalendarModel {
         calendars = shown.sorted { $0.isPrimary != $1.isPrimary ? $0.isPrimary : $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         // A delete still waiting out its Undo time stays gone; a move or change still in its Undo time keeps its new times.
         // A new event still on its way to Google stays drawn.
-        events = fetched.filter { pendingDeletes[$0.id] == nil && !isGone($0.id) }.map { pendingWrites[$0.id] ?? $0 } + beingMade.values
+        events = fetched.filter { pendingDeletes[$0.id] == nil && !isGone($0.id) && !isHeldBySeriesDelete($0) }.map { pendingWrites[$0.id] ?? $0 } + beingMade.values
         loaded = (from, to)
         fetchedAt = now
         if let selected { self.selected = events.first { $0.id == selected.id } }
@@ -1320,6 +1324,11 @@ final class CalendarModel {
         var location = ""
         var notes = ""
         var accountEmail: String?
+        /// How it repeats, from a quick-add line ("standup weekdays 9am").
+        var repeatRule: RepeatRule?
+        /// The calendar it goes in, when it can be written to (Duplicate keeps the event's own); else the usual rule.
+        var calendarID: String?
+        var showAsFree = false
     }
 
     /// The calendar a new event from an email goes to: the primary one of the account the email came to (the Freelance account
@@ -1338,12 +1347,13 @@ final class CalendarModel {
     /// Opens the form for a new event filled in from an email. It counts as typed: a click elsewhere never loses it.
     func openNew(prefilling fill: Prefill) {
         if let form, form.isDirty { refuse(); return }
-        guard let target = home(forAccount: fill.accountEmail) else {
+        guard let target = editable.first(where: { $0.id == fill.calendarID }) ?? home(forAccount: fill.accountEmail) else {
             toast("None of your calendars can be changed from here.", nil, .seconds(4), nil)
             return
         }
         var made = Form(editing: nil, title: fill.title, start: fill.start, end: fill.end, isAllDay: fill.isAllDay, calendarID: target.id,
-                        location: fill.location, notes: fill.notes)
+                        location: fill.location, notes: fill.notes, showAsFree: fill.showAsFree)
+        made.repeatRule = fill.repeatRule
         made.opened = Form(start: fill.start, end: fill.end, isAllDay: fill.isAllDay, calendarID: target.id).values
         instantly {
             if selected != nil { selected = nil }
@@ -1353,13 +1363,13 @@ final class CalendarModel {
     }
 
     /// Runs `change` with every animation switched off, so what it changes is drawn in its new place on the next frame.
-    private func instantly(_ change: () -> Void) {
+    func instantly(_ change: () -> Void) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction, change)
     }
 
-    private func refuse() { refusedSerial += 1 }
+    func refuse() { refusedSerial += 1 }
 
     static func nextHalfHour(after date: Date) -> Date {
         let seconds = date.timeIntervalSinceReferenceDate
@@ -1550,9 +1560,15 @@ final class CalendarModel {
 
     /// Save in the form: the new or changed event shows at once and the form closes, then it is written to Google Calendar.
     /// If the write fails the grid goes back and the form opens again with what was typed. Invites nobody.
-    func save() async {
+    func save(scope: SeriesScope? = nil) async {
         // One save at a time: a second call while the first waits for the connection returns at once, so nothing is made twice.
         guard let form, !saving else { return }
+        // While it asks which events to delete, Save does nothing; while it asks which to change, Save is its first answer.
+        var scope = scope
+        if let asking = form.asking {
+            if asking.deleting { return }
+            scope = scope ?? .single
+        }
         saving = true
         defer { saving = false }
         // A save never goes nowhere: with no connection to Google yet, the form says so and keeps what was typed.
@@ -1578,9 +1594,20 @@ final class CalendarModel {
         let draft = EventDraft(title: title, start: start, end: end, isAllDay: form.isAllDay, location: form.location, notes: form.notes,
                                repeatRule: editing ? nil : form.repeatRule, reminder: form.reminder, withMeet: !editing && form.withMeet,
                                showAsFree: form.showAsFree)
+        // One occurrence of a repeating event: which of its events, asked in the form before anything is written.
+        if let old = form.editing, scope == nil, let question = seriesQuestion(for: old, deleting: false) {
+            self.form?.asking = question
+            return
+        }
+        var closed = form
+        closed.asking = nil
         self.form = nil
         if let old = form.editing {
-            await writeChange(old, to: draft, from: form)
+            if let scope, scope != .single, let source {
+                await writeSeriesChange(old, to: draft, from: closed, scope: scope, source: source)
+            } else {
+                await writeChange(old, to: draft, from: closed)
+            }
         } else {
             // An event added to a calendar that was switched off would vanish from the grid: that calendar comes back on.
             let wasHidden = hidden.contains(target.id)
@@ -1701,7 +1728,7 @@ final class CalendarModel {
     /// A write that failed after its form closed: the form comes back with what was typed and the reason, unless another form is
     /// open by now. With the mail side on show (or another form open) a toast says what failed, with a button to the calendar
     /// and the form, and the mode switch's dot turns red until the form is closed.
-    private func reopen(_ form: Form, because error: Error, doing verb: String) {
+    func reopen(_ form: Form, because error: Error, doing verb: String) {
         var again = form
         again.error = error.localizedDescription
         let putBack = self.form == nil
@@ -1742,8 +1769,8 @@ final class CalendarModel {
     /// True while a new event is drawn but has not reached Google yet.
     func isBeingMade(_ event: CalendarEvent) -> Bool { beingMade[event.id] != nil }
 
-    /// Writes on their way to Google right now: a move, a change, an Undo or a new event.
-    private(set) var writesInFlight = 0
+    /// Writes on their way to Google right now: a move, a change, an Undo or a new event. Set only around a write.
+    var writesInFlight = 0
 
     /// True while something has not reached Google yet: a delete in its Undo time, or a write on its way.
     var hasPending: Bool { !pendingDeletes.isEmpty || writesInFlight > 0 }
@@ -1763,11 +1790,16 @@ final class CalendarModel {
     /// The events whose delete is waiting, so a flush can send them.
     private var deletedEvents: [String: CalendarEvent] = [:]
 
-    /// Delete: the event leaves the grid at once and Google is told after the Undo time.
-    func delete(_ event: CalendarEvent) {
+    /// Delete: the event leaves the grid at once and Google is told after the Undo time. With a scope past one occurrence, the
+    /// loaded occurrences it reaches leave with it, and Undo brings them all back.
+    func delete(_ event: CalendarEvent, scope: SeriesScope = .single) {
         guard canChange(event), pendingDeletes[event.id] == nil else { return }
-        events.removeAll { $0.id == event.id }
-        if selected?.id == event.id { selected = nil }
+        let along = scope == .single ? [] : events.filter { $0.id != event.id && event.reaches($0, scope: scope) }
+        let leaving = Set(along.map(\.id) + [event.id])
+        events.removeAll { leaving.contains($0.id) }
+        if let open = selected, leaving.contains(open.id) { selected = nil }
+        deletedScopes[event.id] = scope
+        deletedAlong[event.id] = along
         guard deleteGrace != .zero else {
             Task { await commitDelete(event) }
             return
@@ -1779,7 +1811,7 @@ final class CalendarModel {
             guard !Task.isCancelled else { return }
             await self?.commitDelete(event)
         }
-        toast("Deleted \(event.title)", "Undo", grace + .milliseconds(400)) { [weak self] in self?.undoDelete(event) }
+        toast(SeriesQuestion.deletedWords(event.title, scope: scope), "Undo", grace + .milliseconds(400)) { [weak self] in self?.undoDelete(event) }
     }
 
     private func undoDelete(_ event: CalendarEvent) {
@@ -1787,23 +1819,42 @@ final class CalendarModel {
         task.cancel()
         pendingDeletes[event.id] = nil
         deletedEvents[event.id] = nil
+        deletedScopes[event.id] = nil
         events.append(event)
+        events += deletedAlong.removeValue(forKey: event.id) ?? []
         toast("Back in your calendar", nil, .seconds(2.6), nil)
     }
 
     private func commitDelete(_ event: CalendarEvent) async {
         pendingDeletes[event.id] = nil
         deletedEvents[event.id] = nil
-        gone[event.id] = now
+        let scope = deletedScopes.removeValue(forKey: event.id) ?? .single
+        let along = deletedAlong.removeValue(forKey: event.id) ?? []
+        for id in along.map(\.id) + [event.id] { gone[id] = now }
         do {
             // No source (the accounts are being read again) is a failure, never a quiet success.
             guard let source else { throw MailError("The calendar is still loading. Try again in a moment.") }
-            try await source.delete(event)
-            gone[event.id] = now
+            try await source.delete(event, scope: scope)
+            for id in along.map(\.id) + [event.id] { gone[id] = now }
+            // Occurrences outside the loaded days are gone too; a fetch shows the series as Google now has it.
+            if scope != .single { Task { await refresh() } }
         } catch {
-            gone[event.id] = nil
+            for id in along.map(\.id) + [event.id] { gone[id] = nil }
             events.append(event)
+            events += along
             toast(Self.failure("Couldn't delete it", error), nil, .seconds(5), nil)
+        }
+    }
+
+    /// How far each waiting delete reaches, and the loaded occurrences that left the grid with it, by the deleted event's id.
+    private var deletedScopes: [String: SeriesScope] = [:]
+    private var deletedAlong: [String: [CalendarEvent]] = [:]
+
+    /// True for an occurrence that a delete still in its Undo time reaches, so a fetch never draws it back.
+    private func isHeldBySeriesDelete(_ event: CalendarEvent) -> Bool {
+        deletedEvents.contains { id, deleted in
+            let scope = deletedScopes[id] ?? .single
+            return scope != .single && deleted.reaches(event, scope: scope)
         }
     }
 
@@ -1853,6 +1904,7 @@ final class CalendarModel {
             cancelledDrag = dragKey
             return true
         }
+        if form?.asking != nil { form?.asking = nil; return true }
         if form != nil { discardForm(); return true }
         if selected != nil { selected = nil; return true }
         return false

@@ -52,16 +52,23 @@ public struct CalendarEvent: Codable, Hashable, Identifiable, Sendable {
     public var alertMinutes: Int?
     /// Google's iCalUID: the UID an invitation email's calendar file carries, so the two can be matched. Missing in older caches.
     public var iCalUID: String? = nil
-    /// For one time of a repeating event, the repeating event's own id: an answer to the whole series goes to it.
+    /// For one time of a repeating event, Google's id of the whole series (`recurringEventId`): an answer to the whole series,
+    /// or a change to this and later ones or all of them, goes to it. Missing in caches from before it was read.
     public var recurringEventID: String? = nil
+    /// The same series id, by the name the series edits use.
+    public var seriesID: String? {
+        get { recurringEventID }
+        set { recurringEventID = newValue }
+    }
 
     public init(id: String, eventID: String, calendarID: String, accountEmail: String, title: String, start: Date, end: Date, isAllDay: Bool,
                 location: String? = nil, notes: String? = nil, webURL: URL? = nil, isRecurring: Bool = false, originalStart: String? = nil,
-                isFree: Bool = false, guestCount: Int = 0, myResponse: String? = nil, meetingURL: URL? = nil, alertMinutes: Int? = nil) {
+                isFree: Bool = false, guestCount: Int = 0, myResponse: String? = nil, meetingURL: URL? = nil, alertMinutes: Int? = nil,
+                seriesID: String? = nil) {
         self.id = id; self.eventID = eventID; self.calendarID = calendarID; self.accountEmail = accountEmail; self.title = title
         self.start = start; self.end = end; self.isAllDay = isAllDay; self.location = location; self.notes = notes; self.webURL = webURL
         self.isRecurring = isRecurring; self.originalStart = originalStart; self.isFree = isFree; self.guestCount = guestCount
-        self.myResponse = myResponse; self.meetingURL = meetingURL; self.alertMinutes = alertMinutes
+        self.myResponse = myResponse; self.meetingURL = meetingURL; self.alertMinutes = alertMinutes; self.recurringEventID = seriesID
     }
 }
 
@@ -158,6 +165,12 @@ public protocol CalendarSource: Sendable {
     /// Sets the user's own answer to an event they were invited to: on every time it repeats when `wholeSeries`, else on this
     /// one. Only ever from an Accept, Maybe or Decline click, or its Undo.
     func respond(_ event: CalendarEvent, answer: InviteAnswer, wholeSeries: Bool) async throws
+
+    /// Which of a repeating event's occurrences a change reaches: only this one, this and the ones after it, or all of them.
+    /// A source that can't reach past one occurrence keeps the defaults in SeriesScope.swift.
+    func scopes(for event: CalendarEvent) -> [SeriesScope]
+    func update(_ event: CalendarEvent, to draft: EventDraft, scope: SeriesScope) async throws -> CalendarEvent
+    func delete(_ event: CalendarEvent, scope: SeriesScope) async throws
 }
 
 public extension CalendarSource {
