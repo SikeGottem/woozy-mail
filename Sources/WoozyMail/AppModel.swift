@@ -559,6 +559,8 @@ final class AppModel {
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     /// True in the live app only: the Dock icon shows how many unread emails need you (or what Settings' Dock badge says).
     var setsDockBadge = false
+    /// New-mail banners (AppModel+Notifications.swift). Shows nothing unless the packaged app gives it a live notifier.
+    @ObservationIgnored let newMail = NewMailWatch()
     /// True in the app (live and demo): Settings' clock choice is worn by every time word. Tests and pictures leave the words at
     /// 12-hour, so none of them changes another's.
     @ObservationIgnored var appliesClockEverywhere = false
@@ -835,6 +837,7 @@ final class AppModel {
         // A newer message from someone else ends a handled mark, so the email can need him again.
         pruneHandled(next)
         updateDockBadge()
+        noticeNewMail(next)
         for (key, link) in recentLinks {
             if let row = next.rows.first(where: { $0.id == key }), let current = row.link, current.done || !link.done { recentLinks[key] = nil }
         }
