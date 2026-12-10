@@ -9,7 +9,8 @@ import WoozyMailCore
 @Observable
 final class InviteBook {
     /// Where the invitation's event is on the Google calendar.
-    enum Lookup: Equatable { case looking, found(CalendarEvent), missing }
+    /// `unchecked`: the calendar couldn't be read, which is never taken for "not there"; the next open looks again.
+    enum Lookup: Equatable { case looking, found(CalendarEvent), missing, unchecked }
 
     struct Entry: Equatable {
         var messageID: String
@@ -41,6 +42,8 @@ enum InviteCard: Equatable {
     case answerable(Invitation, CalendarEvent)
     /// A Gmail invitation Google hasn't put on the calendar: read only, with Add to calendar.
     case notOnCalendar(Invitation)
+    /// A Gmail invitation whose calendar couldn't be read: no answers, and nothing to add that may already be there.
+    case calendarUnreachable(Invitation)
     /// An account this app can't answer for (Outlook, other mail): read only, with Add to calendar and where to answer.
     case answerElsewhere(Invitation, place: String)
 
@@ -55,6 +58,7 @@ enum InviteCard: Equatable {
             switch entry.lookup {
             case .found(let event): return .answerable(invitation, current(event))
             case .missing: return .notOnCalendar(invitation)
+            case .unchecked: return .calendarUnreachable(invitation)
             case .looking, nil: return .looking(invitation)
             }
         }
@@ -63,7 +67,7 @@ enum InviteCard: Equatable {
     var invitation: Invitation? {
         switch self {
         case .reading: nil
-        case .cancelled(let i), .looking(let i), .answerable(let i, _), .notOnCalendar(let i), .answerElsewhere(let i, _): i
+        case .cancelled(let i), .looking(let i), .answerable(let i, _), .notOnCalendar(let i), .calendarUnreachable(let i), .answerElsewhere(let i, _): i
         }
     }
 
@@ -89,8 +93,14 @@ extension AppModel {
 
     /// The card for this email's invitation, or nil when it has none.
     func inviteCard(for row: InboxRow) -> InviteCard? {
-        guard let entry = invites.entries[row.id], Self.inviteFile(in: row.thread)?.id == entry.attachmentID else { return nil }
+        guard var entry = invites.entries[row.id], Self.inviteFile(in: row.thread)?.id == entry.attachmentID else { return nil }
         let events = calendar.events
+        // Not found yet (still looking, or looked before the calendar had loaded): the calendar as it is now may hold it.
+        if row.account.kind == .gmail, let invitation = entry.invitation, !invitation.isCancelled, entry.lookup != .looking {
+            if case .found = entry.lookup {} else if let found = Invitation.match(invitation, in: events, account: row.account.email) {
+                entry.lookup = .found(found)
+            }
+        }
         return InviteCard.state(entry, account: row.account.kind) { found in events.first { $0.id == found.id } ?? found }
     }
 
@@ -109,7 +119,11 @@ extension AppModel {
     /// opened), then for Gmail finds its event on the calendar. Nothing is answered or added here.
     func loadInvite(_ key: String) async {
         guard let row = row(key), let file = Self.inviteFile(in: row.thread) else { return }
-        if let known = invites.entries[key], known.attachmentID == file.id, known.messageID == file.messageID { return }
+        if let known = invites.entries[key], known.attachmentID == file.id, known.messageID == file.messageID {
+            // Read already: only a look at the calendar that couldn't be made is made again.
+            if let invitation = known.invitation, known.lookup == .unchecked { await lookUp(invitation, key: key, row: row, file: file) }
+            return
+        }
         invites.entries[key] = InviteBook.Entry(messageID: file.messageID, attachmentID: file.id)
         let read: Invitation?
         do {
@@ -128,10 +142,23 @@ extension AppModel {
         }
         invites.entries[key]?.invitation = invitation
         guard !invitation.isCancelled, row.account.kind == .gmail else { return }
+        await lookUp(invitation, key: key, row: row, file: file)
+    }
+
+    /// Finds the Gmail invitation's event on the calendar. A calendar that couldn't be read (offline, or the look was cut
+    /// short) leaves it unchecked, never "not on your calendar".
+    private func lookUp(_ invitation: Invitation, key: String, row: InboxRow, file: MailAttachment) async {
         invites.entries[key]?.lookup = .looking
-        let found = await calendar.invitedEvent(invitation, account: row.account.email)
+        let lookup: InviteBook.Lookup
+        do {
+            let found = try await calendar.invitedEvent(invitation, account: row.account.email)
+            lookup = Task.isCancelled ? .unchecked : found.map { .found($0) } ?? .missing
+        } catch {
+            Log.failure("invite", "calendar not read for an invitation", error)
+            lookup = .unchecked
+        }
         guard invites.entries[key]?.attachmentID == file.id else { return }
-        invites.entries[key]?.lookup = found.map { .found($0) } ?? .missing
+        invites.entries[key]?.lookup = lookup
     }
 
     nonisolated static func readInvitation(at url: URL) -> Invitation? {

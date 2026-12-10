@@ -141,6 +141,29 @@ private func card(_ model: AppModel, _ key: String) -> InviteCard? { model.row(k
         #expect(!model.hasInviteCard(nadia))
     }
 
+    @Test func aCalendarThatCouldntBeReadIsNeverTakenForNotThere() async throws {
+        let sample = SampleMailService(scenario: .invites, now: snapshotNow, draftDelay: .zero)
+        let source = SampleCalendarSource(now: snapshotNow)
+        source.add(SampleMailService.reviewEvent(now: snapshotNow))
+        source.failFetches("You're offline.")
+        let calendar = CalendarModel(source: source, clock: { snapshotNow })
+        calendar.retryDelay = .seconds(600)
+        let model = AppModel(service: sample, calendar: calendar, clock: { snapshotNow })
+        model.apply(sample.current)
+        await model.loadInvite(review)
+        guard case .calendarUnreachable? = card(model, review) else { Issue.record("not unreachable: \(String(describing: card(model, review)))"); return }
+        let row = try #require(model.row(review))
+        #expect(model.event(for: row) == nil, "nothing to add that may already be on the calendar")
+
+        // The calendar comes back: the card finds the event without being opened again.
+        source.failFetches(nil)
+        await calendar.refresh()
+        guard case .answerable? = card(model, review) else { Issue.record("not healed"); return }
+        // And opening it again looks again.
+        await model.loadInvite(review)
+        guard case .found? = model.invites.entries[review]?.lookup else { Issue.record("not looked again"); return }
+    }
+
     @Test func theCalendarCardOffersAnswersWhileOneIsOwed() async throws {
         let (model, _, _) = await makeModel()
         let drinks = try #require(model.calendar.events.first { $0.title == "Marek's birthday drinks" })
@@ -174,6 +197,10 @@ private func card(_ model: AppModel, _ key: String) -> InviteCard? { model.row(k
         #expect(InviteCard.state(entry, account: .gmail) == .notOnCalendar(invitation))
         #expect(InviteCard.state(entry, account: .outlook) == .answerElsewhere(invitation, place: "Outlook"))
         #expect(InviteCard.state(entry, account: .imap) == .answerElsewhere(invitation, place: "your calendar app"))
+        var unread = entry
+        unread.lookup = .unchecked
+        #expect(InviteCard.state(unread, account: .gmail) == .calendarUnreachable(invitation))
+        #expect(InviteCard.calendarUnreachable(invitation).addableEvent == nil)
         var off = entry
         off.invitation?.kind = .cancelled
         #expect(InviteCard.state(off, account: .gmail) == .cancelled(off.invitation!))

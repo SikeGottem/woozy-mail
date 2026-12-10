@@ -14,18 +14,22 @@ extension CalendarModel {
 
     /// The event on `account`'s calendar the invitation is about, by its iCalUID: from what is loaded, else read for the
     /// invitation's own days. Nil when it isn't there (Google hasn't put it on the calendar, or it is on another account).
-    func invitedEvent(_ invitation: Invitation, account: String) async -> CalendarEvent? {
+    /// Throws when the calendar couldn't be read, so a failed look is never taken for "not there".
+    func invitedEvent(_ invitation: Invitation, account: String) async throws -> CalendarEvent? {
         if let found = Invitation.match(invitation, in: events, account: account) { return found }
         if source == nil { source = await sourceMaker() }
         if calendars.isEmpty { await loadIfNeeded() }
         if let found = Invitation.match(invitation, in: events, account: account) { return found }
-        guard let source, let start = invitation.recurrenceID ?? invitation.start else { return nil }
+        guard let source else { throw MailError("No Google account is signed in for the calendar.") }
+        if case .failed(let why) = status, calendars.isEmpty { throw MailError(why) }
+        guard let start = invitation.recurrenceID ?? invitation.start else { return nil }
         let mine = calendars.filter { $0.accountEmail.caseInsensitiveCompare(account) == .orderedSame }
         guard !mine.isEmpty else { return nil }
         let day = Sydney.calendar.startOfDay(for: start)
         let from = Sydney.calendar.date(byAdding: .day, value: -1, to: day) ?? day
         let to = Sydney.calendar.date(byAdding: .day, value: 2, to: day) ?? day
-        guard let read = try? await source.events(in: mine, from: from, to: to) else { return nil }
+        let read = try await source.events(in: mine, from: from, to: to)
+        try Task.checkCancellation()
         return Invitation.match(invitation, in: read, account: account)
     }
 

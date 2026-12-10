@@ -6,8 +6,9 @@ import WoozyMailCore
 func inviteStageCases() -> [StageCase] {
     let ids = SampleMailService.inviteThreads
     return [
+        // Opened only: the card's own read when the email shows is what fills it, as in the app.
         StageCase(name: "invite-card", scenario: .invites, liveOnly: true) { model, _ in
-            await stageInvite(model, "\(SampleMailService.freelance.id)/\(ids.review)")
+            await stageInvite(model, "\(SampleMailService.freelance.id)/\(ids.review)", byHand: false)
         },
         StageCase(name: "invite-card-dark", dark: true, scenario: .invites, liveOnly: true) { model, _ in
             await stageInvite(model, "\(SampleMailService.freelance.id)/\(ids.review)")
@@ -44,11 +45,11 @@ private func addReviewEvent(_ model: AppModel) async {
 
 /// Opens the invitation email and waits until its card has read the file and looked for the event.
 @MainActor
-private func stageInvite(_ model: AppModel, _ key: String) async {
+private func stageInvite(_ model: AppModel, _ key: String, byHand: Bool = true) async {
     await addReviewEvent(model)
     model.open(key)
-    await model.loadInvite(key)
-    for _ in 0..<200 {
+    if byHand { await model.loadInvite(key) }
+    for _ in 0..<300 {
         if let row = model.row(key), let card = model.inviteCard(for: row), card != .reading {
             if case .looking = card {} else { break }
         }

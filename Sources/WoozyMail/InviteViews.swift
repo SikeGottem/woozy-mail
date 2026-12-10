@@ -82,6 +82,9 @@ struct InviteCardView: View {
             }
         case .notOnCalendar:
             readOnly("It isn't on your Google Calendar, so answer it in Gmail.")
+        case .calendarUnreachable:
+            Text("Couldn't reach Google Calendar, so it can't be answered here yet. Open the email again to try, or answer it in Gmail.")
+                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
         case .answerElsewhere(_, let place):
             readOnly("Answer it in \(place).")
         }
