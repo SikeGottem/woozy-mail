@@ -74,7 +74,8 @@ extension AppModel {
     /// What Command-Shift-Return opens the menu on now, if anything.
     var sendLaterTargetNow: ScheduledBook.Target? {
         if compose.isOpen { return .compose }
-        if pane == .draft, let key = openKey, mailInUse { return .reply(key) }
+        // As the clock beside Send: only for a reply Send could send now.
+        if pane == .draft, let key = openKey, mailInUse, canSend { return .reply(key) }
         return nil
     }
 

@@ -195,6 +195,16 @@ private func scheduleReply(_ model: AppModel, files: [URL] = []) async -> Schedu
         #expect(model.scheduled.menu == nil)
     }
 
+    @Test func commandShiftReturnDoesNothingOnAReplySendCouldNotSend() {
+        let clock = FakeClock(snapshotNow)
+        let (model, _, _) = make(home: nil, clock: clock)
+        model.open(nadia)
+        model.startDraft()
+        model.draft.text = ""
+        #expect(!model.handle(.commandShiftReturn, typing: true))
+        #expect(model.scheduled.menu == nil)
+    }
+
     @Test func escClosesTheMenuAndLeavesTheReplyOpen() {
         let clock = FakeClock(snapshotNow)
         let (model, _, _) = make(home: nil, clock: clock)
@@ -377,6 +387,7 @@ private func scheduleReply(_ model: AppModel, files: [URL] = []) async -> Schedu
         await model.checkScheduled()
         #expect(spy.count("send") == 0)
         #expect(model.scheduled.item(item.id)?.state == .waiting)
+        #expect(model.scheduled.item(item.id).flatMap(model.scheduledWaiting) == "Waits until you're back online", "it says why it hasn't gone")
         model.isOffline = false
         await model.checkScheduled()
         #expect(spy.count("send") == 1)
@@ -395,6 +406,7 @@ private func scheduleReply(_ model: AppModel, files: [URL] = []) async -> Schedu
         await second.checkScheduled()
         #expect(!second.scheduled.synced)
         #expect(spy.count("send") == 0)
+        #expect(second.scheduled.item(item.id).flatMap(second.scheduledWaiting) == "Waits for mail to check in")
     }
 
     @Test func aReplyKeepsItsThreadWhoItGoesToAndTheMessageItAnswers() async throws {

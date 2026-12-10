@@ -14,7 +14,7 @@ struct SendLaterButton: View {
     var action: () -> Void
 
     var body: some View {
-        IconButton(icon: "clock", label: "Send later", help: "Send later, ⌘⇧Return", on: on, action: action)
+        IconButton(icon: "timer", label: "Send later", help: "Send later, ⌘⇧Return", on: on, action: action)
             .anchorPreference(key: SendLaterAnchorKey.self, value: .bounds) { $0 }
     }
 }
@@ -163,8 +163,10 @@ struct ScheduledReplyLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                Image(systemName: "clock").icon(IconSize.inline).foregroundStyle(ink.secondary).accessibilityHidden(true)
-                Text(item.state == .failed ? "Your scheduled reply didn't go" : SendLaterTimes.replySends(item.sendAt, now: model.now))
+                Image(systemName: "timer").icon(IconSize.inline).foregroundStyle(ink.secondary).accessibilityHidden(true)
+                Text(item.state == .failed ? "Your scheduled reply didn't go"
+                     : model.scheduledWaiting(item).map { "Your scheduled reply \($0.prefix(1).lowercased() + $0.dropFirst())" }
+                     ?? SendLaterTimes.replySends(item.sendAt, now: model.now))
                     .type(.note).foregroundStyle(ink.secondary).lineLimit(1)
                 ScheduledActions(model: model, item: item)
                 Spacer(minLength: 0)
@@ -246,6 +248,9 @@ struct ScheduledRow: View {
             Text(item.isReply ? "Reply: \(item.subject)" : item.subject).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
             if let reason = item.reason, item.state == .failed {
                 Text(reason).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true)
+            } else if let waiting = model.scheduledWaiting(item) {
+                // Due and not gone yet: says why, so a time in the past never sits there unexplained.
+                Text(waiting).type(.note, .semibold).foregroundStyle(ink.amber).fixedSize(horizontal: false, vertical: true)
             }
             ScheduledActions(model: model, item: item).padding(.top, Space.xs)
         }
@@ -276,6 +281,15 @@ extension AppModel {
             let text = "\(item.name) \(item.subject) \(item.body) \((item.to + item.cc).joined(separator: " "))".lowercased()
             return words.allSatisfy { text.contains($0) }
         }
+    }
+
+    /// Why one whose time has come hasn't gone yet, or nil: offline, or mail hasn't checked in this launch, or the next check
+    /// (every 30 seconds) is about to send it.
+    func scheduledWaiting(_ item: ScheduledEmail) -> String? {
+        guard item.state == .waiting, item.sendAt <= now else { return nil }
+        if isOffline { return "Waits until you're back online" }
+        if !scheduled.synced { return "Waits for mail to check in" }
+        return "Goes in a moment"
     }
 
     /// The empty reading pane's line under "Scheduled".

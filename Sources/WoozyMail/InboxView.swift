@@ -543,7 +543,7 @@ struct InboxRowView: View {
                                 mark("pencil.line")
                             }
                             if model.scheduledReply(row.id) != nil {
-                                mark("clock")
+                                mark("timer")
                             }
                             if replied {
                                 mark("arrowshape.turn.up.left")
