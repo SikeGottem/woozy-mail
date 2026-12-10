@@ -194,8 +194,8 @@ final class MailStore {
         var values: [SQLValue] = []
         for term in terms {
             var escaped = term.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
-            // A letter that is often written with an accent stands for any one character, so "cafe" still finds "café".
-            escaped = String(escaped.map { "aceinosuyzACEINOSUYZ".contains($0) ? "_" : $0 })
+            // A vowel stands for any one character, so "cafe" still finds "café"; the consonants keep the pass narrow.
+            escaped = String(escaped.map { "aeiouyAEIOUY".contains($0) ? "_" : $0 })
             sql += " AND json LIKE ? ESCAPE '\\'"
             values.append(.text("%\(escaped)%"))
         }

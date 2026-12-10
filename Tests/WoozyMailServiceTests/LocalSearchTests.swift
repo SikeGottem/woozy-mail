@@ -98,6 +98,19 @@ struct LocalSearchTests {
         #expect(try await local("plans/site") == ["plan"], "a slash, which the stored JSON escapes, is still found")
     }
 
+    @Test("Old kept mail is found however much newer mail is kept")
+    func oldMailIsFoundPastTheCandidateCap() throws {
+        let store = try MailStore(path: tempStore().path)
+        let count = LocalSearch.candidateLimit + 50
+        for index in 0..<count {
+            let body = index == 0 ? "Tickets for the Zanzibar trip are attached." : "Can you send the posts by Friday?"
+            try store.upsert(kept("t\(index)", body: body, at: Double(index)), inInbox: false)
+        }
+        let found = LocalSearch.threads(in: store, query: MailQuery("zanzibar"), accounts: [personal.id], limit: 30, now: base)
+        #expect(found.map(\.id) == ["t0"], "the oldest of \(count) is the only match")
+        #expect(LocalSearch.threads(in: store, query: MailQuery("café zanzibar"), accounts: [personal.id], limit: 30, now: base).isEmpty)
+    }
+
     @Test("A list asked for by flags alone, like Starred or Sent, never fills from the cache")
     func flagOnlyListsAreLeftToTheMailbox() async throws {
         let bench = Bench()
