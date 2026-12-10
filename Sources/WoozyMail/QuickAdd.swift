@@ -54,7 +54,7 @@ struct QuickAdd: Equatable {
     }
 
     func resolve(now: Date, fallbackDay: Date, startOn: (Date) -> Date, length defaultLength: TimeInterval) -> Event {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let today = calendar.startOfDay(for: now)
         func at(_ clock: Clock, on day: Date) -> Date {
             calendar.date(bySettingHour: clock.hour, minute: clock.minute, second: 0, of: day) ?? day
@@ -102,7 +102,7 @@ struct QuickAdd: Equatable {
 
     /// What the line reads as, for the command bar: "Fri 12 Dec, 1 to 2 pm", "12 to 15 Jan", "Every weekday from Fri 11 Dec, 9 am".
     static func words(_ event: Event, now: Date) -> String {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         func day(_ date: Date) -> String { "\(Words.weekday(date)) \(Words.dayMonth(date, now: now))" }
         var when: String
         if event.isAllDay {
@@ -363,7 +363,7 @@ private struct QuickAddReader {
         let led = word(index) == "from" || word(index) == "between"
         if led { index += 1 }
         if !led, isBound(start) { return nil }
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         func joins(_ i: Int) -> Bool { word(i).map { Self.rangeJoins.contains($0) || (led && $0 == "and") } ?? false }
         func ordered(_ first: Date?, _ last: Date?, end: Int) -> (first: Date, last: Date, end: Int)? {
             guard let first, var last else { return nil }
@@ -407,7 +407,7 @@ private struct QuickAddReader {
         let led = word(index) == "on"
         if led { index += 1 }
         guard let first = word(index) else { return nil }
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let today = calendar.startOfDay(for: now)
         switch first {
         case "today": return (today, index + 1, false)

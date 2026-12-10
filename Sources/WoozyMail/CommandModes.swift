@@ -148,7 +148,7 @@ enum CommandModes {
             let started = Date()
             let calendars = try await source.calendars()
             print("Calendars: \(calendars.count) (\(calendars.filter(\.canEdit).count) you can edit, \(calendars.filter(\.isSelected).count) shown in Google Calendar, \(calendars.filter(\.isPrimary).count) main).")
-            let from = Sydney.calendar.startOfDay(for: Date())
+            let from = LocalTime.calendar.startOfDay(for: Date())
             let to = from.addingTimeInterval(14 * 86_400)
             let events = try await source.events(in: calendars.filter(\.isSelected), from: from, to: to)
             print("Events in the next 14 days: \(events.count). All-day: \(events.filter(\.isAllDay).count). Repeating: \(events.filter(\.isRecurring).count). With guests: \(events.filter { $0.guestCount > 0 }.count). With a place: \(events.filter { $0.location != nil }.count).")

@@ -83,7 +83,7 @@ private let jonah = "\(SampleMailService.personal.id)/jonah"
 
         // Something already on at that time: the model is told he cannot make it, without the other event's name.
         var clash = model.calendar.events.first { !$0.isAllDay }!
-        let start = CalendarModel.time("10:00", on: Sydney.date(fromDay: "2026-12-01")!)!
+        let start = CalendarModel.time("10:00", on: LocalTime.date(fromDay: "2026-12-01")!)!
         clash.id = "clash"; clash.eventID = "clash"; clash.title = "Dentist"; clash.start = start; clash.end = start.addingTimeInterval(7200)
         clash.isFree = false
         model.calendar.sampleSource?.add(clash)

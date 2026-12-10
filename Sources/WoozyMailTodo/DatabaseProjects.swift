@@ -181,7 +181,7 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
     public func addTask(_ task: NewTask) async throws -> CreatedTask {
         var lines = [WoozyTodoBridge.description(for: task)].filter { !$0.isEmpty }
         if let deadline = task.deadline { lines.append(WoozyTodoBridge.dueSource(deadline, senderLine: task.senderLine)) }
-        let section = WoozyTodoBridge.section(for: task.deadline, today: Sydney.dayString(now()))
+        let section = WoozyTodoBridge.section(for: task.deadline, today: LocalTime.dayString(now()))
         let made = try writing {
             try $0.addTask(title: WoozyTodoBridge.oneLine(task.title, limit: 200), projectName: task.project, priority: task.priority.rawValue,
                            dueDate: task.deadline?.date, dueTime: task.deadline?.time, description: lines.isEmpty ? nil : lines.joined(separator: "\n"),
@@ -276,7 +276,7 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
             Log.note("tasks", "tasks.json left alone: it couldn't be read")
             return
         }
-        let target = Self.freeName(in: home, day: Sydney.dayString(now()))
+        let target = Self.freeName(in: home, day: LocalTime.dayString(now()))
         let projects = world.projects.values.map { project in
             ImportedProject(fileID: project.id, name: project.name, icon: project.icon, color: project.color, status: project.status.rawValue,
                             notes: Self.kept(project.extra))

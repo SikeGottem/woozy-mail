@@ -16,7 +16,7 @@ public struct MailQuery: Equatable, Sendable {
         }
 
         public var start: Date {
-            Sydney.calendar.date(from: DateComponents(year: year, month: month, day: day)) ?? .distantPast
+            LocalTime.calendar.date(from: DateComponents(year: year, month: month, day: day)) ?? .distantPast
         }
 
         /// IMAP's date form: "1-Dec-2026".
@@ -26,7 +26,7 @@ public struct MailQuery: Equatable, Sendable {
         }
 
         public static func of(_ date: Date) -> Day {
-            let parts = Sydney.calendar.dateComponents([.year, .month, .day], from: date)
+            let parts = LocalTime.calendar.dateComponents([.year, .month, .day], from: date)
             return Day(year: parts.year ?? 1970, month: parts.month ?? 1, day: parts.day ?? 1)
         }
     }

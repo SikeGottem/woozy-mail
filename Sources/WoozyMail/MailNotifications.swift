@@ -22,7 +22,7 @@ struct QuietHours: Equatable, Sendable {
     var from: Int
     var to: Int
 
-    func contains(_ date: Date, calendar: Calendar = Sydney.calendar) -> Bool {
+    func contains(_ date: Date, calendar: Calendar = LocalTime.calendar) -> Bool {
         let start = from % 24, end = to % 24
         guard start != end else { return false }
         let hour = calendar.component(.hour, from: date)

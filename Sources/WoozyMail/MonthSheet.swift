@@ -100,7 +100,7 @@ private struct MonthCell: View {
     private var calendar: CalendarModel { model.calendar }
 
     var body: some View {
-        let today = Sydney.calendar.startOfDay(for: calendar.now)
+        let today = LocalTime.calendar.startOfDay(for: calendar.now)
         let isToday = day == today
         let inMonth = calendar.contains(day)
         let focused = day == calendar.focusDay

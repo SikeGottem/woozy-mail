@@ -12,13 +12,13 @@ enum Words {
     static let monthShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
     static func weekday(_ date: Date, long: Bool = false) -> String {
-        let index = Sydney.calendar.component(.weekday, from: date) - 1
+        let index = LocalTime.calendar.component(.weekday, from: date) - 1
         return (long ? weekdayLong : weekdayShort)[index]
     }
 
     /// "26 Nov", with the year when it isn't `now`'s year.
     static func dayMonth(_ date: Date, now: Date) -> String {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
         let base = "\(parts.day ?? 1) \(monthShort[(parts.month ?? 1) - 1])"
         return parts.year == calendar.component(.year, from: now) ? base : "\(base) \(parts.year ?? 0)"
@@ -26,7 +26,7 @@ enum Words {
 
     /// Whole Sydney calendar days from `now`'s day to `date`'s day.
     static func dayOffset(_ date: Date, from now: Date) -> Int {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let start = calendar.startOfDay(for: now)
         let end = calendar.startOfDay(for: date)
         return calendar.dateComponents([.day], from: start, to: end).day ?? 0
@@ -44,7 +44,7 @@ enum Words {
     static func clock(_ date: Date) -> String { clock(date, style: ClockWords.style) }
 
     static func clock(_ date: Date, style: ClockStyle) -> String {
-        let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
+        let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: date)
         return readableTime(String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0), style: style) ?? clockTime(date, style: style)
     }
 
@@ -55,7 +55,7 @@ enum Words {
     static func span(_ start: Date, _ end: Date, minutes: Bool = false, style: ClockStyle) -> String {
         if style == .twentyFourHour { return "\(clockTime(start, style: style)) to \(clockTime(end, style: style))" }
         func bits(_ date: Date) -> (clock: String, half: String) {
-            let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
+            let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: date)
             let hour = parts.hour ?? 0, minute = parts.minute ?? 0
             let twelve = hour % 12 == 0 ? 12 : hour % 12
             return (minute == 0 && !minutes ? "\(twelve)" : String(format: "%d:%02d", twelve, minute), hour < 12 ? "am" : "pm")
@@ -101,7 +101,7 @@ enum Words {
         if hour == 0 || hour > 12 || pieces[0].hasPrefix("0") { return DateComponents(hour: hour, minute: minute) }
         let candidates = [hour % 12, hour % 12 + 12].filter { (7 * 60...21 * 60).contains($0 * 60 + minute) }
         guard !candidates.isEmpty else { return DateComponents(hour: hour == 12 ? 12 : hour, minute: minute) }
-        let parts = Sydney.calendar.dateComponents([.hour, .minute], from: near)
+        let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: near)
         let nearMinutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
         let pick = candidates.first { $0 * 60 + minute >= nearMinutes } ?? candidates[0]
         return DateComponents(hour: pick, minute: minute)
@@ -114,7 +114,7 @@ enum Words {
     /// "14/12" (day then month), "14/12/2027" or "14/12/27", and any of those with a year. Without a year it is the next such date,
     /// today included. Nil when the text is not a day, or names one that doesn't exist (31/2).
     static func parseDay(_ text: String, now: Date) -> Date? {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let today = calendar.startOfDay(for: now)
         let words = text.lowercased().trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: " ")
             .split(separator: " ").map(String.init)
@@ -184,7 +184,7 @@ enum Words {
 func clockTime(_ date: Date) -> String { clockTime(date, style: ClockWords.style) }
 
 func clockTime(_ date: Date, style: ClockStyle) -> String {
-    let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
+    let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: date)
     return clockTime(hour: parts.hour ?? 0, minute: parts.minute ?? 0, style: style)
 }
 
@@ -233,7 +233,7 @@ struct DeadlineLabel: Equatable, Sendable {
 
 /// The label for a "YYYY-MM-DD" Sydney day, or nil when the day can't be read. `time` is "HH:MM" when the email gives one.
 func deadlineLabel(day: String, time: String? = nil, now: Date) -> DeadlineLabel? {
-    guard let date = Sydney.date(fromDay: day) else { return nil }
+    guard let date = LocalTime.date(fromDay: day) else { return nil }
     let days = Words.dayOffset(date, from: now)
     let tone: DeadlineTone = days < 0 ? .late : (days <= 1 ? .soon : .plain)
     let short: String

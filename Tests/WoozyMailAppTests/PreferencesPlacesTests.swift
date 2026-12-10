@@ -6,10 +6,10 @@ import WoozyMailCalendar
 import WoozyMailCore
 
 private func sydney(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
+    LocalTime.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
 }
 
-private func ymd(_ date: Date) -> String { Sydney.dayString(date) }
+private func ymd(_ date: Date) -> String { LocalTime.dayString(date) }
 
 @MainActor
 private func makeModel(withProjects: Bool = true, defaults: UserDefaults? = nil) async -> AppModel {
@@ -207,7 +207,7 @@ private func makeCalendar() async -> CalendarModel {
             let first = CalendarPeriod.start(of: .week, containing: thursday, weekStart: start)
             let days = CalendarPeriod.days(start: first, span: .week, weekStart: start, weekends: false)
             #expect(days.count == 5, "\(start)")
-            #expect(days.map { Sydney.calendar.component(.weekday, from: $0) } == [2, 3, 4, 5, 6], "\(start)")
+            #expect(days.map { LocalTime.calendar.component(.weekday, from: $0) } == [2, 3, 4, 5, 6], "\(start)")
         }
         // Sunday's week is 22 to 28; its weekdays are 23 to 27. Saturday's is 21 to 27.
         let sunday = CalendarPeriod.start(of: .week, containing: thursday, weekStart: .sunday)

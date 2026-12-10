@@ -20,7 +20,7 @@ struct AllDayRowTests {
         let form = try #require(model.form)
         #expect(form.isAllDay)
         #expect(form.editing == nil)
-        #expect(form.start == Sydney.calendar.startOfDay(for: friday))
+        #expect(form.start == LocalTime.calendar.startOfDay(for: friday))
         #expect(form.end == form.start)
         #expect(!form.isDirty)
     }

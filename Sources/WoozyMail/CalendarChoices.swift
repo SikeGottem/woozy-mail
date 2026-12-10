@@ -5,7 +5,7 @@ import WoozyMailCore
 extension WeekStart {
     /// The start of the Sydney day that begins the week holding `date`. Monday gives what the calendar always did.
     nonisolated func firstDay(of date: Date) -> Date {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let day = calendar.startOfDay(for: date)
         // Calendar weekday: 1 is Sunday. How many days the week's first day is behind this one.
         let back = (calendar.component(.weekday, from: day) - firstWeekday + 7) % 7

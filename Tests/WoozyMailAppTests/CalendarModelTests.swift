@@ -16,8 +16,8 @@ private func makeCalendar() async -> (CalendarModel, SampleCalendarSource) {
 
 private func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
     let monday = CalendarModel.monday(of: snapshotNow)
-    let date = Sydney.calendar.date(byAdding: .day, value: day, to: monday)!
-    return Sydney.calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date)!
+    let date = LocalTime.calendar.date(byAdding: .day, value: day, to: monday)!
+    return LocalTime.calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date)!
 }
 
 private func event(_ title: String, _ start: Date, _ end: Date, calendar: String = "a") -> CalendarEvent {
@@ -30,7 +30,7 @@ private func event(_ title: String, _ start: Date, _ end: Date, calendar: String
     @Test func theWeekStartsOnMondayAndIsNamedInWords() async {
         let (model, _) = await makeCalendar()
         // The sample day is Thursday 26 November 2026.
-        #expect(Sydney.dayString(model.weekStart) == "2026-11-23")
+        #expect(LocalTime.dayString(model.weekStart) == "2026-11-23")
         #expect(model.days.count == 7)
         #expect(model.weekTitle == "23 – 29 November 2026")
         #expect(model.monthTitle == "November 2026")
@@ -41,7 +41,7 @@ private func event(_ title: String, _ start: Date, _ end: Date, calendar: String
         model.showToday()
         #expect(model.showsThisWeek)
         #expect(model.monthGrid.count == 42)
-        #expect(Sydney.dayString(model.monthGrid[0]) == "2026-10-26", "the grid starts on the Monday on or before the 1st")
+        #expect(LocalTime.dayString(model.monthGrid[0]) == "2026-10-26", "the grid starts on the Monday on or before the 1st")
     }
 
     @Test func overlappingEventsSitSideBySideAndSeparateOnesTakeTheFullWidth() {
@@ -298,10 +298,10 @@ private func event(_ title: String, _ start: Date, _ end: Date, calendar: String
 // MARK: - Periods, keys, drags, the card, the clock and the form
 
 private func sydney(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+    LocalTime.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
 }
 
-private func hour(_ date: Date) -> Int { Sydney.calendar.component(.hour, from: date) }
+private func hour(_ date: Date) -> Int { LocalTime.calendar.component(.hour, from: date) }
 
 /// Fetches give back what the source held before any change, as a fetch that started before a write would.
 private final class StaleSource: CalendarSource, @unchecked Sendable {
@@ -346,29 +346,29 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
     @Test func everySpanAcrossAMonthEnd() {
         let monday = sydney(2026, 11, 30, 14)
         let day = CalendarPeriod.start(of: .day, containing: monday)
-        #expect(Sydney.dayString(day) == "2026-11-30" && hour(day) == 0)
-        #expect(Sydney.dayString(CalendarPeriod.step(day, span: .day, by: 1)) == "2026-12-01")
+        #expect(LocalTime.dayString(day) == "2026-11-30" && hour(day) == 0)
+        #expect(LocalTime.dayString(CalendarPeriod.step(day, span: .day, by: 1)) == "2026-12-01")
         #expect(CalendarPeriod.days(start: day, span: .day).count == 1)
         #expect(CalendarPeriod.title(start: day, span: .day, now: monday) == "Monday 30 November 2026")
 
         let three = CalendarPeriod.start(of: .threeDays, containing: monday)
-        #expect(CalendarPeriod.days(start: three, span: .threeDays).map(Sydney.dayString) == ["2026-11-30", "2026-12-01", "2026-12-02"])
-        #expect(Sydney.dayString(CalendarPeriod.step(three, span: .threeDays, by: 1)) == "2026-12-03")
+        #expect(CalendarPeriod.days(start: three, span: .threeDays).map(LocalTime.dayString) == ["2026-11-30", "2026-12-01", "2026-12-02"])
+        #expect(LocalTime.dayString(CalendarPeriod.step(three, span: .threeDays, by: 1)) == "2026-12-03")
         #expect(CalendarPeriod.title(start: three, span: .threeDays, now: monday) == "30 Nov – 2 Dec 2026")
 
         let week = CalendarPeriod.start(of: .week, containing: sydney(2026, 12, 3, 9))
-        #expect(Sydney.dayString(week) == "2026-11-30")
+        #expect(LocalTime.dayString(week) == "2026-11-30")
         #expect(CalendarPeriod.days(start: week, span: .week).count == 7)
         #expect(CalendarPeriod.title(start: week, span: .week, now: monday) == "30 Nov – 6 Dec 2026")
-        #expect(Sydney.dayString(CalendarPeriod.step(week, span: .week, by: -1)) == "2026-11-23")
+        #expect(LocalTime.dayString(CalendarPeriod.step(week, span: .week, by: -1)) == "2026-11-23")
 
         let month = CalendarPeriod.start(of: .month, containing: monday)
-        #expect(Sydney.dayString(month) == "2026-11-01")
+        #expect(LocalTime.dayString(month) == "2026-11-01")
         let grid = CalendarPeriod.days(start: month, span: .month)
-        #expect(grid.count == 42 && Sydney.dayString(grid[0]) == "2026-10-26" && Sydney.dayString(grid[41]) == "2026-12-06")
+        #expect(grid.count == 42 && LocalTime.dayString(grid[0]) == "2026-10-26" && LocalTime.dayString(grid[41]) == "2026-12-06")
         #expect(CalendarPeriod.title(start: month, span: .month, now: monday) == "November 2026")
         let december = CalendarPeriod.step(month, span: .month, by: 1)
-        #expect(Sydney.dayString(december) == "2026-12-01")
+        #expect(LocalTime.dayString(december) == "2026-12-01")
         #expect(CalendarPeriod.title(start: CalendarPeriod.step(december, span: .month, by: 1), span: .month, now: monday) == "January 2027")
         #expect(CalendarPeriod.contains(sydney(2026, 11, 30, 23), start: month, span: .month))
         #expect(!CalendarPeriod.contains(sydney(2026, 12, 1), start: month, span: .month), "the grid's spill-over days are not the month")
@@ -385,9 +385,9 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
             let week = CalendarPeriod.start(of: .week, containing: sunday)
             let days = CalendarPeriod.days(start: week, span: .week)
             #expect(days.allSatisfy { hour($0) == 0 }, "every day starts at midnight")
-            #expect(Sydney.dayString(days[6]) == Sydney.dayString(sunday))
+            #expect(LocalTime.dayString(days[6]) == LocalTime.dayString(sunday))
             let next = CalendarPeriod.step(week, span: .week, by: 1)
-            #expect(hour(next) == 0 && Sydney.calendar.component(.weekday, from: next) == 2)
+            #expect(hour(next) == 0 && LocalTime.calendar.component(.weekday, from: next) == 2)
             let day = CalendarPeriod.start(of: .day, containing: sunday)
             #expect(hour(CalendarPeriod.step(day, span: .day, by: 1)) == 0)
             let three = CalendarPeriod.days(start: CalendarPeriod.start(of: .threeDays, containing: sunday.addingTimeInterval(-86_400)), span: .threeDays)
@@ -462,13 +462,13 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         #expect(model.span == .week && model.showsToday)
         model.moveFocus(days: 1)
         model.setSpan(.month)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-01" && Sydney.dayString(model.focusDay) == "2026-11-27")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-01" && LocalTime.dayString(model.focusDay) == "2026-11-27")
         #expect(model.title == "November 2026" && model.showsToday)
         model.setSpan(.day)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-27", "the focused day stays in view")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-27", "the focused day stays in view")
         #expect(!model.showsToday)
         model.setSpan(.week)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-23")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-23")
         model.setSpan(.month)
         let again = CalendarModel(source: nil, defaults: defaults, clock: { snapshotNow })
         #expect(again.span == .month, "the view is kept between launches")
@@ -484,7 +484,7 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         for _ in 0..<200 where !model.periodIsLoaded { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(model.title == "January 2027")
         let range = model.loadedRange!
-        #expect(range.from <= model.days.first! && range.to >= Sydney.calendar.date(byAdding: .day, value: 1, to: model.days.last!)!)
+        #expect(range.from <= model.days.first! && range.to >= LocalTime.calendar.date(byAdding: .day, value: 1, to: model.days.last!)!)
         #expect(model.periodIsLoaded)
     }
 
@@ -504,18 +504,18 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
     @Test func focusMovesByDaysAndStepsAtTheEdge() async {
         let (model, _) = await makeCalendar()
         model.moveFocus(days: 3)
-        #expect(Sydney.dayString(model.focusDay) == "2026-11-29" && model.title == "23 – 29 November 2026")
+        #expect(LocalTime.dayString(model.focusDay) == "2026-11-29" && model.title == "23 – 29 November 2026")
         model.moveFocus(days: 1)
-        #expect(Sydney.dayString(model.focusDay) == "2026-11-30" && model.title == "30 Nov – 6 Dec 2026", "leaving Sunday steps the week")
+        #expect(LocalTime.dayString(model.focusDay) == "2026-11-30" && model.title == "30 Nov – 6 Dec 2026", "leaving Sunday steps the week")
         model.moveFocus(days: -1)
         #expect(model.title == "23 – 29 November 2026")
         model.step(1)
-        #expect(Sydney.dayString(model.focusDay) == "2026-12-06", "the focus moves with the period")
+        #expect(LocalTime.dayString(model.focusDay) == "2026-12-06", "the focus moves with the period")
         model.setSpan(.month)
         model.moveFocus(days: -7)
-        #expect(Sydney.dayString(model.focusDay) == "2026-11-29" && model.title == "November 2026")
+        #expect(LocalTime.dayString(model.focusDay) == "2026-11-29" && model.title == "November 2026")
         model.showDay(at(4, 0))
-        #expect(model.span == .day && Sydney.dayString(model.periodStart) == "2026-11-27")
+        #expect(model.span == .day && LocalTime.dayString(model.periodStart) == "2026-11-27")
     }
 
     @Test func upAndDownWalkTheFocusedDaysEvents() async {
@@ -553,9 +553,9 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         model.tick()
         #expect(model.minute == before + 1)
         #expect(!model.showsToday, "Monday is in the next week, so Today lights up")
-        #expect(Sydney.dayString(model.focusDay) == "2026-11-29", "the period stays put and so does a focus outside it")
+        #expect(LocalTime.dayString(model.focusDay) == "2026-11-29", "the period stays put and so does a focus outside it")
         model.showToday()
-        #expect(Sydney.dayString(model.focusDay) == "2026-11-30" && model.showsToday)
+        #expect(LocalTime.dayString(model.focusDay) == "2026-11-30" && model.showsToday)
         #expect(!model.returned(awaySince: now.addingTimeInterval(-60)), "a minute away fetches nothing")
         #expect(model.returned(awaySince: now.addingTimeInterval(-600)))
     }
@@ -589,7 +589,7 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         let day = at(1, 0)
         func slot(_ a: CGFloat, _ b: CGFloat) -> (String, String) {
             let (start, end) = CalendarModel.slot(fromY: a, toY: b, day: day, hourHeight: 50)
-            return (clockTime(start), Sydney.dayString(end) == Sydney.dayString(day) ? clockTime(end) : "next \(clockTime(end))")
+            return (clockTime(start), LocalTime.dayString(end) == LocalTime.dayString(day) ? clockTime(end) : "next \(clockTime(end))")
         }
         #expect(slot(750, 825) == ("3:00 pm", "4:30 pm"))
         #expect(slot(752, 830) == ("3:00 pm", "4:30 pm"), "both ends snap to the quarter hour")
@@ -731,7 +731,7 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         model.setFormDay(at(5, 0))
         #expect(model.form?.start == at(5, 13) && model.form?.end == at(5, 13, 15))
         model.setFormAllDay(true)
-        #expect(model.form.map { Sydney.calendar.isDate($0.start, inSameDayAs: $0.end) } == true, "all day keeps the same last day")
+        #expect(model.form.map { LocalTime.calendar.isDate($0.start, inSameDayAs: $0.end) } == true, "all day keeps the same last day")
         model.setFormAllDay(false)
         #expect(model.form.map { $0.end > $0.start } == true, "and off again it has a length")
     }
@@ -804,9 +804,9 @@ private final class SlowSource: CalendarSource, @unchecked Sendable {
         model.calendar.closeForm()
         #expect(model.handle(.m, typing: false) && model.calendar.span == .month)
         #expect(model.handle(.down, typing: false))
-        #expect(Sydney.dayString(model.calendar.focusDay) == "2026-12-03", "Down in Month is a week on")
+        #expect(LocalTime.dayString(model.calendar.focusDay) == "2026-12-03", "Down in Month is a week on")
         #expect(model.handle(.d, typing: false) && model.calendar.span == .day)
-        #expect(model.handle(.commandRightBracket, typing: false) && Sydney.dayString(model.calendar.periodStart) == "2026-12-04")
+        #expect(model.handle(.commandRightBracket, typing: false) && LocalTime.dayString(model.calendar.periodStart) == "2026-12-04")
         #expect(model.handle(.w, typing: false) && model.handle(.t, typing: false) && model.calendar.showsThisWeek)
 
         let cookout = model.calendar.events.first { $0.title == "Cookout" }!

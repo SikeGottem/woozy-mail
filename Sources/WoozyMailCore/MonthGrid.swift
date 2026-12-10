@@ -15,7 +15,7 @@ public struct MonthDay: Hashable, Sendable {
 public enum MonthGrid {
     /// Six weeks of seven days for the month that holds `date`, each week beginning on `firstWeekday` (`Calendar`'s numbering: 1 is
     /// Sunday, 2 Monday, 7 Saturday). Days before the 1st and after the last belong to the months either side (`inMonth` false).
-    public static func weeks(containing date: Date, firstWeekday: Int = 2, calendar: Calendar = Sydney.calendar) -> [[MonthDay]] {
+    public static func weeks(containing date: Date, firstWeekday: Int = 2, calendar: Calendar = LocalTime.calendar) -> [[MonthDay]] {
         let first = firstOfMonth(date, calendar: calendar)
         let lead = (calendar.component(.weekday, from: first) - firstWeekday + 7) % 7
         let month = calendar.component(.month, from: first)
@@ -23,19 +23,19 @@ public enum MonthGrid {
         return (0..<6).map { week in
             (0..<7).map { column in
                 let date = calendar.date(byAdding: .day, value: week * 7 + column, to: start) ?? start
-                return MonthDay(day: Sydney.dayString(date), number: calendar.component(.day, from: date),
+                return MonthDay(day: LocalTime.dayString(date), number: calendar.component(.day, from: date),
                                 inMonth: calendar.component(.month, from: date) == month)
             }
         }
     }
 
     /// The first day of the month that holds `date`.
-    public static func firstOfMonth(_ date: Date, calendar: Calendar = Sydney.calendar) -> Date {
+    public static func firstOfMonth(_ date: Date, calendar: Calendar = LocalTime.calendar) -> Date {
         calendar.date(from: calendar.dateComponents([.year, .month], from: date)) ?? date
     }
 
     /// The first day of the month `months` away from the one holding `date`.
-    public static func month(_ months: Int, from date: Date, calendar: Calendar = Sydney.calendar) -> Date {
+    public static func month(_ months: Int, from date: Date, calendar: Calendar = LocalTime.calendar) -> Date {
         calendar.date(byAdding: .month, value: months, to: firstOfMonth(date, calendar: calendar)) ?? date
     }
 }

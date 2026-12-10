@@ -86,7 +86,7 @@ private func makeAlerts(_ settings: AlertSettings = AlertSettings()) -> (Upcomin
     }
 
     @Test func allDayEventsOnlyWithTheMorningAlert() {
-        let tomorrow = Sydney.calendar.date(byAdding: .day, value: 1, to: Sydney.calendar.startOfDay(for: now))!
+        let tomorrow = LocalTime.calendar.date(byAdding: .day, value: 1, to: LocalTime.calendar.startOfDay(for: now))!
         let holiday = event("h", "Studio closed", start: tomorrow, allDay: true)
         let (off, offFake) = makeAlerts()
         off.update(events: [holiday], tasks: [], quiet: nil, now: now)
@@ -94,7 +94,7 @@ private func makeAlerts(_ settings: AlertSettings = AlertSettings()) -> (Upcomin
 
         let (on, onFake) = makeAlerts(AlertSettings(allDayMorning: true, allDayHour: 8))
         on.update(events: [holiday], tasks: [], quiet: nil, now: now)
-        #expect(onFake.scheduled.first?.fireDate == Sydney.calendar.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow))
+        #expect(onFake.scheduled.first?.fireDate == LocalTime.calendar.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow))
         #expect(onFake.scheduled.first?.body == "Today")
     }
 
@@ -131,8 +131,8 @@ private func makeAlerts(_ settings: AlertSettings = AlertSettings()) -> (Upcomin
 
     @Test func quietHoursSetNothingInThem() {
         let (alerts, fake) = makeAlerts()
-        let night = Sydney.calendar.date(bySettingHour: 23, minute: 0, second: 0, of: now)!
-        let morning = Sydney.calendar.date(byAdding: .hour, value: 10, to: night)!
+        let night = LocalTime.calendar.date(bySettingHour: 23, minute: 0, second: 0, of: now)!
+        let morning = LocalTime.calendar.date(byAdding: .hour, value: 10, to: night)!
         alerts.update(events: [event("late", start: night), event("nine", start: morning)], tasks: [], quiet: QuietHours(from: 22, to: 7), now: now)
         #expect(fake.scheduled.map(\.id) == ["event:cal/nine"])
     }
@@ -151,7 +151,7 @@ private func makeAlerts(_ settings: AlertSettings = AlertSettings()) -> (Upcomin
 
 @MainActor
 @Suite struct TaskReminders {
-    private var day: String { Sydney.dayString(now) }
+    private var day: String { LocalTime.dayString(now) }
 
     @Test func onlyATaskWithADueTimeGetsAReminder() throws {
         let (alerts, fake) = makeAlerts()
@@ -162,7 +162,7 @@ private func makeAlerts(_ settings: AlertSettings = AlertSettings()) -> (Upcomin
         let reminder = try #require(fake.scheduled.first)
         #expect(fake.scheduled.count == 1)
         #expect(reminder.title == "Send the proofs" && reminder.body == "Due now" && reminder.target == .task(id: 1))
-        #expect(reminder.fireDate == Sydney.calendar.date(bySettingHour: 17, minute: 0, second: 0, of: now))
+        #expect(reminder.fireDate == LocalTime.calendar.date(bySettingHour: 17, minute: 0, second: 0, of: now))
         // No button on a task: it is never ticked off from a banner.
         #expect(reminder.categoryID.isEmpty && reminder.joinURL == nil)
     }
@@ -231,7 +231,7 @@ private struct FixedTasks: TaskListSource {
 @Suite struct AlertsInTheApp {
     @Test func theAppSetsAlertsFromItsCalendarAndTodayAndAClickOpensTheRightSide() async throws {
         let calendar = CalendarModel(source: FixedCalendar(events: [event("a", call: call)]), clock: { now })
-        let tasks = TasksModel(source: FixedTasks(tasks: [TodoItem(id: 7, title: "Send the proofs", dueDate: Sydney.dayString(now), dueTime: "17:00")]),
+        let tasks = TasksModel(source: FixedTasks(tasks: [TodoItem(id: 7, title: "Send the proofs", dueDate: LocalTime.dayString(now), dueTime: "17:00")]),
                                clock: { now })
         let model = AppModel(service: SampleMailService(now: now, draftDelay: .zero), calendar: calendar, tasks: tasks, clock: { now })
         await calendar.refresh()

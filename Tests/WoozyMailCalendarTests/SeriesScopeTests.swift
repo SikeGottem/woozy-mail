@@ -20,7 +20,7 @@ private let me = "me@example.test"
 private func ok(_ json: String) -> ShellResult { ShellResult(status: 0, stdout: json, stderr: "") }
 private func source(_ runner: Fake) -> GogCalendarSource { GogCalendarSource(accountEmail: me, runner: runner, gogPath: "/fake/gog") }
 private func sydney(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+    LocalTime.calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
 }
 
 /// The Thursday 10 Dec occurrence of a weekly standup whose series began on Thursday 5 Nov.

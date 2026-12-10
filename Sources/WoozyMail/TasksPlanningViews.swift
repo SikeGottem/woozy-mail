@@ -71,11 +71,11 @@ struct CatchUpCard: View {
                     // Only a click on a day moves the task: the card setting its starting day never does.
                     DatePicker("Day", selection: Binding(get: { picked }, set: { day in
                         picked = day
-                        tasks.move(.day(Sydney.dayString(day)))
-                    }), in: Sydney.calendar.startOfDay(for: now)..., displayedComponents: .date)
+                        tasks.move(.day(LocalTime.dayString(day)))
+                    }), in: LocalTime.calendar.startOfDay(for: now)..., displayedComponents: .date)
                         .datePickerStyle(.graphical)
                         .labelsHidden()
-                        .environment(\.timeZone, Sydney.timeZone)
+                        .environment(\.timeZone, LocalTime.timeZone)
                         .frame(maxWidth: 240, alignment: .leading)
                 }
                 TextButton(title: "Skip for now", tone: .quiet, help: "Leave this one as it is") { tasks.skipCatchUp() }
@@ -86,7 +86,7 @@ struct CatchUpCard: View {
             .background(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous).fill(ink.hover.opacity(0.6)))
             .padding(.trailing, Space.s)
             .padding(.bottom, Space.xs)
-            .onAppear { picked = Sydney.date(fromDay: CatchUp.day(for: .tomorrow, now: now) ?? "") ?? now }
+            .onAppear { picked = LocalTime.date(fromDay: CatchUp.day(for: .tomorrow, now: now) ?? "") ?? now }
             // Fresh for each task, so a day picked for the last one never sits picked (and unclickable) on the next.
             .id(task.id)
             .accessibilityElement(children: .contain)
@@ -147,7 +147,7 @@ struct TaskDropGhost: View {
     var color: Color
 
     var body: some View {
-        if let slot = tasks.dropSlot, Sydney.calendar.isDate(slot.start, inSameDayAs: day) {
+        if let slot = tasks.dropSlot, LocalTime.calendar.isDate(slot.start, inSameDayAs: day) {
             let hours = CalendarModel.wallHours(of: slot.end, on: day) - CalendarModel.wallHours(of: slot.start, on: day)
             Ghost(title: slot.title, range: shortRange(slot.start, slot.end), color: color, height: max(CGFloat(hours) * hourHeight - 2, 18))
                 .frame(width: max(columnWidth - 4, 20))

@@ -81,7 +81,7 @@ private let maren = "\(SampleMailService.freelance.id)/fernhill"
         let (model, _, _) = await make()
         let row = model.row(maren)!
         let stated = model.event(for: row)!
-        let day = Sydney.date(fromDay: stated.date)!
+        let day = LocalTime.date(fromDay: stated.date)!
         let start = CalendarModel.time(stated.time!, on: day)!
         var same = model.calendar.events.first { !$0.isAllDay }!
         same.id = "added"; same.eventID = "added"; same.title = "Something he named himself"; same.start = start; same.end = start.addingTimeInterval(3600)

@@ -218,7 +218,7 @@ public struct GogCalendarSource: CalendarSource {
     /// The series' new times when one occurrence was moved and the change goes to all of them: the series' first day moved by as
     /// many days as the occurrence was, at the occurrence's new time of day and length. All day keeps whole days.
     static func seriesTimes(first: CalendarEvent, occurrence: CalendarEvent, draft: EventDraft) -> (start: Date, end: Date) {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let shift = calendar.dateComponents([.day], from: calendar.startOfDay(for: occurrence.start), to: calendar.startOfDay(for: draft.start)).day ?? 0
         let firstDay = calendar.date(byAdding: .day, value: shift, to: calendar.startOfDay(for: first.start)) ?? first.start
         if draft.isAllDay {
@@ -286,8 +286,8 @@ public struct GogCalendarSource: CalendarSource {
     static func timeArguments(start: Date, end: Date, isAllDay: Bool) -> [String] {
         guard isAllDay else { return ["--from=\(GogCalendarBridge.rfc3339(start))", "--to=\(GogCalendarBridge.rfc3339(end))"] }
         // gog says only "use date-only in --from/--to". Google's own all-day end is the day after the last day.
-        let first = Sydney.dayString(start)
-        var last = Sydney.dayString(end)
+        let first = LocalTime.dayString(start)
+        var last = LocalTime.dayString(end)
         if last <= first, let day = GogCalendarBridge.Day(first) { last = day.next().text }
         return ["--all-day", "--from=\(first)", "--to=\(last)"]
     }
@@ -339,7 +339,7 @@ public struct GogCalendarSource: CalendarSource {
               let startObject = object["start"] as? [String: Any], let endObject = object["end"] as? [String: Any],
               let start = moment(startObject), let end = moment(endObject), start.allDay == end.allDay, end.date >= start.date else { return nil }
         var endDate = end.date
-        if start.allDay && endDate == start.date, let next = Sydney.calendar.date(byAdding: .day, value: 1, to: start.date) { endDate = next }
+        if start.allDay && endDate == start.date, let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: start.date) { endDate = next }
 
         let title = (object["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let place = (object["location"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -395,7 +395,7 @@ public struct GogCalendarSource: CalendarSource {
         if let text = object["dateTime"] as? String {
             return parseInstant(text).map { ($0, false) }
         }
-        if let text = object["date"] as? String, let day = GogCalendarBridge.Day(text), let date = Sydney.date(fromDay: day.text) {
+        if let text = object["date"] as? String, let day = GogCalendarBridge.Day(text), let date = LocalTime.date(fromDay: day.text) {
             return (date, true)
         }
         return nil

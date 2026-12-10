@@ -39,7 +39,7 @@ private func waitFor(_ timeout: Duration = .seconds(2), _ condition: () -> Bool)
     return condition()
 }
 
-private func day(_ d: Int, _ m: Int, _ y: Int = 2026) -> Date { Sydney.calendar.date(from: DateComponents(year: y, month: m, day: d))! }
+private func day(_ d: Int, _ m: Int, _ y: Int = 2026) -> Date { LocalTime.calendar.date(from: DateComponents(year: y, month: m, day: d))! }
 
 // MARK: - The command bar on both sides
 
@@ -622,7 +622,7 @@ private func tempStore() -> DraftStore {
         #expect(Words.lastChecked(now.addingTimeInterval(-15 * 60), now: now).late == false)
         #expect(Words.lastChecked(now.addingTimeInterval(-16 * 60), now: now) == ("Last checked 16 min ago", true))
         #expect(Words.lastChecked(now.addingTimeInterval(-130 * 60), now: now).text == "Last checked 2 h ago")
-        #expect(Words.offline(since: Sydney.calendar.date(bySettingHour: 9, minute: 40, second: 0, of: now), now: now) == "Offline. Showing mail from 9:40 am.")
+        #expect(Words.offline(since: LocalTime.calendar.date(bySettingHour: 9, minute: 40, second: 0, of: now), now: now) == "Offline. Showing mail from 9:40 am.")
     }
 
     @Test func theBadgeCountsUnreadMailThatNeedsYou() {

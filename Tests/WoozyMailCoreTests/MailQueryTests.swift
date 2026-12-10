@@ -70,8 +70,8 @@ import WoozyMailCore
 
     @Test func daysStartAtMidnightInSydney() {
         let day = MailQuery.Day(year: 2026, month: 12, day: 1)
-        #expect(Sydney.dayString(day.start) == "2026-12-01")
-        #expect(Sydney.dayString(day.start.addingTimeInterval(-1)) == "2026-11-30")
+        #expect(LocalTime.dayString(day.start) == "2026-12-01")
+        #expect(LocalTime.dayString(day.start.addingTimeInterval(-1)) == "2026-11-30")
         #expect(day.imap == "1-Dec-2026")
         #expect(MailQuery.Day.of(day.start) == day)
     }

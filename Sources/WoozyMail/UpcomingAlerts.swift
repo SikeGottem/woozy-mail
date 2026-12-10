@@ -82,10 +82,10 @@ struct ScheduledAlert: Equatable, Sendable {
     }
 
     static func components(_ date: Date) -> DateComponents {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         var parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         parts.calendar = calendar
-        parts.timeZone = Sydney.timeZone
+        parts.timeZone = LocalTime.timeZone
         return parts
     }
 }
@@ -155,7 +155,7 @@ final class UpcomingAlerts {
             let lead: String
             if event.isAllDay {
                 guard settings.allDayMorning,
-                      let morning = Sydney.calendar.date(bySettingHour: settings.allDayHour, minute: 0, second: 0, of: event.start) else { return nil }
+                      let morning = LocalTime.calendar.date(bySettingHour: settings.allDayHour, minute: 0, second: 0, of: event.start) else { return nil }
                 fire = morning
                 lead = "Today"
             } else {
@@ -190,10 +190,10 @@ final class UpcomingAlerts {
 
     /// The task's day and time as one moment in Sydney time. Nil without both.
     static func dueDate(_ task: TodoItem) -> Date? {
-        guard let day = task.dueDate.flatMap(Sydney.date(fromDay:)), let time = task.dueTime else { return nil }
+        guard let day = task.dueDate.flatMap(LocalTime.date(fromDay:)), let time = task.dueTime else { return nil }
         let bits = time.split(separator: ":").compactMap { Int($0) }
         guard bits.count >= 2, (0...23).contains(bits[0]), (0...59).contains(bits[1]) else { return nil }
-        return Sydney.calendar.date(bySettingHour: bits[0], minute: bits[1], second: 0, of: day)
+        return LocalTime.calendar.date(bySettingHour: bits[0], minute: bits[1], second: 0, of: day)
     }
 }
 
@@ -217,7 +217,7 @@ extension AppModel {
         var events: [CalendarEvent]?
         if !calendarIsOn {
             events = []
-        } else if let loaded = calendar.loadedRange, loaded.from <= Sydney.calendar.startOfDay(for: now),
+        } else if let loaded = calendar.loadedRange, loaded.from <= LocalTime.calendar.startOfDay(for: now),
                   loaded.to >= now.addingTimeInterval(UpcomingAlerts.window) {
             events = calendar.visible
         }

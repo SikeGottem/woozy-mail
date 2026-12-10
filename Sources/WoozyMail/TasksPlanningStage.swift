@@ -13,7 +13,7 @@ func stageCatchUpPass(_ model: AppModel) async {
 @MainActor
 private func stageDropSlot(_ model: AppModel) -> (TodoItem, TaskDropSlot)? {
     guard let item = model.tasks.items.first(where: { $0.title.hasPrefix("Pick a shop icon") }) else { return nil }
-    let friday = Sydney.calendar.date(byAdding: .day, value: 4, to: model.calendar.periodStart)!
+    let friday = LocalTime.calendar.date(byAdding: .day, value: 4, to: model.calendar.periodStart)!
     let slot = TasksModel.slot(for: item, day: friday, y: 14 * WeekSheet.hourHeight, hourHeight: WeekSheet.hourHeight)
     return (item, slot)
 }

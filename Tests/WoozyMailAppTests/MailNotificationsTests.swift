@@ -34,7 +34,7 @@ private func watch(_ scope: NotifyScope = .needsYou, quiet: QuietHours? = nil) -
 
 /// Noon on the day of `launch`, Sydney time, plus `hours`.
 private func sydney(hour: Int) -> Date {
-    Sydney.calendar.date(bySettingHour: hour, minute: 15, second: 0, of: launch)!
+    LocalTime.calendar.date(bySettingHour: hour, minute: 15, second: 0, of: launch)!
 }
 
 @MainActor

@@ -6,7 +6,7 @@ import WoozyMailCore
 
 /// Thursday 26 November 2026 at the given Sydney time.
 private func sydney(_ day: Int = 26, _ hour: Int = 14, _ minute: Int = 10, month: Int = 11, year: Int = 2026) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+    LocalTime.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
 }
 
 private let account = MailAccount(email: "me@example.com", kind: .gmail, label: "Personal")
@@ -275,7 +275,7 @@ private func row(_ id: String, kind: BriefKind? = nil, bulk: Bool = false, repli
 
 @Test func daysTypedIntoTheCommandBar() {
     let now = sydney()  // Thursday 26 November 2026.
-    func day(_ d: Int, _ m: Int, _ y: Int = 2026) -> Date { Sydney.calendar.date(from: DateComponents(year: y, month: m, day: d))! }
+    func day(_ d: Int, _ m: Int, _ y: Int = 2026) -> Date { LocalTime.calendar.date(from: DateComponents(year: y, month: m, day: d))! }
     #expect(Words.parseDay("today", now: now) == day(26, 11))
     #expect(Words.parseDay("Tomorrow", now: now) == day(27, 11))
     #expect(Words.parseDay("fri", now: now) == day(27, 11))

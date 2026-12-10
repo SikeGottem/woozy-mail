@@ -150,7 +150,7 @@ package enum BriefValidator {
                       ?? payload.entries.last(where: { !$0.message.isFromMe })?.message
                       ?? payload.entries.last?.message)?.date
               }),
-              when.date >= Sydney.dayString(today) else { return nil }
+              when.date >= LocalTime.dayString(today) else { return nil }
         let place = Text.clamp(Text.plainLine(object["place"]), words: 12, characters: 80)
         return BriefEvent(title: title, date: when.date, time: when.time, endTime: when.time == nil ? nil : when.end,
                           place: !place.isEmpty && haystack.contains(Text.squash(place)) ? place : nil, quote: when.quote)
@@ -163,7 +163,7 @@ package enum BriefValidator {
         let words = page.title + "\n" + page.text
         guard !title.isEmpty,
               let when = stated(object, haystack: words, today: today, repair: true, timeAnywhere: true, written: { _ in today }),
-              when.date >= Sydney.dayString(today) else { return nil }
+              when.date >= LocalTime.dayString(today) else { return nil }
         let place = Text.clamp(Text.plainLine(object["place"]), words: 12, characters: 80)
         return BriefEvent(title: title, date: when.date, time: when.time, endTime: when.time == nil ? nil : when.end,
                           place: !place.isEmpty && Text.squash(words).contains(Text.squash(place)) ? place : nil, quote: when.quote, source: page.url)
@@ -235,7 +235,7 @@ package enum BriefValidator {
               said.namesDay,
               Text.squash(haystack).contains(squashed) else { return nil }
 
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let writtenOn = written(squashed) ?? today
         guard let latest = calendar.date(byAdding: .day, value: maxDaysAhead, to: calendar.startOfDay(for: today)) else { return nil }
         // "Friday", "tomorrow" and "4 December" must be the date given: a model that misreads, or is talked into a date, is caught.
@@ -248,8 +248,8 @@ package enum BriefValidator {
         var day: String?
         if let given = (object["date"] as? String)?.trimmingCharacters(in: .whitespaces),
            Text.matches(dayPattern, given),
-           let date = Sydney.date(fromDay: given),
-           Sydney.dayString(date) == given,  // Calendar rolls 2026-02-31 into March; a real day round-trips.
+           let date = LocalTime.date(fromDay: given),
+           LocalTime.dayString(date) == given,  // Calendar rolls 2026-02-31 into March; a real day round-trips.
            stands(date) {
             day = given
         } else if repair {
@@ -257,7 +257,7 @@ package enum BriefValidator {
             let start = calendar.startOfDay(for: writtenOn)
             for offset in 0...maxDaysAhead {
                 guard let candidate = calendar.date(byAdding: .day, value: offset, to: start) else { break }
-                if stands(candidate) { day = Sydney.dayString(candidate); break }
+                if stands(candidate) { day = LocalTime.dayString(candidate); break }
             }
         }
         guard let day else { return nil }

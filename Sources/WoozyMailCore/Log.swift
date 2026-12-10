@@ -84,7 +84,7 @@ final class LogWriter: @unchecked Sendable {
     private static func stamp(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_AU_POSIX")
-        formatter.timeZone = Sydney.timeZone
+        formatter.timeZone = LocalTime.timeZone
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter.string(from: date)
     }

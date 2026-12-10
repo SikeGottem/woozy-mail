@@ -67,11 +67,11 @@ private func waitUntil(_ done: @MainActor () -> Bool) async {
 
 @MainActor
 @Suite(.serialized) struct OneClickCreates {
-    private let thursday = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26))!
+    private let thursday = LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26))!
 
     @Test func oneClickOnEmptyTimeOpensTheFormAtThatHalfHour() async {
         let (model, _, _) = await make()
-        let at = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 9, minute: 30))!
+        let at = LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 9, minute: 30))!
         model.clickEmpty(day: thursday, at: at)
         #expect(model.form != nil, "the first click opens the form, with no second click to wait for")
         #expect(model.form?.start == at)
@@ -80,7 +80,7 @@ private func waitUntil(_ done: @MainActor () -> Bool) async {
 
     @Test func aClickWhileAFormIsOpenOnlyClosesIt() async {
         let (model, _, _) = await make()
-        let at = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 9, minute: 30))!
+        let at = LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 9, minute: 30))!
         model.clickEmpty(day: thursday, at: at)
         model.clickEmpty(day: thursday, at: at)
         #expect(model.form == nil)
@@ -100,7 +100,7 @@ private func waitUntil(_ done: @MainActor () -> Bool) async {
     @Test func aClickOnAMonthDayOpensTheFormForThatDay() async {
         let (model, _, _) = await make()
         model.setSpan(.month)
-        let friday = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 27))!
+        let friday = LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 27))!
         model.clickEmpty(day: friday, at: nil)
         #expect(model.form?.start == model.defaultStart(on: friday))
         #expect(model.focusDay == friday)
@@ -110,7 +110,7 @@ private func waitUntil(_ done: @MainActor () -> Bool) async {
         let (model, _, _) = await make()
         let shoot = model.events.first { $0.title == "Juniper December shoot" }!
         model.open(shoot)
-        #expect(model.focusDay == Sydney.calendar.startOfDay(for: shoot.start))
+        #expect(model.focusDay == LocalTime.calendar.startOfDay(for: shoot.start))
     }
 }
 
@@ -181,7 +181,7 @@ private func waitUntil(_ done: @MainActor () -> Bool) async {
 
     @Test func aDayNothingIsLoadedForIsNotLoaded() async {
         let (model, _, _) = await make()
-        let far = Sydney.calendar.date(byAdding: .day, value: 400, to: snapshotNow)!
+        let far = LocalTime.calendar.date(byAdding: .day, value: 400, to: snapshotNow)!
         #expect(model.isNotLoaded(far))
         #expect(!model.isNotLoaded(snapshotNow))
     }
@@ -340,7 +340,7 @@ private let nadia = "\(SampleMailService.freelance.id)/nadia"
         #expect(model.mode == .calendar)
         #expect(model.emailBesideShown && model.openKey == maren, "the email stays beside the week")
         #expect(form?.title == "Fernhill site walk")
-        #expect(form.map { Sydney.dayString($0.start) } == "2026-12-01")
+        #expect(form.map { LocalTime.dayString($0.start) } == "2026-12-01")
         #expect(form.map { clockTime($0.start) } == "10:30 am")
         #expect(form?.location == "Marrickville centre")
         #expect(form?.notes == model.row(maren)?.thread.subject, "the email's subject goes in the notes")

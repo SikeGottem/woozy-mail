@@ -72,12 +72,12 @@ struct TodayStrip: View {
     /// The hour at the top: an hour before the stated event, else a little before now on today, else before the day's first event.
     private func openingHour(_ day: Date) -> Double {
         if let span = model.suggestionSpan { return max(0, CalendarModel.wallHours(of: span.start, on: day) - 1.5) }
-        if Sydney.calendar.isDate(day, inSameDayAs: model.now) { return model.stripOpeningHourToday }
+        if LocalTime.calendar.isDate(day, inSameDayAs: model.now) { return model.stripOpeningHourToday }
         let first = calendar.timed(on: day).map(\.start).min()
         return first.map { max(0, CalendarModel.wallHours(of: $0, on: day) - 1) } ?? 8
     }
 
-    private func isToday(_ day: Date) -> Bool { Sydney.calendar.isDate(day, inSameDayAs: model.now) }
+    private func isToday(_ day: Date) -> Bool { LocalTime.calendar.isDate(day, inSameDayAs: model.now) }
 
     /// The day as a title and one line about it, with the control that opens the calendar on that day. A click on the words
     /// does the same.
@@ -249,7 +249,7 @@ struct SuggestedSlot: View {
 
     var body: some View {
         if model.emailBesideShown, !model.emailFormOpen, let span = model.suggestionSpan, let stated = model.openSuggestion,
-           Sydney.calendar.isDate(span.start, inSameDayAs: day) {
+           LocalTime.calendar.isDate(span.start, inSameDayAs: day) {
             let hour = WeekSheet.hourHeight
             let top = CGFloat(CalendarModel.wallHours(of: span.start, on: day)) * hour
             let height = max(CGFloat(CalendarModel.wallHours(of: span.end, on: day) - CalendarModel.wallHours(of: span.start, on: day)) * hour - 2, 30)

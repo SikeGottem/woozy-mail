@@ -18,12 +18,12 @@ private func makeCalendar() async -> CalendarModel {
         let model = await makeCalendar()
         // The sample week starts on Monday 23 November 2026.
         model.scroll(days: 0.4)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-23")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-23")
         #expect(abs(model.scrollFraction - 0.4) < 0.0001, "it stops where it was left, not at a week or a day")
         #expect(!model.isAligned)
         #expect(model.stripDays.count == 8, "the day coming in from the trailing edge has a column")
         model.scroll(days: 0.9)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-24", "past a whole day, the first day moves on by one, not by a week")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-24", "past a whole day, the first day moves on by one, not by a week")
         #expect(abs(model.scrollFraction - 0.3) < 0.0001)
         #expect(model.title == "24 – 30 November 2026")
     }
@@ -31,10 +31,10 @@ private func makeCalendar() async -> CalendarModel {
     @Test func scrollingBackCrossesDaysTheOtherWay() async {
         let model = await makeCalendar()
         model.scroll(days: -0.25)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-22")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-22")
         #expect(abs(model.scrollFraction - 0.75) < 0.0001)
         model.scroll(days: -2)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-20")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-20")
         #expect(model.days.count == 7)
     }
 
@@ -42,11 +42,11 @@ private func makeCalendar() async -> CalendarModel {
         let model = await makeCalendar()
         model.scroll(days: 2)
         #expect(model.scrollFraction == 0)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-25")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-25")
         #expect(!model.isAligned, "a week starting on a Wednesday is not where Today would put it")
         #expect(model.showsToday)
         model.showToday()
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-23")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-23")
         #expect(model.isAligned)
         #expect(model.scrollFraction == 0)
     }
@@ -56,7 +56,7 @@ private func makeCalendar() async -> CalendarModel {
         model.scroll(days: 1.5)
         let serial = model.jumpSerial
         model.step(1)
-        #expect(Sydney.dayString(model.periodStart) == "2026-12-01")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-12-01")
         #expect(model.scrollFraction == 0, "a jump leaves no part-day behind")
         #expect(model.jumpSerial == serial + 1, "a jump slides the days in; a scroll does not")
     }
@@ -71,12 +71,12 @@ private func makeCalendar() async -> CalendarModel {
     @Test func theFocusedDayStaysOnTheSheet() async {
         let model = await makeCalendar()
         // Today, Thursday 26, has the focus.
-        #expect(Sydney.dayString(model.focusDay) == "2026-11-26")
+        #expect(LocalTime.dayString(model.focusDay) == "2026-11-26")
         model.scroll(days: 5)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-28")
-        #expect(Sydney.dayString(model.focusDay) == "2026-11-28", "scrolled off the leading edge, the focus moves to the first day on show")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-28")
+        #expect(LocalTime.dayString(model.focusDay) == "2026-11-28", "scrolled off the leading edge, the focus moves to the first day on show")
         model.scroll(days: -10)
-        #expect(Sydney.dayString(model.focusDay) == "2026-11-24", "scrolled off the trailing edge, it moves to the last")
+        #expect(LocalTime.dayString(model.focusDay) == "2026-11-24", "scrolled off the trailing edge, it moves to the last")
     }
 
     @Test func aScrollClosesTheOpenEventAndLeavesMonthAlone() async {
@@ -96,7 +96,7 @@ private func makeCalendar() async -> CalendarModel {
         let model = await makeCalendar()
         model.setSpan(.day)
         model.scroll(days: 1.5)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-27")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-27")
         #expect(abs(model.scrollFraction - 0.5) < 0.0001)
         #expect(model.stripDays.count == 2)
     }
@@ -104,9 +104,9 @@ private func makeCalendar() async -> CalendarModel {
     @Test func thePartShownDayCanTakeTheFocusWithoutMovingTheWeek() async {
         let model = await makeCalendar()
         model.scroll(days: 0.5)
-        let next = Sydney.calendar.date(byAdding: .day, value: 7, to: model.periodStart)!
+        let next = LocalTime.calendar.date(byAdding: .day, value: 7, to: model.periodStart)!
         model.focus(next)
-        #expect(Sydney.dayString(model.periodStart) == "2026-11-23", "a click on the day coming in does not jump to its week")
+        #expect(LocalTime.dayString(model.periodStart) == "2026-11-23", "a click on the day coming in does not jump to its week")
         #expect(model.focusDay == next)
         #expect(abs(model.scrollFraction - 0.5) < 0.0001)
     }

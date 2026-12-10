@@ -122,19 +122,19 @@ public struct GogCalendarBridge: CalendarBridge {
                   bits.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
                   let y = Int(bits[0]), let m = Int(bits[1]), let d = Int(bits[2]) else { return nil }
             self.year = y; self.month = m; self.day = d
-            guard let date = Sydney.calendar.date(from: DateComponents(year: y, month: m, day: d)) else { return nil }
-            let back = Sydney.calendar.dateComponents([.year, .month, .day], from: date)
+            guard let date = LocalTime.calendar.date(from: DateComponents(year: y, month: m, day: d)) else { return nil }
+            let back = LocalTime.calendar.dateComponents([.year, .month, .day], from: date)
             guard back.year == y, back.month == m, back.day == d else { return nil }
         }
         var text: String { String(format: "%04d-%02d-%02d", year, month, day) }
         func next() -> Day {
-            let date = Sydney.calendar.date(from: DateComponents(year: year, month: month, day: day))!
-            return Day(Sydney.dayString(Sydney.calendar.date(byAdding: .day, value: 1, to: date)!))!
+            let date = LocalTime.calendar.date(from: DateComponents(year: year, month: month, day: day))!
+            return Day(LocalTime.dayString(LocalTime.calendar.date(byAdding: .day, value: 1, to: date)!))!
         }
         /// The Sydney instant at this time, or nil when daylight saving skips that clock time.
         func date(at clock: Clock) -> Date? {
-            guard let date = Sydney.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: clock.hour, minute: clock.minute)) else { return nil }
-            let back = Sydney.calendar.dateComponents([.day, .hour, .minute], from: date)
+            guard let date = LocalTime.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: clock.hour, minute: clock.minute)) else { return nil }
+            let back = LocalTime.calendar.dateComponents([.day, .hour, .minute], from: date)
             guard back.day == day, back.hour == clock.hour, back.minute == clock.minute else { return nil }
             return date
         }
@@ -154,8 +154,8 @@ public struct GogCalendarBridge: CalendarBridge {
 
     /// "2026-12-01T10:30:00+11:00": the Sydney wall time with Sydney's offset on that date.
     static func rfc3339(_ date: Date) -> String {
-        let p = Sydney.calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        let offset = Sydney.timeZone.secondsFromGMT(for: date)
+        let p = LocalTime.calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let offset = LocalTime.timeZone.secondsFromGMT(for: date)
         let sign = offset < 0 ? "-" : "+"
         let minutes = abs(offset) / 60
         return String(format: "%04d-%02d-%02dT%02d:%02d:00%@%02d:%02d", p.year ?? 0, p.month ?? 0, p.day ?? 0, p.hour ?? 0, p.minute ?? 0, sign, minutes / 60, minutes % 60)

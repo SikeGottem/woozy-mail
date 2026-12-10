@@ -9,12 +9,12 @@ import WoozyMailCore
 private let thursday = sydney(2026, 12, 10, 11)
 
 private func sydney(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+    LocalTime.calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
 }
 
 /// What a line opens as: New event's usual start is 9 am on the day (as Settings has it), an hour long.
 private func open(_ text: String, now: Date = thursday) -> QuickAdd.Event {
-    QuickAdd.parse(text, now: now).resolve(now: now, fallbackDay: now, startOn: { Sydney.calendar.date(bySettingHour: 9, minute: 0, second: 0, of: $0)! },
+    QuickAdd.parse(text, now: now).resolve(now: now, fallbackDay: now, startOn: { LocalTime.calendar.date(bySettingHour: 9, minute: 0, second: 0, of: $0)! },
                                           length: 3600)
 }
 

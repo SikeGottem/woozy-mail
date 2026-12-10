@@ -49,8 +49,8 @@ enum EventDates {
         guard let zone = part(7) else { return SydneyMoment(day: dayString, time: hhmm(hour, minute)) }
         guard let offset = offsetSeconds(zone) else { return nil }
         let instant = written.addingTimeInterval(TimeInterval(-offset))
-        let sydney = Sydney.calendar.dateComponents([.hour, .minute], from: instant)
-        return SydneyMoment(day: Sydney.dayString(instant), time: hhmm(sydney.hour ?? 0, sydney.minute ?? 0))
+        let sydney = LocalTime.calendar.dateComponents([.hour, .minute], from: instant)
+        return SydneyMoment(day: LocalTime.dayString(instant), time: hhmm(sydney.hour ?? 0, sydney.minute ?? 0))
     }
 
     /// "Z", "+11:00", "+1100" or "+11" as seconds east of UTC.
@@ -74,10 +74,10 @@ enum EventDates {
     /// words never depend on the Mac's language settings.
     static func quote(_ moment: SydneyMoment) -> String {
         let bits = moment.day.split(separator: "-").compactMap { Int($0) }
-        guard bits.count == 3, (1...12).contains(bits[1]), let midnight = Sydney.date(fromDay: moment.day) else { return moment.day }
+        guard bits.count == 3, (1...12).contains(bits[1]), let midnight = LocalTime.date(fromDay: moment.day) else { return moment.day }
         // Noon of the day, so a daylight saving change at midnight can never shift the weekday.
         let noon = midnight.addingTimeInterval(12 * 3600)
-        let weekday = Sydney.calendar.component(.weekday, from: noon)
+        let weekday = LocalTime.calendar.component(.weekday, from: noon)
         var text = "\(weekdays[(weekday - 1) % 7]) \(bits[2]) \(months[bits[1] - 1]) \(bits[0])"
         if let time = moment.time {
             let parts = time.split(separator: ":").compactMap { Int($0) }

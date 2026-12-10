@@ -185,7 +185,7 @@ private let today = "2026-11-26"
 @MainActor
 @Suite struct TaskDropTests {
     private let shop = TodoItem(id: 904, title: "Pick a shop icon", estimatedMinutes: 45)
-    private let friday = Sydney.date(fromDay: "2026-11-27")!
+    private let friday = LocalTime.date(fromDay: "2026-11-27")!
 
     @Test func theBlockIsSizedByTheEstimateAndSnapsToTheQuarter() {
         #expect(TasksModel.blockMinutes(shop) == 45)
@@ -235,7 +235,7 @@ private let today = "2026-11-26"
         var notes: [String] = []
         model.toast = { text, _, _, _ in notes.append(text) }
         model.beginDrag(shop)
-        await model.drop(text: shop.title, day: Sydney.date(fromDay: today)!, y: 9 * 50, hourHeight: 50).value
+        await model.drop(text: shop.title, day: LocalTime.date(fromDay: today)!, y: 9 * 50, hourHeight: 50).value
         #expect(list.log.isEmpty)
         #expect(notes.last?.hasPrefix("That time has gone by") == true)
 

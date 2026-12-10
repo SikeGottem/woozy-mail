@@ -776,7 +776,7 @@ final class AppModel {
         if mode == .calendar {
             // What is loaded stays drawn; anything older than two minutes is fetched again meanwhile.
             if !calendar.start() { calendar.refreshIfStale() }
-            if let along, let day = Sydney.date(fromDay: along.date) {
+            if let along, let day = LocalTime.date(fromDay: along.date) {
                 calendar.show(along.time.flatMap { CalendarModel.time($0, on: day) } ?? day)
             }
         }
@@ -817,7 +817,7 @@ final class AppModel {
 
     /// Events your mail states that are not in the calendar yet, soonest first: the calendar's left column lists them.
     var calendarSuggestions: [(row: InboxRow, event: BriefEvent)] {
-        let today = Sydney.dayString(now)
+        let today = LocalTime.dayString(now)
         return snapshot.rows.compactMap { raw -> (row: InboxRow, event: BriefEvent)? in
             let row = withLink(raw)
             guard !hiddenKeys.contains(row.id), row.event == nil, let event = event(for: row), event.date >= today else { return nil }
@@ -1465,7 +1465,7 @@ final class AppModel {
     /// What an email's stated event gives the form: its title, day, times (or all day), place, the email's subject for the notes,
     /// and the account the email came to.
     func prefill(for stated: BriefEvent, row: InboxRow) -> CalendarModel.Prefill? {
-        guard let day = Sydney.date(fromDay: stated.date) else { return nil }
+        guard let day = LocalTime.date(fromDay: stated.date) else { return nil }
         if let time = stated.time, let start = CalendarModel.time(time, on: day) {
             let end = stated.endTime.flatMap { CalendarModel.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(calendar.statedEventLength)
             return .init(title: stated.title, start: start, end: end, location: stated.place ?? "", notes: row.thread.subject,

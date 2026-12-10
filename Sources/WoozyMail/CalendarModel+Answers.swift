@@ -25,9 +25,9 @@ extension CalendarModel {
         guard let start = invitation.recurrenceID ?? invitation.start else { return nil }
         let mine = calendars.filter { $0.accountEmail.caseInsensitiveCompare(account) == .orderedSame }
         guard !mine.isEmpty else { return nil }
-        let day = Sydney.calendar.startOfDay(for: start)
-        let from = Sydney.calendar.date(byAdding: .day, value: -1, to: day) ?? day
-        let to = Sydney.calendar.date(byAdding: .day, value: 2, to: day) ?? day
+        let day = LocalTime.calendar.startOfDay(for: start)
+        let from = LocalTime.calendar.date(byAdding: .day, value: -1, to: day) ?? day
+        let to = LocalTime.calendar.date(byAdding: .day, value: 2, to: day) ?? day
         let read = try await source.events(in: mine, from: from, to: to)
         try Task.checkCancellation()
         return Invitation.match(invitation, in: read, account: account)

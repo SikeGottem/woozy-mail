@@ -31,7 +31,7 @@ enum CalendarSpan: String, CaseIterable {
 enum CalendarPeriod {
     /// Where the period holding `date` begins. A week begins on `weekStart` (Settings' choice; the caller reads it when it acts).
     nonisolated static func start(of span: CalendarSpan, containing date: Date, weekStart: WeekStart = .monday) -> Date {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         switch span {
         case .day, .threeDays: return calendar.startOfDay(for: date)
         case .week: return weekStart.firstDay(of: date)
@@ -43,7 +43,7 @@ enum CalendarPeriod {
 
     /// The start `n` periods on from `start`.
     nonisolated static func step(_ start: Date, span: CalendarSpan, by n: Int) -> Date {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         switch span {
         case .day: return calendar.date(byAdding: .day, value: n, to: start) ?? start
         case .threeDays: return calendar.date(byAdding: .day, value: 3 * n, to: start) ?? start
@@ -54,14 +54,14 @@ enum CalendarPeriod {
 
     /// True for a Saturday or a Sunday in Sydney.
     nonisolated static func isWeekend(_ day: Date) -> Bool {
-        let weekday = Sydney.calendar.component(.weekday, from: day)
+        let weekday = LocalTime.calendar.component(.weekday, from: day)
         return weekday == 1 || weekday == 7
     }
 
     /// The days drawn, each at 00:00: one, three, seven, or the 42 days of the month grid, from the week's first day on. A week
     /// without `weekends` is its five weekdays, Monday to Friday, whichever day the week starts on; the month keeps all 42.
     nonisolated static func days(start: Date, span: CalendarSpan, weekStart: WeekStart = .monday, weekends: Bool = true) -> [Date] {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let first: Date
         let count: Int
         switch span {
@@ -86,7 +86,7 @@ enum CalendarPeriod {
     /// `short` gives the toolbar's label: "Thu 26 Nov", "26 – 28 Nov" and "Nov 2026", with the year on a day or week only
     /// when it is not this year's. A week without `weekends` is titled by the days it draws, "23 – 27 November 2026".
     nonisolated static func title(start: Date, span: CalendarSpan, now: Date, short: Bool = false, weekends: Bool = true) -> String {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let a = calendar.dateComponents([.day, .month, .year], from: start)
         let months = short ? Words.monthShort : CalendarModel.monthLong
         let thisYear = calendar.component(.year, from: now)

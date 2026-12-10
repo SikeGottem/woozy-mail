@@ -55,8 +55,8 @@ private func waitFor(_ timeout: Duration = .seconds(2), _ condition: () -> Bool)
 
 private func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
     let monday = CalendarModel.monday(of: snapshotNow)
-    let date = Sydney.calendar.date(byAdding: .day, value: day, to: monday)!
-    return Sydney.calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date)!
+    let date = LocalTime.calendar.date(byAdding: .day, value: day, to: monday)!
+    return LocalTime.calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date)!
 }
 
 /// Wednesday's Gym, one of nine in the sample's Monday, Wednesday and Friday series over three weeks.

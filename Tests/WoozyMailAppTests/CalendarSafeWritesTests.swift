@@ -27,7 +27,7 @@ private final class CountingSource: CalendarSource, @unchecked Sendable {
 }
 
 private func sydney(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+    LocalTime.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
 }
 
 private func event(_ start: Date, _ end: Date) -> CalendarEvent {
@@ -53,7 +53,7 @@ private func event(_ start: Date, _ end: Date) -> CalendarEvent {
     }
 
     @Test func resizingAnEventThatRunsPastMidnightDoesNotCutItBack() {
-        let days = (0..<7).map { Sydney.calendar.date(byAdding: .day, value: $0, to: sydney(2026, 11, 23))! }
+        let days = (0..<7).map { LocalTime.calendar.date(byAdding: .day, value: $0, to: sydney(2026, 11, 23))! }
         let night = event(sydney(2026, 11, 22 + 1, 22), sydney(2026, 11, 24, 2))
         func resize(_ height: CGFloat) -> (Date, Date) {
             let p = CalendarModel.proposed(for: night, translation: CGSize(width: 0, height: height), columnWidth: 100, hourHeight: 60, days: days, kind: .resize)
@@ -66,7 +66,7 @@ private func event(_ start: Date, _ end: Date) -> CalendarEvent {
     }
 
     @Test func aDragThatComesToNothingKeepsALateStartWhereItIs() {
-        let days = (0..<7).map { Sydney.calendar.date(byAdding: .day, value: $0, to: sydney(2026, 11, 23))! }
+        let days = (0..<7).map { LocalTime.calendar.date(byAdding: .day, value: $0, to: sydney(2026, 11, 23))! }
         let late = event(sydney(2026, 11, 24, 23, 50), sydney(2026, 11, 25, 0, 30))
         let p = CalendarModel.proposed(for: late, translation: CGSize(width: 3, height: 4), columnWidth: 100, hourHeight: 60, days: days, kind: .move)
         #expect(p.start == late.start && p.end == late.end, "11:50 pm is not pulled back to 11:45 by a 4-point drag")

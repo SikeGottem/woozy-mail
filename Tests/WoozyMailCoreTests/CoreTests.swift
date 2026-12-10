@@ -17,8 +17,8 @@ import Testing
 @Test func sydneyDayString() {
     // 2026-11-26 13:30 UTC is already 27 Nov in Sydney (UTC+11).
     let date = ISO8601DateFormatter().date(from: "2026-11-26T13:30:00Z")!
-    #expect(Sydney.dayString(date) == "2026-11-27")
-    #expect(Sydney.date(fromDay: "2026-11-27").map(Sydney.dayString) == "2026-11-27")
+    #expect(LocalTime.dayString(date) == "2026-11-27")
+    #expect(LocalTime.date(fromDay: "2026-11-27").map(LocalTime.dayString) == "2026-11-27")
 }
 
 @Test func runnerPassesArgumentsWithoutAShell() async throws {

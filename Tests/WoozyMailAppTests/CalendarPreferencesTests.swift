@@ -6,10 +6,10 @@ import WoozyMailCalendar
 import WoozyMailCore
 
 private func sydney(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+    LocalTime.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
 }
 
-private func day(_ date: Date) -> String { Sydney.dayString(date) }
+private func day(_ date: Date) -> String { LocalTime.dayString(date) }
 
 @MainActor
 private func makeCalendar(_ prefs: Preferences? = nil, defaults: UserDefaults? = nil) async -> CalendarModel {
@@ -79,8 +79,8 @@ private func freshDefaults() -> UserDefaults { UserDefaults(suiteName: "woozy-ca
             let grid = CalendarPeriod.days(start: november, span: .month, weekStart: start)
             #expect(grid.count == 42)
             #expect(day(grid[0]) == first)
-            #expect(Sydney.calendar.component(.weekday, from: grid[0]) == start.firstWeekday)
-            #expect(Sydney.calendar.component(.weekday, from: grid[35]) == start.firstWeekday)
+            #expect(LocalTime.calendar.component(.weekday, from: grid[0]) == start.firstWeekday)
+            #expect(LocalTime.calendar.component(.weekday, from: grid[35]) == start.firstWeekday)
         }
     }
 
@@ -128,7 +128,7 @@ private func freshDefaults() -> UserDefaults { UserDefaults(suiteName: "woozy-ca
         prefs.weekStart = .saturday
         let model = await makeCalendar(prefs)
         model.stepMonth(1)
-        #expect(Sydney.calendar.component(.weekday, from: model.periodStart) == 7)
+        #expect(LocalTime.calendar.component(.weekday, from: model.periodStart) == 7)
     }
 
     @Test func changingItWhileTheWeekIsOnShowReAnchorsIt() async {

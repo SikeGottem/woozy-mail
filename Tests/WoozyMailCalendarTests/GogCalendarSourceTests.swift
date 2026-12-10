@@ -22,7 +22,7 @@ private func ok(_ json: String) -> ShellResult { ShellResult(status: 0, stdout: 
 private func source(_ runner: Fake, gog: String? = "/fake/gog") -> GogCalendarSource { GogCalendarSource(accountEmail: me, runner: runner, gogPath: gog) }
 private func cal(_ id: String = "work@example.test", title: String = "Work") -> CalendarInfo { CalendarInfo(id: id, accountEmail: me, title: title) }
 private func sydney(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+    LocalTime.calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
 }
 private func eventJSON(_ id: String, _ title: String, start: String = "2026-12-01T10:00:00+11:00", end: String = "2026-12-01T11:00:00+11:00", extra: String = "") -> String {
     #"{"id":"\#(id)","summary":"\#(title)","start":{"dateTime":"\#(start)"},"end":{"dateTime":"\#(end)"}\#(extra)}"#

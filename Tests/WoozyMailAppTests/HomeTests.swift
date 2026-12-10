@@ -24,7 +24,7 @@ private func makeModel(defaults: UserDefaults? = nil) async -> AppModel {
 }
 
 private func at(_ hour: Int, _ minute: Int = 0) -> Date {
-    Sydney.calendar.date(bySettingHour: hour, minute: minute, second: 0, of: snapshotNow)!
+    LocalTime.calendar.date(bySettingHour: hour, minute: minute, second: 0, of: snapshotNow)!
 }
 
 private func event(_ title: String, _ start: Date, _ end: Date) -> CalendarEvent {
@@ -123,7 +123,7 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
     @Test func pillsSayWhatIsPressing() async {
         let model = await makeModel()
         var row = model.homeNeed[0]
-        row.brief?.deadline = BriefDeadline(date: Sydney.dayString(snapshotNow), quote: "today")
+        row.brief?.deadline = BriefDeadline(date: LocalTime.dayString(snapshotNow), quote: "today")
         #expect(HomeContent.pill(row, now: snapshotNow, drafted: false) == .init(words: "Due today", filled: true))
         row.brief?.deadline = BriefDeadline(date: "2026-11-20", quote: "last week")
         #expect(HomeContent.pill(row, now: snapshotNow, drafted: false) == .init(words: "Late", filled: true))

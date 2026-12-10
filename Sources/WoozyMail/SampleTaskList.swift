@@ -23,8 +23,8 @@ final class SampleTaskList: TaskListSource, @unchecked Sendable {
     init(now: Date, calendar: SampleCalendarSource? = nil, earlier: Bool = false) {
         self.now = now
         self.calendar = calendar
-        let today = Sydney.dayString(now)
-        func ago(_ days: Int) -> String { Sydney.dayString(Sydney.calendar.date(byAdding: .day, value: -days, to: now) ?? now) }
+        let today = LocalTime.dayString(now)
+        func ago(_ days: Int) -> String { LocalTime.dayString(LocalTime.calendar.date(byAdding: .day, value: -days, to: now) ?? now) }
         tasks = earlier ? [
             TodoItem(id: 905, title: "Reply to Fernhill about the invoice", dueDate: ago(2), project: "Fernhill"),
             TodoItem(id: 906, title: "Book the dentist", dueDate: ago(9)),
@@ -85,7 +85,7 @@ final class SampleTaskList: TaskListSource, @unchecked Sendable {
             if day == nil || clearsTime { task.dueTime = nil }
             if let section { task.section = section }
             // In Today while pinned there or due by today, as the real list has it; otherwise off it.
-            if task.section == "today" || (day.map { $0 <= Sydney.dayString(now) } ?? false) {
+            if task.section == "today" || (day.map { $0 <= LocalTime.dayString(now) } ?? false) {
                 tasks[index] = task
             } else {
                 tasks.remove(at: index)

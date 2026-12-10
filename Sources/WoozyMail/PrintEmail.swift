@@ -83,7 +83,7 @@ enum PrintPage {
     static func dateWords(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_AU")
-        formatter.timeZone = Sydney.timeZone
+        formatter.timeZone = LocalTime.timeZone
         formatter.dateFormat = "EEE d MMM yyyy, h:mm a"
         return formatter.string(from: date)
     }

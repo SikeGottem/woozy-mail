@@ -39,7 +39,7 @@ public struct WoozyTodoBridge: TodoBridge {
     }
 
     public func addTask(_ task: NewTask) async throws -> CreatedTask {
-        let result = try await call(Self.addTaskArguments(task, today: Sydney.dayString(now())), timeout: 60)
+        let result = try await call(Self.addTaskArguments(task, today: LocalTime.dayString(now())), timeout: 60)
         guard let row = result["task"] as? [String: Any], let id = (row["id"] as? NSNumber)?.intValue else {
             throw MailError("Woozy Todo saved nothing it could report back. Check the panel before trying again.")
         }

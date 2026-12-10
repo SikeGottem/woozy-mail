@@ -45,7 +45,7 @@ final class SampleProjects: ProjectSource, @unchecked Sendable {
     var failure: String?
 
     init(now: Date = Date()) {
-        let day = { (offset: Int) in Sydney.dayString(now.addingTimeInterval(Double(offset) * 86_400)) }
+        let day = { (offset: Int) in LocalTime.dayString(now.addingTimeInterval(Double(offset) * 86_400)) }
         let projects = [
             Project(id: 1, name: "Robot arm", icon: "cpu", color: ProjectPalette.hex(0), status: .active),
             Project(id: 2, name: "Tidepool game", icon: "gamecontroller", color: ProjectPalette.hex(2), status: .active),
@@ -293,7 +293,7 @@ final class SampleProjects: ProjectSource, @unchecked Sendable {
     func setDue(task: Int, day: String?) async throws -> String? {
         try write { world in
             guard world.items[task] != nil else { throw MailError("There is no task \(task).") }
-            if let day, Sydney.date(fromDay: day) == nil { throw MailError("A due date must be a real day, like 2026-12-09.") }
+            if let day, LocalTime.date(fromDay: day) == nil { throw MailError("A due date must be a real day, like 2026-12-09.") }
             world.items[task]?.dueDate = day
         }.changeID
     }

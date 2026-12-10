@@ -84,7 +84,7 @@ final class TasksModel {
             let still = ticked.filter { id in day.tasks.contains { $0.id == id } }
             if still != ticked { ticked = still }
             // A moved task the list now has on its new day (or no longer has) is done with.
-            let today = Sydney.dayString(clock())
+            let today = LocalTime.dayString(clock())
             let stillMoved = moved.filter { id in day.tasks.contains { $0.id == id && CatchUp.isEarlier($0, today: today) } }
             if stillMoved != moved { moved = stillMoved }
             if status != .ready { status = .ready }

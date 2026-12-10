@@ -27,16 +27,16 @@ private let jonah = "\(SampleMailService.personal.id)/jonah"
 @Suite struct OneScreen {
     @Test func theStripShowsTodayUntilAnEmailNamesADay() async {
         let model = await makeBoth()
-        #expect(Sydney.dayString(model.stripDay) == "2026-11-26")
+        #expect(LocalTime.dayString(model.stripDay) == "2026-11-26")
         #expect(model.openSuggestion == nil)
         // Draft Juniper posts is on at 2:10 pm on the sample day, and its block is on the grid right under the line, so the
         // line says nothing rather than name it a second time.
         #expect(model.stripLine == "", "the event on now is already drawn on the grid")
         model.open(jonah)
-        #expect(Sydney.dayString(model.stripDay) == "2026-11-26", "an email with no event leaves it on today")
+        #expect(LocalTime.dayString(model.stripDay) == "2026-11-26", "an email with no event leaves it on today")
         model.open(maren)
         #expect(model.openSuggestion?.title == "Fernhill site walk")
-        #expect(Sydney.dayString(model.stripDay) == "2026-12-01", "the day the email's event is on")
+        #expect(LocalTime.dayString(model.stripDay) == "2026-12-01", "the day the email's event is on")
         #expect(model.stripLine == "You're free then.")
         let span = model.suggestionSpan
         #expect(span.map { clockTime($0.start) } == "10:30 am")
@@ -58,7 +58,7 @@ private let jonah = "\(SampleMailService.personal.id)/jonah"
         #expect(model.mode == .calendar)
         #expect(model.emailBesideShown)
         #expect(model.openKey == maren)
-        #expect(model.calendar.contains(Sydney.date(fromDay: "2026-12-01")!), "the week opens on the event's day")
+        #expect(model.calendar.contains(LocalTime.date(fromDay: "2026-12-01")!), "the week opens on the event's day")
         #expect(model.canReply, "the email beside the week can still be acted on")
         #expect(model.openSuggestion != nil, "and its event is still on offer")
     }
@@ -134,7 +134,7 @@ private let jonah = "\(SampleMailService.personal.id)/jonah"
         // The window does this when the email is beside the week.
         model.calendar.setNarrow(model.emailBesideShown)
         #expect(model.calendar.span == .threeDays)
-        #expect(model.calendar.contains(Sydney.date(fromDay: "2026-12-01")!))
+        #expect(model.calendar.contains(LocalTime.date(fromDay: "2026-12-01")!))
         #expect(model.handle(.escape, typing: false))
         model.calendar.setNarrow(model.emailBesideShown)
         #expect(model.calendar.span == .week)

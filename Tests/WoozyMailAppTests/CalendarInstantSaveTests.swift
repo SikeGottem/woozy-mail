@@ -173,7 +173,7 @@ private func waitUntil(_ done: @MainActor () -> Bool) async {
         let (model, source, _) = await make()
         model.scroll(days: 2.5)
         let start = model.periodStart
-        model.openNew(at: Sydney.calendar.date(byAdding: .hour, value: 10, to: Sydney.calendar.date(byAdding: .day, value: 1, to: start)!)!)
+        model.openNew(at: LocalTime.calendar.date(byAdding: .hour, value: 10, to: LocalTime.calendar.date(byAdding: .day, value: 1, to: start)!)!)
         model.form?.title = "Stay put"
         let saving = Task { await model.save() }
         await waitUntil { source.isWaiting }

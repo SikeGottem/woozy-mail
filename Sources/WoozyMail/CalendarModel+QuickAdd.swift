@@ -26,7 +26,7 @@ extension CalendarModel {
     /// a call and the repeat are never copied, and nothing is written until Add.
     func duplicate(_ event: CalendarEvent) {
         // An all-day event ends at the midnight after its last day; the form holds the last day itself.
-        let end = event.isAllDay ? (Sydney.calendar.date(byAdding: .day, value: -1, to: event.end) ?? event.end) : event.end
+        let end = event.isAllDay ? (LocalTime.calendar.date(byAdding: .day, value: -1, to: event.end) ?? event.end) : event.end
         openNew(prefilling: Prefill(title: event.title, start: event.start, end: max(end, event.start), isAllDay: event.isAllDay,
                                     location: event.location ?? "", notes: event.notes ?? "", accountEmail: event.accountEmail,
                                     calendarID: event.calendarID, showAsFree: event.isFree))

@@ -124,7 +124,7 @@ struct TasksList: View {
     private func dueWords(_ item: TodoItem) -> (words: String, late: Bool)? {
         if let late = item.minutesLate, late > 0 { return ("late", true) }
         if let from = CatchUp.fromWords(item.dueDate, now: model.now) { return (from, false) }
-        guard let time = item.dueTime, item.dueDate == Sydney.dayString(model.now) else { return nil }
+        guard let time = item.dueTime, item.dueDate == LocalTime.dayString(model.now) else { return nil }
         return readableTime(String(time.prefix(5))).map { ($0, false) }
     }
 }

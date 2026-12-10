@@ -104,7 +104,7 @@ struct HomeContent: Equatable {
     ///   - todos: loose to-dos due today.
     static func make(now: Date, need: [InboxRow], reading: [InboxRow], drafted: (InboxRow) -> Bool,
                      allDay: [CalendarEvent], coming: [CalendarEvent], projects: [ProjectInput], todos: [TodoItem]) -> HomeContent {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let parts = calendar.dateComponents([.year, .month, .day], from: now)
         let month = monthLong[(parts.month ?? 1) - 1]
         let dateLine = "\(Words.weekday(now, long: true)), \(parts.year ?? 0)"
@@ -195,7 +195,7 @@ func shortClock(_ date: Date) -> String { shortClock(date, style: ClockWords.sty
 
 func shortClock(_ date: Date, style: ClockStyle) -> String {
     if style == .twentyFourHour { return clockTime(date, style: style) }
-    let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
+    let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: date)
     let hour = parts.hour ?? 0, minute = parts.minute ?? 0
     let twelve = hour % 12 == 0 ? 12 : hour % 12
     let half = hour < 12 ? "am" : "pm"

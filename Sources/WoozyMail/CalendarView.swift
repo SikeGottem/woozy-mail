@@ -233,7 +233,7 @@ struct DayNumber: View {
     static let size: CGFloat = 26
 
     var body: some View {
-        Text("\(Sydney.calendar.component(.day, from: day))")
+        Text("\(LocalTime.calendar.component(.day, from: day))")
             .type(style, isToday ? .semibold : .regular)
             .monospacedDigit()
             .foregroundStyle(isToday ? ink.onAccent : (outside ? (faded ? ink.secondary.opacity(0.55) : ink.secondary) : ink.primary))
@@ -252,8 +252,8 @@ private struct MiniMonth: View {
 
     var body: some View {
         let grid = calendar.monthGrid
-        let month = Sydney.calendar.component(.month, from: calendar.monthAnchor)
-        let today = Sydney.calendar.startOfDay(for: calendar.now)
+        let month = LocalTime.calendar.component(.month, from: calendar.monthAnchor)
+        let today = LocalTime.calendar.startOfDay(for: calendar.now)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(Array(calendar.preferences.weekStart.columnInitials.enumerated()), id: \.offset) { _, letter in
@@ -270,7 +270,7 @@ private struct MiniMonth: View {
                         let onShow = calendar.span != .month && !(calendar.span == .week && calendar.isAligned) && calendar.contains(day)
                         Button { calendar.show(day) } label: {
                             DayNumber(day: day, isToday: day == today, washed: onShow,
-                                      outside: Sydney.calendar.component(.month, from: day) != month, faded: true, style: .small)
+                                      outside: LocalTime.calendar.component(.month, from: day) != month, faded: true, style: .small)
                                 .frame(maxWidth: .infinity)
                                 .contentShape(Rectangle())
                         }
@@ -502,7 +502,7 @@ struct WeekSheet: View {
     /// The words start 8 points into the column, where an event block's words do. The all-day row takes room only when a day
     /// on show has an all-day event.
     private var dayHeader: some View {
-        let today = Sydney.calendar.startOfDay(for: calendar.now)
+        let today = LocalTime.calendar.startOfDay(for: calendar.now)
         // The day after the ones on show is drawn too, off the edge, for a sideways scroll; its all-day events take room only
         // once a scroll brings it in, or when a day on show has some anyway.
         let shownHaveAllDay = calendar.days.contains { !calendar.allDay(on: $0).isEmpty } || calendar.form?.isAllDay == true
@@ -720,7 +720,7 @@ private struct DayColumn: View {
     private var calendar: CalendarModel { model.calendar }
 
     var body: some View {
-        let isToday = day == Sydney.calendar.startOfDay(for: calendar.now)
+        let isToday = day == LocalTime.calendar.startOfDay(for: calendar.now)
         let hour = WeekSheet.hourHeight
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
@@ -749,7 +749,7 @@ private struct DayColumn: View {
                 FormGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
                 SuggestedSlot(model: model, day: day, columnWidth: geometry.size.width)
                 TaskDropGhost(tasks: model.tasks, day: day, columnWidth: geometry.size.width, hourHeight: hour, color: calendar.homeColor)
-                if let move = calendar.moving, Sydney.calendar.isDate(move.start, inSameDayAs: day) {
+                if let move = calendar.moving, LocalTime.calendar.isDate(move.start, inSameDayAs: day) {
                     Ghost(title: move.event.title, range: shortRange(move.start, move.end), color: calendar.color(of: move.event),
                           height: ghostHeight(move.start, move.end, on: day))
                         .frame(width: geometry.size.width - 4)
@@ -851,7 +851,7 @@ private struct FormGhost: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        if let form = calendar.form, !form.isAllDay, Sydney.calendar.isDate(form.start, inSameDayAs: day) {
+        if let form = calendar.form, !form.isAllDay, LocalTime.calendar.isDate(form.start, inSameDayAs: day) {
             let title = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let slot = form.editing == nil ? keptSlot(on: day)
                 : newSlot(calendar, day: day, start: form.start, end: form.end, replacing: form.editing?.id, columnWidth: columnWidth)
@@ -878,7 +878,7 @@ private struct FormGhost: View {
 /// Where an event from `start` to `end` will be drawn on `day` once it is there: beside the events it overlaps, as the grid
 /// lays them out. The drawn slot, the form's ghost and the added block all use it, so each lands where the last one was.
 @MainActor private func newSlot(_ calendar: CalendarModel, day: Date, start: Date, end: Date, replacing id: String?, columnWidth: CGFloat) -> (x: CGFloat, width: CGFloat) {
-    let next = Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+    let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day
     let others = calendar.timed(on: day).map(\.event).filter { $0.id != id }
     let me = CalendarEvent(id: "new-slot", eventID: "new-slot", calendarID: "", accountEmail: "", title: "", start: start,
                            end: max(end, start.addingTimeInterval(15 * 60)), isAllDay: false)
@@ -1046,7 +1046,7 @@ private struct AllDayStack: View {
 
 /// Which ends of an all-day event's piece on `day` carry on into the next or last day, so the pieces draw as one bar.
 @MainActor private func runEnds(start: Date, end: Date, day: Date, firstShown: Date?) -> (leading: Bool, trailing: Bool, titled: Bool) {
-    let next = Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+    let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day
     let leading = start < day
     let trailing = end > next
     return (leading, trailing, !leading || day == firstShown)
@@ -1109,9 +1109,9 @@ private struct FormAllDayGhost: View {
 
     var body: some View {
         if let form = calendar.form, form.isAllDay {
-            let first = Sydney.calendar.startOfDay(for: form.start)
-            let last = Sydney.calendar.startOfDay(for: max(form.end, form.start))
-            let after = Sydney.calendar.date(byAdding: .day, value: 1, to: last) ?? last
+            let first = LocalTime.calendar.startOfDay(for: form.start)
+            let last = LocalTime.calendar.startOfDay(for: max(form.end, form.start))
+            let after = LocalTime.calendar.date(byAdding: .day, value: 1, to: last) ?? last
             if day >= first, day <= last {
                 let color = Color(hex: calendar.calendars.first { $0.id == form.calendarID }?.colorHex ?? "#888888")
                 let title = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1451,7 +1451,7 @@ func shortRange(_ start: Date, _ end: Date) -> String { shortRange(start, end, s
 func shortRange(_ start: Date, _ end: Date, style: ClockStyle) -> String {
     if style == .twentyFourHour { return "\(clockTime(start, style: style)) – \(clockTime(end, style: style))" }
     func bits(_ date: Date) -> (clock: String, half: String) {
-        let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
+        let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: date)
         let hour = parts.hour ?? 0, minute = parts.minute ?? 0
         let twelve = hour % 12 == 0 ? 12 : hour % 12
         return (minute == 0 ? "\(twelve)" : String(format: "%d:%02d", twelve, minute), hour < 12 ? "am" : "pm")
@@ -1462,7 +1462,7 @@ func shortRange(_ start: Date, _ end: Date, style: ClockStyle) -> String {
 
 /// When an event is, in words: "Wednesday 2 Dec, 10:30 am to 11:30 am", "Friday 27 Nov, all day".
 func eventTimeWords(_ event: CalendarEvent, now: Date) -> String {
-    let calendar = Sydney.calendar
+    let calendar = LocalTime.calendar
     func day(_ date: Date) -> String { "\(Words.weekday(date, long: true)) \(Words.dayMonth(date, now: now))" }
     if event.isAllDay {
         let last = calendar.date(byAdding: .day, value: -1, to: event.end) ?? event.start
@@ -1682,8 +1682,8 @@ struct EventFormCard: View {
             .floatingCard(width: EventCardFrame.width)
             .modifier(Shake(travel: shakes))
             // Every date in the form is a Sydney date, whatever the Mac is set to.
-            .environment(\.timeZone, Sydney.timeZone)
-            .environment(\.calendar, Sydney.calendar)
+            .environment(\.timeZone, LocalTime.timeZone)
+            .environment(\.calendar, LocalTime.calendar)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(current.editing == nil ? "New event" : "Change event")
             // A new event takes typing in its title at once; a change waits for a click.
@@ -1778,7 +1778,7 @@ struct EventFormCard: View {
     /// times still fit beside it. A click opens a month to pick from.
     private func dayWord(_ label: String, field: DayField, date: Date, from earliest: Date?, fills: Bool = false,
                          set: @escaping (Date) -> Void) -> some View {
-        let otherYear = Sydney.calendar.component(.year, from: date) != Sydney.calendar.component(.year, from: model.now)
+        let otherYear = LocalTime.calendar.component(.year, from: date) != LocalTime.calendar.component(.year, from: model.now)
         let words = otherYear ? Words.dayMonth(date, now: model.now) : "\(Words.weekday(date)) \(Words.dayMonth(date, now: model.now))"
         return FilledWord(title: words, on: picking == field, fills: fills) {
             picking = picking == field ? nil : field
@@ -1795,7 +1795,7 @@ struct EventFormCard: View {
             }
             .labelsHidden()
             .datePickerStyle(.graphical)
-            .environment(\.timeZone, Sydney.timeZone)
+            .environment(\.timeZone, LocalTime.timeZone)
             .padding(Space.m)
         }
     }
@@ -2058,10 +2058,10 @@ struct EventFormCard: View {
 
     private func applyStart() {
         guard let form = calendar.form else { return }
-        let day = Sydney.calendar.startOfDay(for: form.start)
-        let morning = Sydney.calendar.date(bySettingHour: 7, minute: 0, second: 0, of: day) ?? day
+        let day = LocalTime.calendar.startOfDay(for: form.start)
+        let morning = LocalTime.calendar.date(bySettingHour: 7, minute: 0, second: 0, of: day) ?? day
         if let parts = Words.parseClock(startText, near: morning),
-           let date = Sydney.calendar.date(bySettingHour: parts.hour ?? 0, minute: parts.minute ?? 0, second: 0, of: day), date != form.start {
+           let date = LocalTime.calendar.date(bySettingHour: parts.hour ?? 0, minute: parts.minute ?? 0, second: 0, of: day), date != form.start {
             calendar.setFormStart(date)
         }
     }

@@ -46,7 +46,7 @@ enum CatchUp {
 
     /// The day a choice means, from the clock: next week is a week on, as the Tasks screen's own due menu has it.
     static func day(for choice: Choice, now: Date) -> String? {
-        func on(_ offset: Int) -> String { Sydney.dayString(Sydney.calendar.date(byAdding: .day, value: offset, to: now) ?? now) }
+        func on(_ offset: Int) -> String { LocalTime.dayString(LocalTime.calendar.date(byAdding: .day, value: offset, to: now) ?? now) }
         switch choice {
         case .today: return on(0)
         case .tomorrow: return on(1)
@@ -65,14 +65,14 @@ enum CatchUp {
 
     /// Moving to today a task whose time has already gone by today drops that time, so it doesn't land as late the moment it moves.
     static func clearsTime(_ item: TodoItem, day: String?, now: Date) -> Bool {
-        guard let day, day == Sydney.dayString(now), let time = item.dueTime else { return false }
+        guard let day, day == LocalTime.dayString(now), let time = item.dueTime else { return false }
         return String(time.prefix(5)) <= clock(now)
     }
 
     /// "From Tue" within the week gone, else "From 28 Nov"; nil when the day hasn't gone by.
     static func fromWords(_ dueDate: String?, now: Date) -> String? {
-        guard let dueDate, isDay(dueDate), dueDate < Sydney.dayString(now), let date = Sydney.date(fromDay: dueDate) else { return nil }
-        let days = Sydney.calendar.dateComponents([.day], from: date, to: Sydney.calendar.startOfDay(for: now)).day ?? 0
+        guard let dueDate, isDay(dueDate), dueDate < LocalTime.dayString(now), let date = LocalTime.date(fromDay: dueDate) else { return nil }
+        let days = LocalTime.calendar.dateComponents([.day], from: date, to: LocalTime.calendar.startOfDay(for: now)).day ?? 0
         return "From " + (days < 7 ? Words.weekday(date) : Words.dayMonth(date, now: now))
     }
 
@@ -86,7 +86,7 @@ enum CatchUp {
         switch choice {
         case .today, .tomorrow, .noDate: when = choice.label
         case .nextWeek, .day:
-            when = day.flatMap(Sydney.date(fromDay:)).map { "\(Words.weekday($0)) \(Words.dayMonth($0, now: now))" } ?? choice.label
+            when = day.flatMap(LocalTime.date(fromDay:)).map { "\(Words.weekday($0)) \(Words.dayMonth($0, now: now))" } ?? choice.label
         }
         return "\(when): \(short)"
     }
@@ -97,7 +97,7 @@ enum CatchUp {
 
     /// "14:05" on the Sydney clock.
     private static func clock(_ date: Date) -> String {
-        let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
+        let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: date)
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 }

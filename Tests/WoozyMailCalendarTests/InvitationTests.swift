@@ -19,7 +19,7 @@ private final class Fake: CommandRunning, @unchecked Sendable {
 private let me = "alex@example.com"
 
 private func sydney(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0) -> Date {
-    Sydney.calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+    LocalTime.calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
 }
 
 /// A calendar file with CRLF line ends, as mail carries them.

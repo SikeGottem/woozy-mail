@@ -78,13 +78,13 @@ public struct Invitation: Hashable, Sendable {
     /// day). Nil when its time could not be read.
     public func briefEvent() -> BriefEvent? {
         guard let start else { return nil }
-        let day = Sydney.dayString(start)
+        let day = LocalTime.dayString(start)
         guard !isAllDay else { return BriefEvent(title: title, date: day, place: location, quote: title) }
         func hhmm(_ date: Date) -> String {
-            let parts = Sydney.calendar.dateComponents([.hour, .minute], from: date)
+            let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: date)
             return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
         }
-        let endTime = end.flatMap { $0 > start && Sydney.dayString($0) == day ? hhmm($0) : nil }
+        let endTime = end.flatMap { $0 > start && LocalTime.dayString($0) == day ? hhmm($0) : nil }
         return BriefEvent(title: title, date: day, time: hhmm(start), endTime: endTime, place: location, quote: title)
     }
 
@@ -163,7 +163,7 @@ public enum ICalendar {
             } else if let length = first("DURATION").flatMap({ duration($0.value) }), length > 0 {
                 end = date.addingTimeInterval(length)
             } else if start.allDay {
-                end = Sydney.calendar.date(byAdding: .day, value: 1, to: date)
+                end = LocalTime.calendar.date(byAdding: .day, value: 1, to: date)
             }
         }
         return Invitation(
@@ -277,7 +277,7 @@ public enum ICalendar {
         if line.params["VALUE"]?.uppercased() == "DATE" || (value.count == 8 && digits.count == 8) {
             guard digits.count >= 8 else { return nil }
             let day = "\(digits.prefix(4))-\(digits.dropFirst(4).prefix(2))-\(digits.dropFirst(6).prefix(2))"
-            guard let date = Sydney.date(fromDay: day) else { return nil }
+            guard let date = LocalTime.date(fromDay: day) else { return nil }
             return (date, true)
         }
         // YYYYMMDDTHHMMSS, then Z or nothing.
@@ -287,7 +287,7 @@ public enum ICalendar {
         let time = parts[1].prefix(6)
         guard time.count >= 4, time.allSatisfy(\.isNumber) else { return nil }
         let zone: TimeZone?
-        if utc { zone = TimeZone(identifier: "UTC") } else if let tzid = line.params["TZID"] { zone = timeZone(tzid) } else { zone = Sydney.timeZone }
+        if utc { zone = TimeZone(identifier: "UTC") } else if let tzid = line.params["TZID"] { zone = timeZone(tzid) } else { zone = LocalTime.timeZone }
         guard let zone else { return (nil, false) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
@@ -352,6 +352,6 @@ public enum ICalendar {
     /// Google's original start of one time of a repeating event (RFC 3339, or a date alone) as an instant.
     static func googleInstant(_ text: String) -> Date? {
         if let date = GogCalendarSource.parseInstant(text) { return date }
-        return GogCalendarBridge.Day(text).flatMap { Sydney.date(fromDay: $0.text) }
+        return GogCalendarBridge.Day(text).flatMap { LocalTime.date(fromDay: $0.text) }
     }
 }

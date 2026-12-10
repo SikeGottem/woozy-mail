@@ -571,7 +571,7 @@ enum SnoozeTimes {
     /// before 5 am), this weekend on Saturday at `weekend` (not on a weekend) and next week on Monday at `morning`. The defaults
     /// are Settings' own: 3 hours, 8 and 9.
     static func options(now: Date, morning: Int = 8, weekend: Int = 9, laterHours: Int = 3) -> [(label: String, date: Date)] {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let hour = calendar.component(.hour, from: now)
         let today = calendar.startOfDay(for: now)
         func at(_ hour: Int, daysOn: Int) -> Date {

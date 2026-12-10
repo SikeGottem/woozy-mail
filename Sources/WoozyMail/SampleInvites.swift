@@ -10,8 +10,8 @@ extension SampleMailService {
 
     /// Friday 4:30 pm, the day after `now`'s Thursday in the pictures: over "Marek's birthday drinks" on the sample calendar.
     static func reviewStart(now: Date) -> Date {
-        let friday = Sydney.calendar.date(byAdding: .day, value: 1, to: Sydney.calendar.startOfDay(for: now)) ?? now
-        return Sydney.calendar.date(bySettingHour: 16, minute: 30, second: 0, of: friday) ?? friday
+        let friday = LocalTime.calendar.date(byAdding: .day, value: 1, to: LocalTime.calendar.startOfDay(for: now)) ?? now
+        return LocalTime.calendar.date(bySettingHour: 16, minute: 30, second: 0, of: friday) ?? friday
     }
 
     /// The calendar file for one of the scenario's attachment ids, else nil.
@@ -28,7 +28,7 @@ extension SampleMailService {
                 "ATTENDEE;CN=Alex Chen;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:\(freelance.email)",
             ])
         case "\(inviteThreads.tutorial)-a1":
-            let monday = Sydney.calendar.date(byAdding: .day, value: 4, to: Sydney.calendar.startOfDay(for: now)) ?? now
+            let monday = LocalTime.calendar.date(byAdding: .day, value: 4, to: LocalTime.calendar.startOfDay(for: now)) ?? now
             return ics(method: "REQUEST", lines: [
                 "UID:040000008200E00074C5B7101A82E008000000003C2D1B5D", "SEQUENCE:1",
                 "DTSTART;TZID=AUS Eastern Standard Time:\(local(monday, hour: 11))", "DTEND;TZID=AUS Eastern Standard Time:\(local(monday, hour: 12))",
@@ -37,11 +37,11 @@ extension SampleMailService {
                 "ATTENDEE;CN=Alex Chen;PARTSTAT=NEEDS-ACTION:mailto:\(northfield.email)",
             ])
         case "\(inviteThreads.cancelled)-a1":
-            let saturday = Sydney.calendar.date(byAdding: .day, value: 2, to: Sydney.calendar.startOfDay(for: now)) ?? now
+            let saturday = LocalTime.calendar.date(byAdding: .day, value: 2, to: LocalTime.calendar.startOfDay(for: now)) ?? now
             return ics(method: "CANCEL", lines: [
                 "UID:tidepool-playtest-42@example.com", "SEQUENCE:2", "STATUS:CANCELLED",
-                "DTSTART:\(utc(Sydney.calendar.date(bySettingHour: 14, minute: 0, second: 0, of: saturday) ?? saturday))",
-                "DTEND:\(utc(Sydney.calendar.date(bySettingHour: 16, minute: 0, second: 0, of: saturday) ?? saturday))",
+                "DTSTART:\(utc(LocalTime.calendar.date(bySettingHour: 14, minute: 0, second: 0, of: saturday) ?? saturday))",
+                "DTEND:\(utc(LocalTime.calendar.date(bySettingHour: 16, minute: 0, second: 0, of: saturday) ?? saturday))",
                 "SUMMARY:Tidepool map playtest", "ORGANIZER;CN=Marek:mailto:marek@example.com",
                 "ATTENDEE;PARTSTAT=ACCEPTED:mailto:\(personal.email)",
             ])
@@ -73,7 +73,7 @@ extension SampleMailService {
     }
 
     private static func local(_ day: Date, hour: Int) -> String {
-        let c = Sydney.calendar.dateComponents([.year, .month, .day], from: day)
+        let c = LocalTime.calendar.dateComponents([.year, .month, .day], from: day)
         return String(format: "%04d%02d%02dT%02d0000", c.year ?? 0, c.month ?? 0, c.day ?? 0, hour)
     }
 }

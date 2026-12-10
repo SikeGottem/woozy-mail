@@ -372,7 +372,7 @@ func message(_ body: () async throws -> Void) async -> String? {
     }
 
     @Test func aTaskDueTodayGoesInToday() async throws {
-        let fixed = DatabaseProjects(database: temp.databaseURL, home: temp.home, mayCreate: true, now: { Sydney.date("2026-12-11") ?? Date() })
+        let fixed = DatabaseProjects(database: temp.databaseURL, home: temp.home, mayCreate: true, now: { LocalTime.date("2026-12-11") ?? Date() })
         let made = try await fixed.addTask(NewTask(title: "Send the invoice", deadline: BriefDeadline(date: "2026-12-11", quote: "today")))
         #expect(try temp.texts("SELECT section FROM tasks WHERE id = \(made.id)") == ["today"])
     }
@@ -409,7 +409,7 @@ func message(_ body: () async throws -> Void) async -> String? {
     }
 }
 
-extension Sydney {
+extension LocalTime {
     static func date(_ day: String) -> Date? {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

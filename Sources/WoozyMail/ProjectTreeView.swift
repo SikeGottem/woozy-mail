@@ -67,10 +67,10 @@ enum FlowWords {
 
     /// A due day as a card's quiet meta: "9 Dec".
     static func due(_ day: String?) -> String? {
-        guard let day, let date = Sydney.date(fromDay: day) else { return nil }
+        guard let day, let date = LocalTime.date(fromDay: day) else { return nil }
         let format = DateFormatter()
-        format.calendar = Sydney.calendar
-        format.timeZone = Sydney.timeZone
+        format.calendar = LocalTime.calendar
+        format.timeZone = LocalTime.timeZone
         format.locale = Locale(identifier: "en_AU")
         format.dateFormat = "d MMM"
         return format.string(from: date)

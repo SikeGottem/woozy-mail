@@ -8,7 +8,7 @@ import WoozyMailCore
 @Suite struct TasksImportTests {
     let temp = TempTasks()
     static let day = "2026-12-07"
-    var fixedNow: @Sendable () -> Date { { Sydney.date(Self.day) ?? Date() } }
+    var fixedNow: @Sendable () -> Date { { LocalTime.date(Self.day) ?? Date() } }
 
     static let oldFile = """
     {

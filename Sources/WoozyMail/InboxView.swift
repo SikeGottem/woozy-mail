@@ -243,7 +243,7 @@ struct ListColumn: View {
 
     /// "26 November", with the year when it isn't this year.
     static func longDay(_ date: Date) -> String {
-        let parts = Sydney.calendar.dateComponents([.day, .month], from: date)
+        let parts = LocalTime.calendar.dateComponents([.day, .month], from: date)
         return "\(parts.day ?? 1) \(monthLong[(parts.month ?? 1) - 1])"
     }
 

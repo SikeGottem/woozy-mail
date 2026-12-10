@@ -6,7 +6,7 @@ import WoozyMailIMAP
 import WoozyMailTodo
 
 /// Thursday 26 November 2026, 2:10 pm in Sydney: the prototype's day, so every render is the same.
-let snapshotNow: Date = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 14, minute: 10))!
+let snapshotNow: Date = LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 14, minute: 10))!
 
 /// One staged screen: how to set the sample inbox up, and how to drive the model into the state to picture.
 struct StageCase {
@@ -419,7 +419,7 @@ func stageCases() -> [StageCase] {
         },
         StageCase(name: "calendar-sketch", liveOnly: true) { model, _ in
             model.show(.calendar)
-            let tuesday = Sydney.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
+            let tuesday = LocalTime.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
             let start = CalendarModel.wallTime(minutes: 17 * 60, on: tuesday)
             model.calendar.stageSketchForStills(.init(day: tuesday, start: start, end: start.addingTimeInterval(5400)))
         },
@@ -436,7 +436,7 @@ func stageCases() -> [StageCase] {
                 let start = cookout.start.addingTimeInterval(-86_400 + 3600)
                 model.calendar.stageMoveForStills(.init(event: cookout, start: start, end: start.addingTimeInterval(cookout.end.timeIntervalSince(cookout.start)), kind: .move))
             }
-            let tuesday = Sydney.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
+            let tuesday = LocalTime.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
             let start = CalendarModel.wallTime(minutes: 17 * 60, on: tuesday)
             model.calendar.stageSketchForStills(.init(day: tuesday, start: start, end: start.addingTimeInterval(5400)))
         },
@@ -882,12 +882,12 @@ func stageCases() -> [StageCase] {
             model.show(.calendar)
             model.calendar.openNew()
             model.calendar.setFormAllDay(true)
-            if let form = model.calendar.form { model.calendar.setFormEnd(Sydney.calendar.date(byAdding: .day, value: 2, to: form.start) ?? form.end) }
+            if let form = model.calendar.form { model.calendar.setFormEnd(LocalTime.calendar.date(byAdding: .day, value: 2, to: form.start) ?? form.end) }
         },
         // A slot drawn on Tuesday from 5 to 6:30 pm, titled: no chip says 1 h 30 min, so it follows in words.
         StageCase(name: "calendar-form-drawn", liveOnly: true) { model, _ in
             model.show(.calendar)
-            let tuesday = Sydney.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
+            let tuesday = LocalTime.calendar.date(byAdding: .day, value: 1, to: model.calendar.periodStart)!
             let start = CalendarModel.wallTime(minutes: 17 * 60, on: tuesday)
             model.calendar.openNew(at: start, until: start.addingTimeInterval(5400))
             model.calendar.form?.title = "Fernhill call"
@@ -910,7 +910,7 @@ func stageCases() -> [StageCase] {
         // Another year: the day word carries the year, the widest it gets, and the times must still fit beside it.
         StageCase(name: "calendar-form-next-year", width: 620, liveOnly: true) { model, _ in
             model.show(.calendar)
-            let day = Sydney.calendar.date(from: DateComponents(year: 2027, month: 12, day: 28, hour: 14, minute: 30))!
+            let day = LocalTime.calendar.date(from: DateComponents(year: 2027, month: 12, day: 28, hour: 14, minute: 30))!
             model.calendar.show(day)
             model.calendar.openNew(at: day, until: day.addingTimeInterval(3600))
         },

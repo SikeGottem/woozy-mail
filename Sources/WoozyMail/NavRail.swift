@@ -73,7 +73,7 @@ struct NavRail: View {
     }
 
     /// Today's number in Sydney, which the calendar's glyph shows.
-    private var today: Int { Sydney.calendar.component(.day, from: model.now) }
+    private var today: Int { LocalTime.calendar.component(.day, from: model.now) }
 }
 
 /// One cell of the rail: a glyph over its word. The place in use has the open row's surface and primary ink; the rest are

@@ -467,7 +467,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
 
     private func seed(scenario: Scenario, now: Date) {
         for account in [Self.freelance, Self.personal, Self.northfield] { accounts[account.id] = account }
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
         let dueWeekday = Words.weekday(tomorrow, long: true)
 
@@ -517,7 +517,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
         ])
         brief(nadia, .needsYou, ask: "Draft the 4 December posts",
               want: "Draft captions and visuals for the four December posts, and send them over for sign-off.",
-              deadline: BriefDeadline(date: Sydney.dayString(tomorrow), quote: "Could I get the drafts by \(dueWeekday)?"),
+              deadline: BriefDeadline(date: LocalTime.dayString(tomorrow), quote: "Could I get the drafts by \(dueWeekday)?"),
               directions: [
                 ("Yes, \(dueWeekday) works", "Hi Nadia,\n\n\(dueWeekday) works. I'll send all four drafts through by end of day, with the new cleanser as the lead post.\n\nCheers,\nAlex C"),
                 ("Need until Monday", "Hi Nadia,\n\nI'm flat out with uni this week. Would Monday be okay for the four drafts? I'd rather send them properly finished than rushed.\n\nCheers,\nAlex C"),
@@ -544,7 +544,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
                 ("I'll check tonight", "Hi Maren,\n\nThanks for sending this. I'll compare it against the brand colours tonight and get back to you tomorrow morning.\n\nKind Regards,\nAlex"),
               ],
               task: SuggestedTask(title: "Check Fernhill signage proof and reply to Maren", project: "Fernhill", priority: .medium),
-              event: BriefEvent(title: "Fernhill site walk", date: Sydney.dayString(walkDay), time: "10:30", place: "Marrickville centre", quote: walkQuote))
+              event: BriefEvent(title: "Fernhill site walk", date: LocalTime.dayString(walkDay), time: "10:30", place: "Marrickville centre", quote: walkQuote))
 
         let kofi = add("kofi", Self.personal, name: "Kofi", email: "kofi@tidepool.example", subject: "shop icon, A or B", minutesAgo: 175, body: [
             "yo",
@@ -791,8 +791,8 @@ extension SampleMailService {
     func readEventPage(threadKey: String, url: URL) async throws -> BriefEvent? {
         try? await Task.sleep(for: draftDelay)
         guard url == Self.welcomePage else { return nil }
-        let day = Sydney.calendar.date(byAdding: .day, value: 14, to: clock()) ?? clock()
-        return BriefEvent(title: "Commerce welcome session", date: Sydney.dayString(day), time: "17:00", endTime: "18:30",
+        let day = LocalTime.calendar.date(byAdding: .day, value: 14, to: clock()) ?? clock()
+        return BriefEvent(title: "Commerce welcome session", date: LocalTime.dayString(day), time: "17:00", endTime: "18:30",
                           place: "Northfield Business School, Level 1", quote: "\(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: clock())), 5:00 pm to 6:30 pm", source: url)
     }
 }

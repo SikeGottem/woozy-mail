@@ -109,7 +109,7 @@ struct QuoteDates {
     /// message that holds the quote.
     func agrees(with date: Date, written: Date) -> Bool {
         guard namesDay else { return false }
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let parts = calendar.dateComponents([.year, .month, .day, .weekday], from: date)
         guard let y = parts.year, let m = parts.month, let d = parts.day, let w = parts.weekday else { return false }
         let offset = calendar.dateComponents([.day], from: calendar.startOfDay(for: written), to: calendar.startOfDay(for: date)).day ?? .max

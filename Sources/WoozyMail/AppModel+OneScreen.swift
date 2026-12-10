@@ -18,25 +18,25 @@ extension AppModel {
 
     /// The day the strip beside the email shows: the day the open email's event is on (stated, or already added), else today.
     var stripDay: Date {
-        let today = Sydney.calendar.startOfDay(for: now)
+        let today = LocalTime.calendar.startOfDay(for: now)
         guard !compose.isOpen, let row = openRow else { return today }
-        if let stated = openSuggestion, let day = Sydney.date(fromDay: stated.date) { return day }
+        if let stated = openSuggestion, let day = LocalTime.date(fromDay: stated.date) { return day }
         if let added = row.event, let match = calendar.events.first(where: { $0.eventID == added.created.id }) {
-            return Sydney.calendar.startOfDay(for: match.start)
+            return LocalTime.calendar.startOfDay(for: match.start)
         }
         return today
     }
 
     /// Where the stated event would sit on its day, or nil when it gives no time (an all-day event) or cannot be read.
     var suggestionSpan: (start: Date, end: Date)? {
-        guard let stated = openSuggestion, let day = Sydney.date(fromDay: stated.date), let time = stated.time,
+        guard let stated = openSuggestion, let day = LocalTime.date(fromDay: stated.date), let time = stated.time,
               let start = CalendarModel.time(time, on: day) else { return nil }
         let end = stated.endTime.flatMap { CalendarModel.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(calendar.statedEventLength)
         return (start, end)
     }
 
     /// The hour at the top of the strip's grid on today: a little before now.
-    var stripOpeningHourToday: Double { max(0, CalendarModel.wallHours(of: now, on: Sydney.calendar.startOfDay(for: now)) - 1.5) }
+    var stripOpeningHourToday: Double { max(0, CalendarModel.wallHours(of: now, on: LocalTime.calendar.startOfDay(for: now)) - 1.5) }
 
     /// Hours of the strip's grid that are surely in view at the default window, with today's tasks under it. An event that starts
     /// within them is already drawn, so the line over the grid does not name it again.
@@ -54,7 +54,7 @@ extension AppModel {
         // Never "Nothing on" for a day nothing was loaded for: a failed fetch or a day outside what is loaded says so.
         if calendar.isNotLoaded(day), !calendar.isLoaded(day) { return Words.calendarNotLoaded }
         if !calendar.isLoaded(day) { return "Getting your calendar…" }
-        let today = Sydney.calendar.startOfDay(for: now)
+        let today = LocalTime.calendar.startOfDay(for: now)
         let timed = calendar.timed(on: day).map(\.event).filter { $0.myResponse != "declined" }
         if day == today {
             if timed.contains(where: { $0.start <= now && $0.end > now }) { return "" }
@@ -79,7 +79,7 @@ extension AppModel {
         let came = cameFromOpenEmail
         show(.calendar)
         // An email that came along beside the week has already put the calendar on its day.
-        if !emailBeside, !calendar.isDrawn(Sydney.calendar.startOfDay(for: day)) { calendar.show(day) }
+        if !emailBeside, !calendar.isDrawn(LocalTime.calendar.startOfDay(for: day)) { calendar.show(day) }
         if came { emailBeside = true }
     }
 
@@ -93,7 +93,7 @@ extension AppModel {
         let came = cameFromOpenEmail
         show(.calendar)
         if came { emailBeside = true }
-        if !calendar.isDrawn(Sydney.calendar.startOfDay(for: event.start)) { calendar.show(event.start) }
+        if !calendar.isDrawn(LocalTime.calendar.startOfDay(for: event.start)) { calendar.show(event.start) }
         calendar.open(event, toggle: false)
     }
 }

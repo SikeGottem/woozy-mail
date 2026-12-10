@@ -1319,7 +1319,7 @@ struct SnoozeMenu: View {
                 DatePicker("When", selection: value, in: model.now.addingTimeInterval(60)..., displayedComponents: [.date, .hourAndMinute])
                     .labelsHidden()
                     .datePickerStyle(.field)
-                    .environment(\.timeZone, Sydney.timeZone)
+                    .environment(\.timeZone, LocalTime.timeZone)
             }
             HStack(spacing: Space.s) {
                 MailButton(title: "Snooze", role: .primary, size: .compact) { Task { await model.snooze(until: value.wrappedValue, key) } }

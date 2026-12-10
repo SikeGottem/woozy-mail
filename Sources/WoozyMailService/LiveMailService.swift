@@ -336,7 +336,7 @@ public actor LiveMailService: MailService {
         let brief = currentBrief(for: thread)
         if let event = brief?.event { return event }
         let due = brief.flatMap { brief in
-            brief.deadline.flatMap { $0.date >= Sydney.dayString(now()) ? BriefEvent(title: brief.task.title, date: $0.date, time: $0.time, quote: $0.quote) : nil }
+            brief.deadline.flatMap { $0.date >= LocalTime.dayString(now()) ? BriefEvent(title: brief.task.title, date: $0.date, time: $0.time, quote: $0.quote) : nil }
         }
         if await engine.status() == .ready, let found = try? await engine.event(for: thread, account: account, today: now()) {
             // The closer look landed on the due day itself: that is the deadline, not a meeting, so it is named after the task.

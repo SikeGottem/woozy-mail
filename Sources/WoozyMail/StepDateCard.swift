@@ -83,7 +83,7 @@ private struct MonthView: View {
         self.model = model
         self.selected = selected
         self.pick = pick
-        _shown = State(initialValue: selected.flatMap { Sydney.date(fromDay: $0) } ?? model.clock())
+        _shown = State(initialValue: selected.flatMap { LocalTime.date(fromDay: $0) } ?? model.clock())
     }
 
     var body: some View {
@@ -125,8 +125,8 @@ private struct MonthView: View {
 
     static func title(_ date: Date) -> String {
         let format = DateFormatter()
-        format.calendar = Sydney.calendar
-        format.timeZone = Sydney.timeZone
+        format.calendar = LocalTime.calendar
+        format.timeZone = LocalTime.timeZone
         format.locale = Locale(identifier: "en_AU")
         format.dateFormat = "MMMM yyyy"
         return format.string(from: date)
@@ -134,10 +134,10 @@ private struct MonthView: View {
 
     /// "Thursday 10 December", for VoiceOver.
     static func spoken(_ day: String) -> String {
-        guard let date = Sydney.date(fromDay: day) else { return day }
+        guard let date = LocalTime.date(fromDay: day) else { return day }
         let format = DateFormatter()
-        format.calendar = Sydney.calendar
-        format.timeZone = Sydney.timeZone
+        format.calendar = LocalTime.calendar
+        format.timeZone = LocalTime.timeZone
         format.locale = Locale(identifier: "en_AU")
         format.dateFormat = "EEEE d MMMM"
         return format.string(from: date)

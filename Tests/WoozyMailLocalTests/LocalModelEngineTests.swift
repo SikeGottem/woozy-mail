@@ -9,7 +9,7 @@ import WoozyMailCore
 private let today: Date = {
     var parts = DateComponents()
     parts.year = 2026; parts.month = 11; parts.day = 27; parts.hour = 9
-    return Sydney.calendar.date(from: parts)!
+    return LocalTime.calendar.date(from: parts)!
 }()
 
 private let account = MailAccount(email: "studio@woozy.example", kind: .gmail, label: "Freelance", colorIndex: 0)

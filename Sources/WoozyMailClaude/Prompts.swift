@@ -46,8 +46,8 @@ package struct ThreadPayload {
 
     package static func stamp(_ date: Date) -> String {
         let formatter = DateFormatter()
-        formatter.calendar = Sydney.calendar
-        formatter.timeZone = Sydney.timeZone
+        formatter.calendar = LocalTime.calendar
+        formatter.timeZone = LocalTime.timeZone
         formatter.locale = Locale(identifier: "en_AU_POSIX")
         formatter.dateFormat = "EEEE yyyy-MM-dd HH:mm"
         return formatter.string(from: date)
@@ -77,11 +77,11 @@ package enum Prompts {
     /// "Thursday 26 November 2026 (2026-11-26)", the Sydney day.
     package static func todayLine(_ today: Date) -> String {
         let formatter = DateFormatter()
-        formatter.calendar = Sydney.calendar
-        formatter.timeZone = Sydney.timeZone
+        formatter.calendar = LocalTime.calendar
+        formatter.timeZone = LocalTime.timeZone
         formatter.locale = Locale(identifier: "en_AU_POSIX")
         formatter.dateFormat = "EEEE d MMMM yyyy"
-        return "Today is \(formatter.string(from: today)) (\(Sydney.dayString(today))) in Australia/Sydney."
+        return "Today is \(formatter.string(from: today)) (\(LocalTime.dayString(today))) in Australia/Sydney."
     }
 
     static let briefSystem = """

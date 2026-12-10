@@ -311,11 +311,11 @@ private let canva = "\(SampleMailService.personal.id)/bulk-0"
 
 @Suite struct SnoozeTimesTests {
     static func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
-        Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour, minute: minute))!
+        LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour, minute: minute))!
     }
 
     static func read(_ now: Date) -> [String] {
-        SnoozeTimes.options(now: now).map { "\($0.label) \(Words.weekday($0.date)) \(Sydney.calendar.component(.day, from: $0.date)) \(Words.clock($0.date))" }
+        SnoozeTimes.options(now: now).map { "\($0.label) \(Words.weekday($0.date)) \(LocalTime.calendar.component(.day, from: $0.date)) \(Words.clock($0.date))" }
     }
 
     @Test func thursdayAfternoon() {

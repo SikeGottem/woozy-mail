@@ -204,8 +204,8 @@ private func waitFor(_ condition: () -> Bool) async -> Bool {
     }
 
     @Test func timeWordsOnATwentyFourHourClock() throws {
-        let morning = try #require(Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 9, minute: 5)))
-        let later = try #require(Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 16, minute: 30)))
+        let morning = try #require(LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 9, minute: 5)))
+        let later = try #require(LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 16, minute: 30)))
         // The default is byte for byte what it was.
         #expect(clockTime(snapshotNow) == "2:10 pm" && clockTime(hour: 0, minute: 0) == "12:00 am")
         #expect(readableTime("17:00") == "5 pm" && readableTime("09:30") == "9:30 am")

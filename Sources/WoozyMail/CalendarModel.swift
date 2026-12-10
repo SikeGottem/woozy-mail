@@ -283,7 +283,7 @@ final class CalendarModel {
         let saved = defaults?.string(forKey: Self.spanKey).flatMap(CalendarSpan.init(rawValue:)) ?? .week
         let chosen: CalendarSpan = saved == .threeDays ? .week : saved
         self.chosenSpan = chosen
-        let today = Sydney.calendar.startOfDay(for: clock())
+        let today = LocalTime.calendar.startOfDay(for: clock())
         self.focusDay = today
         self.lastToday = today
         // A week starts on Monday here; the store AppModel hands in after init re-anchors it (see `preferences`).
@@ -373,7 +373,7 @@ final class CalendarModel {
 
     /// The month the little month grid shows: the one most of the period falls in.
     var monthAnchor: Date {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         switch span {
         case .week: return calendar.date(byAdding: .day, value: 3, to: periodStart) ?? periodStart
         case .threeDays: return calendar.date(byAdding: .day, value: 1, to: periodStart) ?? periodStart
@@ -382,7 +382,7 @@ final class CalendarModel {
     }
 
     var monthTitle: String {
-        let parts = Sydney.calendar.dateComponents([.month, .year], from: monthAnchor)
+        let parts = LocalTime.calendar.dateComponents([.month, .year], from: monthAnchor)
         return "\(Self.monthLong[(parts.month ?? 1) - 1]) \(parts.year ?? 0)"
     }
 
@@ -410,7 +410,7 @@ final class CalendarModel {
         scrollFraction = 0
         periodStart = start
         noteAlignment()
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         if let focus, contains(focus) {
             focusDay = calendar.startOfDay(for: focus)
         } else if !contains(focusDay) {
@@ -457,9 +457,9 @@ final class CalendarModel {
     /// Where a jump to `date` scrolls the grid: an hour before a time it names, else near now on today, else an hour before
     /// that day's first event. Nil leaves the scroll as it is.
     private func jumpHour(for date: Date) -> Double? {
-        let day = Sydney.calendar.startOfDay(for: date)
+        let day = LocalTime.calendar.startOfDay(for: date)
         if date != day { return max(0, Self.wallHours(of: date, on: day) - 1) }
-        if Sydney.calendar.isDate(day, inSameDayAs: now) { return Self.initialScrollHour(now: now) }
+        if LocalTime.calendar.isDate(day, inSameDayAs: now) { return Self.initialScrollHour(now: now) }
         return timed(on: day).map(\.start).min().map { max(0, Self.wallHours(of: $0, on: day) - 1) }
     }
 
@@ -475,7 +475,7 @@ final class CalendarModel {
             noteAlignment()
             return
         }
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         periodStart = calendar.date(byAdding: .day, value: Int(whole), to: periodStart) ?? periodStart
         noteAlignment()
         // The day the keys act on stays on the sheet.
@@ -490,7 +490,7 @@ final class CalendarModel {
     /// Fetches again before a scroll reaches the edge of what is loaded, so the days it brings in already have their events.
     private func loadAhead() {
         guard !loadingAhead, status != .loading else { return }
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         if let loaded, status == .idle, let first = days.first, let last = days.last {
             // Within two periods of the loaded edge: fetch before the grid gets there.
             let reach = 2 * Self.periodDays(span)
@@ -521,7 +521,7 @@ final class CalendarModel {
     /// The little month's arrows: the month before or after the one it shows.
     func stepMonth(_ months: Int) {
         dropIdleForm()
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let parts = calendar.dateComponents([.year, .month], from: monthAnchor)
         let first = calendar.date(from: DateComponents(year: parts.year, month: (parts.month ?? 1) + months, day: 1)) ?? monthAnchor
         switch span {
@@ -542,7 +542,7 @@ final class CalendarModel {
 
     func showToday() {
         dropIdleForm()
-        let today = Sydney.calendar.startOfDay(for: now)
+        let today = LocalTime.calendar.startOfDay(for: now)
         setPeriod(CalendarPeriod.start(of: span, containing: today, weekStart: preferences.weekStart), focus: today)
         focusDay = today
         settleFocus()
@@ -570,20 +570,20 @@ final class CalendarModel {
     /// A click on an empty part of a day: the keys act on it from now on.
     func focus(_ day: Date) {
         dropIdleForm()
-        let start = Sydney.calendar.startOfDay(for: day)
+        let start = LocalTime.calendar.startOfDay(for: day)
         if isDrawn(start) { focusDay = start } else { setPeriod(CalendarPeriod.start(of: span, containing: start, weekStart: preferences.weekStart), focus: start) }
     }
 
     /// A click on a day's name or number: that day on its own.
     func showDay(_ day: Date) {
-        focusDay = Sydney.calendar.startOfDay(for: day)
+        focusDay = LocalTime.calendar.startOfDay(for: day)
         setSpan(.day)
     }
 
     /// Left and Right (and Up and Down in Month): the focus moves by days, and the period steps when it leaves the edge.
     func moveFocus(days n: Int) {
         dropIdleForm()
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         var target = calendar.date(byAdding: .day, value: n, to: focusDay) ?? focusDay
         // Over a week without weekends, Right from Friday lands on Monday, and Left from Monday on Friday.
         while hidesWeekends, CalendarPeriod.isWeekend(target), n != 0 {
@@ -627,7 +627,7 @@ final class CalendarModel {
 
     /// Where the grid opens on a day holding now: two hours before it, so the morning is in reach and now is in view.
     nonisolated static func initialScrollHour(now: Date) -> Double {
-        let parts = Sydney.calendar.dateComponents([.hour, .minute], from: now)
+        let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: now)
         return max(0, Double(parts.hour ?? 0) + Double(parts.minute ?? 0) / 60 - 2)
     }
 
@@ -657,7 +657,7 @@ final class CalendarModel {
 
     /// Hours from `day`'s midnight to `date` by the clock on the wall, so a daylight saving day still lines up with its hour rows.
     nonisolated static func wallHours(of date: Date, on day: Date) -> Double {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         if date <= day { return 0 }
         guard let next = calendar.date(byAdding: .day, value: 1, to: day), date < next else { return 24 }
         let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
@@ -666,7 +666,7 @@ final class CalendarModel {
 
     /// The moment `minutes` after `day`'s midnight by the wall clock; 1440 is the next midnight.
     nonisolated static func wallTime(minutes: Int, on day: Date) -> Date {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         if minutes >= 24 * 60 { return calendar.date(byAdding: .day, value: 1, to: day) ?? day }
         return calendar.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day) ?? day
     }
@@ -676,7 +676,7 @@ final class CalendarModel {
     /// Once a minute: redraws what reads the time, and when the day turns, a focus that was on today moves to the new today.
     func tick() {
         minute += 1
-        let today = Sydney.calendar.startOfDay(for: clock())
+        let today = LocalTime.calendar.startOfDay(for: clock())
         guard today != lastToday else { return }
         // The period stays put, so Today lights up when the new day is in another week.
         if focusDay == lastToday, contains(today) { focusDay = today }
@@ -706,7 +706,7 @@ final class CalendarModel {
 
     /// The days on show as a range: [first, day after the last), or the month's grid.
     private var shownRange: (from: Date, to: Date)? {
-        guard let first = days.first, let last = days.last, let end = Sydney.calendar.date(byAdding: .day, value: 1, to: last) else { return nil }
+        guard let first = days.first, let last = days.last, let end = LocalTime.calendar.date(byAdding: .day, value: 1, to: last) else { return nil }
         return span == .month ? (periodStart, periodEnd) : (first, end)
     }
 
@@ -738,7 +738,7 @@ final class CalendarModel {
     /// All-day events that cover `day`: the one that started first on top, the longer first when two start together, so an
     /// event over several days keeps the same row on each of them.
     func allDay(on day: Date) -> [CalendarEvent] {
-        let next = Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day
         return visible.filter { $0.isAllDay && $0.start < next && $0.end > day }.sorted(by: Self.allDayOrder)
     }
 
@@ -751,11 +751,11 @@ final class CalendarModel {
     /// Where among `day`'s all-day events the one being filled in goes, by the same order; nil when it does not cover `day`.
     func allDayFormRow(on day: Date) -> Int? {
         guard let run = allDaySlot else { return nil }
-        let first = Sydney.calendar.startOfDay(for: run.start)
-        let last = Sydney.calendar.startOfDay(for: max(run.end, run.start))
+        let first = LocalTime.calendar.startOfDay(for: run.start)
+        let last = LocalTime.calendar.startOfDay(for: max(run.end, run.start))
         guard day >= first, day <= last else { return nil }
         // Stored all-day ends are the day after; the form's is the last day itself.
-        let end = Sydney.calendar.date(byAdding: .day, value: 1, to: last) ?? last
+        let end = LocalTime.calendar.date(byAdding: .day, value: 1, to: last) ?? last
         let me = CalendarEvent(id: Self.formSlotID, eventID: Self.formSlotID, calendarID: "", accountEmail: "", title: "", start: first, end: end, isAllDay: true)
         return allDay(on: day).filter { $0.id != editingID }.filter { Self.allDayOrder($0, me) }.count
     }
@@ -763,7 +763,7 @@ final class CalendarModel {
     /// Timed events on `day` laid out with room kept for a new event the form is filling in, so the block that event becomes
     /// lands where its ghost already is and nothing beside it moves on Add. The kept room goes by `formSlotID`.
     func laidOut(on day: Date) -> [Placed] {
-        let next = Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day
         var todays = visible.filter { !$0.isAllDay && $0.start < next && $0.end > day }
         if let slot = formSlot, slot.start < next, slot.end > day {
             todays.append(CalendarEvent(id: Self.formSlotID, eventID: Self.formSlotID, calendarID: "", accountEmail: "", title: "",
@@ -774,7 +774,7 @@ final class CalendarModel {
 
     /// Timed events on `day`, placed side by side where they overlap.
     func timed(on day: Date) -> [Placed] {
-        let next = Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day
         let todays = visible.filter { !$0.isAllDay && $0.start < next && $0.end > day }
         return Self.place(todays, from: day, to: next)
     }
@@ -809,7 +809,7 @@ final class CalendarModel {
 
     /// What is still to come today, soonest first, for the line in the mail list.
     func comingToday() -> [CalendarEvent] {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let start = calendar.startOfDay(for: now)
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start
         return visible.filter { !$0.isAllDay && $0.end > now && $0.start < end && $0.start >= start }.sorted { $0.start < $1.start }
@@ -846,7 +846,7 @@ final class CalendarModel {
     /// True when the loaded events cover this day.
     func isLoaded(_ day: Date) -> Bool {
         guard let loaded else { return false }
-        let start = Sydney.calendar.startOfDay(for: day)
+        let start = LocalTime.calendar.startOfDay(for: day)
         return start >= loaded.from && start < loaded.to
     }
 
@@ -878,7 +878,7 @@ final class CalendarModel {
     /// True when the loaded events cover every day drawn.
     var periodIsLoaded: Bool {
         guard let loaded, let first = days.first, let last = days.last else { return false }
-        let end = Sydney.calendar.date(byAdding: .day, value: 1, to: last) ?? last
+        let end = LocalTime.calendar.date(byAdding: .day, value: 1, to: last) ?? last
         return first >= loaded.from && end <= loaded.to
     }
 
@@ -904,7 +904,7 @@ final class CalendarModel {
         refreshGeneration += 1
         let generation = refreshGeneration
         status = .loading
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let shownDays = days
         let base = shownDays.first ?? periodStart
         let last = shownDays.last ?? base
@@ -971,7 +971,7 @@ final class CalendarModel {
         if case .failed(let why) = status { return .failed(reason: why, savedAt: fetchedAt) }
         if !periodIsLoaded { return status == .loading ? .fetching : nil }
         guard let first = days.first, let last = days.last,
-              let end = Sydney.calendar.date(byAdding: .day, value: 1, to: last) else { return nil }
+              let end = LocalTime.calendar.date(byAdding: .day, value: 1, to: last) else { return nil }
         let from = span == .month ? periodStart : first
         let to = span == .month ? periodEnd : end
         return visible.contains { $0.start < to && $0.end > from } ? nil : .empty
@@ -1010,7 +1010,7 @@ final class CalendarModel {
     /// its id when this app added it, and one with the same title at the same start is taken to be it too (an invitation
     /// Google put there). All-day events never count: ones from a subscribed calendar (a census date, a holiday) come marked busy without being in the way.
     func availability(for event: BriefEvent, apart: String? = nil) -> String? {
-        guard let day = Sydney.date(fromDay: event.date), let loaded, day >= loaded.from, day < loaded.to,
+        guard let day = LocalTime.date(fromDay: event.date), let loaded, day >= loaded.from, day < loaded.to,
               let startText = event.time, let start = Self.time(startText, on: day) else { return nil }
         let end = event.endTime.flatMap { Self.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(statedEventLength)
         let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1027,15 +1027,15 @@ final class CalendarModel {
     static func time(_ hhmm: String, on day: Date) -> Date? {
         let bits = hhmm.split(separator: ":").compactMap { Int($0) }
         guard bits.count == 2 else { return nil }
-        return Sydney.calendar.date(bySettingHour: bits[0], minute: bits[1], second: 0, of: day)
+        return LocalTime.calendar.date(bySettingHour: bits[0], minute: bits[1], second: 0, of: day)
     }
 
     /// An event the mail side just added: shown at once, then confirmed by a fetch.
     func adopt(_ link: EventLink) {
-        guard let day = Sydney.date(fromDay: link.event.date) else { return }
+        guard let day = LocalTime.date(fromDay: link.event.date) else { return }
         let start = link.event.time.flatMap { Self.time($0, on: day) } ?? day
         let allDay = link.event.time == nil
-        let end = allDay ? (Sydney.calendar.date(byAdding: .day, value: 1, to: day) ?? day)
+        let end = allDay ? (LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day)
             : (link.event.endTime.flatMap { Self.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(statedEventLength))
         let id = "\(link.created.calendarID)/\(link.created.id)"
         guard !events.contains(where: { $0.eventID == link.created.id }) else { return }
@@ -1062,7 +1062,7 @@ final class CalendarModel {
 
     /// Shows the period of an event made from an email, with the event's details open.
     func reveal(_ link: EventLink) {
-        guard let day = Sydney.date(fromDay: link.event.date) else { return }
+        guard let day = LocalTime.date(fromDay: link.event.date) else { return }
         let event = events.first { $0.eventID == link.created.id }
         show(event?.start ?? day)
         if let event { open(event, toggle: false) } else { selected = nil }
@@ -1119,7 +1119,7 @@ final class CalendarModel {
     /// day the event already ends on. A drag that comes to no change gives the event's own times back, so nothing is written.
     nonisolated static func proposed(for event: CalendarEvent, translation: CGSize, columnWidth: CGFloat, hourHeight: CGFloat,
                                      days: [Date], kind: MoveKind) -> (start: Date, end: Date) {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let minutes = Int((Double(translation.height / hourHeight) * 60 / 15).rounded()) * 15
         let eventDay = calendar.startOfDay(for: event.start)
         switch kind {
@@ -1185,7 +1185,7 @@ final class CalendarModel {
             let written = try await source.retime(event, start: start, end: end)
             replace(event.id, with: written)
             if pendingWrites[event.id] != nil { pendingWrites[event.id] = written }
-            let resized = Sydney.calendar.isDate(start, inSameDayAs: event.start) && start == event.start
+            let resized = LocalTime.calendar.isDate(start, inSameDayAs: event.start) && start == event.start
             let words = resized ? "Now \(Words.span(start, end))" : "Moved to \(Words.weekday(start)) \(Words.clock(start))"
             toast(words, "Undo", writeGrace) { [weak self] in
                 Task { await self?.restore(event, over: written, failure: "Couldn't undo", timesOnly: true) }
@@ -1261,7 +1261,7 @@ final class CalendarModel {
 
     /// Where a new event starts on `day` when no time is given: the next half hour if it is today, else Settings' hour (9 am).
     func defaultStart(on day: Date) -> Date {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         if calendar.isDate(day, inSameDayAs: now) { return Self.nextHalfHour(after: now) }
         return calendar.date(bySettingHour: preferences.newEventHour, minute: 0, second: 0, of: day) ?? day
     }
@@ -1278,10 +1278,10 @@ final class CalendarModel {
     /// pass midnight is 23:59, the last minute the event's day has.
     func withStatedEnd(_ event: BriefEvent) -> BriefEvent {
         guard preferences.eventLength.seconds != nil, event.endTime == nil, let startText = event.time,
-              let day = Sydney.date(fromDay: event.date), let start = Self.time(startText, on: day) else { return event }
+              let day = LocalTime.date(fromDay: event.date), let start = Self.time(startText, on: day) else { return event }
         let end = start.addingTimeInterval(statedEventLength)
-        let sameDay = Sydney.calendar.isDate(end, inSameDayAs: start)
-        let parts = Sydney.calendar.dateComponents([.hour, .minute], from: end)
+        let sameDay = LocalTime.calendar.isDate(end, inSameDayAs: start)
+        let parts = LocalTime.calendar.dateComponents([.hour, .minute], from: end)
         var made = event
         made.endTime = sameDay ? String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0) : "23:59"
         return made
@@ -1416,13 +1416,13 @@ final class CalendarModel {
         focus(day)
         clickAway()
         guard !wasOpen else { return }
-        let start = Sydney.calendar.startOfDay(for: day)
+        let start = LocalTime.calendar.startOfDay(for: day)
         openNew(prefilling: Prefill(title: "", start: start, end: start, isAllDay: true))
     }
 
     /// The keys act on the day an event is on, without closing a form that is on that event.
     private func noteFocus(on day: Date) {
-        let start = Sydney.calendar.startOfDay(for: day)
+        let start = LocalTime.calendar.startOfDay(for: day)
         if isDrawn(start) { focusDay = start }
     }
 
@@ -1445,7 +1445,7 @@ final class CalendarModel {
         guard canChange(event) else { return }
         if let form, form.isDirty { refuse(); return }
         // An all-day event ends at the midnight after its last day; the form shows the last day itself.
-        let end = event.isAllDay ? (Sydney.calendar.date(byAdding: .day, value: -1, to: event.end) ?? event.end) : event.end
+        let end = event.isAllDay ? (LocalTime.calendar.date(byAdding: .day, value: -1, to: event.end) ?? event.end) : event.end
         // The event's card goes and the form arrives on the event's own block, in one update.
         instantly {
             selected = nil
@@ -1508,7 +1508,7 @@ final class CalendarModel {
     /// day's: "1 am" after a 10 pm start, or an event that already runs past midnight and is only being looked at. That only
     /// holds up to twelve hours on, so a slip ("9 am" after a 10 am start) does not become a 23-hour event.
     nonisolated static func formEnd(hour: Int, minute: Int, start: Date, current: Date) -> Date? {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         guard var date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: calendar.startOfDay(for: start)) else { return nil }
         if date <= start, let next = calendar.date(byAdding: .day, value: 1, to: date), next == current || next.timeIntervalSince(start) <= 12 * 3600 {
             date = next
@@ -1519,7 +1519,7 @@ final class CalendarModel {
     /// A new day: start and end keep their times.
     func setFormDay(_ day: Date) {
         guard var form else { return }
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let shift = calendar.dateComponents([.day], from: calendar.startOfDay(for: form.start), to: calendar.startOfDay(for: day)).day ?? 0
         guard shift != 0 else { return }
         form.start = calendar.date(byAdding: .day, value: shift, to: form.start) ?? form.start
@@ -1539,7 +1539,7 @@ final class CalendarModel {
     func setFormAllDay(_ on: Bool) {
         guard var form, form.isAllDay != on else { return }
         form.isAllDay = on
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         if on {
             if form.end < form.start || (!calendar.isDate(form.start, inSameDayAs: form.end) && form.end.timeIntervalSince(form.start) < 86_400) {
                 form.end = form.start
@@ -1576,7 +1576,7 @@ final class CalendarModel {
         guard source != nil else { self.form?.error = Self.notConnectedWords; return }
         let title = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { self.form?.error = Self.titleMissingWords; return }
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         var start = form.start
         var end = form.end
         if form.isAllDay {
@@ -1703,7 +1703,7 @@ final class CalendarModel {
     /// Brings `start` into view: the period holding it when its day is not on the sheet, else a scroll when its hour is out of
     /// sight. Stays where it is when the day is already on the sheet, so a scrolled week does not jump back to its first day.
     private func reveal(_ start: Date, allDay: Bool) {
-        let day = Sydney.calendar.startOfDay(for: start)
+        let day = LocalTime.calendar.startOfDay(for: start)
         if !isDrawn(day) {
             jump(to: start)
         } else if !allDay {

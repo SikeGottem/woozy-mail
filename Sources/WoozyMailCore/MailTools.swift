@@ -82,7 +82,7 @@ public enum ForwardText {
     static func dateWords(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_AU")
-        formatter.timeZone = Sydney.timeZone
+        formatter.timeZone = LocalTime.timeZone
         formatter.dateFormat = "EEE, d MMM yyyy 'at' h:mm a"
         return formatter.string(from: date).replacingOccurrences(of: "AM", with: "am").replacingOccurrences(of: "PM", with: "pm")
     }

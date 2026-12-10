@@ -126,7 +126,7 @@ public enum Tool {
     }
 }
 
-public enum Sydney {
+public enum LocalTime {
     public static let timeZone = TimeZone(identifier: "Australia/Sydney")!
     public static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)

@@ -24,7 +24,7 @@ final class SampleCalendarSource: CalendarSource, @unchecked Sendable {
     }
 
     init(now: Date) {
-        let calendar = Sydney.calendar
+        let calendar = LocalTime.calendar
         let monday = CalendarModel.monday(of: now)
         func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
             let date = calendar.date(byAdding: .day, value: day, to: monday) ?? monday

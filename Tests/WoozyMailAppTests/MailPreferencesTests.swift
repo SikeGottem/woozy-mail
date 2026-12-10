@@ -499,7 +499,7 @@ private let newsletter = "\(SampleMailService.freelance.id)/bulk-1"
     }
 
     @Test func thisMorningUsesTheMorningHourBeforeFive() {
-        let early = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 4))!
+        let early = LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 4))!
         let options = SnoozeTimes.options(now: early, morning: 7, weekend: 10, laterHours: 2)
         #expect(options.first?.label == "This morning" && Words.clock(options[0].date) == "7 am")
     }
@@ -508,7 +508,7 @@ private let newsletter = "\(SampleMailService.freelance.id)/bulk-1"
 @MainActor
 @Suite struct SnoozeAndReplyEdges {
     @Test func laterTodayIsNeverTomorrow() {
-        let evening = Sydney.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 17, minute: 45))!
+        let evening = LocalTime.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 17, minute: 45))!
         #expect(!SnoozeTimes.options(now: evening, laterHours: 6).contains { $0.label == "Later today" }, "23:45 rounds to midnight")
         let later = SnoozeTimes.options(now: evening, laterHours: 4).first { $0.label == "Later today" }
         #expect(later.map { SnoozeTimes.words($0.date, now: evening) } == "10 pm today")

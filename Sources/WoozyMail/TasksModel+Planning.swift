@@ -20,7 +20,7 @@ struct TaskDropSlot: Equatable {
 }
 
 extension TasksModel {
-    private var todayString: String { Sydney.dayString(clock()) }
+    private var todayString: String { LocalTime.dayString(clock()) }
 
     // MARK: Catch up
 
@@ -157,7 +157,7 @@ extension TasksModel {
 
     /// The drag left a day's column.
     func leaveDrop(day: Date) {
-        if let slot = dropSlot, Sydney.calendar.isDate(slot.start, inSameDayAs: day) { dropSlot = nil }
+        if let slot = dropSlot, LocalTime.calendar.isDate(slot.start, inSameDayAs: day) { dropSlot = nil }
     }
 
     /// The drop itself. The text a drag carries is the task's title; the drop counts only when that is the dragged task's own, so text

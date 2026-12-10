@@ -282,7 +282,7 @@ final class ProjectsModel {
     }
 
     /// Today in Sydney, as the engine writes due dates.
-    var today: String { Sydney.dayString(clock()) }
+    var today: String { LocalTime.dayString(clock()) }
 
     /// False when there is no Woozy Todo: the Tasks screen then says so instead of drawing projects.
     var isOn: Bool { source != nil }
@@ -944,7 +944,7 @@ final class ProjectsModel {
     /// The days the due menu offers, as Sydney days from the model's clock: today, tomorrow, and a week on.
     var duePicks: (today: String, tomorrow: String, nextWeek: String) {
         let now = clock()
-        func day(_ offset: Int) -> String { Sydney.dayString(Sydney.calendar.date(byAdding: .day, value: offset, to: now) ?? now) }
+        func day(_ offset: Int) -> String { LocalTime.dayString(LocalTime.calendar.date(byAdding: .day, value: offset, to: now) ?? now) }
         return (day(0), day(1), day(7))
     }
 

@@ -275,10 +275,10 @@ struct ProjectStepCard: View {
 
     /// "Wed 9 Dec" for a "YYYY-MM-DD" day.
     static func dueWords(_ day: String?) -> String? {
-        guard let day, let date = Sydney.date(fromDay: day) else { return nil }
+        guard let day, let date = LocalTime.date(fromDay: day) else { return nil }
         let format = DateFormatter()
-        format.calendar = Sydney.calendar
-        format.timeZone = Sydney.timeZone
+        format.calendar = LocalTime.calendar
+        format.timeZone = LocalTime.timeZone
         format.locale = Locale(identifier: "en_AU")
         format.dateFormat = "EEE d MMM"
         return format.string(from: date)
