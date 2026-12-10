@@ -30,9 +30,11 @@ final class RowChipsTests: XCTestCase {
         XCTAssertNil(chip(nil, recurring: "daily"), "a rule with no date says nothing a row can show")
     }
 
-    func testAPastDayIsOverdueAndRed() {
-        XCTAssertEqual(chip("2026-11-09"), DateChip(text: "Overdue", tone: .late))
-        XCTAssertEqual(chip("2025-01-01"), DateChip(text: "Overdue", tone: .late))
+    func testAPastDaySaysCalmlyWhereItCameFrom() {
+        XCTAssertEqual(chip("2026-11-09"), DateChip(text: "From Mon", tone: .plain))
+        XCTAssertEqual(chip("2026-11-04"), DateChip(text: "From Wed", tone: .plain), "six days back is still a weekday")
+        XCTAssertEqual(chip("2026-11-03"), DateChip(text: "Earlier", tone: .plain), "a week back, the weekday would be ambiguous")
+        XCTAssertEqual(chip("2025-01-01"), DateChip(text: "Earlier", tone: .plain))
     }
 
     func testTodayWithATimeGoneBySaysHowLateInThePillsWords() {
@@ -68,7 +70,7 @@ final class RowChipsTests: XCTestCase {
 
     func testMidnightEdges() {
         XCTAssertEqual(chip("2026-11-10", now: at(23, 59)), DateChip(text: "Today", tone: .today))
-        XCTAssertEqual(chip("2026-11-10", now: at(0, 0, day: 11)), DateChip(text: "Overdue", tone: .late), "a minute later it's a day that has gone by")
+        XCTAssertEqual(chip("2026-11-10", now: at(0, 0, day: 11)), DateChip(text: "From Tue", tone: .plain), "a minute later it's a day that has gone by")
         XCTAssertEqual(chip("2026-11-11", now: at(23, 59)), DateChip(text: "Tomorrow", tone: .plain))
         XCTAssertEqual(chip("2026-11-11", now: at(0, 0, day: 11)), DateChip(text: "Today", tone: .today))
         XCTAssertEqual(chip("2026-11-10", "23:59", now: at(23, 58)), DateChip(text: "11:59 pm", tone: .today))

@@ -744,6 +744,7 @@ private struct DayColumn: View {
                 SketchGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
                 FormGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
                 SuggestedSlot(model: model, day: day, columnWidth: geometry.size.width)
+                TaskDropGhost(tasks: model.tasks, day: day, columnWidth: geometry.size.width, hourHeight: hour, color: calendar.homeColor)
                 if let move = calendar.moving, Sydney.calendar.isDate(move.start, inSameDayAs: day) {
                     Ghost(title: move.event.title, range: shortRange(move.start, move.end), color: calendar.color(of: move.event),
                           height: ghostHeight(move.start, move.end, on: day))
@@ -761,6 +762,8 @@ private struct DayColumn: View {
                     .accessibilityHidden(true)
                 }
             }
+            // A task dragged out of the Today list lands here as a block (TasksPlanningViews.swift).
+            .onDrop(of: TaskDropDelegate.types, delegate: TaskDropDelegate(tasks: model.tasks, day: day, hourHeight: hour))
         }
         .frame(maxWidth: .infinity)
         .frame(height: 24 * hour)
@@ -1156,7 +1159,7 @@ private struct HoverLine: View {
 }
 
 /// An event that is not there yet: a block being drawn on empty time, or where a dragged event would land, with its time.
-private struct Ghost: View {
+struct Ghost: View {
     var title: String?
     var range: String
     var color: Color

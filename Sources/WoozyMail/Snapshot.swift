@@ -27,6 +27,8 @@ struct StageCase {
     var keepsSnapshot = false
     /// The Tasks screen's source when it isn't the made-up projects: the shared task database, new in a fresh temporary folder.
     var projects: (@MainActor () async -> ProjectsModel)?
+    /// Today's list also holds three tasks from earlier days, for the catch-up pictures.
+    var earlierTasks = false
     /// Live captures only: panes already dragged to these widths, with their handle hints drawn so the places can be checked.
     var paneWidths: [PaneBoundary: CGFloat] = [:]
     var drive: @MainActor (AppModel, SampleMailService) async -> Void = { _, _ in }
@@ -438,6 +440,10 @@ func stageCases() -> [StageCase] {
             let start = CalendarModel.wallTime(minutes: 17 * 60, on: tuesday)
             model.calendar.stageSketchForStills(.init(day: tuesday, start: start, end: start.addingTimeInterval(5400)))
         },
+        StageCase(name: "tasks-catch-up-line", liveOnly: true, earlierTasks: true) { model, _ in model.show(.calendar) },
+        StageCase(name: "tasks-catch-up-pass", liveOnly: true, earlierTasks: true) { model, _ in await stageCatchUpPass(model) },
+        StageCase(name: "calendar-task-drag", liveOnly: true) { model, _ in stageTaskDrag(model) },
+        StageCase(name: "calendar-task-dropped", liveOnly: true) { model, _ in await stageTaskDropped(model) },
         StageCase(name: "calendar-failed", liveOnly: true) { model, _ in
             model.show(.calendar)
             model.calendar.sampleSource?.failFetches("The network connection was lost.")

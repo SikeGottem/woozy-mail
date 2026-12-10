@@ -36,7 +36,8 @@ extension WoozyTodoBridge: TaskListSource {
             func text(_ key: String) -> String? { (row[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
             return TodoItem(id: id, title: title, dueDate: text("due_date"), dueTime: text("due_time"),
                             minutesLate: (row["minutes_late"] as? NSNumber)?.intValue, project: text("project"),
-                            inProgress: row["status"] as? String == "in_progress")
+                            inProgress: row["status"] as? String == "in_progress", section: text("section"),
+                            estimatedMinutes: (row["estimated_minutes"] as? NSNumber).map(\.intValue).flatMap { $0 > 0 ? $0 : nil })
         }
         return TodoDay(tasks: tasks, asOf: (plan["generated_at"] as? String).flatMap(time))
     }

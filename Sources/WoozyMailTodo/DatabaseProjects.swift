@@ -152,13 +152,18 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
         return try reading { store in
             TodoDay(tasks: try store.today(now: now).map { task in
                 TodoItem(id: Int(task.id), title: task.title, dueDate: task.dueDate, dueTime: task.dueTime, project: task.projectName,
-                         inProgress: task.status == "in_progress")
+                         inProgress: task.status == "in_progress", section: task.section, estimatedMinutes: task.estimatedMinutes)
             }, asOf: nil)
         }
     }
 
     public func complete(id: Int) async throws -> String? {
         try await setStatus(task: id, status: .done)
+    }
+
+    /// The catch-up pass's move: the day and, when it changes, the section, in one change so one Undo puts both back.
+    public func reschedule(id: Int, day: String?, section: String?, clearsTime: Bool) async throws -> String? {
+        try writing { try $0.setDue(task: Int64(id), day: day, section: section, clearsTime: clearsTime) }
     }
 
     public func add(title: String) async throws -> CreatedTask {

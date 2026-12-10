@@ -722,6 +722,7 @@ final class AppModel {
         self.tasks.toast = { [weak self] text, action, duration, run in
             self?.showToast(text, action: action, duration: duration, run: run)
         }
+        self.tasks.blocksChanged = { [weak self] in await self?.calendar.refresh() }
         self.projects.toast = { [weak self] text, action, duration, run in
             self?.showToast(text, action: action, duration: duration, run: run)
         }

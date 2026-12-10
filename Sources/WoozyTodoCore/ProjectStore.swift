@@ -363,28 +363,39 @@ public final class ProjectStore: @unchecked Sendable {
     }
 
     /// A task's due day (`yyyy-MM-dd`), or none with nil, which clears the time as well. Setting a day leaves the time alone. A
-    /// repeating task keeps a date: the engine's refusal, in the same words. Unchanged is no change.
-    public func setDue(task: Int64, day: String?) throws -> String? {
+    /// repeating task keeps a date: the engine's refusal, in the same words. Unchanged is no change. `section`, when given, moves it
+    /// in the same change (Woozy Mail's catch-up takes a task pinned to Today off it when its day moves on), so one Undo puts both back.
+    public func setDue(task: Int64, day: String?, section: String? = nil, clearsTime: Bool = false) throws -> String? {
         try write { connection, change in
             if let day, !Self.isDay(day) { throw ProjectStoreError("A due date must be a real day, like 2026-12-09.") }
-            guard let row = try connection.rows("SELECT due_date, due_time, recurring, status FROM tasks WHERE id = ?", [.int(task)], {
-                (due: $0.text(0), time: $0.text(1), repeats: $0.text(2) ?? "", status: $0.text(3) ?? "todo")
+            if let section, !Self.writableSections.contains(section) { throw ProjectStoreError("That isn't a section the list has.") }
+            guard let row = try connection.rows("SELECT due_date, due_time, recurring, status, section FROM tasks WHERE id = ?", [.int(task)], {
+                (due: $0.text(0), time: $0.text(1), repeats: $0.text(2) ?? "", status: $0.text(3) ?? "todo", section: $0.text(4))
             }).first else { throw Self.noTask }
             if day == nil, !row.repeats.trimmingCharacters(in: .whitespaces).isEmpty {
                 throw ProjectStoreError("A repeating task needs a due date. Pick another day, or stop the repeat first.")
             }
-            guard (row.due ?? "") != (day ?? "") || (day == nil && row.time != nil) else { return }
+            let moves = section != nil && section != row.section
+            let dropsTime = (day == nil || clearsTime) && row.time != nil
+            guard (row.due ?? "") != (day ?? "") || dropsTime || moves else { return }
             try change.task(task)
             if let day {
                 try connection.run("UPDATE tasks SET due_date = ?, updated_at = datetime('now') WHERE id = ?", [.text(day), .int(task)])
+                if dropsTime { try connection.run("UPDATE tasks SET due_time = NULL WHERE id = ?", [.int(task)]) }
             } else {
                 try connection.run("UPDATE tasks SET due_date = NULL, due_time = NULL, updated_at = datetime('now') WHERE id = ?", [.int(task)])
+            }
+            if moves, let section {
+                try connection.run("UPDATE tasks SET section = ? WHERE id = ?", [.text(section), .int(task)])
             }
             try database.writeLog(connection, taskID: task, action: "metadata_updated", from: row.status, to: row.status,
                                   note: day.map { "Due date set to \($0) in Woozy Mail by explicit user action." }
                                       ?? "Due date cleared in Woozy Mail by explicit user action.")
         }.changeID
     }
+
+    /// The sections a write may put a task in: the engine's own list.
+    static let writableSections: Set<String> = ["today", "this_week", "next_week", "upcoming", "later", "someday"]
 
     /// Whether `day` is a real `yyyy-MM-dd` day.
     static func isDay(_ day: String) -> Bool {
