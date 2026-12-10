@@ -259,9 +259,9 @@ private func gyms(_ model: AppModel) -> [CalendarEvent] { model.calendar.events.
 
     @Test func duplicateOfAViewOnlyEventGoesInACalendarThatCanBeWritten() async {
         let (model, _) = await makeModel()
-        let lecture = model.calendar.events.first { $0.title == "ECON1010 lecture" }!
+        let lecture = model.calendar.events.first { $0.title == "Economics lecture" }!
         model.calendar.duplicate(lecture)
-        #expect(model.calendar.form?.title == "ECON1010 lecture")
+        #expect(model.calendar.form?.title == "Economics lecture")
         #expect(model.calendar.form?.calendarID != lecture.calendarID)
         #expect(model.calendar.form?.repeatRule == nil, "the repeat is never copied")
     }
