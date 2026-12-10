@@ -250,8 +250,8 @@ words after "sounds like", used by the small on-device model) and the full `styl
 
 ## Things to know
 
-- **Times are shown in Sydney time.** The app was built in Sydney and the time zone is fixed for now. Outside it, the
-  calendar and due dates will be off by your difference from Sydney.
+- **Times follow your Mac's time zone**, and move with it when you travel. The to-do bar's own task list still works in
+  Sydney time, as its task engine does.
 - **The app is not signed by Apple**, which is why the first open needs the step above.
 - **Only the newest 50 inbox threads** per account are fetched. Older ones are still in Gmail, and the footer says how many.
 - **Reply drafts are a starting point.** The on-device model is small. Read a draft before you send it; the card says

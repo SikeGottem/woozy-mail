@@ -43,7 +43,7 @@ enum ClaudeCommand {
 
     /// The only variables the CLI sees, the same set model_step.py passes.
     static func childEnvironment(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
-        var pairs = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_AU.UTF-8", "TZ=Australia/Sydney"]
+        var pairs = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_AU.UTF-8", "TZ=\(LocalTime.identifier)"]
         let home = base["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         pairs.append("HOME=\(home)")
         for key in ["USER", "LOGNAME", "TMPDIR"] {

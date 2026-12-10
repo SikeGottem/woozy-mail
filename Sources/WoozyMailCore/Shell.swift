@@ -1,5 +1,6 @@
 // Runs a command-line tool (gog, claude, woozyctl) with arguments passed as an array, never through a shell, with a timeout.
 import Foundation
+import Synchronization
 
 public struct ShellResult: Sendable {
     public var status: Int32
@@ -45,7 +46,7 @@ public struct ProcessRunner: CommandRunning {
                 // A GUI app gets a bare PATH; these are where gog, claude and python live.
                 let extra = ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin", "/usr/bin", "/bin"]
                 env["PATH"] = (extra + [env["PATH"] ?? ""]).joined(separator: ":")
-                env["TZ"] = "Australia/Sydney"
+                env["TZ"] = LocalTime.identifier
                 for (key, value) in environment ?? [:] { env[key] = value }
                 process.environment = env
 
@@ -126,8 +127,39 @@ public enum Tool {
     }
 }
 
+/// The time zone every day, hour and "today" in the app is worked out in. The installed app follows the Mac's own zone, and
+/// moves with it when the Mac changes zone. Tests, the demo and pictures stay on Australia/Sydney, the zone their sample mail,
+/// events and expectations are written in, so they read the same on any Mac; `WOOZY_MAIL_TZ` (an Olson name) sets another
+/// zone for a picture, and `pinned` sets one for a test.
 public enum LocalTime {
-    public static let timeZone = TimeZone(identifier: "Australia/Sydney")!
+    /// The zone tests, the demo and pictures use.
+    public static let sampleZone = TimeZone(identifier: "Australia/Sydney")!
+
+    private static let state = Mutex<State>(State())
+    private struct State: Sendable {
+        var followsMac = false
+        var pinned: TimeZone?
+    }
+
+    /// The installed app, at launch: from now on, the Mac's own zone.
+    public static func followMac() { state.withLock { $0.followsMac = true } }
+
+    /// A zone to use instead, until set back to nil. For tests.
+    public static var pinned: TimeZone? {
+        get { state.withLock { $0.pinned } }
+        set { state.withLock { $0.pinned = newValue } }
+    }
+
+    public static var timeZone: TimeZone {
+        let now = state.withLock { $0 }
+        if let pinned = now.pinned { return pinned }
+        if let named = ProcessInfo.processInfo.environment["WOOZY_MAIL_TZ"], let zone = TimeZone(identifier: named) { return zone }
+        return now.followsMac ? TimeZone.current : sampleZone
+    }
+
+    /// The zone's Olson name, handed to gog and claude as TZ so they read days the way the app does.
+    public static var identifier: String { timeZone.identifier }
+
     public static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone

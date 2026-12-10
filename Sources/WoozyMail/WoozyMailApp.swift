@@ -17,6 +17,10 @@ struct WoozyMailApp: App {
     init() {
         let arguments = CommandLine.arguments
         let demo = arguments.contains("--demo")
+        // Days and hours follow the Mac's own time zone in the installed app; the demo and pictures keep their sample zone.
+        if MailNotifications.isPackagedApp(arguments: arguments, bundleIdentifier: Bundle.main.bundleIdentifier, bundleURL: Bundle.main.bundleURL) {
+            LocalTime.followMac()
+        }
         // Remembered state and kept drafts belong to the real app; the demo keeps nothing.
         let model = AppModel(service: makeService(arguments: arguments), calendar: makeCalendar(arguments: arguments),
                              tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()),
@@ -41,6 +45,8 @@ struct WoozyMailApp: App {
         model.setsDockBadge = !demo
         // New-mail banners, in the packaged app only (Notification Center stops a process that has no bundle).
         model.installNotifications(arguments: arguments)
+        // The Mac moves to another time zone: days, the calendar and every alert move with it.
+        model.watchTimeZone()
         // Without Woozy Todo's engine the app shares the to-do bar's task database, and says so. On launch it opens it (moving an
         // old tasks.json in once and writing the read-only export) and says what the move did, once.
         let environment = ProcessInfo.processInfo.environment

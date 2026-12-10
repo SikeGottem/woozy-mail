@@ -18,7 +18,7 @@ Read `docs/SPEC.md` (what it is) and open `docs/prototype.html` (how it looks an
 ## Who owns what (one writer per path)
 | Target | Path | Public entry point |
 |---|---|---|
-| WoozyMailCore | `Sources/WoozyMailCore/` | models, protocols, `ProcessRunner`, `Tool`, `Sydney` |
+| WoozyMailCore | `Sources/WoozyMailCore/` | models, protocols, `ProcessRunner`, `Tool`, `LocalTime` |
 | WoozyMailGmail | `Sources/WoozyMailGmail/`, `Tests/WoozyMailGmailTests/` | `GmailGogProvider(account: MailAccount, runner: CommandRunning = ProcessRunner())`, `GmailAccounts.discover(runner:) async -> [MailAccount]` |
 | WoozyMailOutlook | `Sources/WoozyMailOutlook/`, `Tests/WoozyMailOutlookTests/` | `OutlookGraphProvider(account: MailAccount, auth: OutlookAuth)`, `OutlookAuth(clientID: String, tenant: String = "organizations")` with device-code sign-in, `OutlookAccounts.configured() -> [MailAccount]` |
 | WoozyMailClaude | `Sources/WoozyMailClaude/`, `Tests/WoozyMailClaudeTests/` | `ClaudeCLIEngine(runner: CommandRunning = ProcessRunner())` conforming to `BriefEngine` |

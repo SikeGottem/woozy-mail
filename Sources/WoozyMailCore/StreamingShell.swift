@@ -24,7 +24,7 @@ extension ProcessRunner: CommandStreaming {
                     var env = ProcessInfo.processInfo.environment
                     let extra = ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin", "/usr/bin", "/bin"]
                     env["PATH"] = (extra + [env["PATH"] ?? ""]).joined(separator: ":")
-                    env["TZ"] = "Australia/Sydney"
+                    env["TZ"] = LocalTime.identifier
                     process.environment = env
                     // Nothing to read: a tool that asks a question gets end-of-file and fails, rather than waiting for good.
                     process.standardInput = FileHandle.nullDevice

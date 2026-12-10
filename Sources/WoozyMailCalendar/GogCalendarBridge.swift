@@ -45,7 +45,7 @@ public struct GogCalendarBridge: CalendarBridge {
         var arguments = ["calendar", "create", calendarID, "--account=\(account)", "--json", "--no-input", "--send-updates=none", "--summary=\(title)"]
         if let startText = event.time {
             guard let start = Clock(startText) else { throw MailError("The event's start time (\(oneLine(startText, limit: 20))) isn't a real time, so it wasn't added.") }
-            guard let startDate = day.date(at: start) else { throw MailError("\(day.text) \(startText) isn't a time that exists in Sydney, so the event wasn't added.") }
+            guard let startDate = day.date(at: start) else { throw MailError("\(day.text) \(startText) isn't a time that exists here, so the event wasn't added.") }
             var endDate = startDate.addingTimeInterval(3600)
             if let endText = event.endTime?.trimmingCharacters(in: .whitespaces), !endText.isEmpty {
                 guard let end = Clock(endText) else { throw MailError("The event's end time (\(oneLine(endText, limit: 20))) isn't a real time, so it wasn't added.") }

@@ -141,8 +141,8 @@ starts at 4 am. Today's note is editable; past days are read-only. A task's own 
 
 ## Time zone
 
-Days, due dates and "today" are worked out in Sydney time (`TodoDatabase.timeZone`), as in the rest of Woozy Mail for
-now.
+Days, due dates and "today" are worked out in Sydney time (`TodoDatabase.timeZone`), the zone Woozy Todo's engine writes
+due dates in. Woozy Mail itself follows the Mac's time zone (`LocalTime`).
 
 ## Running it by hand
 
