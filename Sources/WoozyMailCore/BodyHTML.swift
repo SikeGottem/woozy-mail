@@ -31,7 +31,8 @@ public enum BodyHTML {
         body = dropTrackingPixels(body)
         // A reply's quoted earlier mail is hidden, as in the plain-text view. A forward is the message itself, so it stays.
         let hideQuotes = body.range(of: "forwarded message", options: .caseInsensitive) == nil
-        let quoteRule = hideQuotes ? ".gmail_quote, .gmail_extra, .yahoo_quoted, blockquote[type=cite] { display: none !important; }" : ""
+        // The page's own class `wm-quotes` (set by the app when asked to Show quoted text) lifts the rule; nothing in an email can.
+        let quoteRule = hideQuotes ? "html:not(.wm-quotes) :is(" + quoteSelectors.joined(separator: ", ") + ") { display: none !important; }" : ""
         let head = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; \(webPictures); style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">
@@ -46,6 +47,16 @@ public enum BodyHTML {
         </style></head><body>
         """
         return head + body + "</body></html>"
+    }
+
+    /// What the page hides as earlier quoted mail in a reply.
+    public static let quoteSelectors = [".gmail_quote", ".gmail_extra", ".yahoo_quoted", "blockquote[type=cite]"]
+
+    /// True when a page from `document(for:)` hides some quoted earlier mail, so the app can offer Show quoted text.
+    public static func hidesQuotes(in page: String) -> Bool {
+        guard page.contains("html:not(.wm-quotes)") else { return false }
+        let pattern = #"(?is)<[a-z][^>]*\b(class\s*=\s*["'][^"']*\b(gmail_quote|gmail_extra|yahoo_quoted)\b|type\s*=\s*["']?cite\b)"#
+        return page.range(of: pattern, options: .regularExpression) != nil
     }
 
     /// The page's rule for pictures when they may come from the web: over https, or written into the email itself.

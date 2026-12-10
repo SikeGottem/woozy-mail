@@ -54,6 +54,9 @@ struct ReadingPane: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .animation(.easeOut(duration: 0.12), value: model.openRow?.id)
+        .overlay(alignment: .bottomLeading) { LinkStatusLine() }
+        .overlay { LinkWarningCard() }
+        .onChange(of: model.openRow?.id) { _, _ in LinkStatus.shared.reset() }
         // The snooze menu for the open email, under the toolbar's Snooze button.
         .overlayPreferenceValue(SnoozeAnchorKey.self) { anchors in
             GeometryReader { proxy in
@@ -167,6 +170,7 @@ struct ReadingPane: View {
                 if model.row(row.id)?.isHandled == true {
                     Button(Verb.markNotHandled) { model.markNotHandled(row.id) }.disabled(busy)
                 }
+                Button("Save as PDF…") { model.saveOpenEmailAsPDF() }
                 if let web = model.webLabel {
                     Divider()
                     Button(web) { model.openInWeb() }
@@ -679,7 +683,8 @@ struct MessagesView: View {
                 }
             }
             if let page, !plain {
-                HTMLBody(page: page, key: message.id).id(message.id)
+                HTMLBody(page: page, key: message.id, showQuotes: QuoteChoices.shared.isShown(message.id)).id(message.id)
+                if BodyHTML.hidesQuotes(in: page) { QuotedText(messageID: message.id, quoted: nil) }
             } else {
                 plainBody(message)
             }
@@ -698,6 +703,7 @@ struct MessagesView: View {
                 .foregroundStyle(ink.primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            if let quoted = message.quotedText { QuotedText(messageID: message.id, quoted: quoted) }
             if BodyText.wasCut(message.bodyText) {
                 Text("This email is longer than Woozy Mail shows. \(row.account.kind == .gmail ? "Open in Gmail" : "Open in Outlook") to read the rest.")
                     .type(.note)
@@ -706,6 +712,11 @@ struct MessagesView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.openURL, OpenURLAction { url in
+            // A link whose words name another site asks first; every other link opens as before.
+            LinkStatus.shared.clicked(url, shown: (BodyText.pieces(message.bodyText) + BodyText.pieces(message.quotedText ?? "")).firstNamed(url))
+            return .handled
+        })
     }
 }
 

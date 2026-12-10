@@ -6,16 +6,33 @@ enum OutlookBodyCleaner {
     static let limit = BodyText.limit
 
     static func clean(_ raw: String, isHTML: Bool, limit: Int = OutlookBodyCleaner.limit) -> String {
+        let (text, html) = stages(raw, isHTML: isHTML, keepQuotes: false)
+        return BodyText.tidy(text, reflow: !html, limit: limit)
+    }
+
+    /// The quoted earlier mail `clean` cut from the end of a reply, tidied the same way, so the reader can ask to see it.
+    /// Nil when nothing was cut, or when the cut was not simply the end of the message.
+    static func quoted(_ raw: String, isHTML: Bool, limit: Int = BodyText.quoteLimit) -> String? {
+        let kept = stages(raw, isHTML: isHTML, keepQuotes: false)
+        let whole = stages(raw, isHTML: isHTML, keepQuotes: true)
+        guard whole.text.count > kept.text.count, whole.text.hasPrefix(kept.text) else { return nil }
+        let tail = BodyText.tidy(String(whole.text.dropFirst(kept.text.count)), reflow: !whole.html, limit: limit)
+        return tail.isEmpty ? nil : tail
+    }
+
+    /// Everything `clean` does before its last tidy. With `keepQuotes` the quoted earlier mail stays.
+    private static func stages(_ raw: String, isHTML: Bool, keepQuotes: Bool) -> (text: String, html: Bool) {
         var text = String(raw.prefix(200_000))
         let html = isHTML || looksLikeHTML(text)
-        if html { text = htmlToText(text) }
+        if html { text = htmlToText(text, keepQuotes: keepQuotes) }
         text = BodyText.normaliseSpaces(text)
-        text = cutQuotedReply(text)
+        if !keepQuotes { text = cutQuotedReply(text) }
         text = spaceOutLinks(text)
 
         var lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         lines.removeAll { line in junkLines.contains { line.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil } }
-        return BodyText.tidy(lines.joined(separator: "\n"), reflow: !html, limit: limit)
+        if keepQuotes { lines = lines.map { line in String(line.drop { $0 == ">" || $0 == " " }) } }
+        return (lines.joined(separator: "\n"), html)
     }
 
     /// Lines that start the quoted earlier message in Outlook, Gmail and Apple Mail replies.
@@ -64,14 +81,14 @@ enum OutlookBodyCleaner {
         text.range(of: #"<(html|body|div|p|br|table|span)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    static func htmlToText(_ html: String) -> String {
+    static func htmlToText(_ html: String, keepQuotes: Bool = false) -> String {
         var s = html
         s = s.replacingOccurrences(of: #"(?is)<(style|script|head)\b.*?</\1\s*>"#, with: "", options: .regularExpression)
         // Outlook's quoted earlier message lives below divRplyFwdMsg / appendonsend; cut there.
-        if let r = s.range(of: #"(?i)<div[^>]*id\s*=\s*["']?(divRplyFwdMsg|appendonsend)"#, options: .regularExpression) {
+        if !keepQuotes, let r = s.range(of: #"(?i)<div[^>]*id\s*=\s*["']?(divRplyFwdMsg|appendonsend)"#, options: .regularExpression) {
             s = String(s[..<r.lowerBound])
         }
-        s = s.replacingOccurrences(of: #"(?is)<blockquote\b.*?</blockquote\s*>"#, with: "", options: .regularExpression)
+        if !keepQuotes { s = s.replacingOccurrences(of: #"(?is)<blockquote\b.*?</blockquote\s*>"#, with: "", options: .regularExpression) }
         s = s.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "\n", options: .regularExpression)
         s = s.replacingOccurrences(of: #"(?i)</?(p|div|tr|li|ul|ol|table|h[1-6]|hr)\b[^>]*>"#, with: "\n", options: .regularExpression)
         s = s.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)

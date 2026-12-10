@@ -9,22 +9,40 @@ public enum GmailBodyCleaner {
 
     /// Cleans a decoded body. `isHTML` says whether it came from a text/html part.
     public static func clean(_ raw: String, isHTML: Bool, limit: Int = GmailBodyCleaner.limit) -> String {
+        let (text, html) = stages(raw, isHTML: isHTML, keepQuotes: false)
+        // Links keep their full address so they can be clicked; the view shows the words or the site name instead.
+        return BodyText.tidy(text, reflow: !html, limit: limit)
+    }
+
+    /// The quoted earlier mail `clean` cut from the end of a reply, tidied the same way, so the reader can ask to see it.
+    /// Nil when nothing was cut, or when the cut was not simply the end of the message (quoted lines mixed through the reply).
+    public static func quoted(_ raw: String, isHTML: Bool, limit: Int = BodyText.quoteLimit) -> String? {
+        let kept = stages(raw, isHTML: isHTML, keepQuotes: false)
+        let whole = stages(raw, isHTML: isHTML, keepQuotes: true)
+        guard whole.text.count > kept.text.count, whole.text.hasPrefix(kept.text) else { return nil }
+        let tail = BodyText.tidy(String(whole.text.dropFirst(kept.text.count)), reflow: !whole.html, limit: limit)
+        return tail.isEmpty ? nil : tail
+    }
+
+    /// Everything `clean` does before its last tidy. With `keepQuotes` the quoted earlier mail stays (its ">" marks dropped).
+    private static func stages(_ raw: String, isHTML: Bool, keepQuotes: Bool) -> (text: String, html: Bool) {
         var text = String(raw.prefix(rawCap))
         let html = isHTML || looksLikeHTML(text)
-        if html { text = htmlToText(text) }
+        if html { text = htmlToText(text, keepQuotes: keepQuotes) }
         text = BodyText.normaliseSpaces(text)
-        text = stripQuotedReply(text)
+        if !keepQuotes { text = stripQuotedReply(text) }
         text = tidyForward(text)
         let lines = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { line in
-                if line.hasPrefix(">") { return false }
-                if line.range(of: #"^\[image:[^\]]*\]$"#, options: [.regularExpression, .caseInsensitive]) != nil { return false }
-                return true
+            .compactMap { line -> String? in
+                if line.hasPrefix(">") {
+                    if !keepQuotes { return nil }
+                    return String(line.drop { $0 == ">" || $0 == " " })
+                }
+                if line.range(of: #"^\[image:[^\]]*\]$"#, options: [.regularExpression, .caseInsensitive]) != nil { return nil }
+                return line
             }
-        text = replace(#"[ \t]{2,}"#, in: lines.joined(separator: "\n"), with: " ")
-        // Links keep their full address so they can be clicked; the view shows the words or the site name instead.
-        return BodyText.tidy(text, reflow: !html, limit: limit)
+        return (replace(#"[ \t]{2,}"#, in: lines.joined(separator: "\n"), with: " "), html)
     }
 
     // MARK: HTML
@@ -33,14 +51,14 @@ public enum GmailBodyCleaner {
         text.range(of: #"<(html|body|div|p|table|br|span)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    static func htmlToText(_ html: String) -> String {
+    static func htmlToText(_ html: String, keepQuotes: Bool = false) -> String {
         var s = html
         s = regex(#"<!--.*?-->"#, [.dotMatchesLineSeparators]).stringByReplacingMatches(in: s, range: full(s), withTemplate: "")
         s = regex(#"<(script|style|head|title)\b.*?</\1\s*>"#, [.dotMatchesLineSeparators, .caseInsensitive])
             .stringByReplacingMatches(in: s, range: full(s), withTemplate: "")
         // Tracking pixels and every other image: dropped whole.
         s = regex(#"<img\b[^>]*>"#, [.caseInsensitive]).stringByReplacingMatches(in: s, range: full(s), withTemplate: "")
-        s = dropQuotedBlocks(s)
+        if !keepQuotes { s = dropQuotedBlocks(s) }
         s = nameLinks(s)
         s = regex(#"<br\s*/?>"#, [.caseInsensitive]).stringByReplacingMatches(in: s, range: full(s), withTemplate: "\n")
         s = regex(#"</?(p|div|tr|li|ul|ol|table|h[1-6]|blockquote|hr)\b[^>]*>"#, [.caseInsensitive])

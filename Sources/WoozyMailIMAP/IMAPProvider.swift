@@ -6,6 +6,7 @@ import WoozyMailGmail
 /// The Gmail provider's cleaner, so every account's mail reads the same.
 enum IMAPCleaning {
     static func clean(_ raw: String, isHTML: Bool) -> String { GmailBodyCleaner.clean(raw, isHTML: isHTML) }
+    static func quoted(_ raw: String, isHTML: Bool) -> String? { GmailBodyCleaner.quoted(raw, isHTML: isHTML) }
 }
 
 public struct IMAPProvider: MailProvider {
@@ -217,7 +218,8 @@ public struct IMAPProvider: MailProvider {
                 },
                 replyTo: MIME.addresses(stored.headers.first("Reply-To")).filter { $0.email.lowercased() != from.email.lowercased() },
                 isAutomated: Self.isAutomated(stored.headers),
-                listUnsubscribe: stored.headers.first("List-Unsubscribe"), listUnsubscribePost: stored.headers.first("List-Unsubscribe-Post")))
+                listUnsubscribe: stored.headers.first("List-Unsubscribe"), listUnsubscribePost: stored.headers.first("List-Unsubscribe-Post"),
+                quotedText: body.quoted))
         }
         let thread = MailThread(id: id, accountID: account.id, subject: built.first { !$0.subject.isEmpty }?.subject ?? "(no subject)",
                                 messages: built, isUnread: unread, isBulk: Self.isBulk(sources, messages: built), webURL: nil, isStarred: starred)

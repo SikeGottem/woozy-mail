@@ -85,7 +85,8 @@ enum GraphParsing {
         let source = [graph.uniqueBody, graph.body].compactMap { $0 }.first { !($0.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let isHTML = source?.contentType?.lowercased() == "html"
         var text = OutlookBodyCleaner.clean(source?.content ?? "", isHTML: isHTML)
-        if text.isEmpty { text = OutlookBodyCleaner.clean(graph.bodyPreview ?? "", isHTML: false) }
+        var quoted = text.isEmpty ? nil : OutlookBodyCleaner.quoted(source?.content ?? "", isHTML: isHTML)
+        if text.isEmpty { text = OutlookBodyCleaner.clean(graph.bodyPreview ?? "", isHTML: false); quoted = nil }
         return MailMessage(
             id: graph.id,
             threadID: graph.conversation,
@@ -97,7 +98,8 @@ enum GraphParsing {
             bodyText: text,
             snippet: (graph.bodyPreview ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             isFromMe: myAddresses.contains(from.email.lowercased()),
-            replyTo: (graph.replyTo ?? []).compactMap(address).filter { $0.email.lowercased() != from.email.lowercased() }
+            replyTo: (graph.replyTo ?? []).compactMap(address).filter { $0.email.lowercased() != from.email.lowercased() },
+            quotedText: quoted
         )
     }
 
