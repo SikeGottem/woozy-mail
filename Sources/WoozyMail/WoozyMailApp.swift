@@ -34,6 +34,8 @@ struct WoozyMailApp: App {
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
         model.releaseFocus = { NSApp.keyWindow?.makeFirstResponder(nil) }
         model.setsDockBadge = !demo
+        // New-mail banners, in the packaged app only (Notification Center stops a process that has no bundle).
+        model.installNotifications(arguments: arguments)
         // Without Woozy Todo's engine the app shares the to-do bar's task database, and says so. On launch it opens it (moving an
         // old tasks.json in once and writing the read-only export) and says what the move did, once.
         let environment = ProcessInfo.processInfo.environment
