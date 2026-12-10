@@ -201,7 +201,8 @@ private let today = "2026-11-26"
         let list = PlanningList([shop])
         let model = TasksModel(source: list, clock: { snapshotNow })
         var notes: [(String, String?)] = []
-        model.toast = { text, verb, _, _ in notes.append((text, verb)) }
+        var undo: (() -> Void)?
+        model.toast = { text, verb, _, run in notes.append((text, verb)); undo = run }
         var refreshed = 0
         model.blocksChanged = { refreshed += 1 }
         await model.refresh()
@@ -224,6 +225,8 @@ private let today = "2026-11-26"
         #expect(list.log == ["block 904 45m"])
         #expect(refreshed == 1)
         #expect(notes.last?.1 == "Undo")
+        undo?()
+        #expect(await waitFor { list.log.last == "undo b-904" && refreshed == 2 }, "Undo takes the block away and the calendar reads again")
     }
 
     @Test func aTimeGoneByOrAListWithNoCalendarBlocksNothing() async {

@@ -68,11 +68,14 @@ struct CatchUpCard: View {
                     Chip(title: CatchUp.Choice.noDate.label) { tasks.move(.noDate) }
                 }
                 if pass.picking {
-                    DatePicker("Day", selection: $picked, in: Sydney.calendar.startOfDay(for: now)..., displayedComponents: .date)
+                    // Only a click on a day moves the task: the card setting its starting day never does.
+                    DatePicker("Day", selection: Binding(get: { picked }, set: { day in
+                        picked = day
+                        tasks.move(.day(Sydney.dayString(day)))
+                    }), in: Sydney.calendar.startOfDay(for: now)..., displayedComponents: .date)
                         .datePickerStyle(.graphical)
                         .labelsHidden()
                         .environment(\.timeZone, Sydney.timeZone)
-                        .onChange(of: picked) { _, day in tasks.move(.day(Sydney.dayString(day))) }
                         .frame(maxWidth: 240, alignment: .leading)
                 }
                 TextButton(title: "Skip for now", tone: .quiet, help: "Leave this one as it is") { tasks.skipCatchUp() }
@@ -84,6 +87,8 @@ struct CatchUpCard: View {
             .padding(.trailing, Space.s)
             .padding(.bottom, Space.xs)
             .onAppear { picked = Sydney.date(fromDay: CatchUp.day(for: .tomorrow, now: now) ?? "") ?? now }
+            // Fresh for each task, so a day picked for the last one never sits picked (and unclickable) on the next.
+            .id(task.id)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Catch up: \(task.title)")
         }
