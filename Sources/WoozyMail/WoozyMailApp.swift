@@ -154,6 +154,13 @@ struct WoozyMailApp: App {
                         .disabled(!model.calendarIsOn)
                 }
             }
+            CommandGroup(replacing: .printItem) {
+                Button("Print…") { model.printOpenEmail() }
+                    .keyboardShortcut("p", modifiers: .command)
+                    .disabled(!model.canPrint)
+                Button("Save as PDF…") { model.saveOpenEmailAsPDF() }
+                    .disabled(!model.canPrint)
+            }
             CommandMenu("Mail") {
                 // The key monitor answers these keys first; the menu shows them and works by click.
                 Button("Command Bar") { model.toggleCommandBar() }

@@ -73,6 +73,7 @@ enum KeyHelp {
                     Row(caps: ["H"], words: "Mark as handled, or not handled", keys: [.h]),
                     Row(caps: ["J", "K", "↓", "↑"], words: "Next and previous email", keys: [.j, .k, .down, .up]),
                     Row(caps: ["N"], words: "Open the next one that needs you", keys: [.n]),
+                    Row(caps: ["⌘", "P"], words: "Print it. Save as PDF is in the ⋯ menu", keys: []),
                     Row(caps: ["Return"], words: "Add the task, in the task strip", keys: [.returnKey]),
                     Row(caps: ["Esc"], words: "Back to the list", keys: [.escape]),
                 ]),

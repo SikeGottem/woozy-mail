@@ -170,6 +170,7 @@ struct ReadingPane: View {
                 if model.row(row.id)?.isHandled == true {
                     Button(Verb.markNotHandled) { model.markNotHandled(row.id) }.disabled(busy)
                 }
+                Button("Save as PDF…") { model.saveOpenEmailAsPDF() }
                 if let web = model.webLabel {
                     Divider()
                     Button(web) { model.openInWeb() }
