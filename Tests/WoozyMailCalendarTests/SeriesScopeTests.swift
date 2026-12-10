@@ -68,12 +68,12 @@ private let deleteBase = ["calendar", "delete", "--account=me@example.test", "--
 
 // MARK: - Changes
 
-@Test func onlyThisOneNamesTheSeriesWithItsDate() async throws {
+@Test func onlyThisOneNamesTheOccurrenceWithItsDateAsBefore() async throws {
     let runner = Fake { _ in ok(#"{"id":"std_20261209T220000Z","summary":"Standup","start":{"dateTime":"2026-12-10T09:15:00+11:00"},"end":{"dateTime":"2026-12-10T09:45:00+11:00"}}"#) }
     let draft = EventDraft(title: "Standup", start: sydney(2026, 12, 10, 9, 15), end: sydney(2026, 12, 10, 9, 45))
     _ = try await source(runner).update(occurrence(), to: draft, scope: .single)
     #expect(runner.calls == [updateBase + ["--summary=Standup", "--from=2026-12-10T09:15:00+11:00", "--to=2026-12-10T09:45:00+11:00", "--location=", "--description=",
-                                           "--scope=single", "--original-start=2026-12-10T09:00:00+11:00", "--", "work@example.test", "std"]])
+                                           "--scope=single", "--original-start=2026-12-10T09:00:00+11:00", "--", "work@example.test", "std_20261209T220000Z"]])
 }
 
 @Test func thisAndFollowingSendsTheNewTimesFromThisOccurrence() async throws {
@@ -141,7 +141,7 @@ private let deleteBase = ["calendar", "delete", "--account=me@example.test", "--
     let runner = Fake { _ in ok("{}") }
     for scope in SeriesScope.allCases { try await source(runner).delete(occurrence(), scope: scope) }
     #expect(runner.calls == [
-        deleteBase + ["--scope=single", "--original-start=2026-12-10T09:00:00+11:00", "--", "work@example.test", "std"],
+        deleteBase + ["--scope=single", "--original-start=2026-12-10T09:00:00+11:00", "--", "work@example.test", "std_20261209T220000Z"],
         deleteBase + ["--scope=future", "--original-start=2026-12-10T09:00:00+11:00", "--", "work@example.test", "std"],
         deleteBase + ["--scope=all", "--", "work@example.test", "std"],
     ])
@@ -213,6 +213,11 @@ private struct Recorder: CalendarSource {
     do { _ = try await Plain().update(occurrence(), to: draft, scope: .all); Issue.record("should have thrown") } catch {}
     do { try await Plain().delete(occurrence(), scope: .future); Issue.record("should have thrown") } catch {}
     _ = try? await Plain().update(occurrence(), to: draft, scope: .single)
+}
+
+/// The source the live app builds (every account through gog) offers all three for a repeating event.
+@Test func theLiveSourceOffersEveryScope() {
+    #expect(AccountsCalendarSource(accounts: [me]).scopes(for: occurrence()) == [.single, .future, .all])
 }
 
 @Test func reachesFollowsTheScope() {

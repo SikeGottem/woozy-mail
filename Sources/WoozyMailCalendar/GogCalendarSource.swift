@@ -247,8 +247,8 @@ public struct GogCalendarSource: CalendarSource {
     }
 
     /// The scope flags and the event id to name. gog's own default scope is all, so an occurrence of a repeating event always
-    /// says its scope. gog finds an occurrence among its series' by the original start, so the series is named whenever it is
-    /// known; an occurrence read before the series was kept names itself, as it always did.
+    /// says its scope. Only this one names the occurrence itself, as it always has; this and following, and all of them, name
+    /// the series (gog cuts the series at the original start for this and following).
     static func scopeArguments(_ event: CalendarEvent, scope: SeriesScope, doing verb: String) throws -> (flags: [String], target: String) {
         guard event.isRecurring else { return ([], event.eventID) }
         let series = event.seriesID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -264,7 +264,7 @@ public struct GogCalendarSource: CalendarSource {
             if scope == .future && series == nil {
                 throw MailError("This repeating event's series isn't known, so nothing was \(verb). Try again after a refresh.")
             }
-            return (["--scope=\(scope.rawValue)", "--original-start=\(original)"], series ?? event.eventID)
+            return (["--scope=\(scope.rawValue)", "--original-start=\(original)"], scope == .future ? (series ?? event.eventID) : event.eventID)
         }
     }
 

@@ -31,12 +31,17 @@ struct QuickAddField: View {
                     .type(.note)
                     .focused($focused)
                     .onSubmit(submit)
+                    // Esc leaves the line, so the calendar's keys work again.
+                    .onExitCommand { focused = false }
                     .accessibilityLabel("Quick add an event")
                     .accessibilityHint("Type what and when, then Return to see it in the event form")
             }
         }
         .boxField(focused: focused)
         .frame(width: Self.width)
+        // The calendar never opens with the caret here, or J, K and the other keys would type into it. Only this line's own
+        // focus is let go, so a form being typed in keeps its caret.
+        .onAppear { DispatchQueue.main.async { focused = false } }
         .help("Type what and when, like \"dentist tomorrow 3:30-4:15\", then Return. It opens in the form to check before Add.")
     }
 
