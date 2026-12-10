@@ -59,6 +59,17 @@ struct ListColumn: View {
                 }
             }
         }
+        // The Remind me if no reply menu for a row picked with the keys, under that row.
+        .overlayPreferenceValue(FollowUpAnchorKey.self) { anchors in
+            GeometryReader { proxy in
+                if let key = model.followUpMenu.key, model.openKey != key, let anchor = anchors[key] {
+                    let rect = proxy[anchor]
+                    FollowUpMenu(model: model, key: key)
+                        .offset(x: max(Edge.box, min(rect.minX + 24, proxy.size.width - FollowUpMenu.width - Edge.box)),
+                                y: min(rect.maxY - 4, max(0, proxy.size.height - 260)))
+                }
+            }
+        }
         // The window must not open with the caret in search, or J, K and E would type into it.
         .onAppear { DispatchQueue.main.async { searchFocused = false; NSApp.keyWindow?.makeFirstResponder(nil) } }
     }
@@ -339,6 +350,10 @@ struct ListColumn: View {
                     .padding(.trailing, Space.m)
                     .padding(.top, Space.m)
             }
+            if !groups.noReply.isEmpty {
+                SectionHeader(title: "No reply yet", count: groups.noReply.count).padding(.leading, Edge.text - Edge.box)
+                ForEach(groups.noReply) { row in InboxRowView(model: model, row: row, style: .noReply) }
+            }
             if !groups.need.isEmpty {
                 SectionHeader(title: "Needs you", count: groups.waiting).padding(.leading, Edge.text - Edge.box)
                 ForEach(groups.need) { row in InboxRowView(model: model, row: row, style: .need) }
@@ -467,7 +482,7 @@ struct CommandHint: View {
 /// they want (or the subject). Unread is heavy and black, read is light and grey. The open row is white like the sheet beside
 /// it. Archive comes in over the time on hover; a right click gives the rest.
 struct InboxRowView: View {
-    enum Style { case need, unread, fyi, bulk }
+    enum Style { case need, unread, fyi, bulk, noReply }
 
     @Bindable var model: AppModel
     var row: InboxRow
@@ -480,7 +495,7 @@ struct InboxRowView: View {
     private var sender: MailAddress { row.thread.lastIncoming?.from ?? row.thread.messages.first?.from ?? MailAddress(email: row.account.email) }
     private var unread: Bool { row.thread.isUnread }
     /// Answered mail and receipts step back; everything else is full strength.
-    private var dim: Bool { replied || style == .bulk }
+    private var dim: Bool { (replied && style != .noReply) || style == .bulk }
 
     /// The slot kept at the end of the second line for Wake now, in Snoozed only. Star and archive need none: on hover they
     /// take the place of the marks and time on the first line.
@@ -566,6 +581,8 @@ struct InboxRowView: View {
                             if wakes { Color.clear.frame(width: Self.wakeSlot, height: 1) }
                         }
                     }
+                    // Nudge and Done waiting get a line of their own under it, so the second line keeps its width.
+                    if style == .noReply { Color.clear.frame(height: Height.compact) }
                 }
             }
             .padding(.trailing, Space.m)
@@ -612,7 +629,15 @@ struct InboxRowView: View {
             }
         }
         .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { model.snoozeMenuKey == row.id ? [row.id: $0] : [:] }
-        .zIndex(model.snoozeMenuKey == row.id ? 1 : 0)
+        .overlay(alignment: .bottomLeading) {
+            if style == .noReply {
+                NoReplyActions(model: model, key: row.id)
+                    .padding(.leading, Edge.text - Edge.box)
+                    .padding(.bottom, Space.m - Space.xs)
+            }
+        }
+        .anchorPreference(key: FollowUpAnchorKey.self, value: .bounds) { model.followUpMenu.key == row.id ? [row.id: $0] : [:] }
+        .zIndex(model.snoozeMenuKey == row.id || model.followUpMenu.key == row.id ? 1 : 0)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .contextMenu {
@@ -630,6 +655,16 @@ struct InboxRowView: View {
             Button(row.thread.isUnread ? "Mark as read" : "Mark as unread") { Task { await model.toggleUnread(row.id) } }
             if model.canToggleHandled(row.id) {
                 Button(row.isHandled ? Verb.markNotHandled : Verb.markHandled) { model.toggleHandled(row.id) }
+            }
+            if style == .noReply {
+                Button("Nudge") { model.nudge(row.id) }
+                Button("Done waiting") { Task { await model.doneWaiting(row.id) } }
+            } else if model.canRemind(row.id) {
+                Menu("Remind me if no reply") {
+                    ForEach(FollowingUp.choices, id: \.days) { choice in
+                        Button("In \(choice.label)") { Task { await model.remindIfNoReply(days: choice.days, row.id) } }
+                    }
+                }
             }
             if snooze?.woke == false {
                 Button("Wake now") { Task { await model.wakeNow(row.id) } }
@@ -706,6 +741,10 @@ struct InboxRowView: View {
             text = text + Text(snooze.woke ? "Back from snooze. " : "Wakes \(SnoozeTimes.words(snooze.until, now: model.now)). ")
                 .fontWeight(.semibold)
         }
+        if style == .noReply, let followUp = row.followUp {
+            // What he wrote about, not the old ask he has already answered.
+            return text + Text(FollowingUp.lead(followUp, now: model.now)).fontWeight(.semibold) + Text(row.thread.subject)
+        }
         if model.filter == .sent || row.thread.messages.allSatisfy(\.isFromMe) {
             return text + Text("You wrote. ") + Text(row.thread.subject)
         }
@@ -721,10 +760,12 @@ struct InboxRowView: View {
         if row.thread.isUnread { parts.append("Unread") }
         if row.thread.isStarred { parts.append("Starred") }
         if let snooze { parts.append(snooze.woke ? "Back from snooze" : "Snoozed until \(SnoozeTimes.words(snooze.until, now: model.now))") }
+        if style == .noReply, let followUp = row.followUp { parts.append(FollowingUp.words(followUp, now: model.now)) }
         if model.hasKeptDraft(row.id) { parts.append("Draft kept") } else if model.predraft(for: row) != nil { parts.append("Reply drafted") }
         parts.append(name)
         switch style {
         case .need, .fyi: parts.append(title)
+        case .noReply: parts.append(row.thread.subject)
         case .unread: parts.append(replied ? row.thread.subject : "Not sorted yet. \(row.thread.subject)")
         case .bulk: parts.append(row.thread.subject)
         }

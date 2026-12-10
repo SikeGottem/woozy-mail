@@ -218,6 +218,11 @@ public protocol MailService: AnyObject, Sendable {
     func snooze(threadKey: String, until: Date) async throws
     /// Brings a snoozed thread back now (Wake now), or takes back a snooze just made (Undo). Nothing is sent to the mailbox.
     func unsnooze(threadKey: String) async
+    /// Remind me if no reply: keeps the reminder on this Mac (replacing any on the thread). Nothing is sent and nothing moves in
+    /// the mailbox; when it is due and nobody has answered, the thread comes back on this Mac under No reply yet.
+    func setFollowUp(_ followUp: FollowUp) async throws
+    /// Done waiting, or Undo of a reminder just set. Nothing is sent.
+    func clearFollowUp(threadKey: String) async
     func projects() async -> [String]
     /// Always show, or always fold, mail from this address. Nil clears the rule. Changes nothing in the mailbox itself.
     func setSenderRule(_ rule: SenderRule?, for address: String) async
@@ -244,6 +249,11 @@ public protocol MailService: AnyObject, Sendable {
 }
 
 public extension MailService {
+    /// A service that keeps no reminders (stand-ins in tests) says so in plain words.
+    func setFollowUp(_ followUp: FollowUp) async throws {
+        throw MailError("Reminders can't be kept here right now.")
+    }
+    func clearFollowUp(threadKey: String) async {}
     /// A service whose accounts never change (stand-ins in tests) has nothing to find again.
     func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async {}
     /// A service that takes no facts drafts without them.

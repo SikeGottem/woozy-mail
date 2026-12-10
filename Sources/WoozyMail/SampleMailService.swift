@@ -35,6 +35,8 @@ final class SampleMailService: MailService, @unchecked Sendable {
     private var sentThreads: [MailThread] = []
     /// Snoozes by thread key, kept here like the live service keeps them on this Mac.
     private var snoozes: [String: Snooze] = [:]
+    /// "Remind me if no reply" by thread key, kept here like the live service keeps them on this Mac.
+    private var followUps: [String: FollowUp] = [:]
     /// The replies sent here, newest last, so tests can see who each was meant for.
     private(set) var sentReplies: [OutgoingReply] {
         get { lock.withLock { _sentReplies } }
@@ -171,8 +173,13 @@ final class SampleMailService: MailService, @unchecked Sendable {
         if let failure = sendFailure { throw SendFailure.notSent(failure) }
         if let outcome = sendOutcome { throw outcome }
         try lock.withLock {
-            guard let index = threads.firstIndex(where: { $0.key == reply.threadKey }) else { throw MailError("That email is no longer in the inbox.") }
-            var thread = threads[index]
+            // A reminder that came back can bring an archived or sent thread here; a reply on it goes like any other.
+            let pool: ReferenceWritableKeyPath<SampleMailService, [MailThread]>? = threads.contains { $0.key == reply.threadKey } ? \.threads
+                : followUps[reply.threadKey] == nil ? nil
+                : archivedThreads.contains { $0.key == reply.threadKey } ? \.archivedThreads
+                : sentThreads.contains { $0.key == reply.threadKey } ? \.sentThreads : nil
+            guard let pool, let index = self[keyPath: pool].firstIndex(where: { $0.key == reply.threadKey }) else { throw MailError("That email is no longer in the inbox.") }
+            var thread = self[keyPath: pool][index]
             // As the live providers do: a reply written before someone wrote again is held back.
             if let answering = reply.answering, let newest = thread.lastIncoming, newest.id != answering {
                 throw SendFailure.newerMessage(id: newest.id, from: newest.from.name ?? newest.from.email)
@@ -183,7 +190,9 @@ final class SampleMailService: MailService, @unchecked Sendable {
             let message = MailMessage(id: "\(thread.id)-r\(thread.messages.count)", threadID: thread.id, from: me, to: to,
                                       subject: "Re: \(thread.subject)", date: clock(), bodyText: body, snippet: String(body.prefix(80)), isFromMe: true)
             thread.messages.append(message)
-            threads[index] = thread
+            self[keyPath: pool][index] = thread
+            // As the live service does: a reply sent is the nudge, so the reminder on the thread is done.
+            followUps[reply.threadKey] = nil
         }
         publish()
     }
@@ -215,6 +224,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
         try lock.withLock {
             guard let index = threads.firstIndex(where: { $0.key == threadKey }) else { throw MailError("That email is no longer in the inbox.") }
             archivedThreads.insert(threads.remove(at: index), at: 0)
+            if let followUp = followUps[threadKey], FollowingUp.isDue(followUp, now: clock()) { followUps[threadKey] = nil }
         }
         publish()
     }
@@ -369,6 +379,20 @@ final class SampleMailService: MailService, @unchecked Sendable {
         publish()
     }
 
+    func setFollowUp(_ followUp: FollowUp) async throws {
+        try lock.withLock {
+            let known = (threads + archivedThreads + sentThreads).contains { $0.key == followUp.threadKey }
+            guard known else { throw MailError("That email isn't on this Mac any more.") }
+            followUps[followUp.threadKey] = followUp
+        }
+        publish()
+    }
+
+    func clearFollowUp(threadKey: String) async {
+        lock.withLock { followUps[threadKey] = nil }
+        publish()
+    }
+
     /// A one-page PDF with no text worth reading: enough for Quick Look to open.
     static let samplePDF = """
     %PDF-1.4
@@ -409,7 +433,15 @@ final class SampleMailService: MailService, @unchecked Sendable {
         }
         let split = Snoozing.apply(snoozes, to: rows, now: clock())
         for woke in split.woke { snoozes[woke.threadKey] = woke }
-        return InboxSnapshot(rows: split.rows, engine: engine, lastSync: lastSync, readUpTo: readUpTo, accountErrors: accountErrors, snoozed: split.snoozed)
+        // Reminders that have come back bring archived and sent threads back here too, as the live service does.
+        let kept = (archivedThreads + sentThreads).filter { followUps[$0.key] != nil }.compactMap { thread in
+            accounts[thread.accountID].map { InboxRow(thread: thread, account: $0, link: links[thread.key], event: events[thread.key]) }
+        }
+        let waiting = FollowingUp.apply(followUps, to: split.rows, kept: kept, now: clock())
+        for key in waiting.answered { followUps[key] = nil }
+        var snapshot = InboxSnapshot(rows: waiting.rows, engine: engine, lastSync: lastSync, readUpTo: readUpTo, accountErrors: accountErrors, snoozed: split.snoozed)
+        snapshot.followUps = followUps
+        return snapshot
     }
 
     private func lineDraft(thread: MailThread, line: String) -> String {

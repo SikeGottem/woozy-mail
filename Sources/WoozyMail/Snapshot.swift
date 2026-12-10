@@ -743,6 +743,22 @@ func stageCases() -> [StageCase] {
             model.moveSelection(by: 1)
             if let key = model.selectedKey { model.openSnoozeMenu(key) }
         },
+        // Remind me if no reply, under the open email's Remind me, after a reply went to Maren.
+        StageCase(name: "followup-menu") { model, service in
+            model.open(maren)
+            model.startDraft()
+            model.draft.text = "Hi Maren,\n\nLooks good to me.\n\nKind Regards,\nAlex"
+            await model.sendReply()
+            model.apply(service.current)
+            model.openFollowUpMenu(maren)
+        },
+        // A reminder on the Saltline email sent six days ago has come back with no reply: it leads the list under No reply yet.
+        StageCase(name: "inbox-no-reply") { model, service in
+            let key = "\(SampleMailService.personal.id)/sent-saltline"
+            try? await service.setFollowUp(FollowUp(threadKey: key, due: snapshotNow.addingTimeInterval(-3600),
+                                                    since: snapshotNow.addingTimeInterval(-6 * 86_400)))
+            model.apply(service.current)
+        },
         StageCase(name: "inbox-woken") { model, service in
             await model.snooze(until: snapshotNow.addingTimeInterval(-60), "\(SampleMailService.northfield.id)/northfield-timetable")
             model.apply(service.current)

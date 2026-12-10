@@ -64,6 +64,16 @@ struct ReadingPane: View {
                 }
             }
         }
+        // The Remind me if no reply menu for the open email, under the toolbar's Remind me button.
+        .overlayPreferenceValue(FollowUpAnchorKey.self) { anchors in
+            GeometryReader { proxy in
+                if let key = model.followUpMenu.key, key == model.openKey, let anchor = anchors["toolbar"] {
+                    let rect = proxy[anchor]
+                    FollowUpMenu(model: model, key: key)
+                        .offset(x: max(Space.m, min(rect.minX - Space.m, proxy.size.width - FollowUpMenu.width - Space.m)), y: rect.maxY + Space.s)
+                }
+            }
+        }
         // Quick Look, opened only by a click on a file.
         .quickLookPreview($model.previewURL)
     }
@@ -139,6 +149,10 @@ struct ReadingPane: View {
                         ToolButton(title: Verb.markHandled, icon: "text.badge.checkmark", key: "H", compact: !words) { model.markHandled(row.id) }
                             .disabled(busy)
                     }
+                }
+                // He wrote last: it can wait on a reply, and come back if nobody writes.
+                if model.canRemind(row.id) || model.followUp(row.id) != nil {
+                    FollowUpToolButton(model: model, key: row.id, compact: !words).disabled(busy)
                 }
                 if row.link == nil {
                     // One click makes the task from the brief. Holding Option opens the form to change it first.
@@ -645,6 +659,7 @@ struct MessagesView: View {
         if !message.attachments.isEmpty {
             Flow(spacing: Space.s, lineSpacing: Space.s) {
                 ForEach(message.attachments) { attachment in AttachmentChip(model: model, attachment: attachment, threadKey: row.id) }
+                if message.attachments.count >= 2 { SaveAllButton(model: model, attachments: message.attachments, threadKey: row.id) }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(message.attachments.count == 1 ? "1 file" : "\(message.attachments.count) files")

@@ -110,6 +110,8 @@ final class AppModel {
         var countdown = false
         /// A second button's word before the first, e.g. "Change" beside "Undo".
         var extra: String?
+        /// True when its button offers something new ("Remind me") rather than taking something back: Cmd-Z leaves it alone.
+        var offer = false
     }
     /// Every toast still showing, oldest first. At most one quiet toast at a time: a new one takes the old one's place, while
     /// toasts with an action keep theirs. The newest two are drawn.
@@ -129,11 +131,11 @@ final class AppModel {
     /// The two drawn at the bottom of the sheet, newest first.
     var shownToasts: [Toast] { Array(toasts.suffix(2).reversed()) }
     /// True while a toast offers something Cmd-Z can run.
-    var canRunToast: Bool { toasts.contains { $0.action != nil && toastRuns[$0.id] != nil } }
+    var canRunToast: Bool { toasts.contains { $0.action != nil && !$0.offer && toastRuns[$0.id] != nil } }
 
     /// Cmd-Z, or a toast's own button with `id`: runs that toast's action, else the newest one's, once.
     func runToastAction(_ id: Int? = nil) {
-        guard let target = id.flatMap({ id in toasts.first { $0.id == id } }) ?? toasts.last(where: { $0.action != nil && toastRuns[$0.id] != nil }),
+        guard let target = id.flatMap({ id in toasts.first { $0.id == id } }) ?? toasts.last(where: { $0.action != nil && !$0.offer && toastRuns[$0.id] != nil }),
               let run = toastRuns[target.id] else { return }
         dropToast(target.id)
         run()
@@ -495,6 +497,10 @@ final class AppModel {
     var snoozePicking = false
     /// The snooze waiting for Undo.
     var lastSnoozeKey: String?
+    /// Threads whose Save all is fetching and copying files now (SaveAllFiles.swift).
+    var savingAllKeys: Set<String> = []
+    /// The Remind me if no reply menu: which thread it is open on and the line the keys are on (FollowUps.swift).
+    var followUpMenu = FollowUpMenuState()
 
     /// The open email as last seen, so it stays drawable if a snapshot drops it (archived elsewhere).
     private var openedRow: InboxRow?
@@ -1069,6 +1075,7 @@ final class AppModel {
         nextPromptKey = nil
         actionError = nil
         snoozeMenuKey = nil
+        closeFollowUpMenu()
         // Settings' "Opening an email: Mark it as read". Off, only U and the menu mark it.
         if row.thread.isUnread, preferences.marksReadOnOpen {
             unreadKeys.remove(key)
@@ -1234,6 +1241,7 @@ final class AppModel {
     func escape() {
         if commandOpen { closeCommandBar(); return }
         if snoozeMenuKey != nil { snoozeMenuKey = nil; return }
+        if followUpMenu.key != nil { closeFollowUpMenu(); return }
         if pane == .draft, draft.missingAttachment { draft.missingAttachment = false; return }
         if pane == .none, searching, screen == .inbox { clearSearch(); return }
         back()
@@ -1802,7 +1810,7 @@ final class AppModel {
                 }
                 if let link = link(key), !link.done { donePromptKey = key } else { nextPromptKey = key }
             }
-            showToast(name.map { "Sent to \($0)" } ?? "Sent")
+            showSentToast(name.map { "Sent to \($0)" } ?? "Sent", key: key)
             if held == nil { releaseFocus() }
             labelLoadedAt[.sent] = nil
             if filter == .sent { Task { await loadSent(force: true) } }
@@ -2456,6 +2464,7 @@ final class AppModel {
     func handleMail(_ key: Key, typing: Bool) -> Bool {
         // The snooze menu answers its own keys while it is open.
         if snoozeMenuKey != nil, !typing, let used = handleSnoozeMenu(key) { return used }
+        if followUpMenu.key != nil, !typing, let used = handleFollowUpMenu(key) { return used }
         if compose.isOpen {
             // Only what the compose pane itself answers; the letter keys that act on mail do nothing while it is open.
             switch key {
@@ -2511,6 +2520,7 @@ final class AppModel {
             case .f: guard cursorShown else { return false }; forward()
             case .b: guard cursorShown, let key = selectedKey, !isArchived(key) else { return false }; openSnoozeMenu(key)
             case .h: guard cursorShown, let key = selectedKey, canToggleHandled(key) else { return false }; toggleHandled(key)
+            case .w: guard cursorShown, let key = selectedKey, canRemind(key) || followUp(key) != nil else { return false }; openFollowUpMenu(key)
             case .n: return openNextNeeding()
             default: return false
             }
@@ -2527,6 +2537,7 @@ final class AppModel {
             case .f where pane == .none: forward()
             case .b where pane == .none: guard let key = openKey, !isArchived(key) else { return false }; openSnoozeMenu(key)
             case .h where pane == .none: guard let key = openKey, canToggleHandled(key) else { return false }; toggleHandled(key)
+            case .w where pane == .none: guard let key = openKey, canRemind(key) || followUp(key) != nil else { return false }; openFollowUpMenu(key)
             case .returnKey where pane == .task: Task { await addTask() }
             case .n where pane == .none: return openNextNeeding()
             default: return false
@@ -2540,7 +2551,8 @@ final class AppModel {
     /// Shows a note. A quiet one takes the place of the last quiet one; one with an action and `run` stays beside it until its own
     /// time is up. Returns its id, so whoever made it can take it down early.
     @discardableResult
-    func showToast(_ text: String, action: String? = nil, duration: Duration = .seconds(2.6), countdown: Bool = false, extra: (title: String, run: () -> Void)? = nil, run: (() -> Void)? = nil) -> Int {
+    func showToast(_ text: String, action: String? = nil, duration: Duration = .seconds(2.6), countdown: Bool = false, extra: (title: String, run: () -> Void)? = nil,
+                   offer: Bool = false, run: (() -> Void)? = nil) -> Int {
         toastCounter += 1
         let id = toastCounter
         let hasAction = run != nil && action != nil
@@ -2548,7 +2560,8 @@ final class AppModel {
             for old in toasts where old.action == nil { toastRuns[old.id] = nil }
             toasts.removeAll { $0.action == nil }
         }
-        toasts.append(Toast(id: id, text: text, action: hasAction ? action : nil, duration: duration, countdown: countdown, extra: hasAction ? extra?.title : nil))
+        toasts.append(Toast(id: id, text: text, action: hasAction ? action : nil, duration: duration, countdown: countdown, extra: hasAction ? extra?.title : nil,
+                            offer: hasAction && offer))
         if hasAction { toastRuns[id] = run }
         if hasAction, let extra { toastExtraRuns[id] = extra.run }
         Task { [weak self] in

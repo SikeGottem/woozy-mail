@@ -65,6 +65,8 @@ final class SpyService: MailService, @unchecked Sendable {
     }
     func snooze(threadKey: String, until: Date) async throws { bump("snooze"); try await inner.snooze(threadKey: threadKey, until: until) }
     func unsnooze(threadKey: String) async { bump("unsnooze"); await inner.unsnooze(threadKey: threadKey) }
+    func setFollowUp(_ followUp: FollowUp) async throws { bump("setFollowUp"); try await inner.setFollowUp(followUp) }
+    func clearFollowUp(threadKey: String) async { bump("clearFollowUp"); await inner.clearFollowUp(threadKey: threadKey) }
     func projects() async -> [String] { await inner.projects() }
     func setSenderRule(_ rule: SenderRule?, for address: String) async { await inner.setSenderRule(rule, for: address) }
     func bodyHTML(threadKey: String, messageID: String) async -> String? { await inner.bodyHTML(threadKey: threadKey, messageID: messageID) }
@@ -431,7 +433,7 @@ private let jonah = "\(SampleMailService.personal.id)/jonah"
         #expect(spy.count("send") == 1)
         #expect(model.pane == .none)
         #expect(model.donePromptKey == nil, "no linked task, so no done prompt")
-        #expect(model.toast?.text == "Sent to Nadia")
+        #expect(model.toast?.text == "Sent to Nadia. Remind me if no reply?")
         sync(model, spy)
         #expect(model.row(nadia)?.thread.isReplied == true)
         #expect(model.row(nadia)?.thread.messages.last?.bodyText.hasSuffix("PS thanks") == true)
@@ -521,7 +523,7 @@ private let jonah = "\(SampleMailService.personal.id)/jonah"
         await sending.value
         #expect(spy.count("send") == 1)
         #expect(model.pane == .none)
-        #expect(model.toast?.text == "Sent to Nadia")
+        #expect(model.toast?.text == "Sent to Nadia. Remind me if no reply?")
     }
 
     @Test func aFailedSendIsShownOnItsOwnPane() async {
