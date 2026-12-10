@@ -47,7 +47,7 @@ struct LocalSearchTests {
         #expect(await provider.calls.contains("searchProgressively:lunch"), "the mailbox is still asked, with the words as typed")
     }
 
-    @Test("Offline, kept mail is still found and nothing is thrown")
+    @Test("Offline, kept mail is still found, and the mailbox that couldn't be searched is still said")
     func offlineStillFindsKeptMail() async throws {
         let bench = Bench()
         let provider = FakeProvider(personal, [invoice, lunch, plan])
@@ -55,7 +55,11 @@ struct LocalSearchTests {
         await service.refreshNow()
         await provider.setFetchError(MailError("The network is down."))
 
-        #expect(try await collect(service.searchProgressively("tiles", limit: 30)) == [["inv"]])
+        var batches: [[String]] = []
+        await #expect(throws: MailError.self) {
+            for try await batch in service.searchProgressively("tiles", limit: 30) { batches.append(batch.map(\.thread.id)) }
+        }
+        #expect(batches == [["inv"]], "what this Mac keeps arrives before the failure")
         #expect(try await service.search("tiles", limit: 30).map(\.thread.id) == ["inv"])
         // With nothing kept to show, the failure is still said.
         await #expect(throws: MailError.self) { _ = try await service.search("tiramisu", limit: 30) }

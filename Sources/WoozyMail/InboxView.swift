@@ -857,6 +857,8 @@ struct AllMailResults: View {
                 .padding(.leading, edge)
                 .padding(.trailing, Space.m)
                 .padding(.top, Space.s)
+            // What this Mac keeps was found before a mailbox failed: it stays, under the line saying what couldn't be searched.
+            results
         case .done:
             if model.allMailResults.isEmpty {
                 EmptyState(title: "Nothing else in all mail matches “\(query)”.")

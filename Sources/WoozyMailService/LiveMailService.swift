@@ -612,7 +612,7 @@ public actor LiveMailService: MailService {
 
     /// Every account at once, each handing over its threads in batches as they are read. A batch is kept on this Mac and
     /// delivered as rows the moment it lands, so the list can show the first ones while the rest are still being read. If every
-    /// account fails and nothing arrived, the first reason is thrown.
+    /// account fails and nothing arrived from a mailbox (rows from this Mac's cache don't count), the first reason is thrown.
     public nonisolated func searchProgressively(_ query: String, limit: Int) -> AsyncThrowingStream<[InboxRow], Error> {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return AsyncThrowingStream { continuation in
@@ -623,7 +623,7 @@ public actor LiveMailService: MailService {
                 var firstError: Error?
                 // What this Mac already keeps comes first, at once; the mailboxes' answers land under it.
                 let local = await localRows(words, limit: limit)
-                if !local.isEmpty { delivered += local.count; continuation.yield(local) }
+                if !local.isEmpty { continuation.yield(local) }
                 await withTaskGroup(of: Void.self) { group in
                     let (stream, feed) = AsyncStream<(String, Result<[MailThread], Error>)>.makeStream()
                     var open = providers.count
@@ -652,6 +652,7 @@ public actor LiveMailService: MailService {
                         }
                     }
                 }
+                // What was found on this Mac never stands in for a mailbox that couldn't be searched: that is still said.
                 if delivered == 0, let firstError { continuation.finish(throwing: MailError("Couldn't search: \(Self.short(firstError))")) } else { continuation.finish() }
             }
             continuation.onTermination = { _ in task.cancel() }
