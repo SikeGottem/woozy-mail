@@ -154,7 +154,7 @@ extension AppModel {
                 var seen = Set<String>()
                 for try await batch in service.searchProgressively(full, limit: Self.searchLimit) {
                     guard !Task.isCancelled, let self, self.searchedQuery == query, self.searchedFilter == filter else { return }
-                    self.searchResults += batch.filter { seen.insert($0.id).inserted }
+                    self.searchResults = Self.merging(batch, into: self.searchResults, seen: &seen)
                 }
                 guard !Task.isCancelled, let self, self.searchedQuery == query, self.searchedFilter == filter else { return }
                 self.searchState = .done

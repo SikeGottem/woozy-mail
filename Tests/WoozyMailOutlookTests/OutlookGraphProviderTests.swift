@@ -299,10 +299,82 @@ private func signedInProvider(_ http: FakeHTTP, tokens: HTTPResponse...) -> Outl
     #expect(cleared.count == 3, "every message of the conversation loses its flag")
 }
 
-@Test func outlookSearchFindsNothingAndAttachmentsSayToUseOutlook() async throws {
+@Test func attachmentsSayToUseOutlook() async throws {
     let provider = signedInProvider(FakeHTTP())
-    #expect(try await provider.search("invoice", limit: 30).isEmpty)
     await #expect(throws: MailError("Open it in Outlook for now.")) { _ = try await provider.attachment(messageID: "m1", attachmentID: "a", name: "x.pdf") }
+}
+
+// MARK: Search
+
+@Test func searchAsksGraphWithKQLAndNoOrderingThenFetchesWholeConversations() async throws {
+    let http = FakeHTTP()
+    let provider = signedInProvider(http)
+    // Graph hands hits back newest sent first; the follow-up is the hit, the ask and the reply come with its conversation.
+    http.on("GET", "$search=", page([tutorFollowUp, weird]))
+    http.on("GET", "conversationId eq 'CONV-A'", page([tutorAsk, tutorFollowUp, myReply, draft]))
+    http.on("GET", "conversationId eq '\(weirdConversation)'", page([weird]))
+
+    let found = try await provider.search("from:tutor@northfield.example references", limit: 30)
+    // Graph decides what the words match; every hit it sends is kept, newest conversation first.
+    #expect(found.map(\.id) == ["CONV-A", weirdConversation])
+    let request = try #require(http.requests(matching: "$search=").first)
+    let decoded = request.url.absoluteString.removingPercentEncoding ?? ""
+    #expect(decoded.contains(#"$search="references from:tutor@northfield.example""#))
+    #expect(!decoded.contains("$orderby"))
+    #expect(!decoded.contains("$filter"))
+    #expect(decoded.hasPrefix("https://graph.microsoft.com/v1.0/me/messages?"))
+    #expect(found.first?.messages.map(\.id) == ["m1", "m2", "m3"], "the whole conversation, the user's reply included")
+}
+
+@Test func searchSortsNewestFirstAndChecksUnreadAndDatesItself() async throws {
+    let http = FakeHTTP()
+    let provider = signedInProvider(http)
+    http.on("GET", "$search=", page([weird, tutorFollowUp, tutorAsk]))
+    http.on("GET", "conversationId eq 'CONV-A'", page([tutorAsk, tutorFollowUp, myReply]))
+    http.on("GET", "conversationId eq '\(weirdConversation)'", page([weird]))
+
+    // Both conversations hold an unread hit; Graph's order is not trusted, newest comes first.
+    let unread = try await provider.search("lunch is:unread", limit: 30)
+    #expect(unread.map(\.id) == ["CONV-A", weirdConversation])
+    let decoded = http.requests(matching: "$search=").first?.url.absoluteString.removingPercentEncoding ?? ""
+    #expect(decoded.contains(#"$search="lunch""#), "is:unread is not KQL: it is checked here")
+
+    // after: 2026-11-24 in Sydney leaves out the lunch message of the 23rd (11 am Sydney).
+    let recent = try await provider.search("lunch after:2026-11-24", limit: 30)
+    #expect(recent.map(\.id) == ["CONV-A"])
+}
+
+@Test func searchQuotesPhrasesAndNarrowsToAFolder() async throws {
+    #expect(OutlookGraphProvider.kql(MailQuery(#"subject:"group report" -draft has:attachment"#)) == #"subject:\"group report\" hasAttachments:true -draft"#)
+    #expect(OutlookGraphProvider.kql(MailQuery("to:priya \"Friday 28\"")) == #"\"Friday 28\" recipients:priya"#)
+    #expect(OutlookGraphProvider.kql(MailQuery("is:unread before:2026-01-01")) == nil, "Graph needs a word")
+    #expect(OutlookGraphProvider.folderPath(MailQuery("in:sent report")) == "/me/mailFolders/sentitems/messages")
+    #expect(OutlookGraphProvider.folderPath(MailQuery("-in:inbox -in:sent -in:drafts -in:spam -in:trash report")) == "/me/mailFolders/archive/messages")
+    #expect(OutlookGraphProvider.folderPath(MailQuery("-in:inbox report")) == nil)
+
+    let http = FakeHTTP()
+    let provider = signedInProvider(http)
+    http.on("GET", "$search=", page([]))
+    _ = try await provider.search("in:sent \"group report\"", limit: 10)
+    let decoded = http.requests(matching: "$search=").first?.url.absoluteString.removingPercentEncoding ?? ""
+    #expect(decoded.contains(#"/me/mailFolders/sentitems/messages?$search="\"group report\"""#))
+    #expect(decoded.contains("$top=25"))
+}
+
+@Test func aSearchGraphCannotTakeAsksNothing() async throws {
+    let http = FakeHTTP()
+    let provider = signedInProvider(http)
+    for query in ["is:starred", "in:sent newer_than:60d", "is:important invoice", "label:work invoice", "invoice OR receipt", "   "] {
+        #expect(try await provider.search(query, limit: 30).isEmpty, "\(query)")
+    }
+    #expect(http.requests(matching: "/me/messages").isEmpty && http.requests(matching: "/mailFolders/").isEmpty)
+}
+
+@Test func aSearchThatGraphRefusesSaysWhy() async throws {
+    let http = FakeHTTP()
+    let provider = signedInProvider(http)
+    http.on("GET", "$search=", HTTPResponse(status: 400, json: #"{"error":{"code":"BadRequest","message":"Syntax error"}}"#))
+    await #expect(throws: MailError("Outlook: Syntax error")) { _ = try await provider.search("invoice", limit: 10) }
 }
 
 @Test func newEmailCarriesBccAndSmallFiles() async throws {

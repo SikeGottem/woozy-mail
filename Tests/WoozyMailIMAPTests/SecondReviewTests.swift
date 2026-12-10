@@ -126,7 +126,7 @@ private func site(_ threads: [MailThread]) -> MailThread? { threads.first { $0.s
         // Only the first message says this, and it is older than the newest three.
         #expect(try await provider.search("Can you do the site walk", limit: 10).isEmpty)
         #expect(h.imapSync { $0.searches }.contains { $0.hasPrefix("4:6 TEXT") })
-        #expect(try await provider.search("Or Thursday", limit: 10).map(\.subject) == ["Re: Lunch"])
+        #expect(try await provider.search("\"Or Thursday\"", limit: 10).map(\.subject) == ["Re: Lunch"])
     }
 
     // MARK: Unsolicited answers in a thread lookup

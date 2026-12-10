@@ -191,9 +191,6 @@ public struct OutlookGraphProvider: MailProvider {
         }
     }
 
-    /// Searching all of Outlook isn't built yet; the app says it found nothing there.
-    public func search(_ query: String, limit: Int) async throws -> [MailThread] { [] }
-
     public func attachment(messageID: String, attachmentID: String, name: String) async throws -> URL {
         throw MailError("Open it in Outlook for now.")
     }
@@ -255,7 +252,7 @@ public struct OutlookGraphProvider: MailProvider {
         return URL(string: action.map { base + "/" + $0 } ?? base)!
     }
 
-    private func myAddresses() async -> Set<String> {
+    func myAddresses() async -> Set<String> {
         await auth.addresses(for: account.email).union([account.email.lowercased()])
     }
 
