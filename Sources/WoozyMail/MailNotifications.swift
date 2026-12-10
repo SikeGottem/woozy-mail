@@ -51,6 +51,8 @@ enum NotificationPermission: Sendable, Equatable {
 @MainActor
 protocol MailNotifying: AnyObject {
     func post(_ banner: MailBanner)
+    /// An event alert or task reminder, shown at its time (UpcomingAlerts.swift). Scheduling the same id again replaces it.
+    func schedule(_ alert: ScheduledAlert)
     func remove(ids: [String])
     func permission() async -> NotificationPermission
     /// Asks the system once. True when banners are allowed afterwards.
@@ -62,6 +64,7 @@ protocol MailNotifying: AnyObject {
 @MainActor
 final class NoNotifier: MailNotifying {
     func post(_ banner: MailBanner) {}
+    func schedule(_ alert: ScheduledAlert) {}
     func remove(ids: [String]) {}
     func permission() async -> NotificationPermission { .notDetermined }
     func requestPermission() async -> Bool { false }
@@ -71,6 +74,7 @@ final class NoNotifier: MailNotifying {
 @MainActor
 final class FakeNotifier: MailNotifying {
     private(set) var posted: [MailBanner] = []
+    private(set) var scheduled: [ScheduledAlert] = []
     private(set) var removed: [String] = []
     private(set) var requests = 0
     var status: NotificationPermission = .notDetermined
@@ -78,6 +82,7 @@ final class FakeNotifier: MailNotifying {
     var grants = true
 
     func post(_ banner: MailBanner) { posted.append(banner) }
+    func schedule(_ alert: ScheduledAlert) { scheduled.append(alert) }
     func remove(ids: [String]) { removed += ids }
     func permission() async -> NotificationPermission { status }
     func requestPermission() async -> Bool {
@@ -92,12 +97,16 @@ final class FakeNotifier: MailNotifying {
 final class LiveNotifier: NSObject, MailNotifying, UNUserNotificationCenterDelegate {
     /// A click on a banner: the emails it stands for.
     var onOpen: (([String]) -> Void)?
+    /// A click on an event alert or task reminder: what it was for.
+    var onOpenAlert: ((ScheduledAlert.Target) -> Void)?
     private var center: UNUserNotificationCenter { UNUserNotificationCenter.current() }
 
     override init() {
         super.init()
         // Set before launch finishes, so a click that opens the app is still heard.
         center.delegate = self
+        // Event alerts with a call carry Join; nothing else carries a button (a task is never completed from a banner).
+        center.setNotificationCategories([ScheduledAlert.joinCategory()])
     }
 
     func post(_ banner: MailBanner) {
@@ -110,6 +119,12 @@ final class LiveNotifier: NSObject, MailNotifying, UNUserNotificationCenterDeleg
         content.sound = .default
         center.add(UNNotificationRequest(identifier: banner.id, content: content, trigger: nil)) { error in
             if error != nil { Log.note("notify", "a new-mail banner couldn't be shown") }
+        }
+    }
+
+    func schedule(_ alert: ScheduledAlert) {
+        center.add(alert.request()) { error in
+            if error != nil { Log.note("notify", "an alert couldn't be set") }
         }
     }
 
@@ -133,6 +148,17 @@ final class LiveNotifier: NSObject, MailNotifying, UNUserNotificationCenterDeleg
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        if let target = ScheduledAlert.target(from: info) {
+            let action = response.actionIdentifier
+            if action == ScheduledAlert.joinAction {
+                // Only an https link the calendar gave, and only on a click of Join.
+                if let link = ScheduledAlert.joinURL(from: info) { await MainActor.run { _ = NSWorkspace.shared.open(link) } }
+            } else if action == UNNotificationDefaultActionIdentifier {
+                await MainActor.run { self.onOpenAlert?(target) }
+            }
+            return
+        }
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         let keys = response.notification.request.content.userInfo["threads"] as? [String] ?? []
         await MainActor.run { self.onOpen?(keys) }

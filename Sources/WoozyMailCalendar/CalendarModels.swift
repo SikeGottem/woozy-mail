@@ -48,14 +48,16 @@ public struct CalendarEvent: Codable, Hashable, Identifiable, Sendable {
     public var myResponse: String?
     /// The video call to join (Google Meet, Zoom or Teams), if the event has one. Missing in caches from before it was read.
     public var meetingURL: URL?
+    /// Minutes before the start that the event's own popup alert shows, when it sets one. Nil follows the calendar's default.
+    public var alertMinutes: Int?
 
     public init(id: String, eventID: String, calendarID: String, accountEmail: String, title: String, start: Date, end: Date, isAllDay: Bool,
                 location: String? = nil, notes: String? = nil, webURL: URL? = nil, isRecurring: Bool = false, originalStart: String? = nil,
-                isFree: Bool = false, guestCount: Int = 0, myResponse: String? = nil, meetingURL: URL? = nil) {
+                isFree: Bool = false, guestCount: Int = 0, myResponse: String? = nil, meetingURL: URL? = nil, alertMinutes: Int? = nil) {
         self.id = id; self.eventID = eventID; self.calendarID = calendarID; self.accountEmail = accountEmail; self.title = title
         self.start = start; self.end = end; self.isAllDay = isAllDay; self.location = location; self.notes = notes; self.webURL = webURL
         self.isRecurring = isRecurring; self.originalStart = originalStart; self.isFree = isFree; self.guestCount = guestCount
-        self.myResponse = myResponse; self.meetingURL = meetingURL
+        self.myResponse = myResponse; self.meetingURL = meetingURL; self.alertMinutes = alertMinutes
     }
 }
 

@@ -566,6 +566,8 @@ final class AppModel {
     var setsDockBadge = false
     /// New-mail banners (AppModel+Notifications.swift). Shows nothing unless the packaged app gives it a live notifier.
     @ObservationIgnored let newMail = NewMailWatch()
+    /// Event alerts and task reminders (UpcomingAlerts.swift), through the same notifier as the banners.
+    @ObservationIgnored let alerts = UpcomingAlerts()
     /// True in the app (live and demo): Settings' clock choice is worn by every time word. Tests and pictures leave the words at
     /// 12-hour, so none of them changes another's.
     @ObservationIgnored var appliesClockEverywhere = false
