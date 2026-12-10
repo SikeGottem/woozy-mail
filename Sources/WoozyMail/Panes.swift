@@ -158,18 +158,28 @@ struct WritingBox<F: Hashable>: View {
     var stop: (() -> Void)?
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    /// Where the cursor is. Set only to bring it to the top of a box that holds nothing but a signature.
+    @State private var selection: TextSelection?
+
+    /// Nothing written yet: the box is empty, or holds only a signature under the first line.
+    private var blank: Bool { SignatureText.split(text).words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         if isSnapshot {
             Group {
-                if text.isEmpty { empty } else { Text(text).type(.body).lineSpacing(5).foregroundStyle(ink.primary) }
+                if text.isEmpty { empty } else {
+                    ZStack(alignment: .topLeading) {
+                        Text(text).type(.body).lineSpacing(5).foregroundStyle(ink.primary)
+                        if blank { empty }
+                    }
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .boxField(multiline: true, minHeight: minHeight)
             .fixedSize(horizontal: false, vertical: true)
         } else {
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $text)
+                TextEditor(text: $text, selection: $selection)
                     .scrollContentBackground(.hidden)
                     .font(ink.font(.body))
                     .lineSpacing(5)
@@ -179,11 +189,15 @@ struct WritingBox<F: Hashable>: View {
                     .accessibilityLabel(label)
                     // The editor's own inset, taken back so its words start where the placeholder's do.
                     .padding(.horizontal, -5)
-                if text.isEmpty {
+                if blank {
                     empty.allowsHitTesting(writing).accessibilityHidden(!writing)
                 }
             }
             .boxField(focused: focus.wrappedValue == field, multiline: true, minHeight: minHeight)
+            // A box that opens with only a signature in it is written in above the signature, not after it.
+            .onChange(of: focus.wrappedValue == field) { _, focused in
+                if focused && blank && !text.isEmpty { selection = TextSelection(insertionPoint: text.startIndex) }
+            }
             // A click anywhere in the box, not only on a line of text, puts the cursor in it.
             .contentShape(RoundedRectangle(cornerRadius: ink.radius.box, style: .continuous))
             .simultaneousGesture(TapGesture().onEnded { if !disabled { focus.wrappedValue = field } })
