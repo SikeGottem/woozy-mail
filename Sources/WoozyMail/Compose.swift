@@ -648,7 +648,8 @@ struct ComposeView: View {
                     enabled: !compose.writing && compose.totalSize <= ComposeFile.refuseBytes,
                     sendHint: "Sends this email. Command Return.",
                     attachHelp: "Attach files. You can also drop them here.", attachDisabled: compose.sending,
-                    send: { Task { await compose.send() } }, attach: { FilePanels.pickFiles { compose.addFiles($0) } }) {
+                    send: { Task { await compose.send() } }, attach: { FilePanels.pickFiles { compose.addFiles($0) } },
+                    later: { model.toggleSendLater(.compose) }, laterOn: model.scheduled.menu == .compose) {
                 if !compose.isEmpty {
                     TextButton(title: Verb.discardDraft, tone: .destructive, size: .regular) { compose.discard() }
                         .disabled(compose.sending)

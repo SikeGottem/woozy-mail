@@ -77,6 +77,8 @@ struct ReadingPane: View {
                 }
             }
         }
+        // Send later's menu, by the clock beside Send in the reply or the new email.
+        .sendLaterMenu(model: model)
         // Quick Look, opened only by a click on a file.
         .quickLookPreview($model.previewURL)
     }
@@ -262,6 +264,10 @@ struct EmailView: View {
             // A reply already waiting is read here, without opening the pane.
             if model.pane == .none, model.waitingReply(for: row) != nil || model.predraftingKey == row.id {
                 WaitingReplyCard(model: model, row: row).padding(.top, Space.xl)
+            }
+            // A reply set to go later: when, with Edit and Cancel.
+            if let scheduled = model.scheduledReply(row.id) {
+                ScheduledReplyLine(model: model, item: scheduled).padding(.top, Space.l)
             }
 
             if model.donePromptKey == row.id, let link = row.link, !link.done {

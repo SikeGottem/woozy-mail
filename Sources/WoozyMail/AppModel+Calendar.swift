@@ -147,8 +147,11 @@ extension AppModel {
         calendar.open(event, toggle: false)
     }
 
-    /// The network came back: the calendar is fetched again, whichever side is on show.
-    func networkCameBack() { calendar.networkCameBack() }
+    /// The network came back: the calendar is fetched again, whichever side is on show, and scheduled emails that waited go.
+    func networkCameBack() {
+        calendar.networkCameBack()
+        Task { await checkScheduled() }
+    }
 
     /// Once a minute while the app runs: the now line moves, and every ten minutes the calendar is fetched again while the app is
     /// active, whichever side is on show. Only the live app starts this; tests and pictures never do.
