@@ -504,6 +504,8 @@ final class AppModel {
     private var recentEvents: [String: EventLink] = [:]
     /// Events read from a link's page, by thread, kept until the app quits.
     private(set) var pageEvents: [String: BriefEvent] = [:]
+    /// Invitations read from emails' calendar files, and answers on their way (AppModel+Invites.swift).
+    let invites = InviteBook()
     /// Threads whose event page is being fetched and read right now.
     private(set) var readingPage: Set<String> = []
     /// Threads whose event is on its way into the calendar right now.
@@ -1389,7 +1391,11 @@ final class AppModel {
     // MARK: Calendar
 
     /// The event this email is about: one its brief found in the email, else one read from the page it links to.
-    func event(for row: InboxRow) -> BriefEvent? { freshBrief(row)?.event ?? pageEvents[row.id] }
+    func event(for row: InboxRow) -> BriefEvent? {
+        // An invitation card speaks for the event: the file's own times, and none to add once it is on the calendar.
+        let invite = inviteEvent(for: row)
+        return invite.decides ? invite.event : freshBrief(row)?.event ?? pageEvents[row.id]
+    }
 
     /// A link in the email that may lead to an event page, offered only while no event is known.
     func eventPage(for row: InboxRow) -> EventLinks.Candidate? {

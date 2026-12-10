@@ -125,12 +125,20 @@ enum BodyStructure {
         let readable = parts.filter { !$0.isAttachment && $0.filename == nil && $0.type == "text" }
         let plain = readable.first { $0.subtype == "plain" }
         let html = readable.first { $0.subtype == "html" }
-        let files = parts.filter { part in
+        var files = parts.filter { part in
             if part == plain || part == html { return false }
             if part.isInlineImage { return false }
             if part.type == "message" && part.subtype == "rfc822" { return true }
             if part.type == "text" && part.filename == nil && !part.isAttachment { return false }
             return part.filename != nil || part.isAttachment || !["text", "multipart"].contains(part.type)
+        }
+        // An invitation sent only as an unnamed text/calendar part (Outlook does this) is kept as a file, so the invitation
+        // card can read it; not when a named calendar file came too.
+        let isCalendar = { (part: MessagePart) in
+            part.mimeType == "text/calendar" || part.mimeType == "application/ics" || (part.filename?.lowercased().hasSuffix(".ics") ?? false)
+        }
+        if !files.contains(where: isCalendar), let invite = parts.first(where: { $0.mimeType == "text/calendar" && $0.filename == nil && !$0.isAttachment }) {
+            files.append(invite)
         }
         return Layout(plain: plain, html: html, files: files)
     }

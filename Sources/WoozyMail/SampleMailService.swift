@@ -14,6 +14,9 @@ final class SampleMailService: MailService, @unchecked Sendable {
         /// The prototype's inbox read as three accounts feeding one inbox: two Gmail (Freelance, Personal) and one Outlook
         /// (Northfield, a made-up university). The same mail as `standard`; named for the account pictures and tests.
         case threeAccounts
+        /// The prototype's inbox plus three invitation emails: a Gmail one that clashes, an Outlook series, and a cancelled one
+        /// (SampleInvites.swift).
+        case invites
     }
 
     static let freelance = MailAccount(email: "studio@woozy.example", kind: .gmail, label: "Freelance", colorIndex: 0)
@@ -352,6 +355,12 @@ final class SampleMailService: MailService, @unchecked Sendable {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-sample", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent(AttachmentNames.safe(name))
+        // An invitation's calendar file has its own words, written each time under its own id.
+        if let invite = Self.sampleInviteFile(attachmentID: attachmentID, now: clock()) {
+            let ics = folder.appendingPathComponent(AttachmentNames.safe(attachmentID) + ".ics")
+            try Data(invite.utf8).write(to: ics)
+            return ics
+        }
         if !FileManager.default.fileExists(atPath: file.path) { try Data(Self.samplePDF.utf8).write(to: file) }
         return file
     }
@@ -611,6 +620,18 @@ final class SampleMailService: MailService, @unchecked Sendable {
                 "hey, are you free saturday arvo to playtest the new map with kofi? 2pm works for me",
                 "B",
             ])
+        }
+
+        if scenario == .invites {
+            let ids = Self.inviteThreads
+            _ = add(ids.review, Self.freelance, name: "Maren Holt", email: "maren@example.com", subject: "Invitation: Fernhill brand review",
+                    minutesAgo: 12, body: ["Maren Holt has invited you to Fernhill brand review.", "Going? Yes, Maybe or No."],
+                    files: [("invite.ics", 1_200, "application/ics")])
+            _ = add(ids.tutorial, Self.northfield, name: "Sam Tutor", email: "tutor@example.com", subject: "Week 6 tutorial swap",
+                    minutesAgo: 50, body: ["Hi all,", "The Monday tutorial moves to 11 am in Quad G040 for the rest of term.", "Sam"],
+                    files: [("invite.ics", 900, "text/calendar")])
+            _ = add(ids.cancelled, Self.personal, name: "Marek", email: "marek@example.com", subject: "Cancelled: Tidepool map playtest",
+                    minutesAgo: 70, body: ["This event has been cancelled."], files: [("invite.ics", 700, "text/calendar")])
         }
 
         if scenario == .automated {

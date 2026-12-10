@@ -258,7 +258,7 @@ public struct GogCalendarSource: CalendarSource {
         let me = guests.first { ($0["self"] as? Bool) == true }
         let recurring = ((object["recurringEventId"] as? String)?.isEmpty == false)
 
-        return CalendarEvent(
+        var event = CalendarEvent(
             id: "\(calendar)/\(eventID)", eventID: eventID, calendarID: calendar, accountEmail: account,
             title: title.isEmpty ? "(No title)" : title, start: start.date, end: endDate, isAllDay: start.allDay,
             location: place?.isEmpty == false ? place : nil, notes: notes?.isEmpty == false ? notes : nil, webURL: link,
@@ -267,6 +267,9 @@ public struct GogCalendarSource: CalendarSource {
             guestCount: guests.filter { ($0["self"] as? Bool) != true }.count,
             myResponse: me?["responseStatus"] as? String,
             meetingURL: meetingURL(object, place: place, notes: notes))
+        event.iCalUID = (object["iCalUID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        event.recurringEventID = recurring ? object["recurringEventId"] as? String : nil
+        return event
     }
 
     /// The call to join: Google's own Meet link, else a video entry in its conference data, else a Meet, Zoom or Teams link
@@ -342,7 +345,7 @@ public struct GogCalendarSource: CalendarSource {
 
     // MARK: - Running
 
-    private func account() throws -> String {
+    func account() throws -> String {
         let trimmed = accountEmail.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw MailError("There's no Google account set up for the calendar.") }
         return trimmed
@@ -352,7 +355,7 @@ public struct GogCalendarSource: CalendarSource {
         MailError("Google Calendar didn't say whether the event was \(verb). It may have been, so check your calendar before trying again.")
     }
 
-    private func run(_ arguments: [String], failure: String) async throws -> ShellResult {
+    func run(_ arguments: [String], failure: String) async throws -> ShellResult {
         guard let gog else { throw MailError("The gog tool isn't installed, so Woozy Mail can't reach Google Calendar.") }
         let result: ShellResult
         do {

@@ -80,7 +80,8 @@ public protocol MailProvider: Sendable {
     /// The same search, delivered in batches as threads are read: the first batch holds the first 10 to 12 hits, newest first,
     /// then later ones follow in order. The stream ends when the last batch has gone, or throws when nothing could be read.
     func searchProgressively(_ query: String, limit: Int) -> AsyncThrowingStream<[MailThread], Error>
-    /// Fetches one attached file to a file on this Mac and returns where it is. Only from a click on the file.
+    /// Fetches one attached file to a file on this Mac and returns where it is. Only from a click on the file, or, for a calendar
+    /// file of a few kilobytes, when its email is opened, so its invitation can be read (it is parsed as text, never opened).
     func attachment(messageID: String, attachmentID: String, name: String) async throws -> URL
 }
 
@@ -212,7 +213,8 @@ public protocol MailService: AnyObject, Sendable {
     /// The same search, delivered as rows arrive: the first batch is the first 10 to 12 hits, newest first, then later ones.
     /// Each batch is already kept on this Mac like a search result. The stream throws when nothing could be read.
     func searchProgressively(_ query: String, limit: Int) -> AsyncThrowingStream<[InboxRow], Error>
-    /// The attached file on this Mac, fetched on the first click and reused after. Only from a click on the file.
+    /// The attached file on this Mac, fetched on the first click and reused after. Only from a click on the file, or, for a
+    /// calendar file of a few kilobytes, when its email is opened, so its invitation can be read (parsed as text, never opened).
     func attachment(threadKey: String, messageID: String, attachmentID: String, name: String) async throws -> URL
     /// Hides the thread from the inbox on this Mac until `until`. Nothing is sent to the mailbox.
     func snooze(threadKey: String, until: Date) async throws

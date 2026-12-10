@@ -135,16 +135,27 @@ enum GmailParsing {
     static func attachments(in part: GmailAPIPart?, messageID: String) -> [MailAttachment] {
         guard let part else { return [] }
         var found: [MailAttachment] = []
+        var calendarPart: MailAttachment?
         func walk(_ part: GmailAPIPart) {
             if let name = part.filename?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
                let id = part.body?.attachmentId, !id.isEmpty, !isInlineImage(part) {
                 found.append(MailAttachment(id: id, messageID: messageID, name: decodeWords(name), size: part.body?.size ?? 0,
                                             mimeType: (part.mimeType ?? "application/octet-stream").lowercased()))
+            } else if calendarPart == nil, (part.mimeType ?? "").lowercased() == "text/calendar", let id = part.body?.attachmentId, !id.isEmpty {
+                // An invitation sent as a calendar part with no file name (Outlook does this): kept as a file so the
+                // invitation card can read it.
+                calendarPart = MailAttachment(id: id, messageID: messageID, name: "invite.ics", size: part.body?.size ?? 0, mimeType: "text/calendar")
             }
             for child in part.parts ?? [] { walk(child) }
         }
         walk(part)
+        // Only when no named calendar file came too (Google sends both), so one invitation is one file.
+        if let calendarPart, !found.contains(where: { isCalendarFile($0) }) { found.append(calendarPart) }
         return found
+    }
+
+    private static func isCalendarFile(_ file: MailAttachment) -> Bool {
+        file.mimeType.hasPrefix("text/calendar") || file.mimeType.hasPrefix("application/ics") || file.name.lowercased().hasSuffix(".ics")
     }
 
     private static func isInlineImage(_ part: GmailAPIPart) -> Bool {
