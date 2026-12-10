@@ -510,6 +510,24 @@ func stageCases() -> [StageCase] {
             model.draft.text = "Hi Nadia,\n\nFriday works. I'll send all four drafts through by end of day.\n\nCheers,\nAlex C"
             await model.sendReply()
         },
+        // A reply written ahead, opened on an account with a signature: the model's own name gives way to it, once.
+        StageCase(name: "signature-reply") { model, _ in
+            model.signature = { _ in "Alex Chen\nDesigner, Example Studio" }
+            model.predrafting = true
+            model.schedulePredrafts()
+            try? await Task.sleep(for: .milliseconds(300))
+            model.open(nadia)
+            model.startDraft()
+        },
+        // A new email on an account with a signature, under the blank.
+        StageCase(name: "signature-compose") { model, _ in
+            model.signature = { _ in "Alex Chen\nDesigner, Example Studio" }
+            await model.loadAccounts()
+            model.startCompose()
+            try? await Task.sleep(for: .milliseconds(200))
+            model.compose.to = "tutor@northfield.example, "
+            model.compose.subject = "Week 6 tutorial"
+        },
         StageCase(name: "draft-pane-adjust") { model, _ in
             model.predrafting = true
             model.schedulePredrafts()

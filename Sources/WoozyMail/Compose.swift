@@ -14,8 +14,19 @@ final class ComposeModel {
     @ObservationIgnored var preferences = Preferences()
 
 
+    /// An account's signature by its address (see Signatures.swift). None until the app hands one in.
+    @ObservationIgnored var signature: (String) -> String? = { _ in nil }
+    /// Whose sign-off the model's own name block is told apart from. The sample person until the app hands in the real one.
+    @ObservationIgnored var profile: () -> VoiceProfile = { VoiceProfile.current }
+
     private(set) var isOpen = false
-    var accountID = ""
+    /// The account the email goes from. Picking another swaps the signature under the words, if it is still the one put there.
+    var accountID = "" {
+        didSet {
+            guard accountID != oldValue else { return }
+            body = SignatureText.swap(body, from: oldValue.isEmpty ? nil : signature(oldValue), to: accountID.isEmpty ? nil : signature(accountID))
+        }
+    }
     var to = ""
     var cc = ""
     var showsCc = false
@@ -91,6 +102,7 @@ final class ComposeModel {
         error = nil
         Task {
             accountsChanged(await service.accounts())
+            signIfBare()
             contacts = await service.contacts()
         }
     }
@@ -121,6 +133,15 @@ final class ComposeModel {
         (found.first { $0.id == picked } ?? found.first { $0.id == last } ?? found.first { $0.kind == .gmail } ?? found.first)?.id
     }
 
+    /// A new email with nothing in it opens with its account's signature under the blank, there to see and edit.
+    func signIfBare() {
+        guard isOpen, !isForward, !accountID.isEmpty, body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        body = SignatureText.attach("", signature: signature(accountID))
+    }
+
+    /// True when there is something written besides the signature.
+    var hasWords: Bool { SignatureText.hasWords(body, signature: accountID.isEmpty ? nil : signature(accountID)) }
+
     /// Closes the pane and keeps what was typed.
     func close() {
         guard !sending else { return }
@@ -128,7 +149,7 @@ final class ComposeModel {
         suggesting = nil
     }
 
-    var isEmpty: Bool { [to, cc, bcc, subject, body, line].allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } && files.isEmpty }
+    var isEmpty: Bool { [to, cc, bcc, subject, line].allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } && !hasWords && files.isEmpty }
 
     /// Forward: the pane opens with "Fwd:" on the subject, the forwarded text under a blank line for the user's own words, the
     /// original's files as chips and nobody in To yet.
@@ -136,10 +157,10 @@ final class ComposeModel {
         generation += 1
         to = ""; cc = ""; bcc = ""; showsCc = false; showsBcc = false; line = ""; draftedLine = nil; error = nil; writing = false; missingAttachment = false
         subject = ForwardText.subject(message.subject.isEmpty ? thread.subject : message.subject)
-        body = ForwardText.make(message: message)
         files = message.attachments.map { ComposeFile(forwarding: $0, from: threadKey) }
-        // A forward goes from the account the email came to.
+        // A forward goes from the account the email came to, and carries its signature above the forwarded block.
         if !thread.accountID.isEmpty { accountID = thread.accountID }
+        body = SignatureText.attachToForward(ForwardText.make(message: message), signature: accountID.isEmpty ? nil : signature(accountID))
         isForward = true
         forwardTick += 1
         open()
@@ -242,7 +263,7 @@ final class ComposeModel {
         if let bad = (toRead.invalid + ccRead.invalid + bccRead.invalid).first { return "“\(bad.prefix(60))” isn't an email address." }
         if toRead.valid.isEmpty { return "Add who it is going to." }
         if subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Give it a subject." }
-        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Write something first." }
+        if !hasWords { return "Write something first." }
         if accountID.isEmpty { return "No account to send from." }
         if totalSize > ComposeFile.refuseBytes { return "\(ComposeFile.limitWords)." }
         return nil
@@ -265,7 +286,8 @@ final class ComposeModel {
         do {
             let text = try await service.composeDraft(to: Recipients.read(to).valid, subject: subject, direction: direction)
             guard generation == current, isOpen else { return }
-            body = text
+            // With a signature set, it is the one sign-off: the model's name under its closing phrase gives way to it.
+            body = SignatureText.finish(text, signature: accountID.isEmpty ? nil : signature(accountID), profile: profile())
             draftedLine = direction
         } catch {
             guard generation == current else { return }

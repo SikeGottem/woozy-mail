@@ -31,6 +31,11 @@ struct WoozyMailApp: App {
         }
         // A new email starts from the account last sent from. The demo remembers nothing.
         model.compose.lastAccountDefaults = demo ? nil : .standard
+        // Each account's signature, from accounts.json, goes under the words of a new email, reply or forward. The demo has none.
+        if !demo {
+            let signatures = SignatureCache(home: MailHome.url())
+            model.signature = { signatures.signature(for: $0) }
+        }
         // After Send, Archive and Make task the keys go back to the window, so J and K work at once. Nothing comes forward.
         model.releaseFocus = { NSApp.keyWindow?.makeFirstResponder(nil) }
         model.setsDockBadge = !demo

@@ -22,7 +22,7 @@ extension AppModel {
             return WaitingReply(text: kept.text, kept: true, saying: nil, calendar: nil, newerSince: behind, maySent: kept.maySent)
         }
         if let ahead = predraft(for: row) {
-            return WaitingReply(text: ahead.text, kept: false, saying: ahead.line, calendar: ahead.calendar, newerSince: false, maySent: false)
+            return WaitingReply(text: signedDraft(ahead.text, accountID: row.thread.accountID), kept: false, saying: ahead.line, calendar: ahead.calendar, newerSince: false, maySent: false)
         }
         return nil
     }
@@ -150,8 +150,7 @@ extension AppModel {
 
     /// True when the reply in the box can be changed by asking: there are words, and nothing else is working on them.
     var canAdjust: Bool {
-        pane == .draft && !draft.sending && !draft.writing && draft.adjusting == nil
-            && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        pane == .draft && !draft.sending && !draft.writing && draft.adjusting == nil && draftHasWords
     }
 
     /// Return in "Change it", or one of its chips: the reply in the box is changed as asked and the rest is left alone.
@@ -162,10 +161,13 @@ extension AppModel {
         draftGeneration += 1
         let generation = draftGeneration
         let before = draft.text
+        // The model changes the words, not the signature: it never sees it, and what is under the words stays as it is.
+        let (words, tail) = SignatureText.split(before)
         draft.adjusting = instruction
         draft.error = nil
         do {
-            let text = try await service.adjustDraft(threadKey: key, draft: before, instruction: instruction)
+            var text = try await service.adjustDraft(threadKey: key, draft: words, instruction: instruction)
+            if !tail.isEmpty { text = SignatureText.dropSignOffName(text, profile: currentProfile()) + tail }
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
             draft.adjusting = nil
             // He typed while it worked: his words stay.

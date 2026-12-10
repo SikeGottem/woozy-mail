@@ -286,7 +286,7 @@ struct DraftPane: View {
                        disabled: draft.sending, focus: $focus, field: .text, minHeight: 120,
                        stop: { model.stopDrafting() })
                 .padding(.top, Space.m)
-            if !draft.writing, !draft.sending, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !draft.writing, !draft.sending, model.draftHasWords {
                 AdjustLine(model: model, focus: $focus, field: Field.adjust).padding(.top, Space.m)
             }
             if !draft.files.isEmpty {
