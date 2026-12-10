@@ -131,6 +131,24 @@ extension MailAccountsModel {
         Task { await changed() }
     }
 
+    /// What this account signs its mail with, as saved in accounts.json. Empty when it has none.
+    func savedSignature(for account: MailAccount) -> String {
+        SignatureStore(home: home).signature(for: account.id) ?? ""
+    }
+
+    /// Keeps the account's signature (blank clears it). The running app reads it afresh, so the next email, reply or forward
+    /// opened from this account carries it.
+    func setSignature(_ text: String, for account: MailAccount) {
+        guard SignatureText.clean(text) != SignatureText.clean(savedSignature(for: account)) else { return }
+        do {
+            try SignatureStore(home: home).set(text, for: account.id)
+        } catch {
+            show("Couldn't save that signature: \(Self.words(error))", problem: true)
+            return
+        }
+        NotificationCenter.default.post(name: .signaturesChanged, object: nil)
+    }
+
     /// First click asks; the second removes.
     func askToRemove(_ account: MailAccount) {
         removalNote = nil
@@ -235,6 +253,9 @@ struct AccountRow: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 9 + Space.s)
+                if !entry.hidden {
+                    SignatureEditor(model: model, account: account).padding(.leading, 9 + Space.s).padding(.top, Space.xs)
+                }
             }
         }
         .padding(.vertical, Space.s)
@@ -312,5 +333,56 @@ struct AccountRow: View {
         guard renaming else { return }
         renaming = false
         model.rename(account, to: name)
+    }
+}
+
+/// The box an account's signature is written in: a few plain lines, kept when the cursor leaves it. It goes under new emails, replies
+/// and forwards from the account, where it can be changed before sending.
+struct SignatureEditor: View {
+    @Bindable var model: MailAccountsModel
+    var account: MailAccount
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private static let example = "Your name\nWhat you do, and where"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text("Signature").type(.note, .semibold).foregroundStyle(ink.secondary)
+            if isSnapshot {
+                let shown = model.savedSignature(for: account)
+                Group {
+                    if shown.isEmpty { Text(Self.example).type(.body).foregroundStyle(ink.secondary) }
+                    else { Text(shown).type(.body).lineSpacing(3).foregroundStyle(ink.primary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .boxField(multiline: true, minHeight: 64)
+            } else {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $text)
+                        .scrollContentBackground(.hidden)
+                        .font(ink.font(.body))
+                        .lineSpacing(3)
+                        .foregroundStyle(ink.primary)
+                        .focused($focused)
+                        .accessibilityLabel("Signature for \(account.label)")
+                        .padding(.horizontal, -5)
+                    if text.isEmpty {
+                        Text(Self.example).type(.body).foregroundStyle(ink.secondary).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .boxField(focused: focused, multiline: true, minHeight: 64)
+                .contentShape(Rectangle())
+                .onTapGesture { focused = true }
+            }
+            Text("Goes under new emails, replies and forwards from this account. You can change it before you send.")
+                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: 420, alignment: .leading)
+        .onAppear { text = model.savedSignature(for: account) }
+        .onChange(of: focused) { _, now in if !now { model.setSignature(text, for: account) } }
+        .onDisappear { model.setSignature(text, for: account) }
     }
 }

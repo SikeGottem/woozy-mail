@@ -262,6 +262,11 @@ final class AppModel {
     var setup: SetupState?
     /// Where the name, sign-offs and writing style are kept. Nil in the demo, tests and pictures, which use the sample person.
     @ObservationIgnored var profileURL: URL?
+    /// An account's signature by its address, read when a pane opens or From changes. None in the demo, tests and pictures unless
+    /// one is handed in; the live app reads accounts.json (see Signatures.swift).
+    @ObservationIgnored var signature: (String) -> String? = { _ in nil } {
+        didSet { compose.signature = signature }
+    }
     /// Puts a profile to use. The app sets the one every draft is written with; a test takes it instead.
     @ObservationIgnored var useProfile: (VoiceProfile) -> Void = { VoiceProfile.current = $0 }
     @ObservationIgnored var currentProfile: () -> VoiceProfile = { VoiceProfile.current }
@@ -707,6 +712,7 @@ final class AppModel {
         self.calendar = calendar ?? CalendarModel(clock: clock)
         self.compose = ComposeModel(service: service)
         self.compose.toast = { [weak self] text in self?.showToast(text) }
+        self.compose.profile = { [weak self] in self?.currentProfile() ?? VoiceProfile.current }
         self.tasks.toast = { [weak self] text, action, duration, run in
             self?.showToast(text, action: action, duration: duration, run: run)
         }
@@ -1225,7 +1231,7 @@ final class AppModel {
     }
 
     /// True when the reply pane holds words the user hasn't sent.
-    var draftIsDirty: Bool { pane == .draft && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var draftIsDirty: Bool { pane == .draft && draftHasWords }
 
     /// Keeps an unsent reply for its thread before the pane is reset, and says how to get it back.
     private func parkDraft() {
@@ -1568,6 +1574,7 @@ final class AppModel {
         let newest = row(key)?.thread.lastIncoming?.id
         draft.answering = newest
         if let kept = parkedDrafts[key] {
+            // A reply he left already says what it says, signature or none: nothing is added to it.
             draft.text = kept.text; draft.kept = kept.text; draft.replyAll = kept.replyAll; draft.files = kept.files
             // Opening it is being told: the pane says someone wrote since, and Send then answers the newest message.
             draft.newerSince = kept.answering != nil && newest != nil && kept.answering != newest
@@ -1575,17 +1582,20 @@ final class AppModel {
         }
         // A reply written ahead is in the box at once, with the blank saying what it was written from.
         else if let row = row(key), let ahead = predraft(for: row) {
-            draft.text = ahead.text
-            draft.written = ahead.text
+            let signed = signedDraft(ahead.text, accountID: row.thread.accountID)
+            draft.text = signed
+            draft.written = signed
             draft.line = ahead.line
             draft.writtenFrom = ahead.line
             draft.direction = ahead.chip
         }
+        // A reply with nothing in it yet opens with the account's signature under the blank, there to see and edit.
+        if draft.text.isEmpty, let account = row(key)?.thread.accountID { draft.text = SignatureText.attach("", signature: signature(account)) }
         draftGeneration += 1
         donePromptKey = nil
         // From beside the week the reply opens in the beside column: the calendar stays in use.
         pane = .draft
-        if autoDraft, draft.text.isEmpty, let row = row(key), let first = Self.autoDirection(row) {
+        if autoDraft, !draftHasWords, let row = row(key), let first = Self.autoDirection(row) {
             // A draft nobody chose still says what it assumed: "Reply to Tobias, saying a short answer".
             if first.chip == nil { draft.line = "a short answer" }
             Task { await write(direction: first.direction, chip: first.chip) }
@@ -1656,7 +1666,7 @@ final class AppModel {
         let from = draft.line.trimmingCharacters(in: .whitespacesAndNewlines)
         // Words the user typed or changed would be lost: keep them, and offer them back.
         let typed = draft.text
-        if !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, typed != draft.written {
+        if draftHasWords, typed != draft.written {
             showToast("Writing a new reply", action: "Undo", duration: undoTime) { [weak self] in
                 guard let self, self.openKey == key, self.pane == .draft, !self.draft.sending else { return }
                 self.draftGeneration += 1
@@ -1673,20 +1683,24 @@ final class AppModel {
         do {
             let text = try await service.draft(threadKey: key, direction: direction, facts: row(key).map { calendarFacts(for: $0).facts } ?? [])
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
-            draft.text = text
-            draft.written = text
+            // With a signature set, it is the one sign-off: the model's name under its closing phrase gives way to it.
+            let signed = signedDraft(text, accountID: row(key)?.thread.accountID)
+            draft.text = signed
+            draft.written = signed
             draft.writtenFrom = from
             draft.writing = false
         } catch {
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
             draft.writing = false
+            // The box was emptied for the draft: the signature goes back, so a failed draft leaves the reply as it was opened.
+            if draft.text.isEmpty, let account = row(key)?.thread.accountID { draft.text = SignatureText.attach("", signature: signature(account)) }
             Log.failure("draft", "a reply was not written", error)
             draft.error = "Couldn't write this: \(error.localizedDescription) You can still type the reply yourself."
         }
     }
 
     var canSend: Bool {
-        pane == .draft && openKey != nil && sendingKey == nil && !draft.sending && !draft.writing && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        pane == .draft && openKey != nil && sendingKey == nil && !draft.sending && !draft.writing && draftHasWords
             && ComposeFile.total(draft.files) <= ComposeFile.refuseBytes && !draft.maySent
     }
 

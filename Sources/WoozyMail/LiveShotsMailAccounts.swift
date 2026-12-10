@@ -31,7 +31,7 @@ private struct PictureMicrosoft: HTTPSending {
 
 @MainActor
 func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
-    enum Stage: String, CaseIterable { case list, addGmail = "add-gmail", outlookCode = "add-outlook-code", outlookNoClient = "outlook-no-client", imap }
+    enum Stage: String, CaseIterable { case list, signature, addGmail = "add-gmail", outlookCode = "add-outlook-code", outlookNoClient = "outlook-no-client", imap }
     var written = 0
     for (theme, darkWindow) in [("classic", false), ("graphite", true), ("noir", false), ("noir", true)] {
         for stage in Stage.allCases {
@@ -53,6 +53,10 @@ func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
                                                              smtp: ServerSettings(host: "smtp.mail.example.com", port: 465, security: .tls, username: "alex@mail.example.com")),
                                          home: home)
             }
+            // The signature picture: the first account has one written, the others show the empty box.
+            if stage == .signature {
+                try? SignatureStore(home: home).set("Alex Chen\nDesigner, Example Studio\nstudio@woozy.example", for: gmail[0].id)
+            }
             let services = AccountServices(
                 listAccounts: { MailAccounts.listed(gmail: gmail, home: home) }, tokens: InMemoryTokenStore(),
                 gmail: GmailSignIn(runner: PictureGog(), gogPath: "/opt/homebrew/bin/gog"),
@@ -61,7 +65,7 @@ func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
             let model = MailAccountsModel(home: home, passwords: InMemoryPasswordStore(), tester: { _, _ in }, services: services)
             await model.refreshList()
             switch stage {
-            case .list:
+            case .list, .signature:
                 model.adding = .gmail
             case .addGmail:
                 model.adding = .gmail
