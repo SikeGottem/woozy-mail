@@ -216,7 +216,8 @@ public struct IMAPProvider: MailProvider {
                                    size: part.size, mimeType: part.mimeType)
                 },
                 replyTo: MIME.addresses(stored.headers.first("Reply-To")).filter { $0.email.lowercased() != from.email.lowercased() },
-                isAutomated: Self.isAutomated(stored.headers)))
+                isAutomated: Self.isAutomated(stored.headers),
+                listUnsubscribe: stored.headers.first("List-Unsubscribe"), listUnsubscribePost: stored.headers.first("List-Unsubscribe-Post")))
         }
         let thread = MailThread(id: id, accountID: account.id, subject: built.first { !$0.subject.isEmpty }?.subject ?? "(no subject)",
                                 messages: built, isUnread: unread, isBulk: Self.isBulk(sources, messages: built), webURL: nil, isStarred: starred)

@@ -572,6 +572,16 @@ func stageCases() -> [StageCase] {
             await model.startTask()
             model.apply(service.current)
         },
+        // Unsubscribe on a newsletter that offers one-click: idle, then asking.
+        StageCase(name: "unsubscribe-idle") { model, _ in model.open("\(SampleMailService.freelance.id)/bulk-1") },
+        StageCase(name: "unsubscribe-asking") { model, _ in
+            model.open("\(SampleMailService.freelance.id)/bulk-1")
+            model.unsubscribe.steps["\(SampleMailService.freelance.id)/bulk-1"] = .confirming
+        },
+        StageCase(name: "unsubscribe-done") { model, _ in
+            model.open("\(SampleMailService.freelance.id)/bulk-1")
+            model.unsubscribe.steps["\(SampleMailService.freelance.id)/bulk-1"] = .done
+        },
         StageCase(name: "live-newsletter", liveOnly: true) { model, _ in
             model.open("\(SampleMailService.freelance.id)/bulk-1")
             try? await Task.sleep(for: .milliseconds(1200))

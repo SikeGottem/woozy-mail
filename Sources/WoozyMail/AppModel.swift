@@ -683,6 +683,8 @@ final class AppModel {
     let tasks: TasksModel
     /// Writing a new email.
     let compose: ComposeModel
+    /// Where each open email's Unsubscribe stands. See Unsubscribe.swift.
+    let unsubscribe = UnsubscribeState()
     /// The Tasks screen: Woozy Todo's projects. With no Woozy Todo it is off and the Tasks switch is not offered.
     let projects: ProjectsModel
     /// Only the live app reads the projects again every few seconds while the Tasks screen is on show; tests and stills read once.

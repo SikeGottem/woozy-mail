@@ -71,10 +71,16 @@ public struct MailMessage: Codable, Hashable, Identifiable, Sendable {
     /// Its headers say a machine sent it (Auto-Submitted, a List-Id or List-Unsubscribe, Precedence bulk or list), as far as the
     /// provider shows them. Such a message cannot take a reply. See `AutomatedMail`.
     public var isAutomated: Bool
+    /// The List-Unsubscribe header's value as sent (RFC 2369), and the List-Unsubscribe-Post header's (RFC 8058). Kept so the app can
+    /// offer Unsubscribe from what the sender's headers say, never from a link in the body. Nil when the provider does not show them.
+    public var listUnsubscribe: String?
+    public var listUnsubscribePost: String?
 
     public init(id: String, threadID: String, from: MailAddress, to: [MailAddress] = [], cc: [MailAddress] = [],
                 subject: String, date: Date, bodyText: String, snippet: String = "", isFromMe: Bool = false, bodyHTML: String? = nil,
-                attachments: [MailAttachment] = [], replyTo: [MailAddress] = [], isAutomated: Bool = false) {
+                attachments: [MailAttachment] = [], replyTo: [MailAddress] = [], isAutomated: Bool = false,
+                listUnsubscribe: String? = nil, listUnsubscribePost: String? = nil) {
+        self.listUnsubscribe = listUnsubscribe; self.listUnsubscribePost = listUnsubscribePost
         self.id = id; self.threadID = threadID; self.from = from; self.to = to; self.cc = cc
         self.subject = subject; self.date = date; self.bodyText = bodyText; self.snippet = snippet; self.isFromMe = isFromMe
         self.bodyHTML = bodyHTML; self.attachments = attachments; self.replyTo = replyTo; self.isAutomated = isAutomated
@@ -99,6 +105,8 @@ extension MailMessage {
         attachments = try c.decodeIfPresent([MailAttachment].self, forKey: .attachments) ?? []
         replyTo = try c.decodeIfPresent([MailAddress].self, forKey: .replyTo) ?? []
         isAutomated = try c.decodeIfPresent(Bool.self, forKey: .isAutomated) ?? false
+        listUnsubscribe = try c.decodeIfPresent(String.self, forKey: .listUnsubscribe)
+        listUnsubscribePost = try c.decodeIfPresent(String.self, forKey: .listUnsubscribePost)
     }
 }
 

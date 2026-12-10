@@ -110,7 +110,9 @@ enum GmailParsing {
                 attachments: attachments(in: raw.payload, messageID: messageID),
                 replyTo: addresses(header("Reply-To", in: raw) ?? "").filter { $0.email.lowercased() != from.email.lowercased() },
                 isAutomated: AutomatedMail.headersSayAutomated(autoSubmitted: header("Auto-Submitted", in: raw), listID: header("List-Id", in: raw),
-                                                               listUnsubscribe: header("List-Unsubscribe", in: raw), precedence: header("Precedence", in: raw))
+                                                               listUnsubscribe: header("List-Unsubscribe", in: raw), precedence: header("Precedence", in: raw)),
+                listUnsubscribe: header("List-Unsubscribe", in: raw),
+                listUnsubscribePost: header("List-Unsubscribe-Post", in: raw)
             ))
         }
         return MailThread(

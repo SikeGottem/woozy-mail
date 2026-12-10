@@ -145,6 +145,17 @@ final class ComposeModel {
         open()
     }
 
+    /// A new email already filled in (an unsubscribe address from a List-Unsubscribe mailto:). Nothing is sent: the user reads it and presses Send.
+    func startPrefilled(accountID: String, to: String, subject: String, body: String) {
+        generation += 1
+        cc = ""; bcc = ""; showsCc = false; showsBcc = false; line = ""; draftedLine = nil; error = nil; writing = false; missingAttachment = false
+        self.to = to; self.subject = subject; self.body = body
+        files = []
+        isForward = false
+        if !accountID.isEmpty { self.accountID = accountID }
+        open()
+    }
+
     // MARK: Files
 
     func addFiles(_ urls: [URL]) {

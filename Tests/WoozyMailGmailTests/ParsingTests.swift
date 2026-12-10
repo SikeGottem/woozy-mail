@@ -87,6 +87,15 @@ struct ParsingTests {
         #expect(try build([m]).isBulk)
     }
 
+    @Test func listUnsubscribeHeaderValuesAreKept() throws {
+        let m = Fixture.message(id: "a", thread: "t1", from: "news@example.test", ms: base, plain: "x",
+                                extraHeaders: [Fixture.header("List-Unsubscribe", "<https://example.com/u>"),
+                                               Fixture.header("List-Unsubscribe-Post", "List-Unsubscribe=One-Click")])
+        let message = try build([m]).messages[0]
+        #expect(message.listUnsubscribe == "<https://example.com/u>")
+        #expect(message.listUnsubscribePost == "List-Unsubscribe=One-Click")
+    }
+
     /// Gmail keeps an important update out of the fold, so its headers are what say no person reads a reply to it.
     @Test func automatedHeadersMarkTheMessage() throws {
         let alert = Fixture.message(id: "a", thread: "t1", from: "security@example.test", ms: base, labels: ["INBOX", "CATEGORY_UPDATES", "IMPORTANT"],

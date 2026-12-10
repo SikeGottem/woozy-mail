@@ -578,6 +578,16 @@ final class SampleMailService: MailService, @unchecked Sendable {
 
         // The Figma newsletter is the one designed email: tables, colour blocks and an inline image, nothing fetched from the net.
         htmlBodies["\(Self.freelance.id)/bulk-1#bulk-1-1"] = Self.sampleNewsletter
+        // Made-up List-Unsubscribe headers (example.com): bulk-1 offers the one-click kind, bulk-7 a web page, bulk-3 only an email.
+        func offerUnsubscribe(_ id: String, _ value: String, post: String? = nil) {
+            guard let t = threads.firstIndex(where: { $0.id == id }) else { return }
+            threads[t].messages[0].listUnsubscribe = value
+            threads[t].messages[0].listUnsubscribePost = post
+        }
+        offerUnsubscribe("bulk-1", "<https://news.example.com/unsubscribe/one-click?u=demo>, <mailto:unsubscribe@news.example.com?subject=unsubscribe>",
+                         post: "List-Unsubscribe=One-Click")
+        offerUnsubscribe("bulk-7", "<https://team.example.com/email-settings?u=demo>")
+        offerUnsubscribe("bulk-3", "<mailto:unsubscribe@billing.example.com?subject=Unsubscribe%20me&body=Please%20stop%20these%20emails.>")
 
         // Older mail a search of all mail finds, and mail the user wrote for the Sent list. Neither is in the inbox.
         _ = add("old-invoice", Self.freelance, name: "Maren", email: "maren@fernhillearlylearning.example", subject: "Invoice 0142 paid",

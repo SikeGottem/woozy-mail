@@ -235,6 +235,7 @@ struct EmailView: View {
             }
 
             fromLines.padding(.top, Space.s)
+            UnsubscribeLine(model: model, row: row).padding(.top, Space.xs)
 
             briefBlock
 
