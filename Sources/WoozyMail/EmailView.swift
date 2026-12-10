@@ -657,6 +657,7 @@ struct MessagesView: View {
         let page = isSnapshot ? nil : model.page(for: message.id, in: row.id)
         let plain = model.showsPlainText(row.id)
         let picturesOff = !plain && model.picturesOff(message.id, in: row.id)
+        let blocked = plain ? nil : Trackers.note(model.trackersBlocked(message.id))
         VStack(alignment: .leading, spacing: Space.s) {
             if picturesOff {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s) {
@@ -665,11 +666,16 @@ struct MessagesView: View {
                         model.showPictures(row.id)
                     }
                     Spacer(minLength: Space.s)
+                    if let blocked { Text(blocked).type(.note).foregroundStyle(ink.secondary) }
                     if page != nil { plainToggle(plain) }
                 }
-            } else if page != nil {
+            } else if page != nil || blocked != nil {
                 // Above the email, so it is in reach however long the email is.
-                plainToggle(plain).frame(maxWidth: .infinity, alignment: .trailing)
+                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                    Spacer(minLength: Space.s)
+                    if let blocked { Text(blocked).type(.note).foregroundStyle(ink.secondary) }
+                    if page != nil { plainToggle(plain) }
+                }
             }
             if let page, !plain {
                 HTMLBody(page: page, key: message.id).id(message.id)
