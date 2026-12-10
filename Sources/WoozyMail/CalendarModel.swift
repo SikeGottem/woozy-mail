@@ -238,8 +238,8 @@ final class CalendarModel {
     var toast: (String, String?, Duration, (() -> Void)?) -> Void = { _, _, _, _ in }
 
     private let clock: () -> Date
-    private let sourceMaker: () async -> (any CalendarSource)?
-    private var source: (any CalendarSource)?
+    let sourceMaker: () async -> (any CalendarSource)?
+    var source: (any CalendarSource)?
     private let cache: CalendarCacheFile?
     private let defaults: UserDefaults?
     /// The days the loaded events cover.
@@ -1222,20 +1222,20 @@ final class CalendarModel {
                    showAsFree: event.isFree)
     }
 
-    private func replace(_ id: String, with event: CalendarEvent) {
+    func replace(_ id: String, with event: CalendarEvent) {
         if let index = events.firstIndex(where: { $0.id == id }) { events[index] = event } else { events.append(event) }
         if selected?.id == id { selected = event }
     }
 
     /// Lays `event` over fetches until its Undo time is over.
-    private func hold(_ event: CalendarEvent) -> Int {
+    func hold(_ event: CalendarEvent) -> Int {
         writeSerial += 1
         pendingWrites[event.id] = event
         writeSerials[event.id] = writeSerial
         return writeSerial
     }
 
-    private func release(_ id: String, serial: Int) {
+    func release(_ id: String, serial: Int) {
         let grace = writeGrace
         Task { [weak self] in
             try? await Task.sleep(for: grace + .milliseconds(400))

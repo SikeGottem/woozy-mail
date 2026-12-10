@@ -213,7 +213,7 @@ public struct IMAPProvider: MailProvider {
                 isFromMe: mine, bodyHTML: body.html,
                 attachments: layout.files.map { part in
                     MailAttachment(id: AttachmentRef(location: stored.location, section: part.section, encoding: part.encoding).token,
-                                   messageID: ids[index], name: part.filename ?? (part.type == "message" ? "message.eml" : "attachment"),
+                                   messageID: ids[index], name: part.filename ?? (part.type == "message" ? "message.eml" : part.mimeType == "text/calendar" ? "invite.ics" : "attachment"),
                                    size: part.size, mimeType: part.mimeType)
                 },
                 replyTo: MIME.addresses(stored.headers.first("Reply-To")).filter { $0.email.lowercased() != from.email.lowercased() },

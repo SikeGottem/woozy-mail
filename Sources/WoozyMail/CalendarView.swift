@@ -1573,6 +1573,8 @@ private struct EventCard: View {
                     }
                 }
             }
+            // Accept, Maybe and Decline while an answer is owed (InviteViews.swift).
+            EventAnswerRow(model: model, event: event)
             let fixed = !calendar.canChange(event)
             let guests = fixed && event.guestCount > 0
             EventLinks(model: model, event: event, join: false,

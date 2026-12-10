@@ -153,7 +153,7 @@ struct ReadingPane: View {
                     .disabled(busy)
                 }
                 // Not when the brief already offers the email's event: its Add to calendar is right there.
-                if row.event == nil && model.event(for: row) == nil {
+                if row.event == nil && model.event(for: row) == nil && !model.hasInviteCard(row.id) {
                     // Works on any email: uses the event already found, else looks for one.
                     let adding = model.addingEvent.contains(row.id)
                     ToolButton(title: adding ? "Looking…" : Verb.addToCalendar, icon: "calendar.badge.plus", key: nil, compact: !words,
@@ -240,6 +240,8 @@ struct EmailView: View {
 
             fromLines.padding(.top, Space.s)
             UnsubscribeLine(model: model, row: row).padding(.top, Space.xs)
+            // An invitation in the email: its card, with Accept, Maybe and Decline.
+            InviteBlock(model: model, row: row)
 
             briefBlock
 
@@ -305,10 +307,12 @@ struct EmailView: View {
     /// anything but a receipt says why in one quiet line.
     @ViewBuilder private var briefBlock: some View {
         let bulk = row.thread.isBulk
-        let event = model.event(for: row)
-        let page = model.eventPage(for: row)
+        // The invitation card, when there is one, says the event once.
+        let invited = model.hasInviteCard(row.id)
+        let event = invited ? nil : model.event(for: row)
+        let page = invited ? nil : model.eventPage(for: row)
         let full = brief != nil && !bulk
-        if full || event != nil || row.event != nil || page != nil || (bulk && brief?.deadline != nil) {
+        if full || event != nil || (row.event != nil && !invited) || page != nil || (bulk && brief?.deadline != nil) {
             briefBox(full: full, event: event, page: page).padding(.top, Space.l)
         } else if !bulk {
             Text(noBriefWords).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
@@ -326,7 +330,7 @@ struct EmailView: View {
     }
 
     @ViewBuilder private func eventRow(event: BriefEvent?, page: EventLinks.Candidate?) -> some View {
-        if let made = row.event {
+        if let made = row.event, !model.hasInviteCard(row.id) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("\(Text(made.event.title).fontWeight(.semibold))  \(eventWords(made.event))").type(.body).foregroundStyle(ink.primary)
                     .fixedSize(horizontal: false, vertical: true)

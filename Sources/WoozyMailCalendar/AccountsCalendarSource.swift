@@ -94,4 +94,8 @@ public struct AccountsCalendarSource: CalendarSource {
     public func delete(_ event: CalendarEvent) async throws {
         try await source(for: event.accountEmail).delete(event)
     }
+
+    public func respond(_ event: CalendarEvent, answer: InviteAnswer, wholeSeries: Bool) async throws {
+        try await source(for: event.accountEmail).respond(event, answer: answer, wholeSeries: wholeSeries)
+    }
 }

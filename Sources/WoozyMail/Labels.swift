@@ -569,6 +569,10 @@ enum Verb {
     static let openInGoogleCalendar = "Open in Google Calendar"
     /// The Google Calendar link on an event with guests, which is changed there.
     static let changeInGoogleCalendar = "Change in Google Calendar"
+    /// The three answers to an invitation, on its card in the email and on the calendar's event card.
+    static let accept = "Accept"
+    static let maybe = "Maybe"
+    static let decline = "Decline"
     static let today = "Today"
 
     /// A tooltip: verb, comma, key. "Archive, E".

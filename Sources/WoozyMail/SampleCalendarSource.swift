@@ -112,6 +112,16 @@ final class SampleCalendarSource: CalendarSource, @unchecked Sendable {
         lock.withLock { events.removeAll { $0.id == event.id } }
     }
 
+    /// The answer, kept in memory on the event (and every time of its series when asked).
+    func respond(_ event: CalendarEvent, answer: InviteAnswer, wholeSeries: Bool) async throws {
+        lock.withLock {
+            for index in events.indices where events[index].id == event.id
+                || (wholeSeries && event.recurringEventID != nil && events[index].recurringEventID == event.recurringEventID) {
+                events[index].myResponse = answer.rawValue
+            }
+        }
+    }
+
     /// An event the sample mail added, so it is still there after the next fetch.
     func add(_ event: CalendarEvent) {
         lock.withLock { if !events.contains(where: { $0.eventID == event.eventID }) { events.append(event) } }

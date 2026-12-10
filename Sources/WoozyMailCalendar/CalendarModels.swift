@@ -50,6 +50,10 @@ public struct CalendarEvent: Codable, Hashable, Identifiable, Sendable {
     public var meetingURL: URL?
     /// Minutes before the start that the event's own popup alert shows, when it sets one. Nil follows the calendar's default.
     public var alertMinutes: Int?
+    /// Google's iCalUID: the UID an invitation email's calendar file carries, so the two can be matched. Missing in older caches.
+    public var iCalUID: String? = nil
+    /// For one time of a repeating event, the repeating event's own id: an answer to the whole series goes to it.
+    public var recurringEventID: String? = nil
 
     public init(id: String, eventID: String, calendarID: String, accountEmail: String, title: String, start: Date, end: Date, isAllDay: Bool,
                 location: String? = nil, notes: String? = nil, webURL: URL? = nil, isRecurring: Bool = false, originalStart: String? = nil,
@@ -151,9 +155,17 @@ public protocol CalendarSource: Sendable {
     func retime(_ event: CalendarEvent, start: Date, end: Date) async throws -> CalendarEvent
     /// For an occurrence of a repeating event, only that occurrence is deleted.
     func delete(_ event: CalendarEvent) async throws
+    /// Sets the user's own answer to an event they were invited to: on every time it repeats when `wholeSeries`, else on this
+    /// one. Only ever from an Accept, Maybe or Decline click, or its Undo.
+    func respond(_ event: CalendarEvent, answer: InviteAnswer, wholeSeries: Bool) async throws
 }
 
 public extension CalendarSource {
+    /// A source with no way to answer (test stand-ins) says so.
+    func respond(_ event: CalendarEvent, answer: InviteAnswer, wholeSeries: Bool) async throws {
+        throw MailError("This calendar can't take an answer from Woozy Mail.")
+    }
+
     /// A source with no time-only write of its own (sample data, test stand-ins) changes the event with its other details as read.
     func retime(_ event: CalendarEvent, start: Date, end: Date) async throws -> CalendarEvent {
         try await update(event, to: EventDraft(title: event.title, start: start, end: end, isAllDay: event.isAllDay, location: event.location ?? "",
