@@ -2431,6 +2431,8 @@ final class AppModel {
     func handle(_ key: Key, typing: Bool) -> Bool {
         // The setup card has the window to itself: no list key acts behind it.
         if setup != nil { return false }
+        // A link's warning answers Esc first: it cancels the click.
+        if key == .escape, LinkStatus.shared.pending != nil { LinkStatus.shared.cancel(); return true }
         // The key sheet answers first: Esc or ? closes it.
         if keysOpen, key == .escape || (key == .question && !typing) { keysOpen = false; return true }
         if key == .question, !typing { toggleKeys(); return true }

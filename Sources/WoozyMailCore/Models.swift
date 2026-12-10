@@ -75,11 +75,15 @@ public struct MailMessage: Codable, Hashable, Identifiable, Sendable {
     /// offer Unsubscribe from what the sender's headers say, never from a link in the body. Nil when the provider does not show them.
     public var listUnsubscribe: String?
     public var listUnsubscribePost: String?
+    /// The quoted earlier mail the cleaner cut from `bodyText` (a reply's "On … wrote:" and what follows), cleaned and capped, so the
+    /// reader can ask to see it. Untrusted data. Nil when nothing was cut. Never sent to Claude: briefs read `bodyText` only.
+    public var quotedText: String?
 
     public init(id: String, threadID: String, from: MailAddress, to: [MailAddress] = [], cc: [MailAddress] = [],
                 subject: String, date: Date, bodyText: String, snippet: String = "", isFromMe: Bool = false, bodyHTML: String? = nil,
                 attachments: [MailAttachment] = [], replyTo: [MailAddress] = [], isAutomated: Bool = false,
-                listUnsubscribe: String? = nil, listUnsubscribePost: String? = nil) {
+                listUnsubscribe: String? = nil, listUnsubscribePost: String? = nil, quotedText: String? = nil) {
+        self.quotedText = quotedText
         self.listUnsubscribe = listUnsubscribe; self.listUnsubscribePost = listUnsubscribePost
         self.id = id; self.threadID = threadID; self.from = from; self.to = to; self.cc = cc
         self.subject = subject; self.date = date; self.bodyText = bodyText; self.snippet = snippet; self.isFromMe = isFromMe
@@ -107,6 +111,7 @@ extension MailMessage {
         isAutomated = try c.decodeIfPresent(Bool.self, forKey: .isAutomated) ?? false
         listUnsubscribe = try c.decodeIfPresent(String.self, forKey: .listUnsubscribe)
         listUnsubscribePost = try c.decodeIfPresent(String.self, forKey: .listUnsubscribePost)
+        quotedText = try c.decodeIfPresent(String.self, forKey: .quotedText)
     }
 }
 

@@ -4,6 +4,8 @@ import Foundation
 public enum BodyText {
     /// Stored bodies are capped here. The view says so when one was cut.
     public static let limit = 20_000
+    /// The quoted earlier mail kept for Show quoted text is capped here.
+    public static let quoteLimit = 8_000
     /// The last line of a body that was cut short.
     public static let cutMark = "…"
 

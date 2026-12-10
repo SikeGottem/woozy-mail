@@ -28,6 +28,8 @@ struct Mailboxes: Sendable, Equatable {
 struct StoredBody: Sendable, Hashable {
     var text: String
     var html: String?
+    /// The quoted earlier mail cut from `text`, for Show quoted text.
+    var quoted: String?
 }
 
 final class IMAPSession: @unchecked Sendable {
@@ -237,15 +239,18 @@ final class IMAPSession: @unchecked Sendable {
             html = text(layout.html)
         }
         let cleaned: String
+        var quoted: String?
         if let plain, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             cleaned = IMAPCleaning.clean(plain, isHTML: false)
+            quoted = IMAPCleaning.quoted(plain, isHTML: false)
         } else if let html {
             cleaned = IMAPCleaning.clean(html, isHTML: true)
+            quoted = IMAPCleaning.quoted(html, isHTML: true)
         } else {
             cleaned = ""
         }
         let keptHTML = html.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.utf8.count > BodyHTML.limit ? nil : $0 }
-        let stored = StoredBody(text: cleaned, html: keptHTML)
+        let stored = StoredBody(text: cleaned, html: keptHTML, quoted: quoted)
         bodies[message.location] = stored
         return stored
     }

@@ -112,7 +112,8 @@ enum GmailParsing {
                 isAutomated: AutomatedMail.headersSayAutomated(autoSubmitted: header("Auto-Submitted", in: raw), listID: header("List-Id", in: raw),
                                                                listUnsubscribe: header("List-Unsubscribe", in: raw), precedence: header("Precedence", in: raw)),
                 listUnsubscribe: header("List-Unsubscribe", in: raw),
-                listUnsubscribePost: header("List-Unsubscribe-Post", in: raw)
+                listUnsubscribePost: header("List-Unsubscribe-Post", in: raw),
+                quotedText: GmailBodyCleaner.quoted(text, isHTML: isHTML)
             ))
         }
         return MailThread(
