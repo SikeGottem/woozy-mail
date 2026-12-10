@@ -48,14 +48,17 @@ public struct CalendarEvent: Codable, Hashable, Identifiable, Sendable {
     public var myResponse: String?
     /// The video call to join (Google Meet, Zoom or Teams), if the event has one. Missing in caches from before it was read.
     public var meetingURL: URL?
+    /// Google's id of the whole series an occurrence belongs to (`recurringEventId`), so a change can reach this and later ones,
+    /// or all of them. Missing in caches from before it was read, where only this occurrence can be changed.
+    public var seriesID: String?
 
     public init(id: String, eventID: String, calendarID: String, accountEmail: String, title: String, start: Date, end: Date, isAllDay: Bool,
                 location: String? = nil, notes: String? = nil, webURL: URL? = nil, isRecurring: Bool = false, originalStart: String? = nil,
-                isFree: Bool = false, guestCount: Int = 0, myResponse: String? = nil, meetingURL: URL? = nil) {
+                isFree: Bool = false, guestCount: Int = 0, myResponse: String? = nil, meetingURL: URL? = nil, seriesID: String? = nil) {
         self.id = id; self.eventID = eventID; self.calendarID = calendarID; self.accountEmail = accountEmail; self.title = title
         self.start = start; self.end = end; self.isAllDay = isAllDay; self.location = location; self.notes = notes; self.webURL = webURL
         self.isRecurring = isRecurring; self.originalStart = originalStart; self.isFree = isFree; self.guestCount = guestCount
-        self.myResponse = myResponse; self.meetingURL = meetingURL
+        self.myResponse = myResponse; self.meetingURL = meetingURL; self.seriesID = seriesID
     }
 }
 
@@ -149,6 +152,11 @@ public protocol CalendarSource: Sendable {
     func retime(_ event: CalendarEvent, start: Date, end: Date) async throws -> CalendarEvent
     /// For an occurrence of a repeating event, only that occurrence is deleted.
     func delete(_ event: CalendarEvent) async throws
+    /// Which of a repeating event's occurrences a change reaches: only this one, this and the ones after it, or all of them.
+    /// A source that can't reach past one occurrence keeps the defaults in SeriesScope.swift.
+    func scopes(for event: CalendarEvent) -> [SeriesScope]
+    func update(_ event: CalendarEvent, to draft: EventDraft, scope: SeriesScope) async throws -> CalendarEvent
+    func delete(_ event: CalendarEvent, scope: SeriesScope) async throws
 }
 
 public extension CalendarSource {

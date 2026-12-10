@@ -25,6 +25,7 @@ extension AppModel {
             guard calendar.formOpen else { return false }
             Task { await calendar.save() }
             return true
+        case .commandD where !typing || calendar.formOpen: return duplicateOpenEvent()
         case .commandLeftBracket where !typing && !calendar.formDirty: calendar.step(-1); return true
         case .commandRightBracket where !typing && !calendar.formDirty: calendar.step(1); return true
         default: break
@@ -57,8 +58,8 @@ extension AppModel {
             }
         case .delete:
             guard let event = calendar.form?.editing ?? calendar.selected, calendar.canChange(event) else { return false }
-            calendar.closeForm()
-            calendar.delete(event)
+            // A repeating event's form asks which events first.
+            calendar.requestDelete(event)
         default: return false
         }
         return true
@@ -118,6 +119,7 @@ extension AppModel {
             found.append(CommandItem(id: "go-to", label: "Go to \(Words.weekday(day)) \(Words.dayMonth(day, now: now))", hint: "Return",
                                      action: .goTo(day), search: query))
         }
+        if let quick = quickAddCommandItem { found.append(quick) }
         found += matchingEvents(query).map { event in
             CommandItem(id: "event-\(event.id)", label: "\(Words.weekday(event.start)) \(Words.dayMonth(event.start, now: now))  \(event.title)",
                         hint: event.isAllDay ? "All day" : Words.clock(event.start), action: .openEvent(event.id), search: event.title)

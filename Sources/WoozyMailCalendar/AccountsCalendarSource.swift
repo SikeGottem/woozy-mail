@@ -94,4 +94,16 @@ public struct AccountsCalendarSource: CalendarSource {
     public func delete(_ event: CalendarEvent) async throws {
         try await source(for: event.accountEmail).delete(event)
     }
+
+    public func scopes(for event: CalendarEvent) -> [SeriesScope] {
+        source(for: event.accountEmail).scopes(for: event)
+    }
+
+    public func update(_ event: CalendarEvent, to draft: EventDraft, scope: SeriesScope) async throws -> CalendarEvent {
+        try await source(for: event.accountEmail).update(event, to: draft, scope: scope)
+    }
+
+    public func delete(_ event: CalendarEvent, scope: SeriesScope) async throws {
+        try await source(for: event.accountEmail).delete(event, scope: scope)
+    }
 }

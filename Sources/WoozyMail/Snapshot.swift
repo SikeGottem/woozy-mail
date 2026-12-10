@@ -1220,7 +1220,7 @@ func stageCases() -> [StageCase] {
             model.projects.openSheet(.edit(id: 1))
         },
     ]
-    return cases + themedCases(cases)
+    return cases + calendarQuickStageCases() + themedCases(cases)
 }
 
 /// The Tasks screen on the shared task database, made new in a temporary folder each time (never the app's own folder or the

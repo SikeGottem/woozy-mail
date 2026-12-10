@@ -38,9 +38,12 @@ import WoozyMailCore
         window.ignoresMouseEvents = true
         window.orderBack(nil)
         await spin(0.3)
+        // The toolbar's own fields (the quick-add line) are there before the form; only the form's count.
+        let before = Set(textFields(in: window.contentView!).map(ObjectIdentifier.init))
+        func formFields() -> [NSTextField] { textFields(in: window.contentView!).filter { !before.contains(ObjectIdentifier($0)) } }
         model.calendar.openNew()
-        await spin(1.5) { !textFields(in: window.contentView!).isEmpty }
-        let fields = textFields(in: window.contentView!)
+        await spin(1.5) { !formFields().isEmpty }
+        let fields = formFields()
         #expect(!fields.isEmpty, "the form's fields are in the window")
         if let first = fields.first {
             window.makeFirstResponder(first)

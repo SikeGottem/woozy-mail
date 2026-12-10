@@ -109,6 +109,7 @@ enum KeyHelp {
                     Row(caps: ["N"], words: "New event, filled in from an email beside it that states one", keys: [.n]),
                     Row(caps: ["Return"], words: "Change the open event", keys: [.returnKey]),
                     Row(caps: ["Delete"], words: "Delete the open event, with Undo", keys: [.delete]),
+                    Row(caps: ["⌘", "D"], words: "Duplicate the open event", keys: [.commandD]),
                     Row(caps: ["⌘", "Return"], words: "Save the event form", keys: [.commandReturn]),
                     Row(caps: ["Esc"], words: "Call off a drag, close the form or the event", keys: [.escape]),
                 ]),
