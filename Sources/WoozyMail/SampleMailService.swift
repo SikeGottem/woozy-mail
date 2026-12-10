@@ -14,6 +14,9 @@ final class SampleMailService: MailService, @unchecked Sendable {
         /// The prototype's inbox read as three accounts feeding one inbox: two Gmail (Freelance, Personal) and one Outlook
         /// (Northfield, a made-up university). The same mail as `standard`; named for the account pictures and tests.
         case threeAccounts
+        /// The standard inbox plus a plain-text email with a link whose words name another site and a reply with its quoted mail
+        /// kept, for the link and quoted-text pictures.
+        case links
     }
 
     static let freelance = MailAccount(email: "studio@woozy.example", kind: .gmail, label: "Freelance", colorIndex: 0)
@@ -611,6 +614,18 @@ final class SampleMailService: MailService, @unchecked Sendable {
                 "hey, are you free saturday arvo to playtest the new map with kofi? 2pm works for me",
                 "B",
             ])
+        }
+
+        if scenario == .links {
+            let invoice = add("links", Self.personal, name: "Jonah", email: "jonah@saltline.example", subject: "Saltline invoice", minutesAgo: 12, body: [
+                "Hi Alex,",
+                "Your invoice for the homepage is ready. Please pay it at [saltline.example/invoice](https://saltline-billing.example.net/pay/7731?ref=email) before Friday.",
+                "The plan for the summer range is here too: https://saltline.example/plans/summer.",
+                "Thanks,\nJonah",
+            ])
+            if let index = threads.firstIndex(where: { $0.id == invoice.id }) {
+                threads[index].messages[0].quotedText = "On Tue 8 Dec 2026, Alex Chen wrote:\nCan you send the invoice for the homepage before Friday? Wide shots are in.\n\nCheers,\nAlex C"
+            }
         }
 
         if scenario == .automated {

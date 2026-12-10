@@ -201,6 +201,23 @@ func stageCases() -> [StageCase] {
         },
         StageCase(name: "mail-with-strip") { model, _ in model.open(maren) },
         StageCase(name: "mail-no-second-line") { model, _ in model.preferences.secondLine = false },
+        // Links and quoted mail in the open email: where a hovered link goes, the warning before a link whose words name another site,
+        // and a reply's quoted mail, shut and open.
+        StageCase(name: "link-hover", scenario: .links) { model, _ in
+            model.open("\(SampleMailService.personal.id)/links")
+            try? await Task.sleep(for: .milliseconds(300))
+            LinkStatus.shared.hover = LinkSafety.hoverLine(for: URL(string: "https://saltline-billing.example.net/pay/7731?ref=email")!)
+        },
+        StageCase(name: "link-warning", scenario: .links) { model, _ in
+            model.open("\(SampleMailService.personal.id)/links")
+            try? await Task.sleep(for: .milliseconds(300))
+            LinkStatus.shared.pending = LinkSafety.warning(shown: "saltline.example/invoice", url: URL(string: "https://saltline-billing.example.net/pay/7731?ref=email")!)
+        },
+        StageCase(name: "quoted-text-shut", scenario: .links) { model, _ in model.open("\(SampleMailService.personal.id)/links") },
+        StageCase(name: "quoted-text-open", scenario: .links) { model, _ in
+            model.open("\(SampleMailService.personal.id)/links")
+            QuoteChoices.shared.show("links-1")
+        },
         StageCase(name: "email-brief") { model, _ in model.open(nadia) },
         StageCase(name: "email-brief-dark", dark: true) { model, _ in model.open(nadia) },
         // Mark as handled: in the toolbar of an email under Needs you, then the list with Kofi's email moved to Just for reading.
