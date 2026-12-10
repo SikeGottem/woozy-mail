@@ -875,10 +875,12 @@ final class AppModel {
         let words = listQuery.lowercased().split(separator: " ").map(String.init)
         let unreadOnly = filter == .unread
         let onlyAccount = shownAccountFilter
+        let operators = Self.listOperators(listQuery)
         func keep(_ row: InboxRow) -> Bool {
             if let onlyAccount, row.account.id != onlyAccount { return false }
             if unreadOnly && !row.thread.isUnread { return false }
             guard !words.isEmpty else { return true }
+            if let operators { return Self.listKeeps(row, operators, ask: freshBrief(row)?.ask, now: now) }
             let from = row.thread.lastIncoming?.from ?? row.thread.messages.first?.from
             let text = "\(from?.name ?? "") \(from?.email ?? "") \(row.thread.subject) \(freshBrief(row)?.ask ?? "") \(row.account.label) \(row.thread.lastMessage.map { BodyText.plain(String($0.bodyText.prefix(4000))) } ?? "")".lowercased()
             return words.allSatisfy { text.contains($0) }

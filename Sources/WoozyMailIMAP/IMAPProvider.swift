@@ -246,8 +246,10 @@ public struct IMAPProvider: MailProvider {
         return all
     }
 
-    /// Server-side SEARCH TEXT in Inbox, Archive and Sent; hits are grouped into whole conversations (their other messages
-    /// found by Message-ID), newest first, and handed over in batches as their bodies are read.
+    /// Server-side SEARCH in Inbox, Archive and Sent, with Gmail's operators turned into IMAP keys (see `IMAPSearch`); hits are
+    /// grouped into whole conversations (their other messages found by Message-ID), newest first, and handed over in batches
+    /// as their bodies are read. A search IMAP cannot answer as asked finds nothing. has:attachment is checked on the threads
+    /// built, so it can hand back fewer than `limit`.
     public func searchProgressively(_ query: String, limit: Int) -> AsyncThrowingStream<[MailThread], Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -255,7 +257,9 @@ public struct IMAPProvider: MailProvider {
                     let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !words.isEmpty, limit > 0 else { continuation.finish(); return }
                     guard !IMAPWire.containsForbidden(words) else { throw MailError("Search for words on one line.") }
-                    let groups = try await mapped("search") { try await searchGroups(words, limit: limit) }
+                    let parsed = MailQuery(words)
+                    guard IMAPSearch.canAnswer(parsed) else { continuation.finish(); return }
+                    let groups = try await mapped("search") { try await searchGroups(parsed, limit: limit) }
                     var batch: [MailThread] = []
                     var sent = 0
                     var firstError: Error?
@@ -267,7 +271,7 @@ public struct IMAPProvider: MailProvider {
                                     try await build(client, id: group.id, messages: group.messages, flags: group.flags, boxes: group.boxes)
                                 }
                             }
-                            batch.append(thread)
+                            if !parsed.hasAttachment || thread.hasAttachments { batch.append(thread) }
                         } catch { firstError = firstError ?? error }
                         if batch.count >= Self.batchSize {
                             continuation.yield(batch); sent += batch.count; batch = []
@@ -289,10 +293,11 @@ public struct IMAPProvider: MailProvider {
         var boxes: Mailboxes
     }
 
-    private func searchGroups(_ words: String, limit: Int) async throws -> [SearchGroup] {
-        try await session.perform { client in
+    private func searchGroups(_ query: MailQuery, limit: Int) async throws -> [SearchGroup] {
+        let keys = IMAPSearch.keys(query, now: now())
+        return try await session.perform { client in
             let boxes = try await session.discoverMailboxes(client)
-            let mailboxes = [boxes.inbox, boxes.archive, boxes.sent].compactMap { $0 }
+            let mailboxes = IMAPSearch.mailboxes(query, boxes)
             var hits: [StoredMessage] = []
             var flags: [MessageLocation: Set<String>] = [:]
             func load(_ mailbox: String, _ uids: [Int], validity: Int) async throws {
@@ -311,14 +316,15 @@ public struct IMAPProvider: MailProvider {
             for mailbox in mailboxes {
                 let info = try await client.open(mailbox, readOnly: true)
                 // Only the newest messages are searched, so a common word in a huge mailbox gives a short answer.
-                let range: [CommandPiece] = info.exists > searchWindow ? [.text("\(info.exists - searchWindow + 1):\(info.exists) ")] : []
-                let uids = try await client.uidSearch(range + [.text("TEXT ")] + (try client.argument(words)))
+                let range = info.exists > searchWindow ? "\(info.exists - searchWindow + 1):\(info.exists)" : nil
+                let uids = try await client.uidSearch(try IMAPSearch.pieces(keys, prefix: range, argument: client.argument))
                 try await load(mailbox, Array(uids.sorted().suffix(limit)), validity: info.uidValidity)
             }
             // Whole conversations: the other messages of each hit's thread, by the ids the hits name.
             let first = Array(Threading.group(hits, me: me).prefix(limit))
             let roots = first.flatMap { $0.messages.compactMap(\.root) + $0.messages.compactMap(\.messageID) }
-            for mailbox in mailboxes {
+            // The rest of each conversation can be anywhere, whatever in: narrowed the hits to.
+            for mailbox in [boxes.inbox, boxes.archive, boxes.sent].compactMap({ $0 }) {
                 let info = try await client.open(mailbox, readOnly: true)
                 try await load(mailbox, try await session.search(client, mentioning: roots), validity: info.uidValidity)
             }

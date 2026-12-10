@@ -562,6 +562,7 @@ public actor LiveMailService: MailService {
             for await result in group { all.append(result) }
             return all
         }
+        let local = localRows(words, limit: limit)
         var found: [MailThread] = []
         var firstError: Error?
         for (accountID, result) in results {
@@ -575,8 +576,17 @@ public actor LiveMailService: MailService {
             case .failure(let error): firstError = firstError ?? error
             }
         }
-        if found.isEmpty, let firstError { throw MailError("Couldn't search: \(Self.short(firstError))") }
-        return Self.sorted(rows(kept: found))
+        if found.isEmpty, local.isEmpty, let firstError { throw MailError("Couldn't search: \(Self.short(firstError))") }
+        // What the mailboxes sent is fresher than the cached copy of the same thread.
+        let fetched = rows(kept: found)
+        let keys = Set(fetched.map(\.id))
+        return Self.sorted(fetched + local.filter { !keys.contains($0.id) })
+    }
+
+    /// Mail already kept on this Mac that matches, as rows, newest first. Nothing is written. See `LocalSearch`.
+    private func localRows(_ words: String, limit: Int) -> [InboxRow] {
+        let threads = LocalSearch.threads(in: store, query: MailQuery(words), accounts: Set(accounts.keys), limit: limit, now: now())
+        return rows(kept: threads, keeping: false)
     }
 
     private static func sorted(_ rows: [InboxRow]) -> [InboxRow] {
@@ -584,7 +594,8 @@ public actor LiveMailService: MailService {
     }
 
     /// Keeps found threads on this Mac as search results, without moving any in or out of the inbox, and returns them as rows.
-    private func rows(kept found: [MailThread]) -> [InboxRow] {
+    /// `keeping` false only makes rows of threads the cache already holds.
+    private func rows(kept found: [MailThread], keeping: Bool = true) -> [InboxRow] {
         let briefs = store.allBriefs()
         let links = store.allLinks()
         let events = store.allEventLinks()
@@ -592,7 +603,7 @@ public actor LiveMailService: MailService {
         for thread in found {
             // A search that began before its account was removed keeps nothing of it.
             guard let account = accounts[thread.accountID] else { continue }
-            Log.attempt("store", "upsert") { try store.upsert(thread, inInbox: store.isInInbox(key: thread.key), fromSearch: true) }
+            if keeping { Log.attempt("store", "upsert") { try store.upsert(thread, inInbox: store.isInInbox(key: thread.key), fromSearch: true) } }
             let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
             rows.append(InboxRow(thread: store.thread(key: thread.key) ?? thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key]))
         }
@@ -610,6 +621,9 @@ public actor LiveMailService: MailService {
                 let providers = await providerList
                 var delivered = 0
                 var firstError: Error?
+                // What this Mac already keeps comes first, at once; the mailboxes' answers land under it.
+                let local = await localRows(words, limit: limit)
+                if !local.isEmpty { delivered += local.count; continuation.yield(local) }
                 await withTaskGroup(of: Void.self) { group in
                     let (stream, feed) = AsyncStream<(String, Result<[MailThread], Error>)>.makeStream()
                     var open = providers.count

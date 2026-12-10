@@ -101,7 +101,8 @@ struct InboxWindowTests {
         await provider.setInbox(newer(LiveMailService.fetchLimit) + old)
         await service.refreshNow()
         await provider.setSearchResults(old)
-        let found = try await service.search("posts", limit: 20)
+        // A word no kept thread holds, so only what the mailbox sends back is found.
+        let found = try await service.search("tiramisu", limit: 20)
         #expect(found.count == 3, "the search did find the older threads")
         #expect(await service.archived().isEmpty)
         #expect(await service.currentSnapshot.olderNotFetched == 3)

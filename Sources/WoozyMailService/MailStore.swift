@@ -186,6 +186,30 @@ final class MailStore {
         return rows.compactMap { decode(MailThread.self, $0) }
     }
 
+    /// Kept threads whose stored text holds every one of `terms`, newest first, with whether each is in the inbox. Reads only.
+    /// A coarse first pass: the LIKE runs over the stored JSON (field names and all), so callers check each thread properly after.
+    /// `since` leaves out threads whose newest message is older.
+    func candidateThreads(containing terms: [String], since: Date?, limit: Int) -> [(thread: MailThread, inInbox: Bool?)] {
+        var sql = "SELECT json, in_inbox FROM threads WHERE 1"
+        var values: [SQLValue] = []
+        for term in terms {
+            var escaped = term.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
+            // A letter that is often written with an accent stands for any one character, so "cafe" still finds "café".
+            escaped = String(escaped.map { "aceinosuyzACEINOSUYZ".contains($0) ? "_" : $0 })
+            sql += " AND json LIKE ? ESCAPE '\\'"
+            values.append(.text("%\(escaped)%"))
+        }
+        if let since {
+            sql += " AND last_date >= ?"
+            values.append(.double(since.timeIntervalSince1970))
+        }
+        sql += " ORDER BY last_date DESC LIMIT ?"
+        values.append(.int(Int64(limit)))
+        let rows = (try? db.rows(sql, values) { ($0.text(0), $0.int(1)) }) ?? []
+        // 2 is a thread older than the fetch reaches: whether it is still in the inbox is not known.
+        return rows.compactMap { json, inInbox in decode(MailThread.self, json).map { ($0, inInbox == 2 ? nil : inInbox == 1) } }
+    }
+
     // MARK: Briefs
 
     func save(_ brief: Brief) throws {

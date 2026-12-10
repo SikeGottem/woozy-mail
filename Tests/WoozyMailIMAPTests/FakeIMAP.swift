@@ -203,7 +203,13 @@ final class FakeIMAPSession: FakeSession {
             var rest = args
             if rest.first?.text?.uppercased() == "CHARSET" { rest.removeFirst(2) }
             state.searches.append(args.compactMap(\.text).joined(separator: " "))
-            let hits = box.messages.enumerated().filter { index, m in var keys = rest[...]; return matches(&keys, m, seq: index + 1) }.map(\.element)
+            // Every key must match, as IMAP ANDs them.
+            let hits = box.messages.enumerated().filter { index, m in
+                var keys = rest[...]
+                var all = true
+                while !keys.isEmpty { all = matches(&keys, m, seq: index + 1) && all }
+                return all
+            }.map(\.element)
             let numbers = hits.map { hit in uid ? hit.uid : box.messages.firstIndex { $0.uid == hit.uid }! + 1 }
             link.send("* SEARCH \(numbers.map(String.init).joined(separator: " "))\r\n\(tag) OK done\r\n")
         case "STORE":
@@ -269,7 +275,7 @@ final class FakeIMAPSession: FakeSession {
         return out
     }
 
-    /// The search keys the provider uses: ALL, TEXT, HEADER, OR, UID.
+    /// The search keys the provider uses: ALL, TEXT, HEADER, OR, NOT, FROM, TO, CC, SUBJECT, UNSEEN, SEEN, FLAGGED, SINCE, BEFORE.
     private func matches(_ keys: inout ArraySlice<IMAPValue>, _ m: FakeMessage, seq: Int) -> Bool {
         guard let key = keys.first?.text?.uppercased() else { return true }
         keys.removeFirst()
@@ -292,6 +298,27 @@ final class FakeIMAPSession: FakeSession {
             let a = matches(&keys, m, seq: seq)
             let b = matches(&keys, m, seq: seq)
             return a || b
+        case "NOT":
+            return !matches(&keys, m, seq: seq)
+        case "FROM", "TO", "CC", "SUBJECT":
+            let value = keys.removeFirst().text ?? ""
+            let headers = MailHeaders(m.full)
+            return headers.fields.contains { $0.name.uppercased() == key && $0.value.range(of: value, options: .caseInsensitive) != nil }
+        case "UNSEEN": return !m.flags.contains("\\Seen")
+        case "SEEN": return m.flags.contains("\\Seen")
+        case "FLAGGED": return m.flags.contains("\\Flagged")
+        case "SINCE", "BEFORE":
+            // Days compared in Sydney, against the Date header.
+            let day = keys.removeFirst().text ?? ""
+            let dayFormat = DateFormatter()
+            dayFormat.locale = Locale(identifier: "en_US_POSIX")
+            dayFormat.timeZone = TimeZone(identifier: "Australia/Sydney")
+            dayFormat.dateFormat = "d-MMM-yyyy"
+            let headerFormat = DateFormatter()
+            headerFormat.locale = Locale(identifier: "en_US_POSIX")
+            headerFormat.dateFormat = "EEE, d MMM yyyy HH:mm:ss Z"
+            guard let start = dayFormat.date(from: day), let sent = MailHeaders(m.full).first("Date").flatMap(headerFormat.date(from:)) else { return false }
+            return key == "SINCE" ? sent >= start : sent < start
         default: return false
         }
     }
