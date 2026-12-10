@@ -409,6 +409,23 @@ private func scheduleReply(_ model: AppModel, files: [URL] = []) async -> Schedu
         #expect(second.scheduled.item(item.id).flatMap(second.scheduledWaiting) == "Waits for mail to check in")
     }
 
+    @Test func anAccountThatNeverSyncsHoldsNothingBackPastThreeMinutes() async throws {
+        let home = tempHome()
+        let clock = FakeClock(snapshotNow)
+        let (first, _, sample) = make(home: home, clock: clock)
+        let item = try #require(await scheduleReply(first))
+        clock.now = item.sendAt.addingTimeInterval(3600)
+        // The cached inbox, last synced before this launch.
+        let (second, spy, _) = make(home: home, clock: clock, sample: sample, synced: false)
+        second.releaseScheduledIfSyncIsLate()
+        #expect(!second.scheduled.synced, "not yet: the launch is new")
+        clock.now = clock.now.addingTimeInterval(181)
+        second.releaseScheduledIfSyncIsLate()
+        #expect(second.scheduled.synced)
+        await second.checkScheduled()
+        #expect(spy.count("send") == 1)
+    }
+
     @Test func aReplyKeepsItsThreadWhoItGoesToAndTheMessageItAnswers() async throws {
         let clock = FakeClock(snapshotNow)
         let (model, _, sample) = make(home: tempHome(), clock: clock)

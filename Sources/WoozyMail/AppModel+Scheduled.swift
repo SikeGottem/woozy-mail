@@ -21,6 +21,7 @@ extension AppModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
+                self.releaseScheduledIfSyncIsLate()
                 await self.checkScheduled()
             }
         }
@@ -32,6 +33,14 @@ extension AppModel {
         guard !scheduled.synced, let synced = next.lastSync, synced >= scheduled.launchedAt else { return }
         scheduled.synced = true
         Task { await checkScheduled() }
+    }
+
+    /// One account that never syncs (a changed password, a signed-out Outlook) must not hold back the others' scheduled mail
+    /// for good: three minutes after launch the gate opens with what has loaded. An email due on the failing account then fails
+    /// at its time with that account's reason, in Scheduled, and waits for Try again.
+    func releaseScheduledIfSyncIsLate(after wait: TimeInterval = 180) {
+        guard !scheduled.synced, now.timeIntervalSince(scheduled.launchedAt) >= wait else { return }
+        scheduled.synced = true
     }
 
     // MARK: What there is
