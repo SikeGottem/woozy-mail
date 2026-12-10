@@ -97,7 +97,7 @@ final class ReviewFixTests: XCTestCase {
     func testDatesTakeSteppedWidthsSoTitlesEndInAFewPlaces() {
         let now = Date()
         var widths = Set<CGFloat>()
-        for text in ["Today", "Fri", "5 pm", "1 Dec", "Tomorrow", "Overdue", "2h late", "2:16 pm", "19 Nov"] {
+        for text in ["Today", "Fri", "5 pm", "1 Dec", "Tomorrow", "From Tue", "Earlier", "2h late", "2:16 pm", "19 Nov"] {
             var spec = RowSpec(id: .today(1), title: "A title")
             spec.trailing = .chip(DateChip(text: text, tone: .plain))
             XCTAssertGreaterThanOrEqual(spec.restWidth, DateChipView.width(DateChip(text: text, tone: .plain)), text)

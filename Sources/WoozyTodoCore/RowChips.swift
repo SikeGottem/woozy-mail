@@ -4,7 +4,7 @@ import Foundation
 
 // MARK: - Date chip
 
-/// The short date at the end of a row: "2h late", "Today", "5 pm", "Fri", "1 Dec". The full sentence stays in `dueLine` for the tooltip.
+/// The short date at the end of a row: "2h late", "Today", "5 pm", "Fri", "1 Dec", "From Tue", "Earlier". The full sentence stays in `dueLine` for the tooltip.
 public struct DateChip: Equatable, Sendable {
     public enum Tone: Equatable, Sendable {
         /// Past its date or its time. Only ever a task.
@@ -35,7 +35,9 @@ public func dateChip(date: String?, time: String?, recurring: String? = nil, isD
 
     if days < 0 {
         if isDeadline { return chip(dayWords(day, now: now, clock: clock), .plain) }
-        return chip(overdueWords(dueDate: date, dueTime: time, now: now, clock: clock) ?? "Overdue", .late)
+        // A day gone by is said calmly, as where it came from: "From Tue" within the week, "Earlier" before that (the tooltip keeps the
+        // date, and the column keeps its two widths). "Late" is kept for a time gone by today.
+        return chip(days > -7 ? "From " + clock.weekday(day) : "Earlier", .plain)
     }
     if days == 0 {
         // The pill's own words for lateness, so the two can't say it differently.

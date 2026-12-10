@@ -31,14 +31,24 @@ final class TasksModel {
     private(set) var pending: [Pending] = []
     /// What is typed in the add field.
     var draft = ""
+    /// The catch-up pass while it is open (TasksModel+Planning.swift).
+    var catchUp: CatchUpPass?
+    /// Moved in the catch-up pass and on their way out of "from earlier", until the list comes back with their new day.
+    var moved: Set<Int> = []
+    /// The task being dragged out of the list: the token a drop on the calendar must match before it makes a block.
+    var dragging: TodoItem?
+    /// Where the dragged task would land on the calendar, drawn there as a ghost. Nothing is written until the drop.
+    var dropSlot: TaskDropSlot?
 
     /// Set by the app model: a note at the foot of the window, with an optional action.
     @ObservationIgnored var toast: (String, String?, Duration, (() -> Void)?) -> Void = { _, _, _, _ in }
+    /// Set by the app model: a block was made or undone, so the calendar reads again.
+    @ObservationIgnored var blocksChanged: () async -> Void = {}
     /// How long a list can go unwritten before it is shown as old. The engine's helper rewrites it every few minutes.
     static let staleAfter: TimeInterval = 20 * 60
 
-    @ObservationIgnored private let source: TaskListSource?
-    @ObservationIgnored private let clock: () -> Date
+    @ObservationIgnored let source: TaskListSource?
+    @ObservationIgnored let clock: () -> Date
     @ObservationIgnored private var pendingCounter = 0
 
     init(source: TaskListSource? = nil, clock: @escaping () -> Date = { Date() }) {
@@ -73,6 +83,10 @@ final class TasksModel {
             // A ticked task the list no longer has is done with.
             let still = ticked.filter { id in day.tasks.contains { $0.id == id } }
             if still != ticked { ticked = still }
+            // A moved task the list now has on its new day (or no longer has) is done with.
+            let today = Sydney.dayString(clock())
+            let stillMoved = moved.filter { id in day.tasks.contains { $0.id == id && CatchUp.isEarlier($0, today: today) } }
+            if stillMoved != moved { moved = stillMoved }
             if status != .ready { status = .ready }
         } catch {
             let why = Self.reason(error)
@@ -147,7 +161,7 @@ final class TasksModel {
         }
     }
 
-    private static func reason(_ error: Error) -> String {
+    static func reason(_ error: Error) -> String {
         (error as? MailError)?.message ?? error.localizedDescription
     }
 }

@@ -43,7 +43,8 @@ struct TasksList: View {
                 .padding(.trailing, Space.m)
                 .padding(.bottom, Space.s)
             }
-            ForEach(tasks.items) { item in row(item) }
+            CatchUpLine(tasks: tasks, margin: margin, style: style, now: model.now)
+            ForEach(tasks.items) { item in row(item).draggableTask(item, tasks: tasks) }
             ForEach(tasks.pending) { stand in pendingRow(stand) }
             if tasks.status == .ready, tasks.items.isEmpty, tasks.pending.isEmpty {
                 Text("Nothing left for today.").type(.note).foregroundStyle(ink.secondary)
@@ -87,7 +88,7 @@ struct TasksList: View {
         }
         .padding(.trailing, Space.m)
         .frame(minHeight: Height.compact)
-        .modifier(OptionalHelp(help: showsTime || done ? nil : dueWords(item).map { $0.late ? "Late" : "Due \($0.words)" }))
+        .modifier(OptionalHelp(help: showsTime || done ? nil : dueWords(item).map { $0.late ? "Late" : ($0.words.hasPrefix("From ") ? $0.words : "Due \($0.words)") }))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(item.title)\(dueWords(item).map { ", \($0.words)" } ?? "")\(done ? ", done" : "")")
     }
@@ -119,9 +120,10 @@ struct TasksList: View {
         .frame(minHeight: Height.compact)
     }
 
-    /// "5 pm" for a time today, "late" once the list counts it late.
+    /// "5 pm" for a time today, "late" once the list counts it late today, and a quiet "From Tue" for a day that has gone by.
     private func dueWords(_ item: TodoItem) -> (words: String, late: Bool)? {
         if let late = item.minutesLate, late > 0 { return ("late", true) }
+        if let from = CatchUp.fromWords(item.dueDate, now: model.now) { return (from, false) }
         guard let time = item.dueTime, item.dueDate == Sydney.dayString(model.now) else { return nil }
         return readableTime(String(time.prefix(5))).map { ($0, false) }
     }
