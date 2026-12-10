@@ -350,6 +350,11 @@ final class Preferences {
         case quietHours = "prefs.quietHours"
         case quietFrom = "prefs.quietFrom"
         case quietTo = "prefs.quietTo"
+        case eventAlerts = "prefs.eventAlerts"
+        case eventAlertMinutes = "prefs.eventAlertMinutes"
+        case allDayMorning = "prefs.allDayMorning"
+        case allDayHour = "prefs.allDayHour"
+        case taskReminders = "prefs.taskReminders"
         // Mail
         case undoSendSeconds = "prefs.undoSendSeconds"
         case undoSeconds = "prefs.undoSeconds"
@@ -394,7 +399,8 @@ final class Preferences {
         var page: SettingsPage {
             switch self {
             case .opensOn, .dockBadge, .clock, .checksForUpdates, .showsCalendar, .showsTasks, .railProjects,
-                 .notifications, .quietHours, .quietFrom, .quietTo: .general
+                 .notifications, .quietHours, .quietFrom, .quietTo, .eventAlerts, .eventAlertMinutes, .allDayMorning, .allDayHour,
+                 .taskReminders: .general
             case .undoSendSeconds, .undoSeconds, .afterArchive, .marksReadOnOpen, .replyDefault, .remoteImages, .blockTrackers, .plainTextFirst,
                  .refreshSeconds, .openingFilter, .receiptsStartOpen, .snoozeMorningHour, .snoozeWeekendHour, .snoozeLaterHours,
                  .todayBesideMail, .secondLine: .mail
@@ -425,6 +431,10 @@ final class Preferences {
             case .quietHours: false.preference
             case .quietFrom: 22.preference
             case .quietTo: 7.preference
+            case .eventAlerts, .taskReminders: true.preference
+            case .eventAlertMinutes: 10.preference
+            case .allDayMorning: false.preference
+            case .allDayHour: 8.preference
             case .plainTextFirst: false.preference
             case .refreshSeconds: 30.preference
             case .openingFilter: OpeningFilter.lastUsed.preference
@@ -460,7 +470,8 @@ final class Preferences {
             case .undoSeconds: [5, 7, 10, 15]
             case .refreshSeconds: [30, 60, 300, 900]
             case .snoozeLaterHours: [1, 2, 3, 4, 6]
-            case .snoozeMorningHour, .snoozeWeekendHour, .newEventHour, .dayStartsHour, .quietFrom, .quietTo: Array(0...23)
+            case .snoozeMorningHour, .snoozeWeekendHour, .newEventHour, .dayStartsHour, .quietFrom, .quietTo, .allDayHour: Array(0...23)
+            case .eventAlertMinutes: AlertSettings.eventMinuteChoices
             default: nil
             }
         }
@@ -548,6 +559,14 @@ final class Preferences {
     var quietHours: Bool { get { value(.quietHours) } set { set(.quietHours, newValue) } }
     var quietFrom: Int { get { value(.quietFrom) } set { set(.quietFrom, newValue) } }
     var quietTo: Int { get { value(.quietTo) } set { set(.quietTo, newValue) } }
+    /// A banner before each timed event, at its own alert time or `eventAlertMinutes` before.
+    var eventAlerts: Bool { get { value(.eventAlerts) } set { set(.eventAlerts, newValue) } }
+    var eventAlertMinutes: Int { get { value(.eventAlertMinutes) } set { set(.eventAlertMinutes, newValue) } }
+    /// A morning banner on the first day of an all-day event, at `allDayHour`.
+    var allDayMorning: Bool { get { value(.allDayMorning) } set { set(.allDayMorning, newValue) } }
+    var allDayHour: Int { get { value(.allDayHour) } set { set(.allDayHour, newValue) } }
+    /// A banner at the due time of each of today's tasks that has one.
+    var taskReminders: Bool { get { value(.taskReminders) } set { set(.taskReminders, newValue) } }
 
     // MARK: Mail
 

@@ -11,6 +11,13 @@ struct GeneralSettings: View {
     /// macOS has banners from Woozy Mail turned off: the Notifications row says where to turn them on.
     @State private var bannersDenied = false
 
+    /// Flips an alert switch; turning one on asks macOS for permission if nobody has decided yet.
+    private func turn(_ on: inout Bool) {
+        on.toggle()
+        guard on else { return }
+        Task { bannersDenied = await model.requestNotificationPermission() == .denied }
+    }
+
     var body: some View {
         let prefs = model.preferences
         VStack(alignment: .leading, spacing: 0) {
@@ -55,6 +62,26 @@ struct GeneralSettings: View {
                     SettingRow(label: "Until", key: .quietTo) {
                         ChoiceMenu.hours(prefs.quietTo, in: 0...23, label: "Quiet until") { prefs.quietTo = $0 }
                     }
+                }
+                SettingRow(label: "Events", key: .eventAlerts) {
+                    SwitchToggle(title: "Alert before each event", on: prefs.eventAlerts, help: nil) { turn(&prefs.eventAlerts) }
+                }
+                if prefs.eventAlerts {
+                    SettingRow(label: "Alert", note: "For events that set no alert of their own.", key: .eventAlertMinutes) {
+                        ChoiceMenu(value: prefs.eventAlertMinutes, options: AlertSettings.eventMinuteChoices.map { .init(value: $0, title: "\($0) min before") },
+                                   label: "Alert before an event") { prefs.eventAlertMinutes = $0 }
+                    }
+                    SettingRow(label: "All-day events", key: .allDayMorning) {
+                        SwitchToggle(title: "Alert that morning", on: prefs.allDayMorning, help: nil) { prefs.allDayMorning.toggle() }
+                    }
+                    if prefs.allDayMorning {
+                        SettingRow(label: "At", key: .allDayHour) {
+                            ChoiceMenu.hours(prefs.allDayHour, in: 5...12, label: "Morning alert at") { prefs.allDayHour = $0 }
+                        }
+                    }
+                }
+                SettingRow(label: "Tasks", note: "At the time a task for today is due.", key: .taskReminders) {
+                    SwitchToggle(title: "Remind me", on: prefs.taskReminders, help: nil) { turn(&prefs.taskReminders) }
                 }
             }
             .task { if !isSnapshot { bannersDenied = await model.notificationPermission() == .denied } }

@@ -321,9 +321,12 @@ final class NewMailWatch {
         return names.prefix(3).joined(separator: ", ") + " and \(rest) " + (rest == 1 ? "other" : "others")
     }
 
-    /// The first launch asks after its first sync, never at the door, and never when banners are off or already decided.
+    /// Event alerts or task reminders are on: worth asking for permission even with mail banners off.
+    var alertsWanted = false
+
+    /// The first launch asks after its first sync, never at the door, and never when nothing would show or it is already decided.
     private func askIfWanted(lastSync: Date?) {
-        guard asksAtFirstSync, !asked, scope != .off, let lastSync, let launchedAt, lastSync >= launchedAt else { return }
+        guard asksAtFirstSync, !asked, scope != .off || alertsWanted, let lastSync, let launchedAt, lastSync >= launchedAt else { return }
         asked = true
         let notifier = self.notifier
         Task { @MainActor in
