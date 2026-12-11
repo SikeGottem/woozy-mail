@@ -62,6 +62,8 @@ enum AccentColour {
         func bestInk(on fill: Contrast.RGBA) -> (Contrast.RGBA, Double) {
             let white = Contrast.RGBA(1, 1, 1), black = Contrast.RGBA(0, 0, 0)
             let (w, b) = (Contrast.ratio(white, on: fill), Contrast.ratio(black, on: fill))
+            // Prefer white whenever it clears WCAG AA (4.5:1) so crimson/red/royal accents get crisp white labels instead of black.
+            if w >= 4.5 { return (white, w) }
             return w >= b ? (white, w) : (black, b)
         }
         // The fill: as far as needed for the floor on every surface, then on, if neither black nor white reads on it yet.

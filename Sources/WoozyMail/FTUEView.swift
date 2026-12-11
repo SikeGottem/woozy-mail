@@ -1,4 +1,5 @@
 // The 7-step visual FTUE (First-Time User Experience) Studio: left interactive step rail + scrollable visual stage covering Welcome, Accounts, Your Voice (with live email reply preview), Look & Theme, Workspace & Layout, Focus & Safety, and Readiness Summary. Completely self-contained and theme-aware across every Woozy Mail theme and snapshot mode.
+import AppKit
 import SwiftUI
 import WoozyMailCore
 
@@ -50,7 +51,7 @@ struct FTUEView: View {
     // MARK: - Studio Shell
 
     private func studioCard(height: CGFloat?) -> some View {
-        let shape = RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.modal, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous)
         return HStack(alignment: .top, spacing: 0) {
             leftRail(height: height)
                 .frame(width: Self.railWidth)
@@ -96,67 +97,40 @@ struct FTUEView: View {
 
     private func leftRail(height: CGFloat?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            // App emblem + progress summary
+            // App wordmark + whisper-thin progress line
             VStack(alignment: .leading, spacing: Space.s) {
                 HStack(spacing: Space.s) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.compact, style: .continuous)
-                            .fill(ink.accent)
-                            .frame(width: 28, height: 28)
-                        Image(systemName: "sparkles")
-                            .icon(IconSize.control, .semibold)
-                            .foregroundStyle(ink.onAccent)
-                    }
-                    .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
+                    ftueAppMark
+                    VStack(alignment: .leading, spacing: 0) {
                         Text("Woozy Mail")
                             .type(.note, .bold)
                             .foregroundStyle(ink.primary)
-                        Text(isReplay ? "Setup Studio" : "First-Time Setup")
-                            .type(.small)
+                        Text(isReplay ? "Setup replay" : "Welcome setup")
+                            .type(.tiny)
                             .foregroundStyle(ink.secondary)
                     }
                     Spacer(minLength: 0)
                 }
 
-                // Step progress bar
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text("Step \(step.number) of \(FTUEStep.allCases.count)")
-                            .type(.small, .semibold)
-                            .foregroundStyle(ink.secondary)
-                        Spacer(minLength: 0)
-                        Text("\(Int(round(step.progressFraction * 100)))%")
-                            .type(.small)
-                            .monospacedDigit()
-                            .foregroundStyle(ink.secondary)
+                GeometryReader { geo in
+                    let trackShape = RoundedRectangle(cornerRadius: ink.radius.compact == 0 ? 0 : 2, style: .continuous)
+                    ZStack(alignment: .leading) {
+                        trackShape.fill(ink.rule.opacity(0.45))
+                        trackShape
+                            .fill(ink.accent)
+                            .frame(width: max(8, geo.size.width * step.progressFraction))
+                            .animation(Moves.snappy(reduce: reduceMotion), value: step)
                     }
-                    GeometryReader { geo in
-                        let trackShape = Capsule()
-                        ZStack(alignment: .leading) {
-                            trackShape.fill(ink.rule.opacity(0.45))
-                            trackShape
-                                .fill(ink.accent)
-                                .frame(width: max(8, geo.size.width * step.progressFraction))
-                                .animation(Moves.snappy(reduce: reduceMotion), value: step)
-                        }
-                    }
-                    .frame(height: 5)
-                    .accessibilityHidden(true)
                 }
+                .frame(height: 2.5)
+                .accessibilityHidden(true)
             }
             .padding(.horizontal, Space.l)
             .padding(.top, Space.l)
             .padding(.bottom, Space.m)
 
-            Rectangle()
-                .fill(ink.rule)
-                .frame(height: ink.hairline)
-                .padding(.horizontal, Space.l)
-                .accessibilityHidden(true)
-
-            // 7 clickable step pills
-            VStack(alignment: .leading, spacing: 4) {
+            // 7 clickable step rows
+            VStack(alignment: .leading, spacing: 2) {
                 ForEach(FTUEStep.allCases) { item in
                     FTUERailRow(
                         step: item,
@@ -171,34 +145,35 @@ struct FTUEView: View {
                 }
             }
             .padding(.horizontal, Space.m)
-            .padding(.top, Space.m)
+            .padding(.top, Space.xs)
 
             if height != nil {
                 Spacer(minLength: Space.s)
             } else {
                 Spacer(minLength: Space.xl)
             }
+        }
+    }
 
-            // Privacy & keyboard hint footer
-            VStack(alignment: .leading, spacing: Space.xs) {
-                HStack(spacing: 6) {
-                    Image(systemName: "lock.shield")
-                        .icon(IconSize.inline, .semibold)
-                        .foregroundStyle(ink.green)
-                    Text("Private · On-device first")
-                        .type(.small, .medium)
-                        .foregroundStyle(ink.secondary)
+    @ViewBuilder
+    private var ftueAppMark: some View {
+        if !isSnapshot, let icon = NSApp?.applicationIconImage {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 24, height: 24)
+                .clipShape(RoundedRectangle(cornerRadius: ink.radius.compact == 0 ? 0 : 5, style: .continuous))
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: "envelope.fill")
+                .icon(13, .semibold)
+                .foregroundStyle(ink.accentGlyph)
+                .frame(width: 24, height: 24)
+                .background {
+                    RoundedRectangle(cornerRadius: ink.radius.compact == 0 ? 0 : 5, style: .continuous)
+                        .fill(ink.wash)
                 }
-                Text("Nothing is ever sent without your click.")
-                    .type(.tiny)
-                    .foregroundStyle(ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(Space.m)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .ftueCard(active: false)
-            .padding(.horizontal, Space.m)
-            .padding(.bottom, Space.l)
+                .accessibilityHidden(true)
         }
     }
 
@@ -217,38 +192,18 @@ struct FTUEView: View {
     // MARK: - Stage Header
 
     private var stageHeader: some View {
-        HStack(alignment: .center, spacing: Space.m) {
-            ZStack {
-                RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.card, style: .continuous)
-                    .fill(ink.accent.opacity(ink.isDark ? 0.22 : 0.12))
-                    .frame(width: 40, height: 40)
-                Image(systemName: step.icon)
-                    .icon(17, .semibold)
-                    .foregroundStyle(ink.accentText)
-            }
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: Space.s) {
-                    Text("STEP \(step.number) OF \(FTUEStep.allCases.count)")
-                        .type(.tiny, .bold, role: .label)
-                        .foregroundStyle(ink.accentText)
-                    if isReplay {
-                        Text("REPLAY")
-                            .type(.tiny, .semibold, role: .label)
-                            .foregroundStyle(ink.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background {
-                                RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.compact, style: .continuous)
-                                    .fill(ink.wash)
-                            }
-                    }
+        HStack(alignment: .top, spacing: Space.m) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                    Text(step.title)
+                        .type(.title, .bold)
+                        .foregroundStyle(ink.primary)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(step.number) of \(FTUEStep.allCases.count)")
+                        .type(.small)
+                        .monospacedDigit()
+                        .foregroundStyle(ink.secondary)
                 }
-                Text(step.title)
-                    .type(.title, .bold)
-                    .foregroundStyle(ink.primary)
-                    .accessibilityAddTraits(.isHeader)
                 Text(step.subtitle)
                     .type(.note)
                     .foregroundStyle(ink.secondary)
@@ -261,6 +216,7 @@ struct FTUEView: View {
                 IconButton(icon: "xmark", label: "Close setup", help: Verb.help(Verb.close, key: "Esc")) {
                     model.cancelSetup()
                 }
+                .keyboardShortcut(.cancelAction)
             }
         }
         .padding(.horizontal, Space.xl)
@@ -323,18 +279,6 @@ struct FTUEView: View {
                         model.ftueBack()
                     }
                 }
-            } else if canCancel {
-                TextButton(title: Verb.close, tone: .quiet, size: .regular, help: Verb.help(Verb.close, key: "Esc")) {
-                    model.cancelSetup()
-                }
-                .keyboardShortcut(.cancelAction)
-            }
-
-            if !step.isFirst && canCancel {
-                TextButton(title: Verb.close, tone: .quiet, size: .compact, help: Verb.help(Verb.close, key: "Esc")) {
-                    model.cancelSetup()
-                }
-                .keyboardShortcut(.cancelAction)
             }
 
             Spacer(minLength: Space.m)
@@ -396,55 +340,38 @@ private struct FTUERailRow: View {
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
         Button(action: pick) {
             HStack(spacing: Space.s) {
                 ZStack {
                     if completed {
-                        Circle()
-                            .fill(ink.green.opacity(ink.isDark ? 0.25 : 0.16))
-                            .frame(width: 24, height: 24)
                         Image(systemName: "checkmark")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(ink.green)
                     } else if active {
-                        Circle()
-                            .fill(ink.accent)
-                            .frame(width: 24, height: 24)
-                        Image(systemName: step.icon)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(ink.onAccent)
-                    } else {
-                        Circle()
-                            .fill(needsAttention ? ink.amber.opacity(0.2) : ink.wash)
-                            .frame(width: 24, height: 24)
-                            .overlay {
-                                Circle().strokeBorder(needsAttention ? ink.amber : ink.rule, lineWidth: ink.hairline)
-                            }
                         Text("\(step.number)")
-                            .type(.tiny, .semibold)
+                            .type(.small, .bold)
+                            .monospacedDigit()
+                            .foregroundStyle(ink.accentText)
+                    } else {
+                        Text("\(step.number)")
+                            .type(.small, .medium)
                             .monospacedDigit()
                             .foregroundStyle(needsAttention ? ink.amber : ink.secondary)
                     }
                 }
+                .frame(width: 18, height: 18)
                 .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(step.title)
-                        .type(.note, active ? .semibold : .medium)
-                        .foregroundStyle(active ? ink.primary : (hovering ? ink.primary : ink.secondary))
-                        .lineLimit(1)
-                    if active {
-                        Text("Current step")
-                            .type(.tiny)
-                            .foregroundStyle(ink.accentText)
-                            .lineLimit(1)
-                    }
-                }
+                Text(step.title)
+                    .type(.note, active ? .semibold : .regular)
+                    .foregroundStyle(active ? ink.primary : (hovering ? ink.primary : ink.secondary))
+                    .lineLimit(1)
+
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Space.s)
-            .padding(.vertical, 7)
+            .padding(.vertical, 8)
             .background {
                 if active {
                     shape.fill(ink.selection)
@@ -452,9 +379,12 @@ private struct FTUERailRow: View {
                     shape.fill(ink.hover)
                 }
             }
-            .overlay {
+            .overlay(alignment: .leading) {
                 if active {
-                    shape.strokeBorder(ink.choiceMark.opacity(0.6), lineWidth: ink.hairline)
+                    RoundedRectangle(cornerRadius: ink.radius.compact == 0 ? 0 : 1.5, style: .continuous)
+                        .fill(ink.accent)
+                        .frame(width: 2.5, height: 16)
+                        .padding(.leading, 2)
                 }
             }
             .contentShape(shape)
@@ -493,7 +423,7 @@ private struct FTUEWelcomeStep: View {
                     detail: "See today's schedule beside every thread and turn emails into tasks."
                 )
                 pillarCard(
-                    icon: "wand.and.stars",
+                    icon: "pencil.line",
                     tint: ink.dots[2],
                     title: "Drafts in Your Voice",
                     detail: "Replies are pre-written in your tone and signed your way — never auto-sent."
@@ -536,14 +466,10 @@ private struct FTUEWelcomeStep: View {
 
             // Secondary sample mail explorer option
             HStack(spacing: Space.m) {
-                Image(systemName: "sparkles.rectangle.stack")
-                    .icon(16, .semibold)
-                    .foregroundStyle(ink.accentText)
-                    .frame(width: 32, height: 32)
-                    .background {
-                        RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.compact, style: .continuous)
-                            .fill(ink.accent.opacity(ink.isDark ? 0.2 : 0.1))
-                    }
+                Image(systemName: "tray.full")
+                    .icon(15, .medium)
+                    .foregroundStyle(ink.secondary)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Just want to look around first?")
                         .type(.note, .semibold)
@@ -652,15 +578,10 @@ private struct FTUEWelcomeStep: View {
 
     private func pillarCard(icon: String, tint: Color, title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            ZStack {
-                RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.compact, style: .continuous)
-                    .fill(tint.opacity(ink.isDark ? 0.22 : 0.14))
-                    .frame(width: 30, height: 30)
-                Image(systemName: icon)
-                    .icon(IconSize.control, .semibold)
-                    .foregroundStyle(tint)
-            }
-            .accessibilityHidden(true)
+            Image(systemName: icon)
+                .icon(15, .semibold)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
             Text(title)
                 .type(.note, .semibold)
                 .foregroundStyle(ink.primary)
@@ -682,74 +603,62 @@ private struct FTUEAccountsStep: View {
     @Environment(\.ink) private var ink
 
     private var connectedCount: Int {
-        max(model.accounts.count, model.accountsSettings?.listed.count ?? 0)
+        max(model.accounts.count, model.accountsSettings?.listed.filter { !$0.hidden }.count ?? 0)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            // Live status banner
-            HStack(spacing: Space.m) {
-                Image(systemName: connectedCount > 0 ? "checkmark.circle.fill" : "envelope.badge")
-                    .icon(18, .semibold)
-                    .foregroundStyle(connectedCount > 0 ? ink.green : ink.accentText)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(connectedCount > 0
-                         ? "\(connectedCount) \(connectedCount == 1 ? "account" : "accounts") connected"
-                         : "Connect a mailbox now — or skip and add later")
-                        .type(.note, .semibold)
-                        .foregroundStyle(ink.primary)
-                    Text(connectedCount > 0
-                         ? "Your accounts feed one unified inbox with color-coded dots."
-                         : "You can add Gmail, Outlook / Microsoft 365, iCloud, Fastmail, or any IMAP mailbox anytime in Settings → Accounts.")
-                        .type(.small)
-                        .foregroundStyle(ink.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(Space.m)
-            .ftueStatusBanner(positive: connectedCount > 0)
-
-            // Live accounts badges if already connected on model
-            if !model.accounts.isEmpty {
-                Flow(spacing: Space.s, lineSpacing: Space.s) {
-                    ForEach(model.accounts) { account in
-                        HStack(spacing: 6) {
-                            Dot(color: ink.accountDot(account), size: 8)
-                            Text(account.label)
-                                .type(.small, .semibold)
-                                .foregroundStyle(ink.primary)
-                            Text(account.email)
-                                .type(.small)
-                                .foregroundStyle(ink.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .ftueCard(active: false, compact: true)
-                    }
-                }
-            }
-
+        VStack(alignment: .leading, spacing: Space.m) {
             // Embedded live MailAccountsContent when available, else visual provider guide cards
             if let accounts = model.accountsSettings {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    MailAccountsContent(model: accounts, showsIntro: false)
+                VStack(alignment: .leading, spacing: Space.m) {
+                    if connectedCount > 0 {
+                        HStack(spacing: 6) {
+                            Circle().fill(ink.green).frame(width: 7, height: 7).accessibilityHidden(true)
+                            Text("\(connectedCount) \(connectedCount == 1 ? "account" : "accounts") connected")
+                                .type(.small, .semibold)
+                                .foregroundStyle(ink.primary)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    MailAccountsContent(model: accounts, showsIntro: false, compactSignatures: true)
                 }
                 .padding(Space.l)
                 .ftueCard(active: false)
             } else {
+                if connectedCount > 0 {
+                    HStack(spacing: 6) {
+                        Circle().fill(ink.green).frame(width: 7, height: 7).accessibilityHidden(true)
+                        Text("\(connectedCount) \(connectedCount == 1 ? "account" : "accounts") connected")
+                            .type(.note, .semibold)
+                            .foregroundStyle(ink.primary)
+                        Spacer(minLength: 0)
+                    }
+                    Flow(spacing: Space.s, lineSpacing: Space.s) {
+                        ForEach(model.accounts) { account in
+                            HStack(spacing: 6) {
+                                Dot(color: ink.accountDot(account), size: 8)
+                                Text(account.label)
+                                    .type(.small, .semibold)
+                                    .foregroundStyle(ink.primary)
+                                Text(account.email)
+                                    .type(.small)
+                                    .foregroundStyle(ink.secondary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .ftueCard(active: false, compact: true)
+                        }
+                    }
+                }
                 providerGuideGrid
             }
 
             // Helpful Gmail setup link
             HStack(spacing: Space.s) {
-                Image(systemName: "book")
-                    .icon(IconSize.inline)
-                    .foregroundStyle(ink.secondary)
-                Text("Using Gmail?")
+                Text("Need help connecting Gmail?")
                     .type(.small)
                     .foregroundStyle(ink.secondary)
-                TextButton(title: "Open the one-time Gmail setup guide", tone: .accent, leaves: true,
+                TextButton(title: "Open the one-time Gmail guide", tone: .accent, leaves: true,
                            help: "Installing gog, the small free tool Woozy Mail reads Gmail through") {
                     model.openSetupGuide()
                 }
@@ -923,26 +832,7 @@ private struct FTUEVoiceStep: View {
 
                 Rectangle().fill(ink.rule).frame(height: ink.hairline)
 
-                VStack(alignment: .leading, spacing: Space.s) {
-                    Text("Draft writer")
-                        .type(.small, .semibold, role: .label)
-                        .foregroundStyle(ink.secondary)
-                    HStack(spacing: Space.m) {
-                        writerOption(
-                            choice: .claudeWhenAvailable,
-                            icon: "sparkles",
-                            title: "Claude when available",
-                            subtitle: "Richest nuance & tone matching, with on-device fallback."
-                        )
-                        writerOption(
-                            choice: .onDeviceOnly,
-                            icon: "laptopcomputer",
-                            title: "On-device Mac only",
-                            subtitle: "100% local drafting — email text never leaves this Mac."
-                        )
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+                AIWriterPicker(model: model)
             }
             .padding(Space.m)
             .ftueCard(active: false)
@@ -1046,41 +936,6 @@ private struct FTUEVoiceStep: View {
         }
         .padding(Space.m)
         .ftueCard(active: false)
-    }
-
-    private func writerOption(choice: DraftWriter, icon: String, title: String, subtitle: String) -> some View {
-        let active = model.preferences.draftWriter == choice
-        return Button {
-            withAnimation(Moves.snappy(reduce: reduceMotion)) {
-                model.preferences.draftWriter = choice
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                HStack(spacing: 6) {
-                    Image(systemName: icon)
-                        .icon(IconSize.inline, .semibold)
-                        .foregroundStyle(active ? ink.accentText : ink.secondary)
-                    Text(title)
-                        .type(.small, .semibold)
-                        .foregroundStyle(ink.primary)
-                    Spacer(minLength: 0)
-                    if active {
-                        Image(systemName: "checkmark.circle.fill")
-                            .icon(IconSize.inline)
-                            .foregroundStyle(ink.accent)
-                    }
-                }
-                Text(subtitle)
-                    .type(.tiny)
-                    .foregroundStyle(ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(Space.m)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .ftueCard(active: active)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
     }
 
     private func isSelected(_ starter: ToneStarter) -> Bool {
@@ -1835,7 +1690,7 @@ private struct FTUEReadyStep: View {
                     step: .voice,
                     title: "Your Voice",
                     summary: voiceReady
-                        ? "Signed “\(model.setup?.casual ?? "")” · \(prefs.draftsAhead ? "Drafts ahead on" : "Manual drafts")."
+                        ? "Signed “\(model.setup?.casual ?? "")” · \(prefs.draftWriter.title)."
                         : "Enter your name and sign-offs so replies sound like you.",
                     status: voiceReady ? .ready : .attention
                 )
@@ -2021,7 +1876,8 @@ private struct FTUECardSurface: ViewModifier {
     @Environment(\.ink) private var ink
 
     func body(content: Content) -> some View {
-        let radius: CGFloat = ink.style.squareShapes ? 0 : (compact ? max(ink.radius.compact, 6) : max(ink.radius.card, 8))
+        let baseRadius = compact ? ink.radius.compact : ink.radius.card
+        let radius: CGFloat = (ink.style.squareShapes || baseRadius == 0) ? 0 : baseRadius
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content
             .background {
@@ -2051,7 +1907,7 @@ private struct FTUEStatusBannerSurface: ViewModifier {
     @Environment(\.ink) private var ink
 
     func body(content: Content) -> some View {
-        let radius: CGFloat = ink.style.squareShapes ? 0 : max(ink.radius.card, 8)
+        let radius: CGFloat = (ink.style.squareShapes || ink.radius.card == 0) ? 0 : ink.radius.card
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content
             .background {

@@ -1,0 +1,196 @@
+// Unit tests for multi-provider AI connections (Gemini, OpenAI, Anthropic, OpenRouter, Ollama, Custom), Keychain/config persistence, two-role routing, smart labels, and cross-thread context.
+import Foundation
+import Testing
+@testable import WoozyMailClaude
+import WoozyMailCore
+@testable import WoozyMailLocal
+
+private final class StubAITransport: AIHTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    var requests: [URLRequest] = []
+    var handler: @Sendable (URLRequest) throws -> (Int, String)
+
+    init(_ handler: @escaping @Sendable (URLRequest) throws -> (Int, String)) {
+        self.handler = handler
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        lock.withLock { requests.append(request) }
+        let (code, body) = try handler(request)
+        let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: nil)!
+        return (Data(body.utf8), response)
+    }
+}
+
+private final class StubFallbackEngine: BriefEngine, @unchecked Sendable {
+    var ready: Bool
+    var lastContext: DraftContext?
+    var briefCalls = 0
+    var draftCalls = 0
+
+    init(ready: Bool = true) { self.ready = ready }
+
+    func status() async -> EngineStatus { ready ? .ready : .failing(message: "unavailable") }
+
+    func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        briefCalls += 1
+        return Brief(
+            threadKey: thread.key,
+            messageID: thread.lastIncoming?.id ?? "m1",
+            kind: .needsYou,
+            ask: "Fallback brief",
+            want: "Fallback want.",
+            task: SuggestedTask(title: "Fallback task"),
+            generatedAt: today
+        )
+    }
+
+    func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile) async throws -> String {
+        try await draft(for: thread, brief: brief, direction: direction, voice: voice, context: .none)
+    }
+
+    func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
+        draftCalls += 1
+        lastContext = context
+        return "Fallback reply."
+    }
+}
+
+@Suite struct AIConnectionsTests {
+    private let account = MailAccount(email: "alex@example.test", kind: .gmail, label: "Work", colorIndex: 0)
+    private let today = Date(timeIntervalSince1970: 1_796_900_000)
+
+    private func sampleThread(body: String = "Hi Alex, can you approve the $480 invoice by Friday?") -> MailThread {
+        let msg = MailMessage(
+            id: "msg-1",
+            threadID: "t-1",
+            from: MailAddress(name: "Priya", email: "priya@example.test"),
+            to: [MailAddress(name: "Alex", email: "alex@example.test")],
+            subject: "Menu reprint invoice",
+            date: today,
+            bodyText: body,
+            snippet: body,
+            isFromMe: false
+        )
+        return MailThread(id: "t-1", accountID: account.id, subject: "Menu reprint invoice", messages: [msg])
+    }
+
+    @Test func baseURLValidationRequiresHTTPSExceptLoopback() {
+        #expect(AIConnection.validatedBaseURL("https://generativelanguage.googleapis.com/v1beta") != nil)
+        #expect(AIConnection.validatedBaseURL("http://127.0.0.1:11434/v1") != nil)
+        #expect(AIConnection.validatedBaseURL("http://localhost:8080/v1") != nil)
+        #expect(AIConnection.validatedBaseURL("http://[::1]:11434/v1") != nil)
+        #expect(AIConnection.validatedBaseURL("http://api.openai.com/v1") == nil, "remote HTTP must be refused")
+        #expect(AIConnection.validatedBaseURL("ftp://example.com") == nil)
+    }
+
+    @Test func configStorePersistsPrivatelyAndNormalizesProviders() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-ai-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ai-connections.json")
+        let store = AIConfigStore(url: file)
+
+        var cfg = store.current
+        if let idx = cfg.connections.firstIndex(where: { $0.kind == .gemini }) {
+            cfg.connections[idx].enabled = true
+            cfg.connections[idx].scannerModel = "gemini-2.5-flash-lite"
+        }
+        cfg.scanner = .connection(AIProviderKind.gemini.rawValue)
+        cfg.smartAutoSort = true
+        cfg.includeCrossThreadContext = true
+        try store.save(cfg)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        #expect(perms & 0o777 == 0o600)
+
+        let reloaded = AIConfigStore(url: file).current
+        #expect(reloaded.scanner == .connection("gemini"))
+        #expect(reloaded.connections.count == AIProviderKind.allCases.count)
+        #expect(reloaded.connection(id: "gemini")?.enabled == true)
+    }
+
+    @Test func geminiUsesHeaderKeyAndParsesSmartLabelAndImportance() async throws {
+        let briefJSON = """
+        {"kind":"needsYou","ask":"Approve the $480 reprint invoice","want":"Priya needs approval on the $480 menu reprint invoice.","label":"finance","importance":"high","deadline":null,"event":null,"directions":["Approve the invoice","Ask for breakdown"],"task":{"title":"Approve Priya's $480 menu reprint invoice","project":"Menu","priority":"high"}}
+        """
+        let escaped = briefJSON.replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "")
+        let transport = StubAITransport { _ in
+            (200, #"{"candidates":[{"content":{"parts":[{"text":"\#(escaped)"}]}}]}"#)
+        }
+        let conn = AIConnection(kind: .gemini, scannerModel: "gemini-2.5-flash-lite", enabled: true)
+        let engine = HTTPBriefEngine(connection: conn, apiKey: { "gem-secret-key" }, transport: transport, now: { self.today })
+
+        let brief = try await engine.brief(for: sampleThread(), account: account, today: today)
+        #expect(brief.kind == .needsYou)
+        #expect(brief.label == .finance)
+        #expect(brief.importance == .high)
+        #expect(brief.ask.contains("Approve"))
+
+        let req = try #require(transport.requests.first)
+        #expect(req.value(forHTTPHeaderField: "x-goog-api-key") == "gem-secret-key")
+        #expect(req.url?.absoluteString.contains("gem-secret-key") == false, "API key must never appear in URL")
+        #expect(req.url?.absoluteString.contains("gemini-2.5-flash-lite:generateContent") == true)
+    }
+
+    @Test func anthropicAndOpenAIProtocolsWorkCleanly() async throws {
+        let anthropicTransport = StubAITransport { _ in
+            (200, #"{"content":[{"type":"text","text":"Hi Priya,\n\nApproved — please go ahead with the $480 menu reprint.\n\nCheers,\nAlex"}]}"#)
+        }
+        let anthropicConn = AIConnection(kind: .anthropic, writerModel: "claude-sonnet-4-6", enabled: true)
+        let anthropic = HTTPBriefEngine(connection: anthropicConn, apiKey: { "ant-key" }, transport: anthropicTransport)
+
+        let ctx = DraftContext(history: ["[2026-12-01] \"Menu design\" — Priya sent final proofs; you approved them."])
+        let reply = try await anthropic.draft(for: sampleThread(), brief: nil, direction: "approve the $480 reprint", voice: .sample, context: ctx)
+        #expect(reply.contains("480"))
+        let antReq = try #require(anthropicTransport.requests.first)
+        #expect(antReq.value(forHTTPHeaderField: "x-api-key") == "ant-key")
+        #expect(antReq.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01")
+        let bodyString = String(decoding: antReq.httpBody ?? Data(), as: UTF8.self)
+        #expect(bodyString.contains("related_history"))
+        #expect(bodyString.contains("Menu design"))
+
+        let openAITransport = StubAITransport { _ in
+            (200, #"{"choices":[{"message":{"content":"OK"}}]}"#)
+        }
+        let ollamaConn = AIConnection(kind: .ollama, scannerModel: "qwen3:4b", enabled: true)
+        let ollama = HTTPBriefEngine(connection: ollamaConn, apiKey: { nil }, transport: openAITransport)
+        let check = try await ollama.testConnection()
+        #expect(check.reply == "OK")
+        #expect(openAITransport.requests.first?.url?.absoluteString == "http://127.0.0.1:11434/v1/chat/completions")
+    }
+
+    @Test func routingEngineSplitsScannerAndWriterAndRescuesUnavailableLocal() async throws {
+        let briefJSON = """
+        {"kind":"fyi","ask":"Weekly promo newsletter","want":"Nothing to reply to.","label":"promo","importance":"low","deadline":null,"event":null,"directions":[],"task":{"title":"Review weekly promo","project":null,"priority":"low"}}
+        """
+        let escaped = briefJSON.replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "")
+        let transport = StubAITransport { req in
+            if req.url?.absoluteString.contains("generateContent") == true {
+                return (200, #"{"candidates":[{"content":{"parts":[{"text":"\#(escaped)"}]}}]}"#)
+            }
+            return (200, #"{"choices":[{"message":{"content":"Hi Priya,\n\nSounds good on the $480 reprint.\n\nCheers,\nAlex"}}]}"#)
+        }
+
+        let keys = InMemoryAIKeyStore(["gemini": "gem-k", "openai": "oa-k"])
+        var cfg = AIRoutingConfig()
+        if let g = cfg.connections.firstIndex(where: { $0.kind == .gemini }) { cfg.connections[g].enabled = true }
+        if let o = cfg.connections.firstIndex(where: { $0.kind == .openAI }) { cfg.connections[o].enabled = true }
+        cfg.scanner = .connection("gemini")
+        cfg.writer = .connection("openAI")
+        let configStore = AIConfigStore(initial: cfg)
+        let fallback = StubFallbackEngine(ready: false)
+
+        let router = RoutingEngine(fallback: fallback, configStore: configStore, keyStore: keys, transport: transport, now: { self.today })
+        #expect(await router.status() == .ready, "enabled HTTP scanner makes engine ready even when Apple Intelligence is off (Windows/Intel)")
+
+        let scanned = try await router.brief(for: sampleThread(), account: account, today: today)
+        #expect(scanned.label == .promo)
+        #expect(scanned.importance == .low)
+
+        let drafted = try await router.draft(for: sampleThread(), brief: nil, direction: "say sounds good on $480", voice: .sample, context: .none)
+        #expect(drafted.contains("480"))
+        #expect(fallback.briefCalls == 0)
+        #expect(fallback.draftCalls == 0)
+    }
+}

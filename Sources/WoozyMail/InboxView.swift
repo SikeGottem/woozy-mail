@@ -667,6 +667,24 @@ struct InboxRowView: View {
                                 Image(systemName: "star.fill").icon(IconSize.inline).foregroundStyle(ink.amber)
                                     .accessibilityHidden(true)
                             }
+                            if let brief = freshBrief(row) {
+                                if brief.importance == .high, style == .need {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                        .icon(IconSize.inline)
+                                        .foregroundStyle(ink.accentGlyph)
+                                        .help("High importance")
+                                        .accessibilityLabel("High importance")
+                                }
+                                if let label = brief.label, !(label == .action && style == .need) {
+                                    Text(label.displayName)
+                                        .type(.tiny, .medium, role: .label)
+                                        .foregroundStyle(ink.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(ink.wash))
+                                        .accessibilityLabel("Label: \(label.displayName)")
+                                }
+                            }
                             // Which account it came to: its dot, only while two or more accounts share the list unnarrowed.
                             if state.showAccountDot {
                                 Circle().fill(ink.accountDot(row.account)).frame(width: 6, height: 6)

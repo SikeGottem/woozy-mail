@@ -1,0 +1,292 @@
+// Shared AI subscription picker & inline login panel used by both FTUE Step 3 (Your Voice) and Settings › Writing.
+// Lets the user connect Claude, ChatGPT (Codex), or Gemini via their existing subscription (or stay 100% on-device),
+// probing auth locally with zero tokens and pinning every provider to fast writing-tier models for drafts and inbox scanning.
+import AppKit
+import SwiftUI
+import WoozyMailClaude
+import WoozyMailCore
+
+struct AIWriterPicker: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var statuses: [AISubscriptionProvider: AISubscriptionStatus] = [:]
+    @State private var probing = false
+    @State private var launching: AISubscriptionProvider?
+    @State private var copiedInstall: AISubscriptionProvider?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                Text("AI provider")
+                    .type(.note, .semibold)
+                    .foregroundStyle(ink.primary)
+                Spacer(minLength: 0)
+                if !isSnapshot {
+                    TextButton(title: probing ? "Checking…" : "Refresh", tone: .quiet, size: .compact,
+                               help: "Re-check which AI subscriptions are signed in on this Mac") {
+                        Task { await probeAll() }
+                    }
+                    .disabled(probing)
+                }
+            }
+
+            VStack(spacing: 0) {
+                providerRow(
+                    choice: .claudeWhenAvailable,
+                    provider: .claude,
+                    name: "Claude",
+                    plan: AISubscriptionProvider.claude.subscriptionLabel,
+                    tier: AISubscriptionProvider.claude.modelTierSummary
+                )
+                divider
+                providerRow(
+                    choice: .codexWhenAvailable,
+                    provider: .codex,
+                    name: "ChatGPT",
+                    plan: AISubscriptionProvider.codex.subscriptionLabel,
+                    tier: AISubscriptionProvider.codex.modelTierSummary
+                )
+                divider
+                providerRow(
+                    choice: .geminiWhenAvailable,
+                    provider: .gemini,
+                    name: "Gemini",
+                    plan: AISubscriptionProvider.gemini.subscriptionLabel,
+                    tier: AISubscriptionProvider.gemini.modelTierSummary
+                )
+                divider
+                localRow
+            }
+            .background {
+                shape.fill(ink.paper)
+            }
+            .clipShape(shape)
+            .overlay {
+                if let outline = ink.style.outline {
+                    shape.strokeBorder(outline.colour, lineWidth: outline.width)
+                } else {
+                    shape.strokeBorder(ink.rule, lineWidth: ink.increaseContrast ? Stroke.outline : ink.hairline)
+                }
+            }
+
+            Text("Inbox scanning runs on-device first and falls back only to fast writing-tier models (Haiku, GPT mini, Flash) so scanning stays quick and preserves your subscription limits.")
+                .type(.small)
+                .foregroundStyle(ink.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .task {
+            if isSnapshot {
+                statuses = [
+                    .claude: .connected(detail: "Claude Pro"),
+                    .codex: .connected(detail: "ChatGPT"),
+                    .gemini: .signedOut,
+                ]
+            } else {
+                await probeAll()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard !isSnapshot else { return }
+            Task { await probeAll() }
+        }
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(ink.rule)
+            .frame(height: ink.hairline)
+            .accessibilityHidden(true)
+    }
+
+    private func providerRow(
+        choice: DraftWriter,
+        provider: AISubscriptionProvider,
+        name: String,
+        plan: String,
+        tier: String
+    ) -> some View {
+        let active = model.preferences.draftWriter == choice
+        let status = statuses[provider]
+        return HStack(alignment: .center, spacing: Space.m) {
+            Button {
+                withAnimation(Moves.snappy(reduce: reduceMotion)) {
+                    model.preferences.draftWriter = choice
+                }
+            } label: {
+                HStack(alignment: .center, spacing: Space.m) {
+                    radioMark(active: active)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                            Text(name)
+                                .type(.note, .semibold)
+                                .foregroundStyle(ink.primary)
+                            Text(plan)
+                                .type(.small)
+                                .foregroundStyle(ink.secondary)
+                        }
+                        Text(tier)
+                            .type(.small)
+                            .foregroundStyle(ink.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(name), \(plan)")
+            .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+
+            statusControl(for: provider, status: status)
+        }
+        .padding(.horizontal, Space.m)
+        .padding(.vertical, 10)
+        .background(active ? ink.selection.opacity(0.65) : Color.clear)
+    }
+
+    private var localRow: some View {
+        let active = model.preferences.draftWriter == .onDeviceOnly
+        return Button {
+            withAnimation(Moves.snappy(reduce: reduceMotion)) {
+                model.preferences.draftWriter = .onDeviceOnly
+            }
+        } label: {
+            HStack(alignment: .center, spacing: Space.m) {
+                radioMark(active: active)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                        Text("On-device Mac")
+                            .type(.note, .semibold)
+                            .foregroundStyle(ink.primary)
+                        Text("Apple Intelligence")
+                            .type(.small)
+                            .foregroundStyle(ink.secondary)
+                    }
+                    Text("100% local drafting — email text never leaves this Mac")
+                        .type(.small)
+                        .foregroundStyle(ink.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text("Built-in")
+                    .type(.small)
+                    .foregroundStyle(ink.secondary)
+            }
+            .padding(.horizontal, Space.m)
+            .padding(.vertical, 10)
+            .background(active ? ink.selection.opacity(0.65) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("On-device Mac only")
+        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func radioMark(active: Bool) -> some View {
+        ZStack {
+            Circle()
+                .strokeBorder(active ? ink.accent : ink.rule, lineWidth: active ? 5 : 1.25)
+                .frame(width: 16, height: 16)
+        }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func statusControl(for provider: AISubscriptionProvider, status: AISubscriptionStatus?) -> some View {
+        switch status {
+        case .connected(let detail):
+            HStack(spacing: Space.s) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(ink.green)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text(shortConnectionLabel(detail))
+                        .type(.small, .medium)
+                        .foregroundStyle(ink.secondary)
+                        .lineLimit(1)
+                }
+                TextButton(title: "Reconnect", tone: .quiet, size: .compact,
+                           help: "Sign in again with \(provider.subscriptionLabel)") {
+                    signIn(provider)
+                }
+            }
+        case .signedOut:
+            TextButton(
+                title: launching == provider ? "Opening…" : "Sign in",
+                tone: .accent,
+                size: .compact,
+                help: "Connect your \(provider.subscriptionLabel) subscription (\(provider.signInCommand))"
+            ) {
+                signIn(provider)
+            }
+        case .notInstalled:
+            HStack(spacing: Space.s) {
+                TextButton(
+                    title: copiedInstall == provider ? "Copied" : "Copy install",
+                    tone: .quiet,
+                    size: .compact,
+                    help: "Copy: \(provider.installCommand)"
+                ) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(provider.installCommand, forType: .string)
+                    copiedInstall = provider
+                    model.showToast("Copied install command for \(provider.displayName).")
+                }
+                TextButton(
+                    title: "Set up",
+                    tone: .accent,
+                    size: .compact,
+                    help: "Open setup steps for \(provider.displayName) CLI"
+                ) {
+                    signIn(provider)
+                }
+            }
+        case nil:
+            Text("Checking…")
+                .type(.small)
+                .foregroundStyle(ink.secondary)
+        }
+    }
+
+    private func shortConnectionLabel(_ detail: String?) -> String {
+        guard let detail, !detail.isEmpty else { return "Connected" }
+        if detail.count > 22 { return "Connected" }
+        return "Connected"
+    }
+
+    private func probeAll() async {
+        probing = true
+        defer { probing = false }
+        async let claude = AISubscriptionAuth.probe(.claude)
+        async let codex = AISubscriptionAuth.probe(.codex)
+        async let gemini = AISubscriptionAuth.probe(.gemini)
+        let (c, x, g) = await (claude, codex, gemini)
+        statuses = [.claude: c, .codex: x, .gemini: g]
+    }
+
+    private func signIn(_ provider: AISubscriptionProvider) {
+        launching = provider
+        // Selecting the provider you're connecting keeps the intent clear.
+        switch provider {
+        case .claude: model.preferences.draftWriter = .claudeWhenAvailable
+        case .codex: model.preferences.draftWriter = .codexWhenAvailable
+        case .gemini: model.preferences.draftWriter = .geminiWhenAvailable
+        }
+        do {
+            let script = try AISubscriptionAuth.makeSignInScript(for: provider)
+            NSWorkspace.shared.open(script)
+            model.showToast("Opened \(provider.displayName) sign-in. Return here once signed in.")
+        } catch {
+            model.showToast("Couldn't start \(provider.displayName) sign-in: \(error.localizedDescription)")
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            launching = nil
+        }
+    }
+}

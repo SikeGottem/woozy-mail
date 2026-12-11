@@ -452,6 +452,46 @@ final class MailStore {
         }
     }
 
+    /// Up to `limit` compact, dated one-line summaries of recent prior threads with `email` (excluding `threadKey`),
+    /// giving AI writers ongoing cross-thread context from local `mail.db` with zero extra network calls.
+    func recentHistory(with email: String, excluding threadKey: String, limit: Int = 4) -> [String] {
+        let lower = email.lowercased()
+        guard !lower.isEmpty, limit > 0 else { return [] }
+        return read("read recentHistory", default: []) {
+            let rows = try db.rows(
+                "SELECT json FROM threads WHERE key != ? ORDER BY last_date DESC LIMIT 120",
+                [.text(threadKey)]
+            ) { $0.text(0) }
+            var matched: [MailThread] = []
+            for raw in rows {
+                guard let thread = decode(MailThread.self, raw) else { continue }
+                let involves = thread.messages.contains { msg in
+                    msg.from.email.caseInsensitiveCompare(lower) == .orderedSame
+                        || msg.to.contains { $0.email.caseInsensitiveCompare(lower) == .orderedSame }
+                }
+                if involves {
+                    matched.append(thread)
+                    if matched.count >= limit { break }
+                }
+            }
+            guard !matched.isEmpty else { return [] }
+            let cachedBriefs = briefs(for: matched.map(\.key))
+            return matched.map { thread in
+                let day = LocalTime.dayString(thread.lastDate)
+                let subject = String(thread.subject.prefix(70))
+                if let brief = cachedBriefs[thread.key] {
+                    let detail = String(brief.want.prefix(110))
+                    return "[\(day)] \"\(subject)\" — \(brief.ask). \(detail)"
+                }
+                let snippet = String((thread.lastMessage?.snippet ?? thread.lastMessage?.bodyText ?? "")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .prefix(120))
+                return snippet.isEmpty ? "[\(day)] \"\(subject)\"" : "[\(day)] \"\(subject)\" — \(snippet)"
+            }
+        }
+    }
+
     // MARK: Search index (FTS5)
 
     private static func searchText(for thread: MailThread) -> String {

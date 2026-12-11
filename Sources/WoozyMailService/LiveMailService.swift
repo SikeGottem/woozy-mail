@@ -245,6 +245,7 @@ public actor LiveMailService: MailService {
                 context.greeting = localHabits.greeting
                 context.signOff = localHabits.signOff
             }
+            context.history = store.recentHistory(with: email, excluding: threadKey, limit: 4)
         }
         return try await engine.draft(for: thread, brief: currentBrief(for: thread), direction: direction, voice: .current, context: context)
     }

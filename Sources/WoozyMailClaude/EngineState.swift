@@ -2,14 +2,14 @@
 import Foundation
 import WoozyMailCore
 
-/// Priority for queued Claude CLI calls: interactive user actions jump ahead of background inbox briefs.
-enum CallPriority: Sendable {
+/// Priority for queued AI engine calls: interactive user actions jump ahead of background inbox briefs.
+public enum CallPriority: Sendable {
     case interactive
     case background
 }
 
 /// At most `limit` calls run at once; interactive callers jump ahead of background briefs, and cancelled waiters dequeue immediately.
-actor CallGate {
+public actor CallGate {
     private struct Waiter {
         let id: UInt64
         let continuation: CheckedContinuation<Void, Error>
@@ -20,9 +20,9 @@ actor CallGate {
     private var interactiveWaiting: [Waiter] = []
     private var backgroundWaiting: [Waiter] = []
 
-    init(limit: Int) { available = max(1, limit) }
+    public init(limit: Int) { available = max(1, limit) }
 
-    func acquire(priority: CallPriority = .background) async throws {
+    public func acquire(priority: CallPriority = .background) async throws {
         try Task.checkCancellation()
         if available > 0 {
             available -= 1
@@ -55,7 +55,7 @@ actor CallGate {
         }
     }
 
-    func release() {
+    public func release() {
         if !interactiveWaiting.isEmpty {
             interactiveWaiting.removeFirst().continuation.resume()
         } else if !backgroundWaiting.isEmpty {
@@ -65,7 +65,7 @@ actor CallGate {
         }
     }
 
-    func run<Value: Sendable>(priority: CallPriority = .background, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
+    public func run<Value: Sendable>(priority: CallPriority = .background, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
         try await acquire(priority: priority)
         defer { release() }
         try Task.checkCancellation()

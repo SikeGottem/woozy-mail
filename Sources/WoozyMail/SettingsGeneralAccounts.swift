@@ -596,7 +596,7 @@ struct AccountsSettings: View {
                 )
             } content: {
                 if let accounts = model.accountsSettings {
-                    MailAccountsContent(model: accounts, showsIntro: false)
+                    MailAccountsContent(model: accounts, showsIntro: false, compactSignatures: true)
                 } else {
                     unavailableAccountsNotice
                 }

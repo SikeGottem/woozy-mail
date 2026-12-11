@@ -204,19 +204,24 @@ extension MailAccountsModel {
     }
 }
 
-/// One account in the list: dot, label (click to rename), kind, address and state; the colours and Remove under it.
+/// One account in the list: dot, label (click to rename), kind, address and state; the colours, signature and Remove under it.
 struct AccountRow: View {
     @Bindable var model: MailAccountsModel
     var entry: MailAccounts.Listed
+    /// When true, collapses empty signatures behind a clean inline toggle so multiple accounts and the Add form fit without scrolling.
+    var compactSignatures = false
     @Environment(\.ink) private var ink
     @State private var name = ""
     @State private var renaming = false
+    @State private var showSignature = false
     @FocusState private var nameFocus: Bool
 
     private var account: MailAccount { entry.account }
 
     var body: some View {
         let health = model.health(entry)
+        let savedSig = model.savedSignature(for: account).trimmingCharacters(in: .whitespacesAndNewlines)
+        let signatureExpanded = !compactSignatures || showSignature
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 Circle().fill(entry.hidden ? ink.secondary.opacity(0.4) : ink.accountDot(account)).frame(width: 9, height: 9)
@@ -232,7 +237,7 @@ struct AccountRow: View {
                 } else {
                     Text(account.label).type(.body, .semibold).foregroundStyle(entry.hidden ? ink.secondary : ink.primary)
                 }
-                Text(kindWords).type(.note).foregroundStyle(ink.secondary)
+                Text(kindWords).type(.small).foregroundStyle(ink.secondary)
                 Spacer(minLength: Space.s)
                 stateWords(health)
             }
@@ -241,12 +246,21 @@ struct AccountRow: View {
             if model.confirmingRemoval == account.id {
                 confirm.padding(.leading, 9 + Space.s)
             } else {
-                HStack(spacing: Space.l) {
+                HStack(spacing: Space.m) {
                     if entry.hidden {
                         TextButton(title: "Show again", tone: .accent, help: "Shows this Gmail account in Woozy Mail again") { model.showAgain(account) }
                     } else {
                         colours
-                        TextButton(title: "Rename", tone: .accent, help: "Changes the name beside its dot") {
+                        if compactSignatures {
+                            TextButton(
+                                title: showSignature ? "Hide signature" : (savedSig.isEmpty ? "Add signature" : "Edit signature"),
+                                tone: .quiet,
+                                help: "Edit the signature added under emails from \(account.label)"
+                            ) {
+                                showSignature.toggle()
+                            }
+                        }
+                        TextButton(title: "Rename", tone: .quiet, help: "Changes the name beside its dot") {
                             name = account.label
                             renaming = true
                             nameFocus = true
@@ -256,7 +270,7 @@ struct AccountRow: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 9 + Space.s)
-                if !entry.hidden {
+                if !entry.hidden && signatureExpanded {
                     SignatureEditor(model: model, account: account, showsHelper: false)
                         .padding(.leading, 9 + Space.s)
                         .padding(.top, Space.xs)
@@ -289,9 +303,12 @@ struct AccountRow: View {
         case .problem(let why):
             Text(why).type(.note).foregroundStyle(ink.red).lineLimit(2).multilineTextAlignment(.trailing).frame(maxWidth: 240, alignment: .trailing)
         case .working:
-            Text(health.words).type(.note).foregroundStyle(ink.secondary)
+            HStack(spacing: 5) {
+                Circle().fill(ink.green).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(health.words).type(.small).foregroundStyle(ink.secondary)
+            }
         default:
-            Text(health.words).type(.note).foregroundStyle(ink.secondary)
+            Text(health.words).type(.small).foregroundStyle(ink.secondary)
         }
     }
 

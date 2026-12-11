@@ -43,7 +43,9 @@ private struct VisualOptionTile<Graphic: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: max(ink.radius.card * 0.85, 6), style: .continuous)
+        let outerRadius: CGFloat = ink.radius.card == 0 ? 0 : max(ink.radius.card * 0.85, 6)
+        let innerRadius: CGFloat = ink.radius.control == 0 ? 0 : max(ink.radius.control * 0.8, 4)
+        let shape = RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
         Button(action: pick) {
             VStack(spacing: 6) {
                 ZStack {
@@ -52,12 +54,12 @@ private struct VisualOptionTile<Graphic: View>: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 52)
                 .background {
-                    RoundedRectangle(cornerRadius: max(ink.radius.control * 0.8, 4), style: .continuous)
+                    RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
                         .fill(ink.ground.base.opacity(ink.isDark ? 0.85 : 0.72))
                 }
-                .clipShape(RoundedRectangle(cornerRadius: max(ink.radius.control * 0.8, 4), style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: max(ink.radius.control * 0.8, 4), style: .continuous)
+                    RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
                         .strokeBorder(ink.rule.opacity(0.7), lineWidth: ink.hairline)
                 }
                 .overlay(alignment: .topTrailing) {
@@ -90,7 +92,7 @@ private struct VisualOptionTile<Graphic: View>: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .focusRing(radius: max(ink.radius.card * 0.85, 6))
+        .focusRing(radius: outerRadius)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .help(help ?? label)
@@ -694,7 +696,7 @@ struct ContrastVisualCard: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: max(ink.radius.card, 8), style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ink.radius.card == 0 ? 0 : max(ink.radius.card, 8), style: .continuous)
         HStack(spacing: Space.m) {
             Image(systemName: "circle.lefthalf.filled")
                 .font(.system(size: 18, weight: .semibold))

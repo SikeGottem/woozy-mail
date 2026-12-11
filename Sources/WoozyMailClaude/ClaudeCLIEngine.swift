@@ -112,7 +112,8 @@ public final class ClaudeCLIEngine: BriefEngine {
             if let valid = BriefValidator.validate(text, payload: payload, today: today) {
                 return Brief(
                     threadKey: thread.key, messageID: newest.id, kind: valid.kind, ask: valid.ask, want: valid.want,
-                    deadline: valid.deadline, directions: valid.directions, task: valid.task, event: valid.event, generatedAt: now()
+                    deadline: valid.deadline, directions: valid.directions, task: valid.task, event: valid.event,
+                    label: valid.label, importance: valid.importance, generatedAt: now()
                 )
             }
             lastProblem = "Claude's brief was not in the expected shape."

@@ -103,14 +103,16 @@ struct SettingsCard: View {
     private func sidebar(height: CGFloat?, health: SetupHealthSummary) -> some View {
         let changedTotal = totalCustomizedCount
         return VStack(alignment: .leading, spacing: 0) {
-            // Header: title + compact setup readiness pill
+            // Header: title + setup badge only when something still needs attention
             VStack(alignment: .leading, spacing: Space.s) {
                 Text("Settings")
                     .type(.title, .bold)
                     .foregroundStyle(ink.primary)
                     .accessibilityAddTraits(.isHeader)
-                SetupHealthBanner(summary: health, compact: true) {
-                    jumpToHealthAttention(health)
+                if !health.allCoreReady {
+                    SetupHealthBanner(summary: health, compact: true) {
+                        jumpToHealthAttention(health)
+                    }
                 }
             }
             .padding(.horizontal, Space.l)
@@ -202,8 +204,10 @@ struct SettingsCard: View {
                     .type(.title, .bold)
                     .foregroundStyle(ink.primary)
                     .accessibilityAddTraits(.isHeader)
-                SetupHealthBanner(summary: health, compact: true) {
-                    jumpToHealthAttention(health)
+                if !health.allCoreReady {
+                    SetupHealthBanner(summary: health, compact: true) {
+                        jumpToHealthAttention(health)
+                    }
                 }
                 Spacer(minLength: Space.s)
                 TextButton(title: Verb.done, tone: .accent, size: .regular, help: Verb.help("Close Settings", key: "Esc")) {

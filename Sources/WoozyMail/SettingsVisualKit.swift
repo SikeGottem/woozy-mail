@@ -136,25 +136,22 @@ struct SettingsPageHeader: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: Space.m) {
-            SettingsIconChip(icon: page.icon, size: 34, iconSize: 15, active: true)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .center, spacing: Space.s) {
-                    Text(page.title)
-                        .type(.title, .bold)
-                        .foregroundStyle(ink.primary)
-                        .accessibilityAddTraits(.isHeader)
-                    if let badge, !badge.isEmpty {
-                        SettingsBadgePill(badge, tone: .accent)
-                    }
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: Space.s) {
+                Text(page.title)
+                    .type(.title, .bold)
+                    .foregroundStyle(ink.primary)
+                    .accessibilityAddTraits(.isHeader)
+                if let badge, !badge.isEmpty {
+                    SettingsBadgePill(badge, tone: .accent)
                 }
-                Text(page.subtitle)
-                    .type(.small)
-                    .foregroundStyle(ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
+            Text(page.subtitle)
+                .type(.small)
+                .foregroundStyle(ink.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
@@ -186,7 +183,10 @@ struct SettingsCardSection<Trailing: View, Content: View>: View {
         VStack(alignment: .leading, spacing: Space.m) {
             HStack(alignment: .center, spacing: Space.s) {
                 if let icon {
-                    SettingsIconChip(icon: icon, size: 24, iconSize: IconSize.inline, active: true)
+                    Image(systemName: icon)
+                        .icon(IconSize.inline, .medium)
+                        .foregroundStyle(ink.secondary)
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
@@ -291,8 +291,8 @@ struct VisualChoiceTile<Graphic: View>: View {
     }
 
     var body: some View {
-        let outerRadius = ink.style.squareShapes ? 0 : max(ink.radius.card * 0.85, 6)
-        let innerRadius = ink.style.squareShapes ? 0 : max(ink.radius.control * 0.8, 4)
+        let outerRadius = (ink.style.squareShapes || ink.radius.card == 0) ? 0 : max(ink.radius.card * 0.85, 6)
+        let innerRadius = (ink.style.squareShapes || ink.radius.control == 0) ? 0 : max(ink.radius.control * 0.8, 4)
         let outerShape = RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
         let innerShape = RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
         let hot = hovering && enabled

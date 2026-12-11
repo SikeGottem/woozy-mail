@@ -5,6 +5,7 @@ import Network
 import Observation
 import WoozyMailCalendar
 import WoozyMailCore
+import WoozyMailLocal
 
 @MainActor
 @Observable
@@ -671,6 +672,11 @@ final class AppModel {
     var draftGeneration = 0
     /// Cancels the active AI reply draft / adjust task when switching emails, closing the pane, or starting a new draft.
     @ObservationIgnored var cancelDraftWork: (() -> Void)?
+    /// Direct HTTP / local AI connections & Keychain keys shared live with Settings and RoutingEngine.
+    @ObservationIgnored let aiConfig: AIConfigStore
+    @ObservationIgnored let aiKeys: AIKeyStore
+    /// Bumped whenever Settings edits AI routing or Smart Auto-Sort so inbox grouping refreshes immediately.
+    var aiConfigRevision = 0 { didSet { allGroupsVersion += 1; groupsVersion += 1 } }
     /// Cached account ID for the open reply pane so `replySignature` does not observe all row arrays during `watchDrafts()`.
     @ObservationIgnored var openDraftAccountID: String?
     /// The toast offering to take back the last star, so the next star replaces it.
@@ -876,6 +882,9 @@ final class AppModel {
     init(service: MailService, calendar: CalendarModel? = nil, tasks: TasksModel? = nil, projects: ProjectsModel? = nil,
          clock: @escaping () -> Date = { Date() }, defaults: UserDefaults? = nil, drafts: DraftStore? = nil, handled: HandledStore? = nil) {
         self.service = service
+        let launching = service as? LaunchingMailService
+        self.aiConfig = launching?.aiConfig ?? AIConfigStore()
+        self.aiKeys = launching?.aiKeys ?? InMemoryAIKeyStore()
         self.handledStore = handled
         self.handledMarks = handled?.load() ?? [:]
         self.tasks = tasks ?? TasksModel(clock: clock)
@@ -1094,12 +1103,13 @@ final class AppModel {
     /// Every row still in the inbox, grouped. The command bar searches this.
     var allGroups: InboxGroups {
         _ = snapshot; _ = inboxOverride; _ = hiddenKeys; _ = readKeys; _ = unreadKeys
-        _ = starOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents
+        _ = starOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents; _ = aiConfigRevision
         if let cached = cachedAllGroups, cached.version == allGroupsVersion { return cached.value }
         // Rows moved back or woken here count as in the inbox before the snapshot says so.
         let present = snapshotRowIDs
         let added = inboxOverride.values.filter { !present.contains($0.id) }.sorted { $0.thread.lastDate > $1.thread.lastDate }
-        let computed = groupRows((snapshot.rows + added).filter { !hiddenKeys.contains($0.id) }.map(withLink))
+        let computed = groupRows((snapshot.rows + added).filter { !hiddenKeys.contains($0.id) }.map(withLink),
+                                 smartAutoSort: aiConfig.current.smartAutoSort)
         cachedAllGroups = (allGroupsVersion, computed)
         return computed
     }
@@ -2086,8 +2096,13 @@ final class AppModel {
             }
             // A draft nobody chose still says what it assumed: "Reply to Tobias, saying a short answer".
             if first.chip == nil { draft.line = "a short answer" }
-            let autoTask = Task { await write(direction: first.direction, chip: first.chip) }
-            cancelDraftWork = { autoTask.cancel() }
+            cancelDraftWork?()
+            cancelDraftWork = nil
+            let startGen = draftGeneration
+            Task { [weak self] in
+                guard let self, self.draftGeneration == startGen else { return }
+                await self.write(direction: first.direction, chip: first.chip)
+            }
         }
     }
 

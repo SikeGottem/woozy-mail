@@ -1,6 +1,22 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.13.0
+
+Multi-provider AI Connections (direct APIs, local Ollama/proxies, and subscription CLIs), Smart Auto-Sort & intelligent labels, and local Cross-Thread Context.
+
+### Multi-Provider AI Connections & Two-Role Routing (Mac + Windows Ready)
+- **Connect any cheap/fast scanner & smart writer:** Added native, zero-dependency HTTP AI support for **Google Gemini** (`gemini-2.5-flash-lite` / `gemini-2.5-flash`), **OpenAI** (`gpt-4.1-nano` / `gpt-4.1-mini`), **Anthropic API** (`claude-haiku-4-5` / `claude-sonnet-4-6`), **OpenRouter**, **Ollama (Local)** (`127.0.0.1:11434`), and **Custom / Antigravity Proxy** (any OpenAI-compatible endpoint) alongside Apple Intelligence and subscription CLIs (**Claude**, **ChatGPT/Codex**, **Gemini CLI**).
+- **Two-role split:** Independently pick a cheap, ultra-fast model for **Inbox scanning & auto-sorting** and a stronger model for **Reply & compose writing** in **Settings › Writing**, complete with live **Save & Test** latency verification and automatic fallback on non-Apple-Intelligence platforms (Windows / Intel Macs).
+- **Private credential hygiene:** API keys are stored strictly in the macOS Keychain (`Woozy Mail AI`), never written to JSON or URL query strings (`x-goog-api-key` header for Gemini), and non-loopback endpoints require HTTPS over TLS 1.2+ with same-origin redirect guards.
+
+### Cheapest, Smartest Auto-Sorting & Intelligent Labels
+- **Zero extra API calls:** Semantic labeling (`Action`, `Finance`, `Meeting`, `Travel`, `Delivery`, `Update`, `Personal`, `Promo`) and importance scoring (`high`, `normal`, `low`) are returned inside the exact same single brief scan pass, with bulk-mail skipping and local `mail.db` caching so no email is scanned twice.
+- **Smarter inbox focus:** High-importance requests automatically float to the top of *Needs you* with an importance marker, crisp semantic label pills appear on inbox rows, and low-importance promo/cold-outreach FYI mail automatically folds into *Everything else* (unless starred).
+
+### Greater Cross-Thread Context Understanding
+- **Local relationship memory:** When drafting a reply, Woozy Mail now pulls up to 4 compact, dated summaries of recent prior threads with the same person from your local `mail.db` (zero extra network calls) and passes them safely inside `<related_history>` so replies reflect past decisions and commitments.
+
 ## 0.12.1
 
 Visual polish for Writing settings and the 7-step First-Time Setup tour.

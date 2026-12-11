@@ -657,7 +657,7 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
         let local = StubEngine("local"), claude = StubEngine("claude")
         local.state = .failing(message: "Apple Intelligence is turned off.")
         let engine = PreferredEngine(local: local, claude: claude, writer: WriterChoice(onDeviceOnly: true))
-        await #expect(throws: MailError("The model on this Mac can't draft a reply right now, and Settings keeps Claude from writing.")) {
+        await #expect(throws: MailError("The model on this Mac can't draft a reply right now, and Settings keeps drafting on this Mac.")) {
             try await engine.draft(for: thread("hi"), brief: nil, direction: "yes", voice: voice)
         }
         await #expect(throws: MailError("Nothing on this Mac can change the reply right now. You can still edit it yourself.")) {

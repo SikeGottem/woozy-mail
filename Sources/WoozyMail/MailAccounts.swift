@@ -216,6 +216,7 @@ struct MailAccountsView: View {
 struct MailAccountsContent: View {
     @Bindable var model: MailAccountsModel
     var showsIntro = true
+    var compactSignatures = false
     @Environment(\.ink) private var ink
     @FocusState private var focus: MailAccountsView.Field?
     typealias Field = MailAccountsView.Field
@@ -243,9 +244,9 @@ struct MailAccountsContent: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(model.listed.enumerated()), id: \.element.account.id) { index, entry in
                 if index > 0 { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
-                AccountRow(model: model, entry: entry)
+                AccountRow(model: model, entry: entry, compactSignatures: compactSignatures)
             }
-            if model.listed.contains(where: { !$0.hidden }) {
+            if !compactSignatures && model.listed.contains(where: { !$0.hidden }) {
                 Text("Signatures appear under new emails, replies, and forwards from each account, and can be edited before sending.")
                     .type(.small)
                     .foregroundStyle(ink.secondary)

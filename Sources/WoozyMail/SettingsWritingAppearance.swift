@@ -25,6 +25,7 @@ struct WritingSettings: View {
         VStack(alignment: .leading, spacing: Space.l) {
             voiceAndPreviewCard
             repliesAheadCard(prefs: prefs)
+            SettingsAIConnectionsCard(model: model)
             snippetsCard
             ResetRow(preferences: prefs, page: .writing)
         }
@@ -198,7 +199,7 @@ struct WritingSettings: View {
             )
         } content: {
             VisualToggleRow(
-                icon: "wand.and.stars",
+                icon: "pencil.line",
                 title: "Write replies ahead",
                 subtitle: "Mail that needs you has a draft waiting when you open it — nothing is ever sent without your click.",
                 on: prefs.draftsAhead,
@@ -211,29 +212,7 @@ struct WritingSettings: View {
 
             VisualCardDivider()
 
-            VStack(alignment: .leading, spacing: Space.s) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Written by")
-                        .type(.note, .semibold)
-                        .foregroundStyle(ink.primary)
-                    Text("Choose which model drafts replies ahead and on request.")
-                        .type(.small)
-                        .foregroundStyle(ink.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                VisualChoiceCardGrid(
-                    selection: prefs.draftWriter,
-                    options: draftWriterOptions,
-                    columns: 2,
-                    previewHeight: 62,
-                    enabled: Preferences.isWired(.draftWriter)
-                ) { choice in
-                    prefs.draftWriter = choice
-                } graphic: { choice in
-                    DraftWriterMiniDiagram(choice: choice, active: choice == prefs.draftWriter)
-                }
-            }
+            AIWriterPicker(model: model)
         }
     }
 
@@ -255,23 +234,6 @@ struct WritingSettings: View {
     }
 
     // MARK: Helpers & Bindings
-
-    private var draftWriterOptions: [VisualChoiceOption<DraftWriter>] {
-        [
-            VisualChoiceOption(
-                value: .claudeWhenAvailable,
-                title: "Claude, when set up",
-                subtitle: "Nuanced, full thread context",
-                help: DraftWriter.claudeWhenAvailable.title
-            ),
-            VisualChoiceOption(
-                value: .onDeviceOnly,
-                title: "Only on this Mac",
-                subtitle: "100% private & on-device",
-                help: DraftWriter.onDeviceOnly.title
-            ),
-        ]
-    }
 
     private func isSelected(_ starter: ToneStarter) -> Bool {
         let current = (model.setup?.style ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -483,68 +445,6 @@ private struct WritingLiveReplyPreview: View {
             return "\(greeting)\n\nThank you for sharing the Friday launch deck. I will review the presentation this afternoon and provide my feedback prior to 2:00 pm."
         default:
             return "\(greeting)\n\nSounds good, I'll look through the deck this afternoon and send notes before 2 pm."
-        }
-    }
-}
-
-private struct DraftWriterMiniDiagram: View {
-    var choice: DraftWriter
-    var active: Bool
-    @Environment(\.ink) private var ink
-
-    var body: some View {
-        let badgeColor = active ? ink.accentGlyph : ink.secondary
-        switch choice {
-        case .claudeWhenAvailable:
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : 7, style: .continuous)
-                        .fill(active ? ink.accent.opacity(ink.isDark ? 0.24 : 0.14) : ink.wash)
-                        .frame(width: 34, height: 34)
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(badgeColor)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Capsule().fill(ink.primary.opacity(active ? 0.85 : 0.55)).frame(width: 68, height: 3.5)
-                    Capsule().fill(ink.secondary.opacity(0.45)).frame(width: 92, height: 3)
-                    HStack(spacing: 4) {
-                        Capsule().fill(active ? ink.accent : ink.secondary.opacity(0.45)).frame(width: 24, height: 3)
-                        Capsule().fill(ink.secondary.opacity(0.35)).frame(width: 44, height: 3)
-                    }
-                }
-            }
-            .padding(.horizontal, Space.m)
-            .accessibilityHidden(true)
-
-        case .onDeviceOnly:
-            HStack(spacing: 10) {
-                ZStack(alignment: .bottomTrailing) {
-                    RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : 7, style: .continuous)
-                        .fill(active ? ink.green.opacity(ink.isDark ? 0.24 : 0.14) : ink.wash)
-                        .frame(width: 34, height: 34)
-                    Image(systemName: "laptopcomputer")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(active ? ink.green : ink.secondary)
-                        .frame(width: 34, height: 34)
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(ink.paper)
-                        .padding(3)
-                        .background(Circle().fill(active ? ink.green : ink.secondary))
-                        .offset(x: 3, y: 3)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Capsule().fill(ink.primary.opacity(active ? 0.85 : 0.55)).frame(width: 62, height: 3.5)
-                    Capsule().fill(ink.secondary.opacity(0.45)).frame(width: 84, height: 3)
-                    HStack(spacing: 4) {
-                        Circle().fill(active ? ink.green : ink.secondary.opacity(0.5)).frame(width: 5, height: 5)
-                        Capsule().fill(ink.secondary.opacity(0.45)).frame(width: 48, height: 3)
-                    }
-                }
-            }
-            .padding(.horizontal, Space.m)
-            .accessibilityHidden(true)
         }
     }
 }

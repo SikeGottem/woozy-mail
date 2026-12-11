@@ -1,0 +1,61 @@
+// Verifies Smart Auto-Sort: floats high-importance requests to the top of Needs you, folds low-signal promo FYI rows unless starred, and respects the toggle.
+import Foundation
+import Testing
+@testable import WoozyMail
+import WoozyMailCore
+
+@Suite struct SmartAutoSortTests {
+    private let account = MailAccount(email: "alex@example.test", kind: .gmail, label: "Work", colorIndex: 0)
+    private let now = Date(timeIntervalSince1970: 1_796_900_000)
+
+    private func row(
+        id: String,
+        kind: BriefKind,
+        label: BriefLabel? = nil,
+        importance: BriefImportance? = nil,
+        starred: Bool = false
+    ) -> InboxRow {
+        let msg = MailMessage(
+            id: "m-\(id)",
+            threadID: id,
+            from: MailAddress(name: "Sender \(id)", email: "\(id)@example.test"),
+            to: [MailAddress(email: account.email)],
+            subject: "Subject \(id)",
+            date: now,
+            bodyText: "Hello",
+            snippet: "Hello",
+            isFromMe: false
+        )
+        let thread = MailThread(id: id, accountID: account.id, subject: "Subject \(id)", messages: [msg], isStarred: starred)
+        let brief = Brief(
+            threadKey: thread.key,
+            messageID: msg.id,
+            kind: kind,
+            ask: "Ask \(id)",
+            want: "Want \(id)",
+            task: SuggestedTask(title: "Task \(id)"),
+            label: label,
+            importance: importance,
+            generatedAt: now
+        )
+        return InboxRow(thread: thread, account: account, brief: brief)
+    }
+
+    @Test func smartAutoSortFloatsHighImportanceAndFoldsPromoUnlessStarred() {
+        let normalNeed = row(id: "normal-need", kind: .needsYou, label: .action, importance: .normal)
+        let urgentNeed = row(id: "urgent-need", kind: .needsYou, label: .finance, importance: .high)
+        let promoFyi = row(id: "promo", kind: .fyi, label: .promo, importance: .low)
+        let starredPromo = row(id: "starred-promo", kind: .fyi, label: .promo, importance: .low, starred: true)
+        let normalFyi = row(id: "update", kind: .fyi, label: .updates, importance: .normal)
+
+        let sorted = groupRows([normalNeed, urgentNeed, promoFyi, starredPromo, normalFyi], smartAutoSort: true)
+        #expect(sorted.need.map(\.thread.id) == ["urgent-need", "normal-need"])
+        #expect(sorted.bulk.map(\.thread.id) == ["promo"])
+        #expect(sorted.fyi.map(\.thread.id) == ["starred-promo", "update"])
+
+        let disabled = groupRows([normalNeed, urgentNeed, promoFyi, starredPromo, normalFyi], smartAutoSort: false)
+        #expect(disabled.need.map(\.thread.id) == ["normal-need", "urgent-need"])
+        #expect(disabled.bulk.isEmpty)
+        #expect(disabled.fyi.map(\.thread.id) == ["promo", "starred-promo", "update"])
+    }
+}
