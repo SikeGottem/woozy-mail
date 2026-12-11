@@ -1,6 +1,11 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.8.2
+
+- **Tighter calendar event cards & forms.** Fixed an issue where event popovers stretched vertically to fill the window height instead of hugging their content; scrolling now only activates when a form actually exceeds the window height.
+- **Quieter time picker button.** The quick time menu icon beside event end times now uses neutral secondary ink with proper hover feedback instead of accent tinting.
+
 ## 0.8.1
 
 A motion design, menu, and layout polish release across the whole app.

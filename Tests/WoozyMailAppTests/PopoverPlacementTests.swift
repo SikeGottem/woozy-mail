@@ -1,7 +1,10 @@
 // Tests for PopoverPlacement and CardPlacement geometry: auto-flipping, viewport clamping, and max-height footer protection.
+import AppKit
 import CoreGraphics
+import SwiftUI
 import Testing
 @testable import WoozyMail
+@testable import WoozyMailCore
 
 @Suite("Popover & Calendar Card Placement")
 struct PopoverPlacementTests {
@@ -58,5 +61,46 @@ struct PopoverPlacementTests {
         #expect(clamped.maxHeight == 276)
         #expect(clamped.origin.y >= shortContainer.minY + 12)
         #expect(clamped.origin.y + min(tallCard.height, clamped.maxHeight) <= shortContainer.maxY - 12)
+    }
+
+    @MainActor
+    @Test func eventFormCardHugsContentHeightAndNeverInflatesToTallMaxHeight() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let calendar = CalendarModel(source: SampleCalendarSource(now: snapshotNow), defaults: defaults, clock: { snapshotNow })
+        await calendar.refresh()
+        calendar.openNew(at: snapshotNow, until: snapshotNow.addingTimeInterval(2 * 3600 + 45 * 60))
+        let model = AppModel(service: SampleMailService(now: snapshotNow, draftDelay: .zero), calendar: calendar, clock: { snapshotNow }, defaults: defaults)
+
+        // Render in a tall 900x800 GeometryReader (exact CardLayer proposal, not ideal-size fittingSize).
+        var measuredInTall: CGSize = .zero
+        let tallView = GeometryReader { _ in
+            EventFormCard(model: model, maxHeight: 740)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { measuredInTall = $0 }
+        }
+        let tallHost = NSHostingView(rootView: tallView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = tallHost
+        tallHost.frame = NSRect(x: 0, y: 0, width: 900, height: 800)
+        tallHost.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(50))
+        tallHost.layoutSubtreeIfNeeded()
+        #expect(measuredInTall.height > 220 && measuredInTall.height < 420,
+                "EventFormCard inside 800pt GeometryReader should hug its content tightly, got \(measuredInTall)")
+
+        // Render in a very short 240pt container: card must cap instead of overflowing off-screen.
+        var measuredInShort: CGSize = .zero
+        let shortView = GeometryReader { _ in
+            EventFormCard(model: model, maxHeight: 240)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { measuredInShort = $0 }
+        }
+        let shortHost = NSHostingView(rootView: shortView)
+        window.setContentSize(NSSize(width: 900, height: 240))
+        window.contentView = shortHost
+        shortHost.frame = NSRect(x: 0, y: 0, width: 900, height: 240)
+        shortHost.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(50))
+        shortHost.layoutSubtreeIfNeeded()
+        #expect(measuredInShort.height <= 245,
+                "EventFormCard inside 240pt GeometryReader should cap to container, got \(measuredInShort)")
     }
 }

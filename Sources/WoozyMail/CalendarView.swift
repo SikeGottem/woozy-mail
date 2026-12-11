@@ -1696,7 +1696,6 @@ private struct EventCard: View {
     var event: CalendarEvent
     var maxHeight: CGFloat? = nil
     @Environment(\.ink) private var ink
-    @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
         let calendar = model.calendar
@@ -1753,15 +1752,8 @@ private struct EventCard: View {
                 .padding(.top, Space.l - Space.m)
             }
         }
-        Group {
-            if let maxHeight, !isSnapshot {
-                ScrollView(.vertical) { cardBody }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxHeight: maxHeight - Space.xl)
-            } else {
-                cardBody
-            }
+        AdaptiveCardBody(maxHeight: maxHeight) {
+            cardBody
         }
         .floatingCard(width: EventCardFrame.width)
         .accessibilityElement(children: .contain)
@@ -1853,15 +1845,8 @@ struct EventFormCard: View {
             .animation(Moves.snappy(reduce: reduceMotion), value: current.asking != nil)
             .animation(Moves.snappy(reduce: reduceMotion), value: problem != nil)
 
-            Group {
-                if let maxHeight, !isSnapshot {
-                    ScrollView(.vertical) { formContent }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxHeight: maxHeight - Space.xl)
-                } else {
-                    formContent
-                }
+            AdaptiveCardBody(maxHeight: maxHeight) {
+                formContent
             }
             .floatingCard(width: EventCardFrame.width)
             .modifier(Shake(travel: shakes))
@@ -1960,7 +1945,7 @@ struct EventFormCard: View {
     private func quickTimeMenu(_ current: CalendarModel.Form) -> some View {
         let dayStart = LocalTime.calendar.startOfDay(for: current.start)
         let currentStart = current.start
-        return Menu {
+        return IconMenu(icon: "clock", label: "Pick a time", help: "Pick a start time or nudge by 15 minutes", size: .compact) {
             Button("15 min earlier") {
                 calendar.setFormStart(currentStart.addingTimeInterval(-15 * 60))
             }
@@ -1981,14 +1966,7 @@ struct EventFormCard: View {
                     }
                 }
             }
-        } label: {
-            IconFace(icon: "clock", size: .compact)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Pick a start time or nudge by 15 minutes")
-        .accessibilityLabel("Pick a time")
     }
 
     /// "to", as a glyph between two wells.

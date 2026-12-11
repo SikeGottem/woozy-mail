@@ -136,3 +136,33 @@ struct FloatingMenuHost<MenuContent: View>: View {
         }
     }
 }
+
+/// Keeps a floating card tightly hugged to its natural height, and only engages vertical scrolling when content actually
+/// exceeds the visible window height (`maxHeight`). Avoids `ScrollView` inflating short cards to fill the window.
+struct AdaptiveCardBody<Content: View>: View {
+    var maxHeight: CGFloat?
+    @ViewBuilder var content: () -> Content
+
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var contentHeight: CGFloat = 0
+
+    var body: some View {
+        let limit = maxHeight.map { max(180, $0 - Space.l * 2) }
+        if let limit, !isSnapshot, contentHeight > limit + 1 {
+            ScrollView(.vertical) {
+                measuredContent
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: limit, alignment: .top)
+        } else {
+            measuredContent
+        }
+    }
+
+    private var measuredContent: some View {
+        content()
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if abs(height - contentHeight) > 0.5 { contentHeight = height }
+            }
+    }
+}
