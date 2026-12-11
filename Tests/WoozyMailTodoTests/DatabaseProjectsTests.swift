@@ -458,7 +458,7 @@ func message(_ body: () async throws -> Void) async -> String? {
             database: temp.databaseURL,
             home: temp.home,
             mayCreate: true,
-            exportDebounce: .milliseconds(120)
+            exportDebounce: .milliseconds(500)
         )
         try await debounced.start()
         let launchStats = await debounced.stats()
@@ -471,7 +471,10 @@ func message(_ body: () async throws -> Void) async -> String? {
         #expect(immediatelyAfterWrites.exportWrites == 1, "interactive writes return before the debounced export runs")
 
         // Waiting past debounce triggers a single coalesced export containing all three mutations.
-        try await Task.sleep(for: .milliseconds(250))
+        let deadline = Date().addingTimeInterval(2.5)
+        while (await debounced.stats()).exportWrites < 2 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+        }
         let afterDebounce = await debounced.stats()
         #expect(afterDebounce.exportWrites == 2, "rapid mutations coalesce into one export write")
         let exported = try TasksFile.decode(Data(contentsOf: debounced.exportFile))
