@@ -52,27 +52,35 @@ public struct GogCalendarSource: CalendarSource {
         try await fetchEvents(in: calendars, from: from, to: to).events
     }
 
+    private struct SingleCalendarFetchResult: Sendable {
+        let index: Int
+        let calendar: CalendarInfo
+        let events: [CalendarEvent]?
+        let error: (any Error)?
+    }
+
     public func fetchEvents(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> CalendarEventsBatch {
         let account = try account()
         guard !calendars.isEmpty else { return CalendarEventsBatch(events: [], succeededCalendarIDs: []) }
         var perCalendar: [[CalendarEvent]?] = Array(repeating: nil, count: calendars.count)
         var failures: [(index: Int, calendar: CalendarInfo, error: Error)] = []
-        await withTaskGroup(of: (Int, Result<[CalendarEvent], Error>).self) { group in
-            for (index, calendar) in calendars.enumerated() {
-                group.addTask {
+        await withTaskGroup(of: SingleCalendarFetchResult.self) { group in
+            for index in calendars.indices {
+                let calendar = calendars[index]
+                group.addTask { [index, calendar] in
                     do {
-                        return (index, .success(try await self.events(in: calendar, account: account, from: from, to: to)))
+                        let found = try await self.events(in: calendar, account: account, from: from, to: to)
+                        return SingleCalendarFetchResult(index: index, calendar: calendar, events: found, error: nil)
                     } catch {
-                        return (index, .failure(error))
+                        return SingleCalendarFetchResult(index: index, calendar: calendar, events: nil, error: error)
                     }
                 }
             }
-            for await (index, result) in group {
-                switch result {
-                case .success(let found):
-                    perCalendar[index] = found
-                case .failure(let error):
-                    failures.append((index, calendars[index], error))
+            for await outcome in group {
+                if let found = outcome.events {
+                    perCalendar[outcome.index] = found
+                } else if let error = outcome.error {
+                    failures.append((outcome.index, outcome.calendar, error))
                 }
             }
         }

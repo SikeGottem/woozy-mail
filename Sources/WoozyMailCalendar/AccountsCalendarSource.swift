@@ -67,26 +67,39 @@ public struct AccountsCalendarSource: CalendarSource {
         return try await limiter.withPermit(operation)
     }
 
+    private struct AccountCalendarsOutcome: Sendable {
+        let index: Int
+        let calendars: [CalendarInfo]?
+        let error: (any Error)?
+    }
+
+    private struct AccountEventsOutcome: Sendable {
+        let index: Int
+        let batch: CalendarEventsBatch?
+        let error: (any Error)?
+    }
+
     public func calendars() async throws -> [CalendarInfo] {
         let accounts = accounts
         guard !accounts.isEmpty else { return [] }
         var lists: [[CalendarInfo]?] = Array(repeating: nil, count: accounts.count)
         var firstError: Error?
-        await withTaskGroup(of: (Int, Result<[CalendarInfo], Error>).self) { group in
-            for (index, account) in accounts.enumerated() {
-                let source = source(for: account)
-                group.addTask {
+        await withTaskGroup(of: AccountCalendarsOutcome.self) { group in
+            for index in accounts.indices {
+                let source = source(for: accounts[index])
+                group.addTask { [index, source] in
                     do {
-                        return (index, .success(try await self.runBounded(source) { try await source.calendars() }))
+                        let found = try await self.runBounded(source) { try await source.calendars() }
+                        return AccountCalendarsOutcome(index: index, calendars: found, error: nil)
                     } catch {
-                        return (index, .failure(error))
+                        return AccountCalendarsOutcome(index: index, calendars: nil, error: error)
                     }
                 }
             }
-            for await (index, result) in group {
-                switch result {
-                case .success(let found): lists[index] = found
-                case .failure(let error):
+            for await outcome in group {
+                if let found = outcome.calendars {
+                    lists[outcome.index] = found
+                } else if let error = outcome.error {
                     Log.failure("calendar", "calendar list skipped an account", error)
                     firstError = firstError ?? error
                 }
@@ -118,29 +131,30 @@ public struct AccountsCalendarSource: CalendarSource {
         var failures = 0
         var firstError: Error?
         var firstPartialError: String?
-        await withTaskGroup(of: (Int, Result<CalendarEventsBatch, Error>).self) { group in
-            for (index, (account, list)) in groups.enumerated() {
+        await withTaskGroup(of: AccountEventsOutcome.self) { group in
+            for index in groups.indices {
+                let (account, list) = groups[index]
                 let source = source(for: account)
-                group.addTask {
+                group.addTask { [index, list, source] in
                     do {
-                        return (index, .success(try await self.runBounded(source) { try await source.fetchEvents(in: list, from: from, to: to) }))
+                        let batch = try await self.runBounded(source) { try await source.fetchEvents(in: list, from: from, to: to) }
+                        return AccountEventsOutcome(index: index, batch: batch, error: nil)
                     } catch {
-                        return (index, .failure(error))
+                        return AccountEventsOutcome(index: index, batch: nil, error: error)
                     }
                 }
             }
-            for await (index, result) in group {
-                switch result {
-                case .success(let batch):
+            for await outcome in group {
+                if let batch = outcome.batch {
                     found += batch.events
                     succeededIDs.formUnion(batch.succeededCalendarIDs)
                     failedIDs.formUnion(batch.failedCalendarIDs)
                     if firstPartialError == nil { firstPartialError = batch.firstError }
-                case .failure(let error):
+                } else if let error = outcome.error {
                     failures += 1
                     firstError = firstError ?? error
-                    for cal in groups[index].1 { failedIDs.insert(cal.id) }
-                    Log.failure("calendar", "account calendar refresh skipped \(groups[index].1.count) calendars", error)
+                    for cal in groups[outcome.index].1 { failedIDs.insert(cal.id) }
+                    Log.failure("calendar", "account calendar refresh skipped \(groups[outcome.index].1.count) calendars", error)
                 }
             }
         }
