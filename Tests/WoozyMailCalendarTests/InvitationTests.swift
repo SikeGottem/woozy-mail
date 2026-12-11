@@ -24,8 +24,13 @@ private func sydney(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0) 
 
 /// A calendar file with CRLF line ends, as mail carries them.
 private func ics(method: String? = "REQUEST", _ lines: [String], extra: [String] = []) -> String {
-    (["BEGIN:VCALENDAR", "VERSION:2.0"] + (method.map { ["METHOD:\($0)"] } ?? []) + extra + ["BEGIN:VEVENT"] + lines + ["END:VEVENT", "END:VCALENDAR"])
-        .joined(separator: "\r\n") + "\r\n"
+    var parts: [String] = ["BEGIN:VCALENDAR", "VERSION:2.0"]
+    if let method { parts.append("METHOD:\(method)") }
+    parts.append(contentsOf: extra)
+    parts.append("BEGIN:VEVENT")
+    parts.append(contentsOf: lines)
+    parts.append(contentsOf: ["END:VEVENT", "END:VCALENDAR"])
+    return parts.joined(separator: "\r\n") + "\r\n"
 }
 
 private let basic = [
@@ -214,12 +219,13 @@ private func event(_ id: String, uid: String?, account: String = me, start: Date
     try await source.respond(time, answer: .tentative, wholeSeries: false)
     try await source.respond(single, answer: .needsAction, wholeSeries: true)
     let head = ["calendar", "respond", "--account=\(me)", "--json", "--no-input"]
-    #expect(runner.calls == [
+    let expected: [[String]] = [
         head + ["--status=accepted", "--", "primary", "ev1"],
         head + ["--status=declined", "--", "primary", "ser"],
         head + ["--status=tentative", "--", "primary", "ser_20261203"],
         head + ["--status=needsAction", "--", "primary", "ev1"],
-    ])
+    ]
+    #expect(runner.calls == expected)
 }
 
 @Test func aRefusedAnswerSaysWhy() async {
