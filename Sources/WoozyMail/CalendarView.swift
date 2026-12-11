@@ -369,9 +369,9 @@ struct WeekSheet: View {
         }
         .onDisappear { calendar.swipeArea = .zero }
         .overlayPreferenceValue(EventAnchorKey.self) { anchors in CardLayer(model: model, anchors: anchors) }
-        .animation(.easeOut(duration: 0.12), value: calendar.selected?.id)
-        .animation(.easeOut(duration: 0.18), value: calendar.jumpSerial)
-        .animation(.easeOut(duration: 0.18), value: calendar.span)
+        .animation(Moves.snappy(reduce: reduceMotion), value: calendar.selected?.id)
+        .animation(Moves.snappy(reduce: reduceMotion), value: calendar.jumpSerial)
+        .animation(Moves.snappy(reduce: reduceMotion), value: calendar.span)
     }
 
     // MARK: Toolbar

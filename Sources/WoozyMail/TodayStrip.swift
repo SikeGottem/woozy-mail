@@ -54,16 +54,10 @@ struct TodayStrip: View {
         let list = TasksList(model: model, margin: Self.gutter, headingInset: Space.m + Space.hair, style: .note, showsTime: false).padding(.bottom, Space.m)
         return VStack(spacing: 0) {
             Rectangle().fill(ink.rule).frame(height: ink.hairline)
-            if isSnapshot {
+            AdaptiveCardBody(maxHeight: 300, inset: 0, showsIndicators: false) {
                 list
-            } else {
-                ViewThatFits(in: .vertical) {
-                    list
-                    ScrollView(.vertical) { list }.scrollIndicators(.hidden)
-                }
             }
         }
-        .frame(maxHeight: 300, alignment: .top)
         .background(SheetFill())
     }
 

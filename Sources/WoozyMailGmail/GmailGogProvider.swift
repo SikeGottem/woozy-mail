@@ -64,26 +64,40 @@ public struct GmailGogProvider: MailProvider {
         return threads
     }
 
+    private struct ThreadFetchOutcome: Sendable {
+        let index: Int
+        let result: Result<MailThread, Error>
+    }
+
+    private struct ProgressiveThreadOutcome: Sendable {
+        let index: Int
+        let thread: MailThread?
+        let error: (any Error)?
+    }
+
     /// Reads the threads a few at a time, taking unchanged ones from the cache. Once Gmail rate limits, nothing more is started:
     /// each extra call would only push the limit further out. Newest first; the ones that couldn't be read are named, with the
     /// first reason.
     private func fetchThreads(_ hits: [GmailParsing.SearchHit]) async -> (threads: [MailThread], failed: [String], firstError: Error?) {
         var results: [Int: Result<MailThread, Error>] = [:]
         var pending: [Int] = []
-        for (index, hit) in hits.enumerated() {
+        for index in hits.indices {
+            let hit = hits[index]
             if let thread = state.cached(id: hit.id, fingerprint: hit.fingerprint) { results[index] = .success(thread) } else { pending.append(index) }
         }
-        await withTaskGroup(of: (Int, Result<MailThread, Error>).self) { group in
+        await withTaskGroup(of: ThreadFetchOutcome.self) { group in
             var next = 0
             func launch() {
                 guard next < pending.count, !coolingDown, !Task.isCancelled else { return }
                 let index = pending[next], hit = hits[index]
                 next += 1
-                group.addTask { (index, await Result { try await self.download(hit) }) }
+                group.addTask { [index, hit] in
+                    ThreadFetchOutcome(index: index, result: await Result { try await self.download(hit) })
+                }
             }
             for _ in 0..<min(Self.concurrency, pending.count) { launch() }
-            while let (index, result) = await group.next() {
-                results[index] = result
+            while let outcome = await group.next() {
+                results[outcome.index] = outcome.result
                 if Task.isCancelled { group.cancelAll(); break }
                 launch()
             }
@@ -153,21 +167,22 @@ public struct GmailGogProvider: MailProvider {
                         delivered = end
                         if !batch.isEmpty { sent += batch.count; continuation.yield(batch) }
                     }
-                    await withTaskGroup(of: (Int, MailThread?, Error?).self) { group in
+                    await withTaskGroup(of: ProgressiveThreadOutcome.self) { group in
                         var next = 0
                         func launch() {
                             guard next < pending.count, !coolingDown, !Task.isCancelled else { return }
                             let index = pending[next], hit = hits[index]
                             next += 1
-                            group.addTask {
-                                do { return (index, try await self.download(hit), nil) } catch { return (index, nil, error) }
+                            group.addTask { [index, hit] in
+                                do { return ProgressiveThreadOutcome(index: index, thread: try await self.download(hit), error: nil) }
+                                catch { return ProgressiveThreadOutcome(index: index, thread: nil, error: error) }
                             }
                         }
                         flush()
                         for _ in 0..<min(Self.concurrency, pending.count) { launch() }
-                        while let (index, thread, error) = await group.next() {
-                            results[index] = .some(thread)
-                            if let error { firstError = firstError ?? error }
+                        while let outcome = await group.next() {
+                            results[outcome.index] = .some(outcome.thread)
+                            if let error = outcome.error { firstError = firstError ?? error }
                             flush()
                             if Task.isCancelled { group.cancelAll(); break }
                             launch()

@@ -387,19 +387,23 @@ final class ProjectsModel {
 
     private func fetchProjectDetails(ids: [Int], from source: ProjectSource) async -> [Int: ProjectDetail] {
         guard !ids.isEmpty else { return [:] }
+        struct ProjectDetailOutcome: Sendable {
+            let id: Int
+            let detail: ProjectDetail?
+        }
         let limit = min(Self.maxConcurrentProjectFetches, ids.count)
-        return await withTaskGroup(of: (Int, ProjectDetail?).self) { group in
+        return await withTaskGroup(of: ProjectDetailOutcome.self) { group in
             var iterator = ids.makeIterator()
             for _ in 0..<limit {
                 if let id = iterator.next() {
-                    group.addTask { (id, try? await source.project(id: id)) }
+                    group.addTask { [id] in ProjectDetailOutcome(id: id, detail: try? await source.project(id: id)) }
                 }
             }
             var all: [Int: ProjectDetail] = [:]
-            while let (id, detail) = await group.next() {
-                if let detail { all[id] = detail }
+            while let outcome = await group.next() {
+                if let detail = outcome.detail { all[outcome.id] = detail }
                 if let nextID = iterator.next() {
-                    group.addTask { (nextID, try? await source.project(id: nextID)) }
+                    group.addTask { [nextID] in ProjectDetailOutcome(id: nextID, detail: try? await source.project(id: nextID)) }
                 }
             }
             return all

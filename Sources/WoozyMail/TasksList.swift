@@ -16,6 +16,7 @@ struct TasksList: View {
     /// Off in the day strip, where a time would cut the title: the due words go to the row's tooltip instead.
     var showsTime = true
     @Environment(\.ink) private var ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: Field?
 
     enum Field: Hashable { case add }
@@ -44,15 +45,25 @@ struct TasksList: View {
                 .padding(.bottom, Space.s)
             }
             CatchUpLine(tasks: tasks, margin: margin, style: style, now: model.now)
-            ForEach(tasks.items) { item in row(item).draggableTask(item, tasks: tasks) }
-            ForEach(tasks.pending) { stand in pendingRow(stand) }
+            ForEach(tasks.items) { item in
+                row(item)
+                    .draggableTask(item, tasks: tasks)
+                    .transition(Moves.view(reduce: reduceMotion))
+            }
+            ForEach(tasks.pending) { stand in
+                pendingRow(stand)
+                    .transition(Moves.view(reduce: reduceMotion))
+            }
             if tasks.status == .ready, tasks.items.isEmpty, tasks.pending.isEmpty {
                 Text("Nothing left for today.").type(.note).foregroundStyle(ink.secondary)
                     .padding(.leading, margin)
                     .frame(minHeight: Height.compact)
+                    .transition(.opacity)
             }
             addRow
         }
+        .animation(Moves.snappy(reduce: reduceMotion), value: tasks.items.map(\.id))
+        .animation(Moves.snappy(reduce: reduceMotion), value: tasks.pending.map(\.id))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Today's tasks")
     }
@@ -140,14 +151,12 @@ struct TasksButton: View {
             open.toggle()
         }
         .popover(isPresented: $open, arrowEdge: .bottom) {
-            ScrollView(.vertical) {
+            AdaptiveCardBody(maxHeight: 420, inset: 0) {
                 TasksList(model: model, margin: Height.compact + Space.xs)
                     .padding(.leading, Space.xs)
                     .padding(.bottom, Space.l)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(width: 320)
-            .frame(maxHeight: 420)
+            .frame(width: 320, alignment: .top)
             .inked()
         }
     }

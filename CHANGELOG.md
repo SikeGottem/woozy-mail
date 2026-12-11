@@ -1,6 +1,12 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.8.5
+
+- **App-wide Swift 6.3 release-build hardening.** Replaced all remaining `withTaskGroup` tuple returns across Gmail, Outlook, Projects, and Mail sync with concrete `Sendable` structs so every concurrent fetch is immune to the Swift 6.3 `-O` optimizer bug.
+- **Tighter Tasks popover & Today strip layout.** Fixed the narrow-window Tasks popover and the Today strip's pinned task box so short or empty task lists hug their real height instead of stretching into blank white space, and added smooth spring animations when ticking or adding tasks.
+- **Cohesive Calendar motion & Reduce Motion.** Upgraded week/day/month calendar transitions to spring physics that respect macOS Reduce Motion, and fixed a `@MainActor` isolation warning in email printing.
+
 ## 0.8.4
 
 - **Fixed missing calendar events in release builds.** Worked around a Swift 6.3 release-optimizer (`-O`) miscompilation in `withTaskGroup` over `(Int, Result<…>)` tuples that caused concurrent calendar fetches per account to overwrite slot 0 and drop the other calendars. All calendars and accounts now merge reliably in both debug and release builds.

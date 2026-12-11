@@ -174,29 +174,36 @@ public struct OutlookGraphProvider: MailProvider {
 
         let mine = toFetch.isEmpty ? Set<String>() : await myAddresses()
 
+        struct ConversationFetchOutcome: Sendable {
+            let index: Int
+            let messages: [GraphMessage]?
+            let error: (any Error)?
+        }
+
         var full: [Int: [GraphMessage]] = [:]
         var failures: [Int: Error] = [:]
         if !toFetch.isEmpty {
-            await withTaskGroup(of: (Int, Result<[GraphMessage], Error>).self) { group in
+            await withTaskGroup(of: ConversationFetchOutcome.self) { group in
                 var nextOffset = 0
                 func addNext() {
                     guard !Task.isCancelled, nextOffset < toFetch.count else { return }
                     let target = toFetch[nextOffset]
                     nextOffset += 1
-                    group.addTask {
+                    group.addTask { [index = target.index, id = target.id] in
                         do {
                             try Task.checkCancellation()
-                            return (target.index, .success(try await self.conversationMessages(target.id)))
+                            return ConversationFetchOutcome(index: index, messages: try await self.conversationMessages(id), error: nil)
                         } catch {
-                            return (target.index, .failure(error))
+                            return ConversationFetchOutcome(index: index, messages: nil, error: error)
                         }
                     }
                 }
                 for _ in 0..<Self.parallelConversations { addNext() }
-                while let (index, result) = await group.next() {
-                    switch result {
-                    case .success(let messages): full[index] = messages
-                    case .failure(let error): failures[index] = error
+                while let outcome = await group.next() {
+                    if let messages = outcome.messages {
+                        full[outcome.index] = messages
+                    } else if let error = outcome.error {
+                        failures[outcome.index] = error
                     }
                     if Task.isCancelled {
                         group.cancelAll()

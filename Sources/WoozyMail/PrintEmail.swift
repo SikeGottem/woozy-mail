@@ -107,8 +107,8 @@ final class EmailPrinter: NSObject, WKNavigationDelegate {
     private var done: ((Bool) -> Void)?
 
     /// With `saveTo` the job writes a PDF there and shows no panel; without it the print panel opens over `host`.
-    static func run(html: String, jobTitle: String, saveTo: URL?, host: NSWindow? = NSApp?.keyWindow, finished: ((Bool) -> Void)? = nil) {
-        let job = EmailPrinter(jobTitle: jobTitle, saveTo: saveTo, host: host)
+    static func run(html: String, jobTitle: String, saveTo: URL?, host: NSWindow? = nil, finished: ((Bool) -> Void)? = nil) {
+        let job = EmailPrinter(jobTitle: jobTitle, saveTo: saveTo, host: host ?? NSApp?.keyWindow)
         job.done = finished
         running.append(job)
         job.view.loadHTMLString(html, baseURL: nil)

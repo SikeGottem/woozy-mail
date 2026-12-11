@@ -60,28 +60,34 @@ extension OutlookGraphProvider {
 
     /// Each conversation fetched whole, `parallelConversations` at a time, newest first. The first failure comes back with them.
     private func wholeConversations(_ conversations: [(id: String, messages: [GraphMessage])], myAddresses: Set<String>) async -> ([MailThread], Error?) {
+        struct SearchConversationOutcome: Sendable {
+            let index: Int
+            let messages: [GraphMessage]?
+            let error: (any Error)?
+        }
         var full: [Int: [GraphMessage]] = [:]
         var firstError: Error?
-        await withTaskGroup(of: (Int, Result<[GraphMessage], Error>).self) { group in
+        await withTaskGroup(of: SearchConversationOutcome.self) { group in
             var nextIndex = 0
             func addNext() {
                 guard !Task.isCancelled, nextIndex < conversations.count else { return }
                 let index = nextIndex, id = conversations[index].id
                 nextIndex += 1
-                group.addTask {
+                group.addTask { [index, id] in
                     do {
                         try Task.checkCancellation()
-                        return (index, .success(try await self.conversationMessages(id)))
+                        return SearchConversationOutcome(index: index, messages: try await self.conversationMessages(id), error: nil)
                     } catch {
-                        return (index, .failure(error))
+                        return SearchConversationOutcome(index: index, messages: nil, error: error)
                     }
                 }
             }
             for _ in 0..<Self.parallelConversations { addNext() }
-            while let (index, result) = await group.next() {
-                switch result {
-                case .success(let messages): full[index] = messages
-                case .failure(let error): firstError = firstError ?? error
+            while let outcome = await group.next() {
+                if let messages = outcome.messages {
+                    full[outcome.index] = messages
+                } else if let error = outcome.error {
+                    firstError = firstError ?? error
                 }
                 if Task.isCancelled {
                     group.cancelAll()

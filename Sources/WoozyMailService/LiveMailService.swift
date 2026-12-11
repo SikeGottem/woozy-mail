@@ -611,22 +611,28 @@ public actor LiveMailService: MailService {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return [] }
         let providers = providerList
-        let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group in
+        struct ProviderThreadsOutcome: Sendable {
+            let accountID: String
+            let result: Result<[MailThread], Error>
+        }
+        let results = await withTaskGroup(of: ProviderThreadsOutcome.self) { group in
             for provider in providers {
-                group.addTask {
-                    do { return (provider.account.id, .success(try await provider.search(words, limit: limit))) }
-                    catch { return (provider.account.id, .failure(error)) }
+                let accountID = provider.account.id
+                group.addTask { [accountID, provider] in
+                    do { return ProviderThreadsOutcome(accountID: accountID, result: .success(try await provider.search(words, limit: limit))) }
+                    catch { return ProviderThreadsOutcome(accountID: accountID, result: .failure(error)) }
                 }
             }
-            var all: [(String, Result<[MailThread], Error>)] = []
-            for await result in group { all.append(result) }
+            var all: [ProviderThreadsOutcome] = []
+            for await outcome in group { all.append(outcome) }
             return all
         }
         let local = localRows(words, limit: limit)
         var found: [MailThread] = []
         var firstError: Error?
-        for (accountID, result) in results {
-            switch result {
+        for outcome in results {
+            let accountID = outcome.accountID
+            switch outcome.result {
             case .success(let threads):
                 found += threads.filter { !$0.messages.isEmpty }.map { thread in
                     var thread = thread
@@ -816,15 +822,20 @@ public actor LiveMailService: MailService {
         let startGeneration = editGeneration
         async let statusRead = engine.status()
         let providers = providerList
-        let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group in
+        struct InboxFetchOutcome: Sendable {
+            let accountID: String
+            let result: Result<[MailThread], Error>
+        }
+        let results = await withTaskGroup(of: InboxFetchOutcome.self) { group in
             for provider in providers {
-                group.addTask {
-                    do { return (provider.account.id, .success(try await provider.fetchInbox(limit: Self.fetchLimit))) }
-                    catch { return (provider.account.id, .failure(error)) }
+                let accountID = provider.account.id
+                group.addTask { [accountID, provider] in
+                    do { return InboxFetchOutcome(accountID: accountID, result: .success(try await provider.fetchInbox(limit: Self.fetchLimit))) }
+                    catch { return InboxFetchOutcome(accountID: accountID, result: .failure(error)) }
                 }
             }
-            var all: [(String, Result<[MailThread], Error>)] = []
-            for await result in group { all.append(result) }
+            var all: [InboxFetchOutcome] = []
+            for await outcome in group { all.append(outcome) }
             return all
         }
         let status = await statusRead
@@ -835,11 +846,12 @@ public actor LiveMailService: MailService {
 
         var everyoneOK = true
         // An account removed while this fetch was out is not written back.
-        for (accountID, result) in results where self.providers[accountID] != nil {
+        for outcome in results where self.providers[outcome.accountID] != nil {
+            let accountID = outcome.accountID
             let threads: [MailThread]
             var unread: [String] = []
             var partialError: Error?
-            switch result {
+            switch outcome.result {
             case .success(let fetched):
                 threads = fetched
             case .failure(let partial as PartialInboxFetch):
@@ -949,19 +961,23 @@ public actor LiveMailService: MailService {
             guard !pending.isEmpty else { break }
             let today = now()
             var consecutiveFailures = 0
-            await withTaskGroup(of: (BriefJob, Result<Brief, Error>).self) { group in
+            struct BriefOutcome: Sendable {
+                let job: BriefJob
+                let result: Result<Brief, Error>
+            }
+            await withTaskGroup(of: BriefOutcome.self) { group in
                 func launch(_ job: BriefJob) {
-                    group.addTask {
-                        do { return (job, .success(try await engine.brief(for: job.thread, account: job.account, today: today))) }
-                        catch { return (job, .failure(error)) }
+                    group.addTask { [job] in
+                        do { return BriefOutcome(job: job, result: .success(try await engine.brief(for: job.thread, account: job.account, today: today))) }
+                        catch { return BriefOutcome(job: job, result: .failure(error)) }
                     }
                 }
                 for _ in 0..<Self.maxConcurrentBriefs {
                     guard let job = pending.popFirst() else { break }
                     launch(job)
                 }
-                while let (job, result) = await group.next() {
-                    switch land(job, result) {
+                while let outcome = await group.next() {
+                    switch land(outcome.job, outcome.result) {
                     case .succeeded:
                         consecutiveFailures = 0
                     case .cancelled:
