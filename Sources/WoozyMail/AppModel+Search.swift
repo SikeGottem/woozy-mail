@@ -28,7 +28,7 @@ extension AppModel {
     /// Whether a row of the list stays while the field holds operators. Words may also be found in the brief's ask and the
     /// account's name, as with plain words. An operator this can't check hides every row: the search of all mail answers it.
     /// One typed halfway ("from:") hides nothing yet.
-    static func listKeeps(_ row: InboxRow, _ query: MailQuery, ask: String?, now: Date) -> Bool {
-        query.isEmpty || query.matches(row.thread, inInbox: nil, now: now, alsoText: "\(ask ?? "") \(row.account.label)")
+    static func listKeeps(_ row: InboxRow, _ query: MailQuery, ask: String?, now: Date, labelNamesByID: [String: String] = [:]) -> Bool {
+        query.isEmpty || query.matches(row.thread, inInbox: nil, now: now, alsoText: "\(ask ?? "") \(row.account.label)", labelNamesByID: labelNamesByID)
     }
 }

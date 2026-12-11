@@ -98,6 +98,28 @@ struct ReadingPane: View {
                 .animation(Moves.snappy(reduce: reduceMotion), value: activeKey)
             }
         }
+        // The Label Picker for the open email, anchored under the toolbar Labels button or the + Label chip.
+        .overlayPreferenceValue(LabelPickerAnchorKey.self) { anchors in
+            GeometryReader { proxy in
+                let activeKey = (model.labelPickerKey != nil && model.labelPickerKey == model.openKey) ? model.labelPickerKey : nil
+                ZStack(alignment: .topLeading) {
+                    if let key = activeKey {
+                        let preferred = anchors[model.labelPickerAnchor] ?? anchors["toolbar"] ?? anchors["bar"]
+                        let rect = preferred.map { proxy[$0] } ?? CGRect(x: proxy.size.width - MailLabelPicker.width - Edge.gutter, y: Space.m, width: 0, height: Height.regular)
+                        FloatingMenuHost(
+                            anchor: rect,
+                            container: proxy.size,
+                            width: MailLabelPicker.width,
+                            initialHeight: 280,
+                            dismiss: { model.closeLabelPicker() }
+                        ) {
+                            MailLabelPicker(model: model, threadKey: key)
+                        }
+                    }
+                }
+                .animation(Moves.snappy(reduce: reduceMotion), value: activeKey)
+            }
+        }
         // Send later's menu, by the clock beside Send in the reply or the new email.
         .sendLaterMenu(model: model)
         // Quick Look, opened only by a click on a file.
@@ -180,6 +202,11 @@ struct ReadingPane: View {
                 if model.canRemind(row.id) || model.followUp(row.id) != nil {
                     FollowUpToolButton(model: model, key: row.id, compact: !words).disabled(busy)
                 }
+                ToolButton(title: "Labels", icon: "tag", key: "L", compact: !words) {
+                    if model.labelPickerKey == row.id { model.closeLabelPicker() } else { model.openLabelPicker(for: row.id, anchor: "toolbar") }
+                }
+                .disabled(busy)
+                .anchorPreference(key: LabelPickerAnchorKey.self, value: .bounds) { ["toolbar": $0] }
                 if row.link == nil {
                     // One click makes the task from the brief. Holding Option opens the form to change it first.
                     ToolButton(title: model.addingTask ? Verb.adding : Verb.addTask, icon: "checkmark.circle", key: "T", compact: !words,
@@ -274,6 +301,8 @@ struct EmailView: View {
                            on: row.thread.isStarred, onColour: ink.amber) { Task { await model.toggleStar() } }
                     .padding(.trailing, -(Height.compact - IconSize.control) / 2)
             }
+
+            MailLabelBar(model: model, row: row).padding(.top, Space.s)
 
             fromLines.padding(.top, Space.s)
             UnsubscribeLine(model: model, row: row).padding(.top, Space.xs)

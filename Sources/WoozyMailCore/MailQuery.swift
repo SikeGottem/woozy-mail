@@ -56,19 +56,23 @@ public struct MailQuery: Equatable, Sendable {
     public var newerThanDays: Int?
     public var inBoxes: Set<Box> = []
     public var notInBoxes: Set<Box> = []
-    /// Gmail operators this cannot honour (label:, OR, cc:, larger:…), as typed.
+    /// `label:work` or `label:"Tax 2026"` — matches label ID or label name (case/diacritic insensitive).
+    public var labels: [String] = []
+    /// `-label:receipts` — excludes threads carrying this label.
+    public var excludedLabels: [String] = []
+    /// Gmail operators this cannot honour (category:, OR, cc:, larger:…), as typed.
     public var unsupported: [String] = []
 
     public init() {}
 
     /// Gmail's own operators that mean something this reader cannot check. Any other "word:word" is a plain word.
     private static let gmailOnly: Set<String> = [
-        "label", "category", "filename", "cc", "bcc", "list", "larger", "smaller", "size", "deliveredto", "rfc822msgid",
+        "category", "filename", "cc", "bcc", "list", "larger", "smaller", "size", "deliveredto", "rfc822msgid",
         "older", "newer", "older_than", "around", "has", "is", "in",
     ]
 
     /// Every key this reads, and Gmail's ones it cannot.
-    private static let known = gmailOnly.union(["from", "to", "subject", "before", "after", "newer_than"])
+    private static let known = gmailOnly.union(["from", "to", "subject", "before", "after", "newer_than", "label"])
 
     public init(_ raw: String) {
         for token in Self.tokens(raw) { take(token) }
@@ -143,6 +147,8 @@ public struct MailQuery: Equatable, Sendable {
             if let box = Box(rawValue: lower) ?? (lower == "bin" ? .trash : nil) {
                 if negated { notInBoxes.insert(box) } else { inBoxes.insert(box) }
             } else { unsupported.append(typed) }
+        case ("label", false): labels.append(value)
+        case ("label", true): excludedLabels.append(value)
         default:
             if token.negated || Self.known.contains(key) {
                 unsupported.append(typed)
@@ -187,12 +193,31 @@ public struct MailQuery: Equatable, Sendable {
     /// True when one message of the thread meets every message-level term (Gmail's way: from:, to:, subject:, dates, words and
     /// sent-ness are all about the same message) and the thread meets the rest. `inInbox` is nil when that is not known, and
     /// then in:inbox and -in:inbox are not checked. `alsoText` is extra text a word may be found in (a brief, an account name).
-    public func matches(_ thread: MailThread, inInbox: Bool?, now: Date, alsoText: String = "") -> Bool {
+    /// `labelNamesByID` maps provider label IDs on this account to display names for `label:` / `-label:` matching.
+    public func matches(
+        _ thread: MailThread,
+        inInbox: Bool?,
+        now: Date,
+        alsoText: String = "",
+        labelNamesByID: [String: String] = [:]
+    ) -> Bool {
         guard unsupported.isEmpty, !isEmpty else { return false }
         if let unread, thread.isUnread != unread { return false }
         if starred && !thread.isStarred { return false }
         if important && !thread.isImportant { return false }
         if hasAttachment && !thread.hasAttachments { return false }
+        if !labels.isEmpty {
+            let hasAllLabels = labels.allSatisfy { needle in
+                thread.labelIDs.contains { Self.labelMatches(id: $0, name: labelNamesByID[$0], needle: needle) }
+            }
+            if !hasAllLabels { return false }
+        }
+        if !excludedLabels.isEmpty {
+            let hasExcludedLabel = excludedLabels.contains { needle in
+                thread.labelIDs.contains { Self.labelMatches(id: $0, name: labelNamesByID[$0], needle: needle) }
+            }
+            if hasExcludedLabel { return false }
+        }
         if let inInbox {
             if inBoxes.contains(.inbox) && !inInbox { return false }
             if inBoxes.contains(.archive) && inInbox { return false }
@@ -221,6 +246,20 @@ public struct MailQuery: Equatable, Sendable {
     /// Case and accents don't matter: "cafe" finds "Café".
     public static func found(_ needle: String, in haystack: String) -> Bool {
         haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
+    private static func normalizeLabelToken(_ raw: String) -> String {
+        raw.replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "/", with: "-")
+    }
+
+    private static func labelMatches(id: String, name: String?, needle: String) -> Bool {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        if id.caseInsensitiveCompare(needle) == .orderedSame { return true }
+        let normNeedle = normalizeLabelToken(needle)
+        if normalizeLabelToken(id).compare(normNeedle, options: options) == .orderedSame { return true }
+        guard let name, !name.isEmpty else { return false }
+        if name.compare(needle, options: options) == .orderedSame { return true }
+        return normalizeLabelToken(name).compare(normNeedle, options: options) == .orderedSame
     }
 
     private static func text(_ address: MailAddress) -> String { "\(address.name ?? "") \(address.email)" }

@@ -895,4 +895,220 @@ describe('BridgeClient & Swift RPC Contract Reconciliation', () => {
       type: 'printEmail',
     });
   });
+
+  it('supports mail.labels.* 5-RPC contract, DemoBridgeAdapter round-trips with labelUnreadCounts, and enforces -32022 SAFETY_VIOLATION pre-flight guard', async () => {
+    // 1. Electron preload wire test + defense-in-depth -32022 guard (0 IPC calls for TRASH/SPAM/DRAFT/delete/trash)
+    const rpcSpy = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'system.hello') return MOCK_LIVE_HELLO;
+      if (method === 'mail.labels.list') {
+        return {
+          labels: [
+            {
+              id: 'Label_1',
+              accountId: 'studio@woozy.example',
+              key: 'studio@woozy.example/Label_1',
+              name: 'Clients',
+              colorHex: '#4986e7',
+              kind: 'user',
+              isLocalOnly: false,
+            },
+          ],
+          counts: { 'studio@woozy.example/Label_1': 2 },
+          unreadCounts: { 'studio@woozy.example/Label_1': 1 },
+        };
+      }
+      if (method === 'mail.labels.create') {
+        return {
+          label: {
+            id: 'Label_2',
+            accountId: String(params.accountId),
+            key: `${String(params.accountId)}/Label_2`,
+            name: String(params.name),
+            colorHex: (params.colorHex as string | null) ?? null,
+            kind: 'user',
+            isLocalOnly: false,
+          },
+        };
+      }
+      if (method === 'mail.labels.update') {
+        return {
+          label: {
+            id: String(params.labelId),
+            accountId: String(params.accountId),
+            key: `${String(params.accountId)}/${String(params.labelId)}`,
+            name: String(params.name),
+            colorHex: (params.colorHex as string | null) ?? null,
+            kind: 'user',
+            isLocalOnly: false,
+          },
+        };
+      }
+      if (method === 'mail.labels.apply') {
+        return {
+          threadKey: String(params.threadKey),
+          labelIds: Array.isArray(params.addLabelIds) ? (params.addLabelIds as string[]) : [],
+        };
+      }
+      if (method === 'mail.labels.threads') {
+        return {
+          labelKey: `${String(params.accountId)}/${String(params.labelId)}`,
+          rows: [],
+        };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: rpcSpy as WoozyPreloadApi['rpc'],
+    };
+
+    const electronClient = new BridgeClient({ preferredMode: 'electron', preload });
+    await electronClient.connect();
+    rpcSpy.mockClear();
+
+    // Hard safety guard: mail.delete, mail.trash, and TRASH/SPAM/DRAFT label mutations MUST reject with -32022 BEFORE reaching preload.rpc
+    await expect(electronClient.rpc('mail.delete', { threadKey: 'studio@woozy.example/nadia' })).rejects.toMatchObject({
+      code: RPC_ERROR_CODE.SAFETY_VIOLATION,
+      errorType: 'SAFETY_VIOLATION',
+    });
+    await expect(electronClient.rpc('mail.trash', { threadKey: 'studio@woozy.example/nadia' })).rejects.toMatchObject({
+      code: RPC_ERROR_CODE.SAFETY_VIOLATION,
+      errorType: 'SAFETY_VIOLATION',
+    });
+    for (const forbidden of ['TRASH', 'trash', 'SPAM', 'DRAFT', 'BIN', '\\Deleted', 'Deleted Items']) {
+      await expect(
+        electronClient.mail.labelsApply({
+          threadKey: 'studio@woozy.example/nadia',
+          addLabelIds: [forbidden],
+        })
+      ).rejects.toMatchObject({
+        code: RPC_ERROR_CODE.SAFETY_VIOLATION,
+        errorType: 'SAFETY_VIOLATION',
+      });
+      await expect(
+        electronClient.mail.labelsApply({
+          threadKey: 'studio@woozy.example/nadia',
+          removeLabelIds: [forbidden],
+        })
+      ).rejects.toMatchObject({
+        code: RPC_ERROR_CODE.SAFETY_VIOLATION,
+        errorType: 'SAFETY_VIOLATION',
+      });
+    }
+    await expect(
+      electronClient.mail.labelsCreate({ accountId: 'studio@woozy.example', name: 'Trash' })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.SAFETY_VIOLATION });
+    await expect(
+      electronClient.mail.labelsUpdate({
+        accountId: 'studio@woozy.example',
+        labelId: 'TRASH',
+        name: 'Nope',
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.SAFETY_VIOLATION });
+    await expect(
+      electronClient.mail.labelsThreads({ accountId: 'studio@woozy.example', labelId: 'SPAM' })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.SAFETY_VIOLATION });
+    expect(rpcSpy).toHaveBeenCalledTimes(0);
+
+    // Legitimate 5 RPC calls dispatch exact BridgeServer.swift method names
+    const listed = await electronClient.mail.labelsList('studio@woozy.example');
+    expect(listed.labels).toHaveLength(1);
+    expect(listed.unreadCounts?.['studio@woozy.example/Label_1']).toBe(1);
+
+    const created = await electronClient.mail.labelsCreate({
+      accountId: 'studio@woozy.example',
+      name: 'Q4 Budget',
+      colorHex: '#16a766',
+    });
+    expect(created.label.name).toBe('Q4 Budget');
+
+    const updated = await electronClient.mail.labelsUpdate({
+      accountId: 'studio@woozy.example',
+      labelId: 'Label_2',
+      name: 'FY26 Budget',
+      colorHex: '#eaa041',
+    });
+    expect(updated.label.name).toBe('FY26 Budget');
+
+    const applied = await electronClient.mail.labelsApply({
+      threadKey: 'studio@woozy.example/nadia',
+      addLabelIds: ['Label_2'],
+      removeLabelIds: [],
+    });
+    expect(applied.labelIds).toEqual(['Label_2']);
+
+    const threadsRes = await electronClient.mail.labelsThreads({
+      accountId: 'studio@woozy.example',
+      labelId: 'Label_2',
+      limit: 25,
+    });
+    expect(threadsRes.labelKey).toBe('studio@woozy.example/Label_2');
+    expect(rpcSpy.mock.calls.map((c) => c[0])).toEqual([
+      'mail.labels.list',
+      'mail.labels.create',
+      'mail.labels.update',
+      'mail.labels.apply',
+      'mail.labels.threads',
+    ]);
+    electronClient.dispose();
+
+    // 2. DemoBridgeAdapter full round-trip including labelCounts & labelUnreadCounts
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    const snap = await demoClient.mail.snapshot({ includeArchived: true });
+    expect(snap.labels?.length).toBeGreaterThanOrEqual(6);
+    expect(snap.labelCounts?.['studio@woozy.example/Label_clients']).toBe(2);
+    expect(snap.labelUnreadCounts?.['studio@woozy.example/Label_clients']).toBe(2);
+
+    // Mark Nadia read -> unread count for Clients drops from 2 to 1 while total stays 2
+    await demoClient.mail.markRead('studio@woozy.example/nadia');
+    const afterRead = await demoClient.mail.labelsList('studio@woozy.example');
+    expect(afterRead.counts['studio@woozy.example/Label_clients']).toBe(2);
+    expect(afterRead.unreadCounts?.['studio@woozy.example/Label_clients']).toBe(1);
+
+    // Create + apply + query threads + update in demo mode
+    const demoNew = await demoClient.mail.labelsCreate({
+      accountId: 'studio@woozy.example',
+      name: 'Priority VIP',
+      colorHex: '#cc3a21',
+    });
+    const demoApplied = await demoClient.mail.labelsApply({
+      threadKey: 'studio@woozy.example/fernhill',
+      addLabelIds: [demoNew.label.id],
+    });
+    expect(demoApplied.labelIds).toContain(demoNew.label.id);
+
+    const demoThreads = await demoClient.mail.labelsThreads({
+      accountId: 'studio@woozy.example',
+      labelId: demoNew.label.id,
+    });
+    expect(demoThreads.rows.map((r) => r.id)).toEqual(['studio@woozy.example/fernhill']);
+
+    const demoUpdated = await demoClient.mail.labelsUpdate({
+      accountId: 'studio@woozy.example',
+      labelId: demoNew.label.id,
+      name: 'VIP Clients',
+      colorHex: '#653e9b',
+    });
+    expect(demoUpdated.label.name).toBe('VIP Clients');
+    expect(demoUpdated.label.colorHex).toBe('#653e9b');
+
+    // DemoBridgeAdapter directly also rejects TRASH/SPAM/DRAFT with -32022
+    const directDemo = new DemoBridgeAdapter();
+    await expect(
+      directDemo.rpc('mail.labels.apply', {
+        threadKey: 'studio@woozy.example/nadia',
+        addLabelIds: ['TRASH'],
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.SAFETY_VIOLATION });
+    await expect(
+      directDemo.rpc('mail.labels.apply', {
+        threadKey: 'studio@woozy.example/nadia',
+        addLabelIds: ['INBOX'],
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.INVALID_PARAMS });
+
+    demoClient.dispose();
+    directDemo.dispose();
+  });
 });

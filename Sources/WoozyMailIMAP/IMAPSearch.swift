@@ -9,10 +9,15 @@ enum SearchAtom: Equatable {
 }
 
 enum IMAPSearch {
-    /// True when IMAP can answer the search as asked. Gmail's labels, categories and is:important have no IMAP form, so such a
-    /// search finds nothing here rather than everything; nor does one with nothing to look for.
+    /// True when IMAP can answer the search as asked. Gmail's categories, `is:important`, and user labels (`label:` / `-label:`)
+    /// have no reliable server-side IMAP SEARCH form (IMAP user labels live in Woozy's local store with optional custom keywords),
+    /// so those queries defer cleanly to local filtering rather than issuing a misleading remote IMAP SEARCH.
     static func canAnswer(_ query: MailQuery) -> Bool {
-        query.unsupported.isEmpty && !query.isEmpty && !query.important
+        query.unsupported.isEmpty
+            && !query.isEmpty
+            && !query.important
+            && query.labels.isEmpty
+            && query.excludedLabels.isEmpty
     }
 
     /// Inbox, Archive and Sent, narrowed by in: and -in:. Two different in: places name a message in both, which no IMAP

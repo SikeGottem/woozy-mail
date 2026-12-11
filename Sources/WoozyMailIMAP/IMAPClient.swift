@@ -43,6 +43,8 @@ final class IMAPClient: @unchecked Sendable {
     private var tag = 0
     private var selected: (name: String, readOnly: Bool, info: MailboxInfo)?
     var selectedMailbox: String? { selected?.name }
+    /// Whether the server's most recently inspected mailbox advertised `PERMANENTFLAGS (\*)`.
+    private(set) var lastKnownSupportsCustomKeywords: Bool?
     /// True when the server's greeting said the session is already signed in (PREAUTH over TLS).
     private var preauthenticated = false
 
@@ -71,6 +73,8 @@ final class IMAPClient: @unchecked Sendable {
         var exists: Int
         var uidValidity: Int
         var uidNext: Int?
+        var permanentFlags: Set<String> = []
+        var supportsCustomKeywords: Bool { permanentFlags.contains("\\*") }
     }
 
     private init(settings: ServerSettings, connection: SecureConnection) {
@@ -417,6 +421,11 @@ final class IMAPClient: @unchecked Sendable {
         let result = try await command([.text(readOnly ? "EXAMINE " : "SELECT ")] + mailboxArgument(mailbox))
         let info = Self.mailboxInfo(result)
         selected = (mailbox, readOnly, info)
+        if !readOnly {
+            lastKnownSupportsCustomKeywords = info.supportsCustomKeywords
+        } else if info.supportsCustomKeywords {
+            lastKnownSupportsCustomKeywords = true
+        }
         return info
     }
 
@@ -448,8 +457,10 @@ final class IMAPClient: @unchecked Sendable {
             if response.kind == "EXISTS", let n = response.number { info.exists = n }
             if let value = code("UIDVALIDITY", in: response.line) { info.uidValidity = value }
             if let value = code("UIDNEXT", in: response.line) { info.uidNext = value }
+            if let flags = permanentFlags(in: response.line) { info.permanentFlags = flags }
         }
         if let value = code("UIDVALIDITY", in: result.text) { info.uidValidity = value }
+        if let flags = permanentFlags(in: result.text) { info.permanentFlags = flags }
         return info
     }
 
@@ -457,6 +468,20 @@ final class IMAPClient: @unchecked Sendable {
         guard let range = line.range(of: "[\(name) ", options: .caseInsensitive) else { return nil }
         let rest = line[range.upperBound...].prefix { $0.isNumber }
         return Int(rest)
+    }
+
+    /// Parses `[PERMANENTFLAGS (...)]` from a SELECT/EXAMINE status line into its flag tokens.
+    private static func permanentFlags(in line: String) -> Set<String>? {
+        guard let start = line.range(of: "[PERMANENTFLAGS", options: .caseInsensitive) else { return nil }
+        let after = line[start.upperBound...]
+        guard let closeBracket = after.firstIndex(of: "]") else { return nil }
+        let inside = after[..<closeBracket]
+        guard let openParen = inside.firstIndex(of: "("),
+              let closeParen = inside[openParen...].firstIndex(of: ")"),
+              openParen < closeParen else { return nil }
+        let body = inside[inside.index(after: openParen)..<closeParen]
+        let tokens = body.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        return Set(tokens)
     }
 
     /// Makes a mailbox. `mailbox` is a plain name, encoded here.
@@ -489,6 +514,21 @@ final class IMAPClient: @unchecked Sendable {
     func store(_ uids: [Int], _ change: String) async throws {
         guard !uids.isEmpty else { return }
         try await command([.text("UID STORE \(Self.set(uids)) \(change)")])
+    }
+
+    /// Adds and/or removes custom `$woozy_*` keywords via `UID STORE ... +FLAGS.SILENT` / `-FLAGS.SILENT`.
+    /// Unconditionally validates every keyword via `IMAPKeyword.validate` so `\Deleted` and system flags
+    /// can never be sent through the label mutation path.
+    func storeKeywords(_ uids: [Int], add: [String], remove: [String]) async throws {
+        guard !uids.isEmpty else { return }
+        let safeAdd = try add.map(IMAPKeyword.validate)
+        let safeRemove = try remove.map(IMAPKeyword.validate)
+        if !safeAdd.isEmpty {
+            try await store(uids, "+FLAGS.SILENT (\(safeAdd.joined(separator: " ")))")
+        }
+        if !safeRemove.isEmpty {
+            try await store(uids, "-FLAGS.SILENT (\(safeRemove.joined(separator: " ")))")
+        }
     }
 
     /// Moves messages to another mailbox. With MOVE it is one step. Without it, only with UIDPLUS: copy, mark just those
@@ -551,4 +591,126 @@ final class IMAPClient: @unchecked Sendable {
 
     static func set(_ uids: [Int]) -> String { uids.sorted().map(String.init).joined(separator: ",") }
     static func isSet(_ set: String) -> Bool { set.range(of: #"^[0-9:*,]+$"#, options: .regularExpression) != nil }
+}
+
+/// Safe RFC 3501 IMAP custom keyword validation and deterministic `$woozy_*` encoding.
+/// Rejects `\Deleted`, system flags (`\Seen`, `\Flagged`, `\Draft`, `\Answered`), leading `\`,
+/// whitespace, parentheses, and any non-`ATOM-CHAR` scalar.
+enum IMAPKeyword {
+    static let prefix = "$woozy_"
+    static let maxLength = 48
+
+    private static let blockedSystemFlags: Set<String> = [
+        "\\deleted", "\\seen", "\\flagged", "\\draft", "\\answered", "\\recent", "\\*",
+    ]
+
+    /// Strict RFC 3501 §9 `ATOM-CHAR`: printable ASCII (`0x21...0x7E`) excluding `atom-specials`
+    /// `(`, `)`, `{`, `%`, `*`, `"`, `\`, and `]`.
+    static func isAtomChar(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        guard v >= 0x21 && v <= 0x7E else { return false }
+        switch v {
+        case 0x28, 0x29, 0x7B, 0x25, 0x2A, 0x22, 0x5C, 0x5D:
+            return false
+        default:
+            return true
+        }
+    }
+
+    /// True when `raw` is a valid, safe `$woozy_*` IMAP custom keyword atom.
+    static func isValidWoozyKeyword(_ raw: String) -> Bool {
+        guard raw.count > prefix.count, raw.count <= maxLength else { return false }
+        guard raw.hasPrefix(prefix), !raw.hasPrefix("\\") else { return false }
+        guard !blockedSystemFlags.contains(raw.lowercased()) else { return false }
+        guard !MailLabelSafety.isForbiddenSafetyLabel(raw), !MailLabelSafety.isSystemLabelID(raw) else { return false }
+        return raw.unicodeScalars.allSatisfy(isAtomChar)
+    }
+
+    /// Validates an existing `$woozy_*` keyword for IMAP `STORE`.
+    /// Throws `MailLabelSafetyError` for forbidden labels (`\Deleted`, `TRASH`, `SPAM`, `DRAFT`, etc.),
+    /// or `MailError` for any other invalid/non-atom keyword.
+    static func validate(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmed) || trimmed.lowercased() == "\\deleted" {
+            throw MailLabelSafetyError(
+                "Woozy Mail never sets \\Deleted or Trash/Spam/Draft flags via labels.",
+                forbiddenLabelID: trimmed
+            )
+        }
+        guard raw == trimmed else {
+            throw MailError("IMAP keyword cannot contain leading or trailing whitespace.")
+        }
+        guard !raw.hasPrefix("\\"), !blockedSystemFlags.contains(raw.lowercased()) else {
+            throw MailError("System IMAP flag '\(raw)' cannot be modified as a user label.")
+        }
+        guard isValidWoozyKeyword(raw) else {
+            throw MailError("'\(raw)' is not a valid Woozy IMAP keyword.")
+        }
+        return raw
+    }
+
+    /// Encodes a label ID into a safe `$woozy_*` IMAP keyword atom, strictly checking RFC 3501 `ATOM-CHAR`.
+    /// Rejects `\Deleted`, system flags, leading `\`, whitespace, parentheses, and non-atom characters.
+    static func encode(labelID: String) throws -> String {
+        let trimmed = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw MailError("IMAP keyword cannot be empty.")
+        }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmed) || trimmed.lowercased() == "\\deleted" {
+            throw MailLabelSafetyError(
+                "Woozy Mail never encodes \\Deleted or Trash/Spam/Draft as an IMAP keyword.",
+                forbiddenLabelID: trimmed
+            )
+        }
+        guard labelID == trimmed else {
+            throw MailError("IMAP keyword cannot contain whitespace.")
+        }
+        guard !trimmed.hasPrefix("\\"), !blockedSystemFlags.contains(trimmed.lowercased()) else {
+            throw MailError("System IMAP flag '\(trimmed)' cannot be encoded as a keyword.")
+        }
+        guard !MailLabelSafety.isSystemLabelID(trimmed) else {
+            throw MailError("System label '\(trimmed)' cannot be encoded as a keyword.")
+        }
+        guard trimmed.unicodeScalars.allSatisfy(isAtomChar) else {
+            throw MailError("IMAP keyword contains invalid RFC 3501 characters.")
+        }
+        if trimmed.hasPrefix(prefix) {
+            return try validate(trimmed)
+        }
+        let bodyLimit = maxLength - prefix.count
+        let body = String(trimmed.prefix(bodyLimit))
+        guard !body.isEmpty else {
+            throw MailError("IMAP keyword cannot be empty.")
+        }
+        return try validate(prefix + body)
+    }
+
+    /// Generates a deterministic, RFC 3501-safe `$woozy_<slug>_<shortHash>` ID from a validated label name.
+    static func makeID(forName name: String) throws -> String {
+        let clean = try MailLabelSafety.validateLabelName(name)
+        let slug = slugify(clean)
+        let hash = String(IMAPProvider.shortHash(clean.lowercased()).prefix(8))
+        let maxSlug = maxLength - prefix.count - 1 - hash.count
+        let clippedSlug = String(slug.prefix(maxSlug))
+        let candidate = clippedSlug.isEmpty ? "\(prefix)\(hash)" : "\(prefix)\(clippedSlug)_\(hash)"
+        return try validate(candidate)
+    }
+
+    private static func slugify(_ name: String) -> String {
+        var out = ""
+        var lastWasUnderscore = false
+        for scalar in name.lowercased().unicodeScalars {
+            let v = scalar.value
+            let isAlphaNum = (v >= 0x61 && v <= 0x7A) || (v >= 0x30 && v <= 0x39)
+            if isAlphaNum {
+                out.unicodeScalars.append(scalar)
+                lastWasUnderscore = false
+            } else if !out.isEmpty && !lastWasUnderscore {
+                out.append("_")
+                lastWasUnderscore = true
+            }
+        }
+        while out.hasSuffix("_") { out.removeLast() }
+        return out
+    }
 }

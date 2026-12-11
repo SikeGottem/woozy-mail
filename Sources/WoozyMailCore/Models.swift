@@ -130,12 +130,15 @@ public struct MailThread: Codable, Hashable, Identifiable, Sendable {
     public var isStarred: Bool
     /// Marked important by Gmail. Kept so the Important list can show what this Mac already has before Gmail is asked.
     public var isImportant: Bool
+    /// User-managed label IDs applied to this thread, normalized and sorted (system labels excluded).
+    public var labelIDs: [String]
 
     public init(id: String, accountID: String, subject: String, messages: [MailMessage], isUnread: Bool = false,
-                isBulk: Bool = false, webURL: URL? = nil, isStarred: Bool = false, isImportant: Bool = false) {
+                isBulk: Bool = false, webURL: URL? = nil, isStarred: Bool = false, isImportant: Bool = false,
+                labelIDs: [String] = []) {
         self.id = id; self.accountID = accountID; self.subject = subject; self.messages = messages
         self.isUnread = isUnread; self.isBulk = isBulk; self.webURL = webURL; self.isStarred = isStarred
-        self.isImportant = isImportant
+        self.isImportant = isImportant; self.labelIDs = MailLabelSafety.normalizeUserLabelIDs(labelIDs)
     }
 
     /// True when any message carries a file.
@@ -164,6 +167,9 @@ extension MailThread {
         webURL = try c.decodeIfPresent(URL.self, forKey: .webURL)
         isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
         isImportant = try c.decodeIfPresent(Bool.self, forKey: .isImportant) ?? false
+        labelIDs = MailLabelSafety.normalizeUserLabelIDs(
+            try c.decodeIfPresent([String].self, forKey: .labelIDs) ?? []
+        )
     }
 }
 
@@ -709,9 +715,17 @@ public struct InboxSnapshot: Hashable, Sendable {
     public var olderNotFetched: Int
     /// Every "Remind me if no reply" kept on this Mac, waiting or come back, by thread key: also those on mail out of the inbox.
     public var followUps: [String: FollowUp] = [:]
+    /// All known user labels across connected accounts, sorted by account and name.
+    public var labels: [MailLabel] = []
+    /// Total known threads bearing each label, keyed by `MailLabel.key` ("<accountID>/<id>").
+    public var labelCounts: [String: Int] = [:]
+    /// Unread threads bearing each label, keyed by `MailLabel.key` ("<accountID>/<id>").
+    public var labelUnreadCounts: [String: Int] = [:]
     public init(rows: [InboxRow] = [], engine: EngineStatus = .ready, lastSync: Date? = nil, readUpTo: Date? = nil, accountErrors: [String: String] = [:],
-                snoozed: [InboxRow] = [], olderNotFetched: Int = 0) {
+                snoozed: [InboxRow] = [], olderNotFetched: Int = 0, labels: [MailLabel] = [], labelCounts: [String: Int] = [:],
+                labelUnreadCounts: [String: Int] = [:]) {
         self.rows = rows; self.engine = engine; self.lastSync = lastSync; self.readUpTo = readUpTo; self.accountErrors = accountErrors
         self.snoozed = snoozed; self.olderNotFetched = olderNotFetched
+        self.labels = labels; self.labelCounts = labelCounts; self.labelUnreadCounts = labelUnreadCounts
     }
 }

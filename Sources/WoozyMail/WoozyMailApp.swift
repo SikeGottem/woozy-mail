@@ -234,6 +234,7 @@ struct WoozyMailApp: App {
                 Divider()
                 Button("Archive") { Task { await model.archive(model.actionKey) } }.disabled(!model.canArchive)
                 Button("Snooze…") { model.snoozeFromMenu() }.disabled(!model.canSnooze)
+                Button("Labels…") { model.openLabelPicker() }.disabled(model.actionKey == nil)
                 Button(model.actionKey.flatMap(model.row)?.thread.isStarred == true ? "Remove Star" : "Star") { Task { await model.toggleStar() } }
                     .disabled(!model.canStar)
                 Button("Mark as Unread") { Task { await model.toggleUnread() } }.disabled(!model.canMarkUnread)
@@ -455,6 +456,7 @@ final class KeyMonitor {
         case "u": return .u
         case "f": return .f
         case "b": return .b
+        case "l": return .l
         case "h": return .h
         case "/": return .slash
         default: return nil

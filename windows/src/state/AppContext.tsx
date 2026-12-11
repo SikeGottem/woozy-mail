@@ -78,6 +78,7 @@ import {
   type MailBriefSingleResult,
   type MailDraftParams,
   type MailFilter,
+  type MailLabel,
   type OutlookDevicePollResult,
   type OutlookDeviceStartResult,
   type PaneBoundary,
@@ -433,6 +434,48 @@ function isMethodNotFoundRpcError(err: unknown): boolean {
   return false;
 }
 
+function normalizeInboxRowLabels(row: InboxRow): InboxRow {
+  if (Array.isArray(row.thread.labelIds)) return row;
+  return { ...row, thread: { ...row.thread, labelIds: [] } };
+}
+
+function computeUnreadCountsFromRows(rows: readonly InboxRow[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    if (!row.thread.isUnread) continue;
+    for (const lid of row.thread.labelIds ?? []) {
+      const key = `${row.account.id}/${lid}`;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+
+function computeTotalCountsFromRows(rows: readonly InboxRow[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    for (const lid of row.thread.labelIds ?? []) {
+      const key = `${row.account.id}/${lid}`;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+
+function sortMailLabels(labels: readonly MailLabel[]): MailLabel[] {
+  return [...labels].sort(
+    (a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) ||
+      a.id.localeCompare(b.id)
+  );
+}
+
 // MARK: - Context Value Shape
 
 export interface AppContextValue {
@@ -498,6 +541,32 @@ export interface AppContextValue {
   setActiveReadingPane: React.Dispatch<React.SetStateAction<ActiveReadingPane>>;
   donePromptThreadKey: string | null;
   dismissDonePrompt: () => void;
+
+  // User Email Labels State & Actions
+  userLabels: MailLabel[];
+  userLabelCounts: Record<string, number>;
+  userLabelUnreadCounts: Record<string, number>;
+  activeUserLabelKey: string | null;
+  userLabelRows: Record<string, InboxRow[]>;
+  loadingUserLabelKey: string | null;
+  labelPickerThreadKey: string | null;
+  labelPickerAnchorRect: DOMRect | null;
+  openLabelPicker: (threadKey: string, anchorRect?: DOMRect | null) => void;
+  closeLabelPicker: () => void;
+  setActiveUserLabelKey: (labelKey: string | null) => void;
+  toggleThreadLabel: (threadKey: string, label: MailLabel) => Promise<void>;
+  createUserLabel: (params: {
+    accountId: string;
+    name: string;
+    colorHex?: string | null;
+    applyToThreadKey?: string;
+  }) => Promise<MailLabel>;
+  updateUserLabel: (params: {
+    accountId: string;
+    labelId: string;
+    name: string;
+    colorHex?: string | null;
+  }) => Promise<MailLabel>;
 
   // Mail Actions
   selectThread: (threadKey: string) => Promise<void>;
@@ -989,6 +1058,16 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const [activeReadingPane, setActiveReadingPane] = useState<ActiveReadingPane>('none');
   const [donePromptThreadKey, setDonePromptThreadKey] = useState<string | null>(null);
 
+  // User Email Labels State
+  const [userLabels, setUserLabels] = useState<MailLabel[]>([]);
+  const [userLabelCounts, setUserLabelCounts] = useState<Record<string, number>>({});
+  const [userLabelUnreadCounts, setUserLabelUnreadCounts] = useState<Record<string, number>>({});
+  const [activeUserLabelKey, setActiveUserLabelKeyState] = useState<string | null>(null);
+  const [userLabelRows, setUserLabelRows] = useState<Record<string, InboxRow[]>>({});
+  const [loadingUserLabelKey, setLoadingUserLabelKey] = useState<string | null>(null);
+  const [labelPickerThreadKey, setLabelPickerThreadKey] = useState<string | null>(null);
+  const [labelPickerAnchorRect, setLabelPickerAnchorRect] = useState<DOMRect | null>(null);
+
   // Reply, Compose & Undo-Send Hold
   const [replyDraft, setReplyDraft] = useState<ActiveReplyDraft | null>(null);
   const [composeOpen, setComposeOpen] = useState(false);
@@ -1201,6 +1280,21 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   snoozedRowsRef.current = snoozedRows;
   const archivedRowsRef = useRef<InboxRow[]>(archivedRows);
   archivedRowsRef.current = archivedRows;
+  const remoteSearchRowsRef = useRef<InboxRow[] | null>(remoteSearchRows);
+  remoteSearchRowsRef.current = remoteSearchRows;
+  const userLabelsRef = useRef<MailLabel[]>(userLabels);
+  userLabelsRef.current = userLabels;
+  const userLabelCountsRef = useRef<Record<string, number>>(userLabelCounts);
+  userLabelCountsRef.current = userLabelCounts;
+  const userLabelUnreadCountsRef = useRef<Record<string, number>>(userLabelUnreadCounts);
+  userLabelUnreadCountsRef.current = userLabelUnreadCounts;
+  const activeUserLabelKeyRef = useRef<string | null>(activeUserLabelKey);
+  activeUserLabelKeyRef.current = activeUserLabelKey;
+  const userLabelRowsRef = useRef<Record<string, InboxRow[]>>(userLabelRows);
+  userLabelRowsRef.current = userLabelRows;
+  const labelFetchSeqRef = useRef(0);
+  const mailFilterRef = useRef<MailFilter>(mailFilter);
+  mailFilterRef.current = mailFilter;
   const parkedDraftsRef = useRef<Record<string, ParkedDraft>>(parkedDrafts);
   parkedDraftsRef.current = parkedDrafts;
   const stickyNoteRef = useRef<StickyNote | null>(stickyNote);
@@ -1234,10 +1328,16 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       accountErrors: Record<string, string>;
       olderNotFetched: number;
       followUps: Record<string, FollowUp>;
+      labels?: MailLabel[];
+      labelCounts?: Record<string, number>;
+      labelUnreadCounts?: Record<string, number>;
     }) => {
-      setMailRows(snap.rows);
-      setSnoozedRows(snap.snoozed);
-      if (snap.archived !== null) setArchivedRows(snap.archived);
+      const normalizedRows = snap.rows.map(normalizeInboxRowLabels);
+      const normalizedSnoozed = snap.snoozed.map(normalizeInboxRowLabels);
+      const normalizedArchived = snap.archived !== null ? snap.archived.map(normalizeInboxRowLabels) : null;
+      setMailRows(normalizedRows);
+      setSnoozedRows(normalizedSnoozed);
+      if (normalizedArchived !== null) setArchivedRows(normalizedArchived);
       setAccounts(snap.accounts);
       if (snap.contacts !== null) setContacts(snap.contacts);
       setEngineStatus(snap.engine);
@@ -1245,6 +1345,24 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       setAccountErrors(snap.accountErrors);
       setOlderNotFetched(snap.olderNotFetched);
       setFollowUps(snap.followUps);
+      if (Array.isArray(snap.labels)) {
+        setUserLabels(sortMailLabels(snap.labels));
+      }
+      const allKnownRows = [
+        ...normalizedRows,
+        ...normalizedSnoozed,
+        ...(normalizedArchived ?? archivedRowsRef.current),
+      ];
+      if (snap.labelCounts !== undefined) {
+        setUserLabelCounts(snap.labelCounts);
+      } else if (Array.isArray(snap.labels)) {
+        setUserLabelCounts(computeTotalCountsFromRows(allKnownRows));
+      }
+      if (snap.labelUnreadCounts !== undefined) {
+        setUserLabelUnreadCounts(snap.labelUnreadCounts);
+      } else if (Array.isArray(snap.labels)) {
+        setUserLabelUnreadCounts(computeUnreadCountsFromRows(allKnownRows));
+      }
     },
     []
   );
@@ -2207,13 +2325,49 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         });
         // UX-044: ignore stale responses if the user navigated to another thread while loading.
         if (seq !== selectThreadSeqRef.current) return;
-        setOpenThreadDetail(detail);
-        if (preferences.marksReadOnOpen && detail.row.thread.isUnread) {
+        const normalizedDetail: ThreadDetailResponse = {
+          ...detail,
+          row: normalizeInboxRowLabels(detail.row),
+        };
+        setOpenThreadDetail(normalizedDetail);
+        if (preferences.marksReadOnOpen && normalizedDetail.row.thread.isUnread) {
+          const labelIds = normalizedDetail.row.thread.labelIds ?? [];
+          const accId = normalizedDetail.row.account.id;
           setMailRows((prev) =>
             prev.map((r) =>
               r.id === threadKey ? { ...r, thread: { ...r.thread, isUnread: false } } : r
             )
           );
+          setOpenThreadDetail((d) =>
+            d && d.row.id === threadKey
+              ? { ...d, row: { ...d.row, thread: { ...d.row.thread, isUnread: false } } }
+              : d
+          );
+          if (labelIds.length > 0) {
+            setUserLabelRows((prev) => {
+              let changed = false;
+              const next: Record<string, InboxRow[]> = {};
+              for (const [k, rows] of Object.entries(prev)) {
+                const updated = rows.map((r) => {
+                  if (r.id === threadKey && r.thread.isUnread) {
+                    changed = true;
+                    return { ...r, thread: { ...r.thread, isUnread: false } };
+                  }
+                  return r;
+                });
+                next[k] = updated;
+              }
+              return changed ? next : prev;
+            });
+            setUserLabelUnreadCounts((prev) => {
+              const next = { ...prev };
+              for (const lid of labelIds) {
+                const lkey = `${accId}/${lid}`;
+                next[lkey] = Math.max(0, (next[lkey] ?? 0) - 1);
+              }
+              return next;
+            });
+          }
           void client.mail.markRead(threadKey);
         }
       } catch (err) {
@@ -2438,40 +2592,360 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     }
   }, [client, pushToast]);
 
+  const findRowEverywhere = useCallback((threadKey: string): InboxRow | undefined => {
+    const inMain =
+      mailRowsRef.current.find((r) => r.id === threadKey) ??
+      snoozedRowsRef.current.find((r) => r.id === threadKey) ??
+      archivedRowsRef.current.find((r) => r.id === threadKey) ??
+      remoteSearchRowsRef.current?.find((r) => r.id === threadKey) ??
+      (openThreadDetailRef.current?.row.id === threadKey
+        ? openThreadDetailRef.current.row
+        : undefined);
+    if (inMain) return inMain;
+    for (const rows of Object.values(userLabelRowsRef.current)) {
+      const hit = rows.find((r) => r.id === threadKey);
+      if (hit) return hit;
+    }
+    return undefined;
+  }, []);
+
   const markThreadRead = useCallback(
     async (threadKey: string) => {
-      const prev = mailRows;
-      setMailRows((rows) =>
+      const prevMail = mailRowsRef.current;
+      const prevSnoozed = snoozedRowsRef.current;
+      const prevArchived = archivedRowsRef.current;
+      const prevDetail = openThreadDetailRef.current;
+      const prevUserLabelRows = userLabelRowsRef.current;
+      const prevUnreadCounts = userLabelUnreadCountsRef.current;
+      const targetRow = findRowEverywhere(threadKey);
+      const wasUnread = Boolean(targetRow?.thread.isUnread);
+      const labelIds = targetRow?.thread.labelIds ?? [];
+      const accId = targetRow?.account.id;
+
+      const patchList = (rows: InboxRow[]): InboxRow[] =>
         rows.map((r) =>
           r.id === threadKey ? { ...r, thread: { ...r.thread, isUnread: false } } : r
-        )
-      );
+        );
+      setMailRows(patchList);
+      setSnoozedRows(patchList);
+      setArchivedRows(patchList);
+      if (prevDetail?.row.id === threadKey) {
+        setOpenThreadDetail((d) =>
+          d && d.row.id === threadKey
+            ? { ...d, row: { ...d.row, thread: { ...d.row.thread, isUnread: false } } }
+            : d
+        );
+      }
+      setUserLabelRows((prev) => {
+        const next: Record<string, InboxRow[]> = {};
+        for (const [k, rows] of Object.entries(prev)) next[k] = patchList(rows);
+        return next;
+      });
+      if (wasUnread && accId && labelIds.length > 0) {
+        setUserLabelUnreadCounts((prev) => {
+          const next = { ...prev };
+          for (const lid of labelIds) {
+            const lkey = `${accId}/${lid}`;
+            next[lkey] = Math.max(0, (next[lkey] ?? 0) - 1);
+          }
+          return next;
+        });
+      }
       try {
         await client.mail.markRead(threadKey);
       } catch (err) {
-        setMailRows(prev);
+        setMailRows(prevMail);
+        setSnoozedRows(prevSnoozed);
+        setArchivedRows(prevArchived);
+        if (prevDetail?.row.id === threadKey) setOpenThreadDetail(prevDetail);
+        setUserLabelRows(prevUserLabelRows);
+        setUserLabelUnreadCounts(prevUnreadCounts);
         pushToast({ text: err instanceof Error ? err.message : 'Failed to mark read.', tone: 'failed' });
       }
     },
-    [client, mailRows, pushToast]
+    [client, findRowEverywhere, pushToast]
   );
 
   const markThreadUnread = useCallback(
     async (threadKey: string) => {
-      const prev = mailRows;
-      setMailRows((rows) =>
+      const prevMail = mailRowsRef.current;
+      const prevSnoozed = snoozedRowsRef.current;
+      const prevArchived = archivedRowsRef.current;
+      const prevDetail = openThreadDetailRef.current;
+      const prevUserLabelRows = userLabelRowsRef.current;
+      const prevUnreadCounts = userLabelUnreadCountsRef.current;
+      const targetRow = findRowEverywhere(threadKey);
+      const wasRead = targetRow ? !targetRow.thread.isUnread : false;
+      const labelIds = targetRow?.thread.labelIds ?? [];
+      const accId = targetRow?.account.id;
+
+      const patchList = (rows: InboxRow[]): InboxRow[] =>
         rows.map((r) =>
           r.id === threadKey ? { ...r, thread: { ...r.thread, isUnread: true } } : r
-        )
-      );
+        );
+      setMailRows(patchList);
+      setSnoozedRows(patchList);
+      setArchivedRows(patchList);
+      if (prevDetail?.row.id === threadKey) {
+        setOpenThreadDetail((d) =>
+          d && d.row.id === threadKey
+            ? { ...d, row: { ...d.row, thread: { ...d.row.thread, isUnread: true } } }
+            : d
+        );
+      }
+      setUserLabelRows((prev) => {
+        const next: Record<string, InboxRow[]> = {};
+        for (const [k, rows] of Object.entries(prev)) next[k] = patchList(rows);
+        return next;
+      });
+      if (wasRead && accId && labelIds.length > 0) {
+        setUserLabelUnreadCounts((prev) => {
+          const next = { ...prev };
+          for (const lid of labelIds) {
+            const lkey = `${accId}/${lid}`;
+            next[lkey] = (next[lkey] ?? 0) + 1;
+          }
+          return next;
+        });
+      }
       try {
         await client.mail.markUnread(threadKey);
       } catch (err) {
-        setMailRows(prev);
+        setMailRows(prevMail);
+        setSnoozedRows(prevSnoozed);
+        setArchivedRows(prevArchived);
+        if (prevDetail?.row.id === threadKey) setOpenThreadDetail(prevDetail);
+        setUserLabelRows(prevUserLabelRows);
+        setUserLabelUnreadCounts(prevUnreadCounts);
         pushToast({ text: err instanceof Error ? err.message : 'Failed to mark unread.', tone: 'failed' });
       }
     },
-    [client, mailRows, pushToast]
+    [client, findRowEverywhere, pushToast]
+  );
+
+  // MARK: - User Email Label Actions
+
+  const openLabelPicker = useCallback((threadKey: string, anchorRect?: DOMRect | null) => {
+    setLabelPickerThreadKey(threadKey);
+    setLabelPickerAnchorRect(anchorRect ?? null);
+  }, []);
+
+  const closeLabelPicker = useCallback(() => {
+    setLabelPickerThreadKey(null);
+    setLabelPickerAnchorRect(null);
+  }, []);
+
+  const setActiveUserLabelKey = useCallback(
+    (labelKey: string | null) => {
+      const nextKey = labelKey === null || labelKey === activeUserLabelKeyRef.current ? null : labelKey;
+      setActiveUserLabelKeyState(nextKey);
+      if (!nextKey) {
+        setLoadingUserLabelKey(null);
+        return;
+      }
+      if (mailFilterRef.current === 'scheduled' || mailFilterRef.current === 'snoozed') {
+        setMailFilterState('all');
+      }
+      const matched = userLabelsRef.current.find((l) => l.key === nextKey);
+      const slashIdx = nextKey.indexOf('/');
+      const accountId = matched?.accountId ?? (slashIdx > 0 ? nextKey.slice(0, slashIdx) : '');
+      const labelId = matched?.id ?? (slashIdx > 0 ? nextKey.slice(slashIdx + 1) : '');
+      if (!accountId || !labelId) return;
+
+      const seq = ++labelFetchSeqRef.current;
+      setLoadingUserLabelKey(nextKey);
+      void client.mail
+        .labelsThreads({ accountId, labelId, limit: 50 })
+        .then((res) => {
+          if (seq !== labelFetchSeqRef.current) return;
+          setUserLabelRows((prev) => ({
+            ...prev,
+            [nextKey]: res.rows.map(normalizeInboxRowLabels),
+          }));
+        })
+        .catch(() => {
+          // Offline / cached fallback — local matching rows still render smoothly.
+        })
+        .finally(() => {
+          if (seq === labelFetchSeqRef.current) {
+            setLoadingUserLabelKey((cur) => (cur === nextKey ? null : cur));
+          }
+        });
+    },
+    [client]
+  );
+
+  const toggleThreadLabel = useCallback(
+    async (threadKey: string, label: MailLabel) => {
+      const row = findRowEverywhere(threadKey);
+      if (!row) return;
+
+      const currentIds = row.thread.labelIds ?? [];
+      const hasLabel = currentIds.includes(label.id);
+      const wasUnread = Boolean(row.thread.isUnread);
+      const addId = hasLabel ? null : label.id;
+      const removeId = hasLabel ? label.id : null;
+
+      // Surgical delta helper: mutates ONLY `label.id` against the latest row state so
+      // rapid concurrent toggles on other labels (or star/read edits) never clobber each other.
+      const applyLabelDelta = (
+        r: InboxRow,
+        addLabelId: string | null,
+        removeLabelId: string | null
+      ): InboxRow => {
+        if (r.id !== threadKey) return r;
+        const nextSet = new Set(r.thread.labelIds ?? []);
+        if (removeLabelId) nextSet.delete(removeLabelId);
+        if (addLabelId) nextSet.add(addLabelId);
+        return { ...r, thread: { ...r.thread, labelIds: Array.from(nextSet).sort() } };
+      };
+
+      const patchRow = (r: InboxRow): InboxRow => applyLabelDelta(r, addId, removeId);
+      const revertRow = (r: InboxRow): InboxRow => applyLabelDelta(r, removeId, addId);
+      const patchList = (rows: InboxRow[]): InboxRow[] => rows.map(patchRow);
+      const revertList = (rows: InboxRow[]): InboxRow[] => rows.map(revertRow);
+
+      setMailRows(patchList);
+      setSnoozedRows(patchList);
+      setArchivedRows(patchList);
+      setRemoteSearchRows((prev) => (prev ? patchList(prev) : prev));
+      setOpenThreadDetail((d) =>
+        d && d.row.id === threadKey ? { ...d, row: patchRow(d.row) } : d
+      );
+      setUserLabelRows((prev) => {
+        const next: Record<string, InboxRow[]> = {};
+        for (const [k, rows] of Object.entries(prev)) {
+          if (k === label.key) {
+            if (hasLabel) {
+              next[k] = rows.filter((r) => r.id !== threadKey);
+            } else {
+              const updated = patchRow(row);
+              const without = rows.filter((r) => r.id !== threadKey);
+              next[k] = [updated, ...without];
+            }
+          } else {
+            next[k] = patchList(rows);
+          }
+        }
+        return next;
+      });
+
+      const delta = hasLabel ? -1 : 1;
+      setUserLabelCounts((prev) => ({
+        ...prev,
+        [label.key]: Math.max(0, (prev[label.key] ?? 0) + delta),
+      }));
+      if (wasUnread) {
+        setUserLabelUnreadCounts((prev) => ({
+          ...prev,
+          [label.key]: Math.max(0, (prev[label.key] ?? 0) + delta),
+        }));
+      }
+
+      try {
+        await client.mail.labelsApply({
+          threadKey,
+          addLabelIds: hasLabel ? [] : [label.id],
+          removeLabelIds: hasLabel ? [label.id] : [],
+        });
+        pushToast({
+          text: hasLabel ? `Removed “${label.name}”` : `Added “${label.name}”`,
+          tone: 'done',
+          action: 'Undo',
+          durationMs: preferencesRef.current.undoSeconds * 1000,
+          onAction: () => {
+            void toggleThreadLabel(threadKey, label);
+          },
+        });
+      } catch (err) {
+        // Surgical rollback: revert ONLY this label's delta instead of restoring stale full-list snapshots.
+        setMailRows(revertList);
+        setSnoozedRows(revertList);
+        setArchivedRows(revertList);
+        setRemoteSearchRows((prev) => (prev ? revertList(prev) : prev));
+        setOpenThreadDetail((d) =>
+          d && d.row.id === threadKey ? { ...d, row: revertRow(d.row) } : d
+        );
+        setUserLabelRows((prev) => {
+          const next: Record<string, InboxRow[]> = {};
+          for (const [k, rows] of Object.entries(prev)) {
+            if (k === label.key) {
+              if (hasLabel) {
+                const latestRow = findRowEverywhere(threadKey) ?? row;
+                const restored = revertRow(latestRow);
+                const without = rows.filter((r) => r.id !== threadKey);
+                next[k] = [restored, ...without];
+              } else {
+                next[k] = rows.filter((r) => r.id !== threadKey);
+              }
+            } else {
+              next[k] = revertList(rows);
+            }
+          }
+          return next;
+        });
+        setUserLabelCounts((prev) => ({
+          ...prev,
+          [label.key]: Math.max(0, (prev[label.key] ?? 0) - delta),
+        }));
+        if (wasUnread) {
+          setUserLabelUnreadCounts((prev) => ({
+            ...prev,
+            [label.key]: Math.max(0, (prev[label.key] ?? 0) - delta),
+          }));
+        }
+        pushToast({
+          text: err instanceof Error ? err.message : 'Could not update label.',
+          tone: 'failed',
+        });
+      }
+    },
+    [client, findRowEverywhere, pushToast]
+  );
+
+  const createUserLabel = useCallback(
+    async (params: {
+      accountId: string;
+      name: string;
+      colorHex?: string | null;
+      applyToThreadKey?: string;
+    }): Promise<MailLabel> => {
+      const res = await client.mail.labelsCreate({
+        accountId: params.accountId,
+        name: params.name,
+        colorHex: params.colorHex ?? null,
+      });
+      const created = res.label;
+      setUserLabels((prev) => {
+        const without = prev.filter((l) => l.key !== created.key);
+        return sortMailLabels([...without, created]);
+      });
+      if (params.applyToThreadKey) {
+        await toggleThreadLabel(params.applyToThreadKey, created);
+      }
+      return created;
+    },
+    [client, toggleThreadLabel]
+  );
+
+  const updateUserLabel = useCallback(
+    async (params: {
+      accountId: string;
+      labelId: string;
+      name: string;
+      colorHex?: string | null;
+    }): Promise<MailLabel> => {
+      const res = await client.mail.labelsUpdate(params);
+      const updated = res.label;
+      setUserLabels((prev) => {
+        const without = prev.filter(
+          (l) => !(l.accountId === params.accountId && l.id === params.labelId) && l.key !== updated.key
+        );
+        return sortMailLabels([...without, updated]);
+      });
+      return updated;
+    },
+    [client]
   );
 
   const toggleStarred = useCallback(
@@ -4851,6 +5325,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const setMailFilter = useCallback(
     (filter: MailFilter) => {
       setMailFilterState(filter);
+      setActiveUserLabelKeyState(null);
       if (
         filter === 'all' ||
         filter === 'needsYou' ||
@@ -5078,6 +5553,21 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     setActiveReadingPane,
     donePromptThreadKey,
     dismissDonePrompt,
+
+    userLabels,
+    userLabelCounts,
+    userLabelUnreadCounts,
+    activeUserLabelKey,
+    userLabelRows,
+    loadingUserLabelKey,
+    labelPickerThreadKey,
+    labelPickerAnchorRect,
+    openLabelPicker,
+    closeLabelPicker,
+    setActiveUserLabelKey,
+    toggleThreadLabel,
+    createUserLabel,
+    updateUserLabel,
 
     selectThread,
     closeThread,

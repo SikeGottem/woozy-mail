@@ -481,6 +481,20 @@ export function CommandBar({
       }
 
       items.push({
+        id: 'act-labels',
+        group: 'Actions',
+        label: 'Labels…',
+        hint: 'L',
+        hintIsKeyCap: true,
+        searchText: 'labels tag categorize organize email thread',
+        icon: <MailIcon icon="tag" size={ICON_SIZE.control} color={iconColor} />,
+        run: () => {
+          app.setActivePlace('mail');
+          app.openLabelPicker(activeRow.id);
+        },
+      });
+
+      items.push({
         id: 'act-star',
         group: 'Actions',
         label: activeRow.thread.isStarred ? 'Remove star' : 'Star',
@@ -811,6 +825,25 @@ export function CommandBar({
         run: () => {
           app.setActivePlace('mail');
           app.setMailFilter(entry.filter);
+        },
+      });
+    }
+
+    // User-managed email label filter commands
+    const commandLabels = app.accountFilter
+      ? app.userLabels.filter((l) => l.accountId === app.accountFilter)
+      : app.userLabels;
+    for (const lbl of commandLabels) {
+      items.push({
+        id: `act-filter-label-${lbl.key}`,
+        group: 'Actions',
+        label: `Filter by label: ${lbl.name}`,
+        hint: app.activeUserLabelKey === lbl.key ? 'Active' : undefined,
+        searchText: `label tag filter mail ${lbl.name} ${lbl.id}`,
+        icon: <MailIcon icon="tag" size={ICON_SIZE.control} color={iconColor} />,
+        run: () => {
+          app.setActivePlace('mail');
+          app.setActiveUserLabelKey(lbl.key);
         },
       });
     }

@@ -56,6 +56,8 @@ final class SampleMailService: MailService, @unchecked Sendable {
     private var readUpTo: Date?
     private var lastSync: Date?
     private var nextTaskID = 101
+    private var userLabels: [MailLabel] = []
+    private var nextLabelNumber = 1
     private var senderRules: [String: SenderRule] = [:]
     /// Original HTML by "threadKey#messageID", for the sample newsletter.
     private var htmlBodies: [String: String] = [:]
@@ -332,6 +334,93 @@ final class SampleMailService: MailService, @unchecked Sendable {
         do { try edit(threadKey) { $0.isStarred = on } } catch { throw MailError(on ? "Couldn't star it. Try again." : "Couldn't remove the star. Try again.") }
     }
 
+    func labels() async -> [MailLabel] {
+        lock.withLock { sortedLabels() }
+    }
+
+    func createLabel(accountID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let acct = accountID.lowercased()
+        let created: MailLabel = try lock.withLock {
+            if let failure = _changeFailure { throw MailError(failure) }
+            guard let account = accounts[acct] else { throw MailError("That account isn't connected.") }
+            if userLabels.contains(where: { $0.accountID == acct && $0.name.localizedCaseInsensitiveCompare(cleanName) == .orderedSame }) {
+                throw MailError("A label named \"\(cleanName)\" already exists.")
+            }
+            let id: String
+            if account.kind == .outlook {
+                id = cleanName
+            } else {
+                id = "Label_custom_\(nextLabelNumber)"
+                nextLabelNumber += 1
+            }
+            let label = MailLabel(id: id, accountID: acct, name: cleanName, colorHex: colorHex, kind: .user, isLocalOnly: false)
+            userLabels.append(label)
+            return label
+        }
+        publish()
+        return created
+    }
+
+    func updateLabel(accountID: String, labelID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        if MailLabelSafety.isForbiddenSafetyLabel(labelID) {
+            throw MailLabelSafetyError("Woozy Mail never modifies Trash, Spam, or Drafts.", forbiddenLabelID: labelID)
+        }
+        if MailLabelSafety.isSystemLabelID(labelID) {
+            throw MailError("System label '\(labelID)' cannot be edited.")
+        }
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let acct = accountID.lowercased()
+        let updated: MailLabel = try lock.withLock {
+            if let failure = _changeFailure { throw MailError(failure) }
+            guard let index = userLabels.firstIndex(where: { $0.accountID == acct && $0.id == labelID }) else {
+                throw MailError("That label no longer exists.")
+            }
+            if userLabels.enumerated().contains(where: { $0.offset != index && $0.element.accountID == acct && $0.element.name.localizedCaseInsensitiveCompare(cleanName) == .orderedSame }) {
+                throw MailError("A label named \"\(cleanName)\" already exists.")
+            }
+            userLabels[index].name = cleanName
+            userLabels[index].colorHex = MailLabel.normalizedHex(colorHex)
+            return userLabels[index]
+        }
+        publish()
+        return updated
+    }
+
+    @discardableResult
+    func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String] {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
+        let added = Set(add).subtracting(remove)
+        let removed = Set(remove)
+        var result: [String] = []
+        try edit(threadKey) { thread in
+            let next = MailLabelSafety.normalizeUserLabelIDs(Array(Set(thread.labelIDs).union(added).subtracting(removed)))
+            thread.labelIDs = next
+            result = next
+        }
+        return result
+    }
+
+    func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] {
+        if MailLabelSafety.isForbiddenSafetyLabel(labelID) {
+            throw MailLabelSafetyError("Woozy Mail never reads Trash, Spam, or Drafts via labels.", forbiddenLabelID: labelID)
+        }
+        if MailLabelSafety.isSystemLabelID(labelID) {
+            throw MailError("System label '\(labelID)' cannot be fetched here.")
+        }
+        let acct = accountID.lowercased()
+        return lock.withLock {
+            var seen = Set<String>()
+            let pool = (threads + archivedThreads + olderThreads + sentThreads).filter { seen.insert($0.key).inserted }
+            let matched = pool.filter { $0.accountID == acct && $0.labelIDs.contains(labelID) }
+                .sorted { $0.lastDate > $1.lastDate }
+                .prefix(max(1, limit))
+            return matched.compactMap { thread in
+                accounts[thread.accountID].map { InboxRow(thread: thread, account: $0, brief: briefs[thread.key], link: links[thread.key], event: events[thread.key]) }
+            }
+        }
+    }
+
     /// Sent mail for "in:sent", starred mail for "is:starred", the made-up important set for "is:important", else every kept
     /// thread whose sender, subject or words hold each word of the query. Gmail's other operators are ignored here.
     func search(_ query: String, limit: Int) async throws -> [InboxRow] {
@@ -433,6 +522,15 @@ final class SampleMailService: MailService, @unchecked Sendable {
     }
 
     /// Call with the lock held.
+    private func sortedLabels() -> [MailLabel] {
+        userLabels.sorted {
+            if $0.accountID != $1.accountID { return $0.accountID < $1.accountID }
+            let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return cmp == .orderedSame ? $0.id < $1.id : cmp == .orderedAscending
+        }
+    }
+
+    /// Call with the lock held.
     private func makeSnapshot() -> InboxSnapshot {
         let rows = threads.sorted { $0.lastDate > $1.lastDate }.compactMap { thread -> InboxRow? in
             guard let account = accounts[thread.accountID] else { return nil }
@@ -451,7 +549,20 @@ final class SampleMailService: MailService, @unchecked Sendable {
         }
         let waiting = FollowingUp.apply(followUps, to: split.rows, kept: kept, now: clock())
         for key in waiting.answered { followUps[key] = nil }
-        var snapshot = InboxSnapshot(rows: waiting.rows, engine: engine, lastSync: lastSync, readUpTo: readUpTo, accountErrors: accountErrors, snoozed: split.snoozed)
+        var seenThreadKeys = Set<String>()
+        var counts: [String: Int] = [:]
+        var unreadCounts: [String: Int] = [:]
+        for thread in threads + archivedThreads + olderThreads + sentThreads where seenThreadKeys.insert(thread.key).inserted {
+            for lid in thread.labelIDs {
+                let key = "\(thread.accountID)/\(lid)"
+                counts[key, default: 0] += 1
+                if thread.isUnread {
+                    unreadCounts[key, default: 0] += 1
+                }
+            }
+        }
+        var snapshot = InboxSnapshot(rows: waiting.rows, engine: engine, lastSync: lastSync, readUpTo: readUpTo, accountErrors: accountErrors, snoozed: split.snoozed,
+                                     labels: sortedLabels(), labelCounts: counts, labelUnreadCounts: unreadCounts)
         snapshot.followUps = followUps
         return snapshot
     }
@@ -467,6 +578,14 @@ final class SampleMailService: MailService, @unchecked Sendable {
 
     private func seed(scenario: Scenario, now: Date) {
         for account in [Self.freelance, Self.personal, Self.northfield] { accounts[account.id] = account }
+        userLabels = [
+            MailLabel(id: "Label_clients", accountID: Self.freelance.id, name: "Clients", colorHex: "#4986e7"),
+            MailLabel(id: "Label_invoices", accountID: Self.freelance.id, name: "Invoices", colorHex: "#16a766"),
+            MailLabel(id: "Label_design", accountID: Self.freelance.id, name: "Design", colorHex: "#a479e2"),
+            MailLabel(id: "Label_travel", accountID: Self.personal.id, name: "Travel", colorHex: "#2da2bb"),
+            MailLabel(id: "Label_receipts", accountID: Self.personal.id, name: "Receipts", colorHex: "#eaa041"),
+            MailLabel(id: "University", accountID: Self.northfield.id, name: "University", colorHex: "#653e9b"),
+        ]
         let calendar = LocalTime.calendar
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
         let dueWeekday = Words.weekday(tomorrow, long: true)
@@ -474,7 +593,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
         func ago(_ minutes: Int) -> Date { now.addingTimeInterval(TimeInterval(-minutes * 60)) }
 
         func add(_ id: String, _ account: MailAccount, name: String, email: String, subject: String, minutesAgo: Int, body: [String],
-                 unread: Bool = true, bulk: Bool = false, starred: Bool = false, files: [(String, Int, String)] = [],
+                 unread: Bool = true, bulk: Bool = false, starred: Bool = false, labelIDs: [String] = [], files: [(String, Int, String)] = [],
                  cc: [MailAddress] = [], into list: ReferenceWritableKeyPath<SampleMailService, [MailThread]> = \.threads) -> MailThread {
             let attachments = files.enumerated().map { index, file in
                 MailAttachment(id: "\(id)-a\(index + 1)", messageID: "\(id)-1", name: file.0, size: file.1, mimeType: file.2)
@@ -486,7 +605,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
                 ? URL(string: "https://mail.google.com/mail/u/0/#inbox/\(id)")
                 : URL(string: "https://outlook.office.com/mail/inbox/id/\(id)")
             let thread = MailThread(id: id, accountID: account.id, subject: subject, messages: [message], isUnread: unread, isBulk: bulk, webURL: url,
-                                    isStarred: starred)
+                                    isStarred: starred, labelIDs: labelIDs)
             self[keyPath: list].append(thread)
             return thread
         }
@@ -514,7 +633,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
             "Hope uni is winding down for you. I am planning the December calendar and want to get ahead of the Christmas rush. Could I get the drafts by \(dueWeekday)? Same four-post rhythm as November is fine.",
             "I would love one of them to feature the new cleanser, the other three are up to you.",
             "Thanks so much,\nNadia",
-        ])
+        ], labelIDs: ["Label_clients"])
         brief(nadia, .needsYou, ask: "Draft the 4 December posts",
               want: "Draft captions and visuals for the four December posts, and send them over for sign-off.",
               deadline: BriefDeadline(date: LocalTime.dayString(tomorrow), quote: "Could I get the drafts by \(dueWeekday)?"),
@@ -534,7 +653,8 @@ final class SampleMailService: MailService, @unchecked Sendable {
             "Can you let me know if we are good to approve, or what to change?",
             "We are also doing a \(walkQuote) if you can make it.",
             "Maren",
-        ], files: [("Fernhill signage proof v2.pdf", 2_400_000, "application/pdf"), ("Front elevation.jpg", 640_000, "image/jpeg")],
+        ], labelIDs: ["Label_clients", "Label_design"],
+           files: [("Fernhill signage proof v2.pdf", 2_400_000, "application/pdf"), ("Front elevation.jpg", 640_000, "image/jpeg")],
            cc: [MailAddress(name: "Priya", email: "priya@fernhillearlylearning.example")])
         brief(maren, .needsYou, ask: "Approve or change the signage proof",
               want: "Check the printer's proof for the front signage and either approve it or list changes.",
@@ -565,7 +685,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
             "All the board photos are in the Drive now, 40 or so. Use whatever works.",
             "They are all in [the Saltline Drive folder](https://drive.example/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz?usp=sharing). The shaper also sent this: https://saltline.example/boards/2026/twin-fin-range?ref=email.",
             "T",
-        ], unread: false, starred: true)
+        ], unread: false, starred: true, labelIDs: ["Label_travel"])
         // Four earlier messages, so the thread is long enough to fold.
         let earlier: [(String, Bool, Int, String)] = [
             ("t0", true, 60 * 24 * 4, "Hey Jonah,\n\nCan you send through the board photos for the Saltline homepage when you get a chance? Wide shots work best.\n\nCheers,\nAlex C"),
@@ -594,7 +714,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
             "Your class timetable for Term 1 is now available in myNorthfield.",
             "New commerce students are also invited to a welcome session: [Register for the welcome session](\(Self.welcomePage.absoluteString)).",
             "Northfield Student Services",
-        ], unread: false)
+        ], unread: false, labelIDs: ["University"])
         brief(northfield, .fyi, ask: "Term 1 timetable is out",
               want: "Nothing to reply to. Your Term 1 class timetable can now be viewed in myNorthfield.",
               directions: [], task: SuggestedTask(title: "Check Term 1 timetable", project: "Northfield", priority: .low))
@@ -616,8 +736,9 @@ final class SampleMailService: MailService, @unchecked Sendable {
             ("Dribbble", "Popular shots this week", "digest@dribbble.example"),
         ]
         for (index, item) in bulk.enumerated() {
+            let bulkLabels: [String] = index == 0 ? ["Label_receipts"] : (index == 1 ? ["Label_design"] : [])
             _ = add("bulk-\(index)", index % 2 == 0 ? Self.personal : Self.freelance, name: item.0, email: item.2,
-                    subject: item.1, minutesAgo: 400 + index * 190, body: ["\(item.1)."], unread: false, bulk: true)
+                    subject: item.1, minutesAgo: 400 + index * 190, body: ["\(item.1)."], unread: false, bulk: true, labelIDs: bulkLabels)
         }
 
         // The Figma newsletter is the one designed email: tables, colour blocks and an inline image, nothing fetched from the net.
@@ -636,7 +757,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
         // Older mail a search of all mail finds, and mail the user wrote for the Sent list. Neither is in the inbox.
         _ = add("old-invoice", Self.freelance, name: "Maren", email: "maren@fernhillearlylearning.example", subject: "Invoice 0142 paid",
                 minutesAgo: 60 * 24 * 21, body: ["Hi Alex,", "Invoice 0142 for the logo stage is paid. Thanks for the quick turnaround.", "Maren"],
-                unread: false, into: \.olderThreads)
+                unread: false, labelIDs: ["Label_invoices"], into: \.olderThreads)
         _ = add("old-juniper", Self.freelance, name: "Nadia", email: "nadia@juniperskincare.example", subject: "October posts sign-off",
                 minutesAgo: 60 * 24 * 40, body: ["All four October posts are approved. The invoice can go out whenever you are ready.", "Nadia"],
                 unread: false, into: \.olderThreads)

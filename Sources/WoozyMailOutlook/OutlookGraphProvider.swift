@@ -99,6 +99,7 @@ final class OutlookSyncState: @unchecked Sendable {
                     m.isRead.map { $0 ? "1" : "0" } ?? "",
                     m.isDraft.map { $0 ? "1" : "0" } ?? "",
                     m.flag?.flagStatus ?? "",
+                    (m.categories ?? []).sorted().joined(separator: "\u{1D}"),
                 ].joined(separator: "\u{1F}")
             }
             .joined(separator: "\u{1E}")
@@ -136,6 +137,8 @@ public struct OutlookGraphProvider: MailProvider {
     }
 
     // MARK: MailProvider
+
+    public var labelSyncMode: MailLabelSyncMode { .remote }
 
     /// Newest inbox messages, grouped by conversation; each conversation is then fetched whole across folders, so the
     /// user's own sent replies are in it. Unchanged conversations are served from cache; if some conversations cannot be
@@ -351,6 +354,145 @@ public struct OutlookGraphProvider: MailProvider {
 
     public func attachment(messageID: String, attachmentID: String, name: String) async throws -> URL {
         throw MailError("Open it in Outlook for now.")
+    }
+
+    // MARK: Labels (Outlook Categories)
+
+    private static let masterCategoriesURL = URL(string: graphBase + "/me/outlook/masterCategories")!
+
+    private static func masterCategoryURL(_ id: String) -> URL {
+        URL(string: graphBase + "/me/outlook/masterCategories/" + URLBuilder.encode(id))!
+    }
+
+    /// Reads `/me/outlook/masterCategories`. Returns `nil` cleanly when HTTP 403 indicates `MailboxSettings.Read` is not consented.
+    private func fetchMasterCategories() async throws -> [GraphMasterCategory]? {
+        var next: URL? = Self.masterCategoriesURL
+        var pages = 0
+        var all: [GraphMasterCategory] = []
+        while let url = next, pages < Self.maxInboxPages {
+            let response = try await send("GET", url, throwOnFailure: false)
+            if response.status == 403 { return nil }
+            guard response.isSuccess else { throw GraphError.from(response) }
+            let page: GraphPage<GraphMasterCategory>
+            do {
+                page = try JSONDecoder().decode(GraphPage<GraphMasterCategory>.self, from: response.body)
+            } catch {
+                throw MailError("Outlook sent back categories this app cannot read.")
+            }
+            all += page.value
+            next = page.nextLink.flatMap(Self.validatedGraphURL)
+            pages += 1
+        }
+        return all
+    }
+
+    /// Lists Outlook master categories as user labels. Falls back cleanly to `[]` on HTTP 403 (`MailboxSettings.Read` not consented).
+    public func fetchLabels() async throws -> [MailLabel] {
+        guard let raw = try await fetchMasterCategories() else { return [] }
+        var seen = Set<String>()
+        var labels: [MailLabel] = []
+        for cat in raw {
+            let name = cat.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, !MailLabelSafety.isSystemLabelID(name), seen.insert(name).inserted else { continue }
+            labels.append(MailLabel(
+                id: name,
+                accountID: account.id,
+                name: name,
+                colorHex: MailLabelPalette.hex(forOutlookPreset: cat.color),
+                kind: .user,
+                isLocalOnly: false
+            ))
+        }
+        return labels.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Creates an Outlook master category when permitted; falls back cleanly on 403 (missing `MailboxSettings.ReadWrite`) or 409 (already exists)
+    /// since `PATCH /me/messages/{id}` accepts any category string under `Mail.ReadWrite`.
+    public func createLabel(name: String, colorHex: String?) async throws -> MailLabel {
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let normalizedColor = MailLabel.normalizedHex(colorHex)
+        let preset = MailLabelPalette.nearestSwatch(for: normalizedColor)?.outlookPreset ?? "preset7"
+        let response = try await send(
+            "POST",
+            Self.masterCategoriesURL,
+            json: ["displayName": cleanName, "color": preset],
+            throwOnFailure: false
+        )
+        if response.isSuccess {
+            let created = try? JSONDecoder().decode(GraphMasterCategory.self, from: response.body)
+            let resolved = created?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalName = (resolved?.isEmpty == false) ? resolved! : cleanName
+            let finalColor = normalizedColor ?? MailLabelPalette.hex(forOutlookPreset: created?.color)
+            return MailLabel(id: finalName, accountID: account.id, name: finalName, colorHex: finalColor, kind: .user, isLocalOnly: false)
+        }
+        if response.status == 403 || response.status == 409 {
+            return MailLabel(id: cleanName, accountID: account.id, name: cleanName, colorHex: normalizedColor, kind: .user, isLocalOnly: false)
+        }
+        throw GraphError.from(response)
+    }
+
+    /// Updates an Outlook category color in masterCategories when permitted (with 403 local swatch fallback).
+    /// Microsoft Graph v1.0 `PATCH /me/outlook/masterCategories/{id}` only supports patching `color` (`displayName` is immutable),
+    /// so category renames are rejected clearly before any HTTP call.
+    public func updateLabel(id: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(cleanID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never moves mail to Trash, Spam, or Drafts via labels. Use Archive instead.",
+                forbiddenLabelID: cleanID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(cleanID) {
+            throw MailError("System label '\(cleanID)' cannot be edited here.")
+        }
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let normalizedColor = MailLabel.normalizedHex(colorHex)
+        if cleanID != cleanName {
+            throw MailError("Outlook doesn't support renaming categories. Create a new label or update this category's color instead.")
+        }
+
+        guard let categories = try await fetchMasterCategories() else {
+            return MailLabel(id: cleanID, accountID: account.id, name: cleanID, colorHex: normalizedColor, kind: .user, isLocalOnly: false)
+        }
+
+        guard let master = categories.first(where: { $0.displayName.caseInsensitiveCompare(cleanID) == .orderedSame || $0.id == cleanID }) else {
+            return MailLabel(id: cleanID, accountID: account.id, name: cleanID, colorHex: normalizedColor, kind: .user, isLocalOnly: false)
+        }
+
+        var payload: [String: Any] = [:]
+        if let preset = MailLabelPalette.nearestSwatch(for: normalizedColor)?.outlookPreset {
+            payload["color"] = preset
+        }
+        if !payload.isEmpty {
+            let response = try await send("PATCH", Self.masterCategoryURL(master.id), json: payload, throwOnFailure: false)
+            if response.status == 403 {
+                return MailLabel(id: cleanID, accountID: account.id, name: cleanID, colorHex: normalizedColor, kind: .user, isLocalOnly: false)
+            }
+            guard response.isSuccess else { throw GraphError.from(response) }
+        }
+        let finalColor = normalizedColor ?? MailLabelPalette.hex(forOutlookPreset: master.color)
+        return MailLabel(id: cleanID, accountID: account.id, name: cleanID, colorHex: finalColor, kind: .user, isLocalOnly: false)
+    }
+
+    /// Applies and/or removes Outlook categories across every message in the conversation. Rejects TRASH/Deleted Items/SPAM/DRAFT before any HTTP call.
+    public func modifyLabels(threadID: String, add: [String], remove: [String]) async throws {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
+        let cleanAdd = MailLabelSafety.normalizeUserLabelIDs(add)
+        let cleanRemove = MailLabelSafety.normalizeUserLabelIDs(remove)
+        let cleanRemoveLower = Set(cleanRemove.map { $0.lowercased() })
+        let effectiveAdd = cleanAdd.filter { !cleanRemoveLower.contains($0.lowercased()) }
+        guard !effectiveAdd.isEmpty || !cleanRemove.isEmpty else { return }
+
+        let messages = try await conversationMessages(threadID, fields: "id,categories")
+        for message in messages {
+            let existing = MailLabelSafety.normalizeUserLabelIDs(message.categories ?? [])
+            let kept = existing.filter { !cleanRemoveLower.contains($0.lowercased()) }
+            let updated = MailLabelSafety.normalizeUserLabelIDs(kept + effectiveAdd)
+            if updated == existing { continue }
+            _ = try await send("PATCH", messageURL(message.id), json: ["categories": updated])
+        }
+        state.invalidate(conversationID: threadID)
     }
 
     /// Graph takes a file inside the message itself only under 3 MB; a bigger one needs an upload session, not built yet.

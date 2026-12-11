@@ -560,6 +560,18 @@ public enum BridgeWire {
         ])
     }
 
+    public static func mailLabel(_ l: MailLabel) -> AnyCodable {
+        .object([
+            "id": .string(l.id),
+            "accountId": .string(l.accountID),
+            "key": .string(l.key),
+            "name": .string(l.name),
+            "colorHex": .optString(l.colorHex),
+            "kind": .string(l.kind.rawValue),
+            "isLocalOnly": .bool(l.isLocalOnly),
+        ])
+    }
+
     public static func thread(_ t: MailThread, htmlMessageIDs: Set<String> = []) -> AnyCodable {
         .object([
             "id": .string(t.id),
@@ -575,6 +587,7 @@ public enum BridgeWire {
             "hasAttachments": .bool(t.hasAttachments),
             "lastDate": .string(BridgeDates.format(t.lastDate)),
             "webUrl": .optURL(t.webURL),
+            "labelIds": .array(t.labelIDs.map(AnyCodable.string)),
         ])
     }
 

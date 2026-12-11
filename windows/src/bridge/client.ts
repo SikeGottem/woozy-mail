@@ -53,6 +53,10 @@ import {
   type MailBriefSingleResult,
   type MailDraftParams,
   type MailDraftResult,
+  type MailLabel,
+  type MailLabelsApplyResponse,
+  type MailLabelsListResponse,
+  type MailLabelsThreadsResponse,
   type MailSnapshot,
   type OutlookDevicePollResult,
   type OutlookDeviceStartResult,
@@ -134,6 +138,35 @@ const API_KEY_PREFIX_SCRUB_RE =
   /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,})\b/g;
 const ENCODED_RPC_ERROR_PREFIX = 'WOOZY_RPC_ERROR:';
 
+/** Hard safety blocklist mirroring WoozyMailCore `MailLabelSafety.forbiddenSafetyIDs` (JSON-RPC -32022). */
+const FORBIDDEN_LABEL_IDS = new Set([
+  'TRASH',
+  'BIN',
+  'SPAM',
+  'JUNK',
+  'DRAFT',
+  'DRAFTS',
+  'DELETED',
+  '\\DELETED',
+  'DELETED ITEMS',
+  'JUNK EMAIL',
+]);
+
+function assertNoForbiddenLabelIds(ids?: readonly unknown[]): void {
+  if (!ids) return;
+  for (const raw of ids) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (FORBIDDEN_LABEL_IDS.has(trimmed.toUpperCase())) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.SAFETY_VIOLATION,
+        'Woozy Mail never moves mail to Trash, Spam, or Drafts via labels. Use Archive instead.',
+        { errorType: 'SAFETY_VIOLATION', forbiddenLabelId: trimmed }
+      );
+    }
+  }
+}
+
 /** Scrubs sensitive tokens/passwords/API keys from any client-side error text (SECURITY.md). */
 export function scrubErrorMessage(raw: string): string {
   return raw
@@ -148,7 +181,11 @@ function inferStrippedRpcError(message: string): {
   data: Record<string, unknown>;
 } | null {
   const lower = message.toLowerCase();
-  if (lower.includes('never deletes') || lower.includes('hard delete is forbidden')) {
+  if (
+    lower.includes('never deletes') ||
+    lower.includes('hard delete is forbidden') ||
+    lower.includes('trash, spam, or drafts')
+  ) {
     return { code: RPC_ERROR_CODE.SAFETY_VIOLATION, data: { errorType: 'SAFETY_VIOLATION' } };
   }
   if (lower.includes('may have gone') || lower.includes('may have sent') || lower.includes('interrupted after dispatch')) {
@@ -674,13 +711,24 @@ export class BridgeClient {
     params: Record<string, unknown> = {},
     options?: RpcCallOptions
   ): Promise<TResult> {
-    // Defense-in-depth per CONTRACT.md: client also refuses any mail delete/trash RPC.
+    // Defense-in-depth per CONTRACT.md: client also refuses any mail delete/trash RPC
+    // and any label mutation touching TRASH, SPAM, or DRAFT before IPC dispatch.
     if (method === 'mail.delete' || method === 'mail.trash') {
       throw new BridgeRpcError(
         RPC_ERROR_CODE.SAFETY_VIOLATION,
         'Woozy Mail never deletes mail. Archive instead.',
         { errorType: 'SAFETY_VIOLATION' }
       );
+    }
+    if (method === 'mail.labels.apply') {
+      if (Array.isArray(params.addLabelIds)) assertNoForbiddenLabelIds(params.addLabelIds);
+      if (Array.isArray(params.removeLabelIds)) assertNoForbiddenLabelIds(params.removeLabelIds);
+    } else if (method === 'mail.labels.create') {
+      assertNoForbiddenLabelIds([params.name]);
+    } else if (method === 'mail.labels.update') {
+      assertNoForbiddenLabelIds([params.labelId, params.name]);
+    } else if (method === 'mail.labels.threads') {
+      assertNoForbiddenLabelIds([params.labelId]);
     }
 
     if (!this.initialized && method !== 'system.hello') {
@@ -905,6 +953,26 @@ export class BridgeClient {
         address,
         rule,
       }),
+    labelsList: (accountId?: string) =>
+      this.rpc<MailLabelsListResponse>(
+        'mail.labels.list',
+        accountId ? { accountId } : {}
+      ),
+    labelsCreate: (params: { accountId: string; name: string; colorHex?: string | null }) =>
+      this.rpc<{ label: MailLabel }>('mail.labels.create', params),
+    labelsUpdate: (params: {
+      accountId: string;
+      labelId: string;
+      name: string;
+      colorHex?: string | null;
+    }) => this.rpc<{ label: MailLabel }>('mail.labels.update', params),
+    labelsApply: (params: {
+      threadKey: string;
+      addLabelIds?: string[];
+      removeLabelIds?: string[];
+    }) => this.rpc<MailLabelsApplyResponse>('mail.labels.apply', params),
+    labelsThreads: (params: { accountId: string; labelId: string; limit?: number }) =>
+      this.rpc<MailLabelsThreadsResponse>('mail.labels.threads', params),
     scheduledList: () =>
       this.rpc<{ items: ScheduledSend[]; clockArmed: boolean }>('mail.scheduled.list'),
     scheduledCreate: (params: {

@@ -111,6 +111,19 @@ extension AppModel {
         for index in starredRows.indices where starredRows[index].id == key { change(&starredRows[index]) }
         for index in importantRows.indices where importantRows[index].id == key { change(&importantRows[index]) }
         for index in archivedMailRows.indices where archivedMailRows[index].id == key { change(&archivedMailRows[index]) }
+        for labelKey in Array(userLabelRows.keys) {
+            guard var rows = userLabelRows[labelKey] else { continue }
+            var changed = false
+            for index in rows.indices where rows[index].id == key {
+                change(&rows[index])
+                changed = true
+            }
+            if changed { userLabelRows[labelKey] = rows }
+        }
+        if var current = openedRow, current.id == key {
+            change(&current)
+            openedRow = current
+        }
     }
 
     // MARK: Search all mail
@@ -537,6 +550,7 @@ extension AppModel {
         snoozeSelection = 0
         snoozePicking = picking
         closeFollowUpMenu()
+        closeLabelPicker()
         snoozeMenuKey = key
     }
 

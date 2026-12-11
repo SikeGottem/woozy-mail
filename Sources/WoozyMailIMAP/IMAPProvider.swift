@@ -9,10 +9,29 @@ enum IMAPCleaning {
     static func quoted(_ raw: String, isHTML: Bool) -> String? { GmailBodyCleaner.quoted(raw, isHTML: isHTML) }
 }
 
+/// Thread-safe holder for whether the IMAP server's most recent mailbox info advertised `PERMANENTFLAGS (\*)`.
+private final class KeywordSupportState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var supported = false
+
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return supported
+    }
+
+    func set(_ value: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        supported = value
+    }
+}
+
 public struct IMAPProvider: MailProvider {
     public let account: MailAccount
     let settings: IMAPAccountSettings
     let session: IMAPSession
+    private let keywordSupport = KeywordSupportState()
     private let passwords: PasswordStore
     private let trust: TrustPolicy
     private let timeout: TimeInterval
@@ -68,16 +87,18 @@ public struct IMAPProvider: MailProvider {
     public func fetchInbox(limit: Int) async throws -> [MailThread] {
         guard limit > 0 else { return [] }
         return try await mapped("read the inbox") {
-            let (boxes, inbox, sent) = try await session.perform(userInitiated: false) { client -> (Mailboxes, [(StoredMessage, [String])], [(StoredMessage, [String])]) in
+            let (boxes, inbox, sent, supportsKeywords) = try await session.perform(userInitiated: false) { client -> (Mailboxes, [(StoredMessage, [String])], [(StoredMessage, [String])], Bool?) in
                 let boxes = try await session.discoverMailboxes(client)
                 let inbox = try await session.window(client, mailbox: boxes.inbox, count: min(Self.windowCap, max(limit * Self.windowPerThread, 60)))
+                let supportsKeywords = client.lastKnownSupportsCustomKeywords
                 // The server's THREAD answer is deliberately not used: RFC 5256 lets it join unrelated mail by subject, and every
                 // other step (fetchThread, send, archive, mark read) finds a thread by its own References grouping. One rule
                 // everywhere keeps what is shown and what is acted on the same.
                 var sent: [(StoredMessage, [String])] = []
                 if let sentBox = boxes.sent { sent = try await session.window(client, mailbox: sentBox, count: Self.sentWindow) }
-                return (boxes, inbox, sent)
+                return (boxes, inbox, sent, supportsKeywords)
             }
+            if let supportsKeywords { keywordSupport.set(supportsKeywords) }
 
             // Grouping and body-cache lookup run outside the connection lock so user actions are never starved.
             let allWindow = inbox + sent
@@ -169,6 +190,7 @@ public struct IMAPProvider: MailProvider {
         var flags: [MessageLocation: Set<String>] = [:]
         for mailbox in [boxes.inbox, boxes.archive, boxes.sent].compactMap({ $0 }) {
             let info = try await client.open(mailbox, readOnly: true)
+            if info.supportsCustomKeywords { keywordSupport.set(true) }
             var uids = try await session.search(client, mentioning: ids)
             if let location = Threading.location(ofThreadID: threadID), location.mailbox == mailbox, location.uidValidity == info.uidValidity {
                 uids.append(location.uid)
@@ -259,6 +281,7 @@ public struct IMAPProvider: MailProvider {
         var sources: [String: StoredMessage] = [:]
         var built: [MailMessage] = []
         var unread = false, starred = false
+        var rawUserLabels: [String] = []
         for (index, stored) in unique.enumerated() {
             if let error = bodyFailures[stored.location] { throw error }
             guard let body = bodies[stored.location] else {
@@ -270,6 +293,9 @@ public struct IMAPProvider: MailProvider {
             let set = flags[stored.location] ?? []
             if !mine && stored.location.mailbox == boxes.inbox && !set.contains("\\seen") { unread = true }
             if set.contains("\\flagged") { starred = true }
+            for flag in set where IMAPKeyword.isValidWoozyKeyword(flag) {
+                rawUserLabels.append(flag)
+            }
             let layout = BodyStructure.layout(stored.parts)
             built.append(MailMessage(
                 id: ids[index], threadID: id, from: from, to: stored.to, cc: stored.cc,
@@ -287,7 +313,8 @@ public struct IMAPProvider: MailProvider {
                 quotedText: body.quoted))
         }
         let thread = MailThread(id: id, accountID: account.id, subject: built.first { !$0.subject.isEmpty }?.subject ?? "(no subject)",
-                                messages: built, isUnread: unread, isBulk: Self.isBulk(sources, messages: built), webURL: nil, isStarred: starred)
+                                messages: built, isUnread: unread, isBulk: Self.isBulk(sources, messages: built), webURL: nil, isStarred: starred,
+                                labelIDs: MailLabelSafety.normalizeUserLabelIDs(rawUserLabels))
         return (thread, sources)
     }
 
@@ -384,6 +411,7 @@ public struct IMAPProvider: MailProvider {
             }
             for mailbox in mailboxes {
                 let info = try await client.open(mailbox, readOnly: true)
+            if info.supportsCustomKeywords { keywordSupport.set(true) }
                 // Only the newest messages are searched, so a common word in a huge mailbox gives a short answer.
                 let range = info.exists > searchWindow ? "\(info.exists - searchWindow + 1):\(info.exists)" : nil
                 let uids = try await client.uidSearch(try IMAPSearch.pieces(keys, prefix: range, argument: client.argument))
@@ -395,6 +423,7 @@ public struct IMAPProvider: MailProvider {
             // The rest of each conversation can be anywhere, whatever in: narrowed the hits to.
             for mailbox in [boxes.inbox, boxes.archive, boxes.sent].compactMap({ $0 }) {
                 let info = try await client.open(mailbox, readOnly: true)
+            if info.supportsCustomKeywords { keywordSupport.set(true) }
                 try await load(mailbox, try await session.search(client, mentioning: roots), validity: info.uidValidity)
             }
             let hitLocations = Set(first.flatMap { $0.messages.map(\.location) })
@@ -503,6 +532,99 @@ public struct IMAPProvider: MailProvider {
         return String(hash, radix: 16)
     }
 
+    // MARK: Labels
+
+    public var labelSyncMode: MailLabelSyncMode { .keywordsIfSupported }
+
+    /// IMAP has no server-side label definition table; authoritative definitions live in Woozy's local `MailStore`.
+    public func fetchLabels() async throws -> [MailLabel] { [] }
+
+    /// Generates a deterministic RFC 3501-safe `$woozy_<slug>_<shortHash>` ID. Marks `isLocalOnly` whenever
+    /// the server has not advertised `PERMANENTFLAGS (\*)`.
+    public func createLabel(name: String, colorHex: String?) async throws -> MailLabel {
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let id = try IMAPKeyword.makeID(forName: cleanName)
+        return MailLabel(
+            id: id,
+            accountID: account.id,
+            name: cleanName,
+            colorHex: colorHex,
+            kind: .user,
+            isLocalOnly: !keywordSupport.get()
+        )
+    }
+
+    /// Renames or recolors an IMAP label while preserving its opaque `$woozy_*` keyword ID so existing flags stay linked.
+    public func updateLabel(id: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never moves mail to Trash, Spam, or Drafts via labels. Use Archive instead.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be edited.")
+        }
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let isLocalOnly = !keywordSupport.get() || !IMAPKeyword.isValidWoozyKeyword(trimmedID)
+        return MailLabel(
+            id: trimmedID,
+            accountID: account.id,
+            name: cleanName,
+            colorHex: colorHex,
+            kind: .user,
+            isLocalOnly: isLocalOnly
+        )
+    }
+
+    /// Best-effort IMAP custom keyword sync via `UID STORE +FLAGS.SILENT` / `-FLAGS.SILENT`.
+    /// Never uses COPY, EXPUNGE, or `\Deleted`. Rejects TRASH/SPAM/DRAFT/system flags before any network call.
+    /// When the server does not advertise `PERMANENTFLAGS (\*)` or refuses custom keywords, returns cleanly so
+    /// the label persists locally in SQLite without failing the user action.
+    public func modifyLabels(threadID: String, add: [String], remove: [String]) async throws {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
+        let removeSet = Set(remove)
+        let normalizedAdd = Array(Set(add).subtracting(removeSet)).sorted()
+        let normalizedRemove = Array(removeSet).sorted()
+        guard !normalizedAdd.isEmpty || !normalizedRemove.isEmpty else { return }
+
+        // Only valid `$woozy_*` RFC 3501 keyword atoms are synced remotely; other user label IDs stay local-only.
+        guard (normalizedAdd + normalizedRemove).allSatisfy(IMAPKeyword.isValidWoozyKeyword) else {
+            return
+        }
+        let safeAdd = try normalizedAdd.map(IMAPKeyword.validate)
+        let safeRemove = try normalizedRemove.map(IMAPKeyword.validate)
+
+        try await mapped("update labels") {
+            try await session.perform(retry: true, userInitiated: true) { client in
+                let (members, _, _) = try await resolve(client, threadID: threadID)
+                guard !members.isEmpty else { return }
+                for (mailbox, group) in Dictionary(grouping: members, by: \.location.mailbox) {
+                    let info: IMAPClient.MailboxInfo
+                    do {
+                        info = try await client.open(mailbox, readOnly: false)
+                    } catch let refusal as IMAPRefusal {
+                        Log.note("imap \(account.label)", "mailbox refused read-write select for labels (\(refusal.status)); keeping local-only")
+                        return
+                    }
+                    keywordSupport.set(info.supportsCustomKeywords)
+                    guard info.supportsCustomKeywords else { continue }
+                    let uids = group.filter { $0.location.uidValidity == info.uidValidity }.map(\.location.uid)
+                    guard !uids.isEmpty else { continue }
+                    do {
+                        try await client.storeKeywords(uids, add: safeAdd, remove: safeRemove)
+                    } catch let refusal as IMAPRefusal {
+                        keywordSupport.set(false)
+                        Log.note("imap \(account.label)", "server refused custom keyword store (\(refusal.status)); falling back to local-only")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: Flags and moves
 
     public func markRead(threadID: String) async throws {
@@ -566,6 +688,7 @@ public struct IMAPProvider: MailProvider {
     private func store(_ client: IMAPClient, _ messages: [StoredMessage], _ change: String) async throws {
         for (mailbox, group) in Dictionary(grouping: messages, by: \.location.mailbox) {
             let info = try await client.open(mailbox, readOnly: false)
+            keywordSupport.set(info.supportsCustomKeywords)
             try await client.store(group.filter { $0.location.uidValidity == info.uidValidity }.map(\.location.uid), change)
         }
     }
@@ -736,6 +859,8 @@ public struct IMAPProvider: MailProvider {
     private func mapped<T>(_ what: String, _ work: () async throws -> T) async throws -> T {
         do {
             return try await work()
+        } catch let safety as MailLabelSafetyError {
+            throw safety
         } catch let failure as SendFailure {
             throw failure
         } catch let partial as PartialInboxFetch {

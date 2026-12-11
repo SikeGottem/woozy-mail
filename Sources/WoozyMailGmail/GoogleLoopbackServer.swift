@@ -96,6 +96,7 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
     private var stopped = false
 
     private var isStopped: Bool { lock.withLock { stopped } }
+    var hasExpectedState: Bool { lock.withLock { expectedState != nil } }
 
     #if os(Windows)
     private init(handles: WinSockServerHandles, port: UInt16) {

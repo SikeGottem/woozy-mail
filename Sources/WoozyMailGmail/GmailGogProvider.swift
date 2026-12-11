@@ -36,6 +36,8 @@ public struct GmailGogProvider: MailProvider {
 
     // MARK: MailProvider
 
+    public var labelSyncMode: MailLabelSyncMode { .remote }
+
     /// One search, then a download only for threads that are new or changed since the last pass; the rest come from the cache.
     /// The whole inbox is always returned, so an unchanged thread never looks archived.
     public func fetchInbox(limit: Int) async throws -> [MailThread] {
@@ -264,7 +266,10 @@ public struct GmailGogProvider: MailProvider {
     }
 
     private static func validateID(_ id: String) throws -> String {
-        guard !id.isEmpty, !id.hasPrefix("-"), !id.contains(where: \.isWhitespace) else {
+        guard !id.isEmpty,
+              !id.hasPrefix("-"),
+              !id.contains(where: \.isWhitespace),
+              !id.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
             throw MailError("Invalid Gmail message or thread identifier.")
         }
         return id
@@ -288,6 +293,103 @@ public struct GmailGogProvider: MailProvider {
 
     public func setStarred(threadID: String, _ on: Bool) async throws {
         _ = try await gog(["gmail", "thread", "modify", try Self.validateID(threadID), on ? "--add" : "--remove", "STARRED"])
+    }
+
+    public func fetchLabels() async throws -> [MailLabel] {
+        let out = try await gog(["gmail", "labels", "list"], respectCooldown: true)
+        let rawLabels = try GmailParsing.decodeLabels(Data(out.utf8))
+        return rawLabels
+            .compactMap { GmailParsing.parseLabel($0, accountID: account.id) }
+            .sorted { lhs, rhs in
+                let cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.id < rhs.id
+            }
+    }
+
+    public func createLabel(name: String, colorHex: String?) async throws -> MailLabel {
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        guard !cleanName.hasPrefix("-") else {
+            throw MailError("Label names cannot start with '-'.")
+        }
+        let out = try await gog(["gmail", "labels", "create", cleanName])
+        let normalizedColor = MailLabel.normalizedHex(colorHex)
+        if let raw = GmailParsing.decodeLabel(Data(out.utf8)),
+           var parsed = GmailParsing.parseLabel(raw, accountID: account.id) {
+            if let normalizedColor { parsed.colorHex = normalizedColor }
+            return parsed
+        }
+        if let id = Self.labelID(fromCreateOutput: out), !MailLabelSafety.isSystemLabelID(id) {
+            return MailLabel(
+                id: id,
+                accountID: account.id,
+                name: cleanName,
+                colorHex: normalizedColor,
+                kind: .user,
+                isLocalOnly: false
+            )
+        }
+        let all = try await fetchLabels()
+        if var matched = all.first(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+            if let normalizedColor { matched.colorHex = normalizedColor }
+            return matched
+        }
+        throw MailError("Gmail didn't return the created label.")
+    }
+
+    public func updateLabel(id: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be modified.")
+        }
+        let safeID = try Self.validateID(trimmedID)
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        guard !cleanName.hasPrefix("-") else {
+            throw MailError("Label names cannot start with '-'.")
+        }
+        let existing = try await fetchLabels().first { $0.id == safeID }
+        guard let existing, existing.name == cleanName else {
+            throw MailError("Renaming Gmail labels requires native Google sign-in. Reconnect this account in Mail Accounts.")
+        }
+        return MailLabel(
+            id: existing.id,
+            accountID: account.id,
+            name: existing.name,
+            colorHex: MailLabel.normalizedHex(colorHex),
+            kind: .user,
+            isLocalOnly: false
+        )
+    }
+
+    public func modifyLabels(threadID: String, add: [String], remove: [String]) async throws {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
+        let safeThreadID = try Self.validateID(threadID)
+        let cleanAdd = try add.map { try Self.validateID($0) }
+        let cleanRemove = try remove.map { try Self.validateID($0) }
+        guard !cleanAdd.isEmpty || !cleanRemove.isEmpty else { return }
+        var args = ["gmail", "thread", "modify", safeThreadID]
+        for id in cleanAdd { args += ["--add", id] }
+        for id in cleanRemove { args += ["--remove", id] }
+        _ = try await gog(args)
+        state.forget(id: safeThreadID)
+    }
+
+    private static func labelID(fromCreateOutput out: String) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any] else { return nil }
+        if let id = obj["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return id.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let inner = obj["label"] as? [String: Any],
+           let id = inner["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return id.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
     }
 
     /// Fetches one file into this launch's own folder under the system temp folder, named safely, and reuses it if it is already

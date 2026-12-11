@@ -25,6 +25,16 @@ final class MailStore {
     private let ftsEnabled = SQLiteConnection.supportsFTS5
     private var ftsReady = false
     private var contactsReady = false
+    private var labelsReady = false
+
+    /// Lightweight probe used by `labelUnreadCountsThrowing` so unread counts never decode full message bodies.
+    private struct UnreadEnvelope: Decodable {
+        struct Payload: Decodable {
+            var isUnread: Bool
+        }
+        var v: Int
+        var value: Payload
+    }
 
     /// Each blob carries the layout version it was written with; a blob from another version is skipped, never guessed at.
     private struct Envelope<Value: Codable>: Codable {
@@ -71,6 +81,23 @@ final class MailStore {
                 account_id TEXT NOT NULL, recipient TEXT NOT NULL, greeting TEXT, sign_off TEXT, message_date REAL NOT NULL,
                 PRIMARY KEY (account_id, recipient));
             CREATE INDEX IF NOT EXISTS sent_habits_recipient ON sent_habits (recipient, message_date DESC);
+            CREATE TABLE IF NOT EXISTS labels (
+                account_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                color_hex TEXT,
+                is_local_only INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (account_id, id));
+            CREATE INDEX IF NOT EXISTS labels_account_name ON labels (account_id, name COLLATE NOCASE);
+            CREATE TABLE IF NOT EXISTS thread_labels (
+                thread_key TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                label_id TEXT NOT NULL,
+                is_local_only INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (thread_key, label_id));
+            CREATE INDEX IF NOT EXISTS thread_labels_lookup ON thread_labels (account_id, label_id, thread_key);
+            CREATE INDEX IF NOT EXISTS thread_labels_account ON thread_labels (account_id);
             """)
             if ftsEnabled {
                 try db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(content, tokenize = 'unicode61 remove_diacritics 2');")
@@ -88,9 +115,11 @@ final class MailStore {
             if existingCount == 0 {
                 if try metaThrowing("fts_indexed") == nil { try setMeta("fts_indexed", "1") }
                 if try metaThrowing("contacts_indexed") == nil { try setMeta("contacts_indexed", "1") }
+                if try metaThrowing("labels_indexed") == nil { try setMeta("labels_indexed", "1") }
             }
             ftsReady = (try metaThrowing("fts_indexed")) == "1"
             contactsReady = (try metaThrowing("contacts_indexed")) == "1"
+            labelsReady = (try metaThrowing("labels_indexed")) == "1"
         }
     }
 
@@ -164,15 +193,27 @@ final class MailStore {
     private func invalidateInMemoryCaches() {
         storedInboxThreads.removeAll(keepingCapacity: true)
         storedHTMLDigests.removeAll(keepingCapacity: true)
+        labelsReady = false
     }
 
     /// `fromSearch` marks a thread this cache has not seen before as found by a search, so it stays out of the Archived list
     /// until it is seen in the inbox.
     func upsert(_ thread: MailThread, inInbox: Bool, fromSearch: Bool = false) throws {
-        let (stripped, htmlBodies) = stripHTML(thread)
+        var (stripped, htmlBodies) = stripHTML(thread)
+        let remoteIDs = MailLabelSafety.normalizeUserLabelIDs(stripped.labelIDs)
         do {
             try db.withinTransaction {
-                try upsertStripped(stripped, htmlBodies: htmlBodies, inInbox: inInbox, fromSearch: fromSearch)
+                try ensureLabelsIndexed()
+                let localIDs = try localOnlyLabelIDs(for: [stripped.key])[stripped.key] ?? []
+                stripped.labelIDs = MailLabelSafety.normalizeUserLabelIDs(remoteIDs + localIDs)
+                try upsertStripped(
+                    stripped,
+                    remoteLabelIDs: remoteIDs,
+                    localOnlyLabelIDs: Set(localIDs),
+                    htmlBodies: htmlBodies,
+                    inInbox: inInbox,
+                    fromSearch: fromSearch
+                )
             }
         } catch {
             invalidateInMemoryCaches()
@@ -180,8 +221,14 @@ final class MailStore {
         }
     }
 
-    private func upsertStripped(_ thread: MailThread, htmlBodies: [(messageID: String, html: String)],
-                                inInbox: Bool, fromSearch: Bool) throws {
+    private func upsertStripped(
+        _ thread: MailThread,
+        remoteLabelIDs: [String],
+        localOnlyLabelIDs: Set<String>,
+        htmlBodies: [(messageID: String, html: String)],
+        inInbox: Bool,
+        fromSearch: Bool
+    ) throws {
         // Original HTML goes to its own table; the thread row, and every snapshot built from it, carries text only.
         try upsertHTMLBodies(threadKey: thread.key, accountID: thread.accountID, bodies: htmlBodies)
         let encoded = try encode(thread)
@@ -203,6 +250,12 @@ final class MailStore {
            OR threads.searched != CASE WHEN excluded.in_inbox = 1 THEN 0 ELSE threads.searched END
         """, [.text(thread.key), .text(thread.accountID), .text(encoded), .double(lastDate), .int(flag), .int(searched)])
         let changed = db.changes > 0
+        try syncRemoteThreadLabels(
+            threadKey: thread.key,
+            accountID: thread.accountID,
+            remoteIDs: remoteLabelIDs,
+            localOnlyIDs: localOnlyLabelIDs
+        )
         if inInbox {
             storedInboxThreads[thread.key] = thread
         } else {
@@ -217,9 +270,14 @@ final class MailStore {
     /// Avoids any fallible `isInInbox` pre-read that could accidentally archive an inbox thread on a transient SQLite error.
     @discardableResult
     func upsertPreservingInbox(_ thread: MailThread, defaultInInbox: Bool, fromSearch: Bool = false) throws -> MailThread {
-        let (stripped, htmlBodies) = stripHTML(thread)
+        var (stripped, htmlBodies) = stripHTML(thread)
+        let remoteIDs = MailLabelSafety.normalizeUserLabelIDs(stripped.labelIDs)
         do {
             try db.withinTransaction {
+                try ensureLabelsIndexed()
+                let localIDs = try localOnlyLabelIDs(for: [stripped.key])[stripped.key] ?? []
+                let localOnlySet = Set(localIDs)
+                stripped.labelIDs = MailLabelSafety.normalizeUserLabelIDs(remoteIDs + localIDs)
                 try upsertHTMLBodies(threadKey: stripped.key, accountID: stripped.accountID, bodies: htmlBodies)
                 let encoded = try encode(stripped)
                 let lastDate = stripped.lastDate.timeIntervalSince1970
@@ -236,6 +294,12 @@ final class MailStore {
                    OR threads.last_date != excluded.last_date
                 """, [.text(stripped.key), .text(stripped.accountID), .text(encoded), .double(lastDate), .int(flag), .int(searched)])
                 let changed = db.changes > 0
+                try syncRemoteThreadLabels(
+                    threadKey: stripped.key,
+                    accountID: stripped.accountID,
+                    remoteIDs: remoteIDs,
+                    localOnlyIDs: localOnlySet
+                )
                 if storedInboxThreads[stripped.key] != nil {
                     storedInboxThreads[stripped.key] = stripped
                 }
@@ -304,13 +368,26 @@ final class MailStore {
                     for key in chunk { storedInboxThreads.removeValue(forKey: key) }
                 }
 
-                for thread in threads where !protecting.contains(thread.key) {
-                    let (stripped, htmlBodies) = stripHTML(thread)
+                try ensureLabelsIndexed()
+                let incomingToWrite = threads.filter { !protecting.contains($0.key) }
+                let localLabelsByKey = try localOnlyLabelIDs(for: incomingToWrite.map(\.key))
+                for thread in incomingToWrite {
+                    var (stripped, htmlBodies) = stripHTML(thread)
+                    let remoteIDs = MailLabelSafety.normalizeUserLabelIDs(stripped.labelIDs)
+                    let localIDs = localLabelsByKey[stripped.key] ?? []
+                    stripped.labelIDs = MailLabelSafety.normalizeUserLabelIDs(remoteIDs + localIDs)
                     if existingFlags[stripped.key] == 1, storedInboxThreads[stripped.key] == stripped {
                         try upsertHTMLBodies(threadKey: stripped.key, accountID: stripped.accountID, bodies: htmlBodies)
                         continue
                     }
-                    try upsertStripped(stripped, htmlBodies: htmlBodies, inInbox: true, fromSearch: false)
+                    try upsertStripped(
+                        stripped,
+                        remoteLabelIDs: remoteIDs,
+                        localOnlyLabelIDs: Set(localIDs),
+                        htmlBodies: htmlBodies,
+                        inInbox: true,
+                        fromSearch: false
+                    )
                 }
 
                 // HTML is only kept for threads actively in the inbox or referenced by a snooze/follow-up, so `in_inbox = 2` threads don't leak blobs forever.
@@ -345,6 +422,8 @@ final class MailStore {
             try db.run("DELETE FROM contacts WHERE account_id = ?", [.text(accountID)])
             try db.run("DELETE FROM sent_habits WHERE account_id = ?", [.text(accountID)])
             try db.run("DELETE FROM html_bodies WHERE account_id = ?", [.text(accountID)])
+            try db.run("DELETE FROM labels WHERE account_id = ?", [.text(accountID.lowercased())])
+            try db.run("DELETE FROM thread_labels WHERE account_id = ?", [.text(accountID.lowercased())])
             try db.run("DELETE FROM threads WHERE account_id = ?", [.text(accountID)])
         }
         storedInboxThreads = storedInboxThreads.filter { $0.value.accountID != accountID }
@@ -999,6 +1078,315 @@ final class MailStore {
                 try db.run("DELETE FROM follow_ups WHERE thread_key IN (\(placeholders))", chunk.map(SQLValue.text))
             }
         }
+    }
+
+    // MARK: Labels
+
+    private func ensureLabelsIndexed() throws {
+        guard !labelsReady else { return }
+        if try metaThrowing("labels_indexed") == "1" {
+            labelsReady = true
+            return
+        }
+        try db.withinTransaction {
+            let rows = try db.rows("SELECT key, account_id, json FROM threads") {
+                (key: $0.text(0) ?? "", accountID: $0.text(1) ?? "", json: $0.text(2))
+            }
+            for row in rows {
+                guard let thread = decode(MailThread.self, row.json), !thread.labelIDs.isEmpty else { continue }
+                let acct = row.accountID.lowercased()
+                for labelID in MailLabelSafety.normalizeUserLabelIDs(thread.labelIDs) {
+                    try db.run("""
+                    INSERT OR IGNORE INTO thread_labels (thread_key, account_id, label_id, is_local_only)
+                    VALUES (?, ?, ?, 0)
+                    """, [.text(row.key), .text(acct), .text(labelID)])
+                }
+            }
+            try setMeta("labels_indexed", "1")
+        }
+        labelsReady = true
+    }
+
+    private func syncRemoteThreadLabels(
+        threadKey: String,
+        accountID: String,
+        remoteIDs: [String],
+        localOnlyIDs: Set<String>
+    ) throws {
+        let acct = accountID.lowercased()
+        let desiredRemote = Set(MailLabelSafety.normalizeUserLabelIDs(remoteIDs)).subtracting(localOnlyIDs)
+        let currentRemote = Set(try db.rows(
+            "SELECT label_id FROM thread_labels WHERE thread_key = ? AND is_local_only = 0",
+            [.text(threadKey)]
+        ) { $0.text(0) ?? "" })
+        guard currentRemote != desiredRemote else { return }
+        for removed in currentRemote.subtracting(desiredRemote) {
+            try db.run(
+                "DELETE FROM thread_labels WHERE thread_key = ? AND label_id = ? AND is_local_only = 0",
+                [.text(threadKey), .text(removed)]
+            )
+        }
+        for added in desiredRemote.subtracting(currentRemote) {
+            try db.run("""
+            INSERT INTO thread_labels (thread_key, account_id, label_id, is_local_only)
+            VALUES (?, ?, ?, 0)
+            ON CONFLICT(thread_key, label_id) DO NOTHING
+            """, [.text(threadKey), .text(acct), .text(added)])
+        }
+    }
+
+    func labelsThrowing(for accountID: String? = nil) throws -> [MailLabel] {
+        if let accountID {
+            let acct = accountID.lowercased()
+            return try db.rows("""
+            SELECT id, account_id, name, color_hex, is_local_only
+            FROM labels
+            WHERE account_id = ?
+            ORDER BY name COLLATE NOCASE ASC, id ASC
+            """, [.text(acct)]) { row in
+                MailLabel(
+                    id: row.text(0) ?? "",
+                    accountID: row.text(1) ?? acct,
+                    name: row.text(2) ?? "",
+                    colorHex: row.text(3),
+                    kind: .user,
+                    isLocalOnly: row.int(4) == 1
+                )
+            }
+        }
+        return try db.rows("""
+        SELECT id, account_id, name, color_hex, is_local_only
+        FROM labels
+        ORDER BY name COLLATE NOCASE ASC, account_id ASC, id ASC
+        """) { row in
+            MailLabel(
+                id: row.text(0) ?? "",
+                accountID: row.text(1) ?? "",
+                name: row.text(2) ?? "",
+                colorHex: row.text(3),
+                kind: .user,
+                isLocalOnly: row.int(4) == 1
+            )
+        }
+    }
+
+    func labels(for accountID: String? = nil) -> [MailLabel] {
+        read("read labels", default: []) { try labelsThrowing(for: accountID) }
+    }
+
+    func replaceRemoteLabels(accountID: String, with remote: [MailLabel], now: Date) throws {
+        let acct = accountID.lowercased()
+        let timestamp = now.timeIntervalSince1970
+        try db.withinTransaction {
+            let existingPairs = try db.rows(
+                "SELECT id, color_hex FROM labels WHERE account_id = ? AND is_local_only = 0",
+                [.text(acct)]
+            ) { (id: $0.text(0) ?? "", colorHex: $0.text(1)) }
+            var existingColors: [String: String] = [:]
+            for pair in existingPairs {
+                if let color = pair.colorHex { existingColors[pair.id] = color }
+            }
+            try db.run("DELETE FROM labels WHERE account_id = ? AND is_local_only = 0", [.text(acct)])
+            for label in remote {
+                guard label.kind == .user, !MailLabelSafety.isSystemLabelID(label.id) else { continue }
+                let colorHex = MailLabel.normalizedHex(label.colorHex) ?? existingColors[label.id]
+                try db.run("""
+                INSERT INTO labels (account_id, id, name, color_hex, is_local_only, updated_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                ON CONFLICT(account_id, id) DO UPDATE SET
+                    name = excluded.name,
+                    color_hex = COALESCE(excluded.color_hex, labels.color_hex),
+                    is_local_only = 0,
+                    updated_at = excluded.updated_at
+                """, [.text(acct), .text(label.id), .text(label.name), SQLValue(colorHex), .double(timestamp)])
+            }
+        }
+    }
+
+    func upsertLabel(_ label: MailLabel, now: Date) throws {
+        let acct = label.accountID.lowercased()
+        let colorHex = MailLabel.normalizedHex(label.colorHex)
+        try db.run("""
+        INSERT INTO labels (account_id, id, name, color_hex, is_local_only, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(account_id, id) DO UPDATE SET
+            name = excluded.name,
+            color_hex = excluded.color_hex,
+            is_local_only = excluded.is_local_only,
+            updated_at = excluded.updated_at
+        """, [.text(acct), .text(label.id), .text(label.name), SQLValue(colorHex), .int(label.isLocalOnly ? 1 : 0),
+              .double(now.timeIntervalSince1970)])
+    }
+
+    /// Upserts `updated` and, when a provider changed the label's `id`, atomically removes `oldID` from `labels` and
+    /// migrates all `thread_labels` and cached `threads.json` references so zero orphaned labels or stale references remain.
+    func migrateLabel(accountID: String, oldID: String, to updated: MailLabel, now: Date) throws {
+        let acct = accountID.lowercased()
+        if oldID == updated.id {
+            try upsertLabel(updated, now: now)
+            return
+        }
+        do {
+            try db.withinTransaction {
+                try ensureLabelsIndexed()
+                try db.run("DELETE FROM labels WHERE account_id = ? AND id = ?", [.text(acct), .text(oldID)])
+                try upsertLabel(updated, now: now)
+
+                let affected = try db.rows("""
+                SELECT tl.thread_key, tl.is_local_only, t.json
+                FROM thread_labels tl
+                LEFT JOIN threads t ON t.key = tl.thread_key
+                WHERE tl.account_id = ? AND tl.label_id = ?
+                """, [.text(acct), .text(oldID)]) {
+                    (key: $0.text(0) ?? "", isLocalOnly: $0.int(1), json: $0.text(2))
+                }
+                for row in affected where !row.key.isEmpty {
+                    let isLocal: Int64 = updated.isLocalOnly ? 1 : row.isLocalOnly
+                    try db.run("""
+                    INSERT OR IGNORE INTO thread_labels (thread_key, account_id, label_id, is_local_only)
+                    VALUES (?, ?, ?, ?)
+                    """, [.text(row.key), .text(acct), .text(updated.id), .int(isLocal)])
+                    if var thread = decode(MailThread.self, row.json) {
+                        let replaced = thread.labelIDs.map { $0 == oldID ? updated.id : $0 }
+                        thread.labelIDs = MailLabelSafety.normalizeUserLabelIDs(replaced)
+                        let encoded = try encode(thread)
+                        try db.run("UPDATE threads SET json = ? WHERE key = ?", [.text(encoded), .text(row.key)])
+                        storedInboxThreads.removeValue(forKey: row.key)
+                    }
+                }
+                try db.run(
+                    "DELETE FROM thread_labels WHERE account_id = ? AND label_id = ?",
+                    [.text(acct), .text(oldID)]
+                )
+            }
+        } catch {
+            invalidateInMemoryCaches()
+            throw error
+        }
+    }
+
+    func ensureDiscoveredLabels(accountID: String, ids: [String], isLocalOnly: Bool, now: Date) throws {
+        let acct = accountID.lowercased()
+        let cleanIDs = MailLabelSafety.normalizeUserLabelIDs(ids)
+        guard !cleanIDs.isEmpty else { return }
+        let localFlag: Int64 = isLocalOnly ? 1 : 0
+        let timestamp = now.timeIntervalSince1970
+        try db.withinTransaction {
+            for id in cleanIDs {
+                try db.run("""
+                INSERT OR IGNORE INTO labels (account_id, id, name, color_hex, is_local_only, updated_at)
+                VALUES (?, ?, ?, NULL, ?, ?)
+                """, [.text(acct), .text(id), .text(id), .int(localFlag), .double(timestamp)])
+            }
+        }
+    }
+
+    func localOnlyLabelIDs(for threadKeys: [String]) throws -> [String: [String]] {
+        try ensureLabelsIndexed()
+        guard !threadKeys.isEmpty else { return [:] }
+        var result: [String: [String]] = [:]
+        for chunk in Self.chunked(threadKeys) {
+            let placeholders = Self.placeholders(chunk.count)
+            let rows = try db.rows("""
+            SELECT thread_key, label_id FROM thread_labels
+            WHERE is_local_only = 1 AND thread_key IN (\(placeholders))
+            """, chunk.map(SQLValue.text)) {
+                (key: $0.text(0) ?? "", labelID: $0.text(1) ?? "")
+            }
+            for row in rows where !row.key.isEmpty && !row.labelID.isEmpty {
+                result[row.key, default: []].append(row.labelID)
+            }
+        }
+        return result.mapValues { MailLabelSafety.normalizeUserLabelIDs($0) }
+    }
+
+    func setThreadLabels(threadKey: String, accountID: String, labelIDs: [String], localOnlyIDs: Set<String>) throws {
+        let acct = accountID.lowercased()
+        let normalized = MailLabelSafety.normalizeUserLabelIDs(labelIDs)
+        do {
+            try db.withinTransaction {
+                try ensureLabelsIndexed()
+                let existingJSON = try db.rows("SELECT json FROM threads WHERE key = ?", [.text(threadKey)]) { $0.text(0) }.first ?? nil
+                guard var thread = decode(MailThread.self, existingJSON) else {
+                    throw MailError("That email isn't in the cache any more. Refresh and try again.")
+                }
+                thread.labelIDs = normalized
+                let encoded = try encode(thread)
+                try db.run("UPDATE threads SET json = ? WHERE key = ?", [.text(encoded), .text(threadKey)])
+                try db.run("DELETE FROM thread_labels WHERE thread_key = ?", [.text(threadKey)])
+                for id in normalized {
+                    let isLocal: Int64 = localOnlyIDs.contains(id) ? 1 : 0
+                    try db.run("""
+                    INSERT INTO thread_labels (thread_key, account_id, label_id, is_local_only)
+                    VALUES (?, ?, ?, ?)
+                    """, [.text(threadKey), .text(acct), .text(id), .int(isLocal)])
+                }
+                storedInboxThreads.removeValue(forKey: threadKey)
+            }
+        } catch {
+            invalidateInMemoryCaches()
+            throw error
+        }
+    }
+
+    func threadsWithLabelThrowing(accountID: String, labelID: String, limit: Int) throws -> [MailThread] {
+        guard limit > 0 else { return [] }
+        try ensureLabelsIndexed()
+        let acct = accountID.lowercased()
+        let rows = try db.rows("""
+        SELECT t.json FROM threads t
+        INNER JOIN thread_labels tl ON tl.thread_key = t.key
+        WHERE tl.account_id = ? AND tl.label_id = ?
+        ORDER BY t.last_date DESC
+        LIMIT ?
+        """, [.text(acct), .text(labelID), .int(Int64(limit))]) { $0.text(0) }
+        return rows.compactMap { decode(MailThread.self, $0) }
+    }
+
+    func labelCountsThrowing() throws -> [String: Int] {
+        try ensureLabelsIndexed()
+        let rows = try db.rows("""
+        SELECT tl.account_id, tl.label_id, COUNT(*)
+        FROM thread_labels tl
+        INNER JOIN threads t ON t.key = tl.thread_key
+        GROUP BY tl.account_id, tl.label_id
+        """) {
+            (accountID: $0.text(0) ?? "", labelID: $0.text(1) ?? "", count: Int($0.int(2)))
+        }
+        var result: [String: Int] = [:]
+        result.reserveCapacity(rows.count)
+        for row in rows where row.count > 0 {
+            result["\(row.accountID)/\(row.labelID)"] = row.count
+        }
+        return result
+    }
+
+    func labelUnreadCountsThrowing() throws -> [String: Int] {
+        try ensureLabelsIndexed()
+        let threadRows = try db.rows("""
+        SELECT DISTINCT t.key, t.json
+        FROM threads t
+        INNER JOIN thread_labels tl ON tl.thread_key = t.key
+        """) { (key: $0.text(0) ?? "", json: $0.text(1)) }
+        guard !threadRows.isEmpty else { return [:] }
+        var unreadKeys: Set<String> = []
+        unreadKeys.reserveCapacity(threadRows.count)
+        for row in threadRows {
+            guard let json = row.json,
+                  let env = try? decoder.decode(UnreadEnvelope.self, from: Data(json.utf8)),
+                  env.v == Self.schemaVersion,
+                  env.value.isUnread else { continue }
+            unreadKeys.insert(row.key)
+        }
+        guard !unreadKeys.isEmpty else { return [:] }
+        let pairs = try db.rows("SELECT thread_key, account_id, label_id FROM thread_labels") {
+            (key: $0.text(0) ?? "", accountID: $0.text(1) ?? "", labelID: $0.text(2) ?? "")
+        }
+        var counts: [String: Int] = [:]
+        for pair in pairs where unreadKeys.contains(pair.key) {
+            counts["\(pair.accountID)/\(pair.labelID)", default: 0] += 1
+        }
+        return counts
     }
 
     // MARK: Sender rules

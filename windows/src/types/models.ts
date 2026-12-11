@@ -148,6 +148,46 @@ export interface MailThread {
   /** ISO-8601 UTC timestamp of most recent message. */
   lastDate: string;
   webUrl: string | null;
+  /** User-managed label IDs applied to this thread (system labels excluded). */
+  labelIds?: string[];
+}
+
+export type MailLabelKind = 'user' | 'system';
+
+/** One user-managed email label scoped to a single mail account (`MailLabel.swift`). */
+export interface MailLabel {
+  id: string;
+  accountId: string;
+  /** Globally unique composite key: `${accountId}/${id}`. */
+  key: string;
+  name: string;
+  colorHex: string | null;
+  kind: MailLabelKind;
+  isLocalOnly: boolean;
+}
+
+/** Curated cross-theme swatch matching Gmail's color table and Outlook presets. */
+export interface MailLabelSwatch {
+  name: string;
+  hex: string;
+  gmailTextHex: string;
+  outlookPreset: string;
+}
+
+export interface MailLabelsListResponse {
+  labels: MailLabel[];
+  counts: Record<string, number>;
+  unreadCounts?: Record<string, number>;
+}
+
+export interface MailLabelsApplyResponse {
+  threadKey: string;
+  labelIds: string[];
+}
+
+export interface MailLabelsThreadsResponse {
+  labelKey: string;
+  rows: InboxRow[];
 }
 
 export type BriefKind = 'needsYou' | 'fyi';
@@ -1606,6 +1646,12 @@ export interface MailSnapshot {
   smartAutoSort?: boolean;
   promoAutoFold?: boolean;
   groups?: MailSnapshotGroups;
+  /** All user-managed email labels across connected accounts. */
+  labels?: MailLabel[];
+  /** Total thread counts per `MailLabel.key` (`<accountId>/<labelId>`). */
+  labelCounts?: Record<string, number>;
+  /** Unread thread counts per `MailLabel.key` (`<accountId>/<labelId>`). */
+  labelUnreadCounts?: Record<string, number>;
 }
 
 export interface CalendarSnapshot {
@@ -1761,6 +1807,7 @@ export interface MailUpdatedEvent {
     | 'sync'
     | 'brief'
     | 'mutation'
+    | 'labels'
     | 'snoozeWake'
     | 'followUpDue'
     | 'scheduled'

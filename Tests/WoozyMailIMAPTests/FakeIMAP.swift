@@ -49,6 +49,12 @@ final class FakeIMAPState: @unchecked Sendable {
     var bodyStructureOverride: String?
     /// The THREAD answer, by UIDs: when set, the server's grouping is these groups.
     var threadGroups: [[Int]]?
+    /// When set, `SELECT` and `EXAMINE` emit `* OK [PERMANENTFLAGS (...)] ok`.
+    var permanentFlags: [String]?
+    /// When true, `STORE` refuses any custom keyword (non-`\` flag) with `NO`.
+    var refuseCustomKeywordStore = false
+    /// Recorded `STORE` flag operations (e.g. `"+FLAGS.SILENT ($woozy_work_1234)"`).
+    var stores: [String] = []
     var log: [String] = []
     var searches: [String] = []
 
@@ -182,7 +188,8 @@ final class FakeIMAPSession: FakeSession {
             guard let name = args.first?.text, let box = state.mailbox(IMAPWire.decodeMailbox(name)) else { link.send("\(tag) NO no such mailbox\r\n"); return }
             selected = box
             readOnly = command == "EXAMINE"
-            link.send("* \(box.messages.count) EXISTS\r\n* OK [UIDVALIDITY \(box.uidValidity)] ok\r\n* OK [UIDNEXT \(box.uidNext)] ok\r\n\(tag) OK [\(readOnly ? "READ-ONLY" : "READ-WRITE")] done\r\n")
+            let permLine = state.permanentFlags.map { "* OK [PERMANENTFLAGS (\($0.joined(separator: " ")))] ok\r\n" } ?? ""
+            link.send("* \(box.messages.count) EXISTS\r\n* OK [UIDVALIDITY \(box.uidValidity)] ok\r\n* OK [UIDNEXT \(box.uidNext)] ok\r\n\(permLine)\(tag) OK [\(readOnly ? "READ-ONLY" : "READ-WRITE")] done\r\n")
         case "CREATE":
             guard let name = args.first?.text.map(IMAPWire.decodeMailbox), state.mailbox(name) == nil else { link.send("\(tag) NO exists\r\n"); return }
             state.mailboxes.append(FakeMailbox(name, uidValidity: 99))
@@ -217,7 +224,13 @@ final class FakeIMAPSession: FakeSession {
             guard let box = selected, !readOnly else { link.send("\(tag) NO read-only\r\n"); return }
             let uids = set(args.first?.text ?? "", box: box, uid: uid)
             let mode = args.dropFirst().first?.text?.uppercased() ?? ""
-            let flags = Set((args.last?.list ?? []).compactMap(\.text))
+            let rawFlags = (args.last?.list ?? []).compactMap(\.text)
+            state.stores.append("\(mode) (\(rawFlags.joined(separator: " ")))")
+            if state.refuseCustomKeywordStore && rawFlags.contains(where: { !$0.hasPrefix("\\") }) {
+                link.send("\(tag) NO [CANNOT] custom keywords not allowed\r\n")
+                return
+            }
+            let flags = Set(rawFlags)
             for i in box.messages.indices where uids.contains(box.messages[i].uid) {
                 if mode.hasPrefix("+") { box.messages[i].flags.formUnion(flags) } else if mode.hasPrefix("-") { box.messages[i].flags.subtract(flags) } else { box.messages[i].flags = flags }
             }

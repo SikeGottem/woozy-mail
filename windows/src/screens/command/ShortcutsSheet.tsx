@@ -110,6 +110,7 @@ export const SHORTCUT_REFERENCE_SECTIONS: readonly ShortcutReferenceSection[] = 
       { id: 'm-reply', chords: ['R'], description: 'Reply to open email' },
       { id: 'm-forward', chords: ['F'], description: 'Forward email' },
       { id: 'm-archive', chords: ['E'], description: 'Archive email (never deletes)' },
+      { id: 'm-labels', chords: ['L'], description: 'Labels' },
       { id: 'm-star', chords: ['S'], description: 'Star or unstar' },
       { id: 'm-unread', chords: ['U'], description: 'Mark as read or unread' },
       { id: 'm-snooze', chords: ['B'], description: 'Snooze email' },

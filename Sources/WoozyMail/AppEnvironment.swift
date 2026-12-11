@@ -490,6 +490,20 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     func findEvent(threadKey: String) async throws -> BriefEvent? { try await live.findEvent(threadKey: threadKey) }
     func removeEvent(threadKey: String) async throws { try await live.removeEvent(threadKey: threadKey) }
     func readEventPage(threadKey: String, url: URL) async throws -> BriefEvent? { try await live.readEventPage(threadKey: threadKey, url: url) }
+    func labels() async -> [MailLabel] { await live.labels() }
+    func createLabel(accountID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        try await live.createLabel(accountID: accountID, name: name, colorHex: colorHex)
+    }
+    func updateLabel(accountID: String, labelID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        try await live.updateLabel(accountID: accountID, labelID: labelID, name: name, colorHex: colorHex)
+    }
+    @discardableResult
+    func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String] {
+        try await live.modifyLabels(threadKey: threadKey, add: add, remove: remove)
+    }
+    func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] {
+        try await live.threads(withLabel: labelID, accountID: accountID, limit: limit)
+    }
 }
 
 /// A flag read from the snapshot stream and set by a reload.

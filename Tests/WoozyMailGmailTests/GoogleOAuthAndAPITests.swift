@@ -297,6 +297,7 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         let mismatchServer = try await GoogleLoopbackServer.start()
         defer { mismatchServer.cancel() }
         let mismatchTask = Task { try await mismatchServer.waitForCallback(expectedState: "expected-xyz") }
+        while !mismatchServer.hasExpectedState { await Task.yield() }
         let http = GoogleURLSessionHTTP(timeout: 10)
         let badResp = try await http.send(GoogleHTTPRequest(
             method: "GET",
@@ -311,6 +312,7 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         let declineServer = try await GoogleLoopbackServer.start()
         defer { declineServer.cancel() }
         let declineTask = Task { try await declineServer.waitForCallback(expectedState: "st-dec") }
+        while !declineServer.hasExpectedState { await Task.yield() }
         let decResp = try await http.send(GoogleHTTPRequest(
             method: "GET",
             url: URL(string: "\(declineServer.redirectURI)?error=access_denied&state=st-dec")!

@@ -83,6 +83,16 @@ public protocol MailProvider: Sendable {
     /// Fetches one attached file to a file on this Mac and returns where it is. Only from a click on the file, or, for a calendar
     /// file of a few kilobytes, when its email is opened, so its invitation can be read (it is parsed as text, never opened).
     func attachment(messageID: String, attachmentID: String, name: String) async throws -> URL
+    /// How this provider syncs user labels (remote API, IMAP keywords, or local-only).
+    var labelSyncMode: MailLabelSyncMode { get }
+    /// Lists all user-managed labels on this account. Read-only.
+    func fetchLabels() async throws -> [MailLabel]
+    /// Creates a new user label on this account. Only from explicit user action.
+    func createLabel(name: String, colorHex: String?) async throws -> MailLabel
+    /// Renames and/or recolors an existing user label. Only from explicit user action.
+    func updateLabel(id: String, name: String, colorHex: String?) async throws -> MailLabel
+    /// Adds and/or removes user labels on a thread. Must reject TRASH/SPAM/DRAFT via `MailLabelSafety.validateMutation`.
+    func modifyLabels(threadID: String, add: [String], remove: [String]) async throws
 }
 
 public extension MailProvider {
@@ -107,6 +117,17 @@ public extension MailProvider {
     }
     func sendNew(to: [String], cc: [String], subject: String, body: String) async throws -> String {
         try await sendNew(to: to, cc: cc, bcc: [], subject: subject, body: body, attachments: [])
+    }
+    var labelSyncMode: MailLabelSyncMode { .localOnly }
+    func fetchLabels() async throws -> [MailLabel] { [] }
+    func createLabel(name: String, colorHex: String?) async throws -> MailLabel {
+        throw MailError("Creating labels isn't supported for \(account.label).")
+    }
+    func updateLabel(id: String, name: String, colorHex: String?) async throws -> MailLabel {
+        throw MailError("Editing labels isn't supported for \(account.label).")
+    }
+    func modifyLabels(threadID: String, add: [String], remove: [String]) async throws {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
     }
 }
 
@@ -250,10 +271,35 @@ public protocol MailService: AnyObject, Sendable {
     func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async
     /// Clears cached briefs for current inbox threads and immediately rescans them with the active AI scanner.
     func rebriefInbox() async
+    /// All user labels known across connected accounts, sorted by name.
+    func labels() async -> [MailLabel]
+    /// Creates a new user label on `accountID`. Explicit user action only.
+    func createLabel(accountID: String, name: String, colorHex: String?) async throws -> MailLabel
+    /// Renames or recolors an existing user label. Explicit user action only.
+    func updateLabel(accountID: String, labelID: String, name: String, colorHex: String?) async throws -> MailLabel
+    /// Optimistically applies and/or removes user labels on `threadKey`, rolling back on provider failure.
+    /// Rejects TRASH/SPAM/DRAFT with `MailLabelSafetyError` (-32022). Returns resulting sorted `labelIDs`.
+    @discardableResult
+    func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String]
+    /// Returns cached + remotely fetched threads carrying `labelID` on `accountID`, newest first. Read-only.
+    func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow]
 }
 
 public extension MailService {
     func rebriefInbox() async {}
+    func labels() async -> [MailLabel] { [] }
+    func createLabel(accountID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        throw MailError("Labels aren't supported here right now.")
+    }
+    func updateLabel(accountID: String, labelID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        throw MailError("Labels aren't supported here right now.")
+    }
+    @discardableResult
+    func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String] {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
+        throw MailError("Labels aren't supported here right now.")
+    }
+    func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] { [] }
     /// A service that keeps no reminders (stand-ins in tests) says so in plain words.
     func setFollowUp(_ followUp: FollowUp) async throws {
         throw MailError("Reminders can't be kept here right now.")

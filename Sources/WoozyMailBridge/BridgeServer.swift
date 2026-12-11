@@ -842,6 +842,11 @@ public actor BridgeServer {
         case "mail.drafts.list": return handleDraftsList()
         case "mail.drafts.save": return try handleDraftsSave(params)
         case "mail.drafts.delete": return try handleDraftsDelete(params)
+        case "mail.labels.list": return try await handleMailLabelsList(params)
+        case "mail.labels.create": return try await handleMailLabelsCreate(params)
+        case "mail.labels.update": return try await handleMailLabelsUpdate(params)
+        case "mail.labels.apply": return try await handleMailLabelsApply(params)
+        case "mail.labels.threads": return try await handleMailLabelsThreads(params)
         case "mail.delete", "mail.trash":
             throw BridgeRPCError.safetyViolation("Woozy Mail never deletes email. Use mail.archive instead.")
 
@@ -967,6 +972,7 @@ public actor BridgeServer {
                 "crossThreadContext": .bool(true),
                 "writingToneChips": .bool(true),
                 "ftueStudio": .bool(true),
+                "emailLabels": .bool(true),
             ]),
             "seq": .int(seq),
         ])
@@ -1031,6 +1037,16 @@ public actor BridgeServer {
         if let bridge = error as? BridgeRPCError {
             return bridge.toRPCError()
         }
+        if let safety = error as? MailLabelSafetyError {
+            return RPCError(
+                code: RPCErrorCode.safetyViolation,
+                message: BridgeScrub.message(safety.message),
+                data: .object([
+                    "errorType": .string("SAFETY_VIOLATION"),
+                    "forbiddenLabelId": .string(safety.forbiddenLabelID),
+                ])
+            )
+        }
         if let sendFailure = error as? SendFailure {
             switch sendFailure {
             case .notSent(let why):
@@ -1080,7 +1096,14 @@ public actor BridgeServer {
             return BridgeRPCError.invalidParams(msg).toRPCError()
         }
         let msg = BridgeScrub.message(error.localizedDescription)
-        if msg.lowercased().contains("no longer in the inbox") || msg.lowercased().contains("isn't in the archive") || msg.lowercased().contains("there is no project") || msg.lowercased().contains("there is no task") {
+        let lower = msg.lowercased()
+        if lower.contains("no longer in the inbox")
+            || lower.contains("isn't in the archive")
+            || lower.contains("isn't here any more")
+            || lower.contains("was not found")
+            || lower.contains("isn't set up any more")
+            || lower.contains("there is no project")
+            || lower.contains("there is no task") {
             return BridgeRPCError.notFound(msg).toRPCError()
         }
         return RPCError(code: RPCErrorCode.internalError, message: msg, data: .object(["errorType": "INTERNAL_ERROR"]))
