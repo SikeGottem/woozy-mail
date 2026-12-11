@@ -25,6 +25,31 @@ enum ClaudeCallError: Error, Equatable {
     }
 }
 
+/// Cross-platform JSON boolean helper avoiding the Windows `swift-corelibs-foundation` trap where `NSNumber(value: 0/1)` bridges as `Bool`.
+enum JSONValues {
+    static func bool(_ value: Any?) -> Bool? {
+        guard let value else { return nil }
+        #if canImport(ObjectiveC)
+        if let number = value as? NSNumber {
+            guard CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            return number.boolValue
+        }
+        return nil
+        #else
+        if type(of: value) == Bool.self, let flag = value as? Bool {
+            return flag
+        }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode == "B" || typeCode == "c" {
+                return number.boolValue
+            }
+        }
+        return nil
+        #endif
+    }
+}
+
 /// Case-insensitive environment lookup helper (Windows environment keys such as `Path` vary in casing).
 enum WindowsEnvironmentLookup {
     static func value(for key: String, in environment: [String: String]) -> String? {
@@ -36,12 +61,25 @@ enum WindowsEnvironmentLookup {
     }
 }
 
-/// Windows executable discovery for `claude`: prefers native `.exe` installs and resolves `.cmd` shims safely without a shell.
+/// Windows executable discovery for subscription CLIs (`claude`, `codex`, `gemini`): prefers native `.exe` installs
+/// and resolves `.cmd` shims safely without a shell.
 enum ClaudeExecutable {
     /// Ordered candidate paths for `Tool.find("claude", extra: ...)` on Windows.
-    /// Prefers native `claude.exe` on `Path` and well-known install directories over npm's `claude.cmd`,
-    /// and never includes extensionless POSIX shims (which fail `CreateProcessW` with `ERROR_BAD_EXE_FORMAT`).
     static func windowsCandidates(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+        windowsCandidates(for: "claude", environment: environment)
+    }
+
+    /// Ordered candidate paths for `Tool.find(toolName, extra: ...)` on Windows.
+    /// Prefers native `<tool>.exe` on `Path` and well-known install directories over npm's `<tool>.cmd`,
+    /// and never includes extensionless POSIX shims (which fail `CreateProcessW` with `ERROR_BAD_EXE_FORMAT`).
+    static func windowsCandidates(
+        for toolName: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        let stem = toolName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stem.isEmpty else { return [] }
+        let exeName = "\(stem).exe"
+        let cmdName = "\(stem).cmd"
         var candidates: [String] = []
         var seen = Set<String>()
 
@@ -68,23 +106,24 @@ enum ClaudeExecutable {
             for rawDir in pathVar.split(separator: ";") {
                 let dir = String(rawDir).trimmingCharacters(in: CharacterSet(charactersIn: "\" \t\r\n"))
                 guard !dir.isEmpty else { continue }
-                append(join(dir, "claude.exe"))
-                append(join(dir, "claude.cmd"))
+                append(join(dir, exeName))
+                append(join(dir, cmdName))
             }
         }
 
         if let localAppData = WindowsEnvironmentLookup.value(for: "LOCALAPPDATA", in: environment) {
-            append(join(localAppData, #"Programs\claude\claude.exe"#))
-            append(join(localAppData, #"Microsoft\WinGet\Links\claude.exe"#))
+            append(join(localAppData, #"Programs\\#(stem)\\#(exeName)"#))
+            append(join(localAppData, #"Microsoft\WinGet\Links\\#(exeName)"#))
         }
         if let userProfile = WindowsEnvironmentLookup.value(for: "USERPROFILE", in: environment) {
-            append(join(userProfile, #".local\bin\claude.exe"#))
-            append(join(userProfile, #"scoop\shims\claude.exe"#))
+            append(join(userProfile, #".local\bin\\#(exeName)"#))
+            append(join(userProfile, #"scoop\shims\\#(exeName)"#))
         }
         let programData = WindowsEnvironmentLookup.value(for: "ProgramData", in: environment) ?? #"C:\ProgramData"#
-        append(join(programData, #"chocolatey\bin\claude.exe"#))
+        append(join(programData, #"chocolatey\bin\\#(exeName)"#))
         if let appData = WindowsEnvironmentLookup.value(for: "APPDATA", in: environment) {
-            append(join(appData, #"npm\claude.cmd"#))
+            append(join(appData, #"npm\\#(exeName)"#))
+            append(join(appData, #"npm\\#(cmdName)"#))
         }
         return candidates
     }
@@ -96,13 +135,13 @@ enum ClaudeExecutable {
     }
 }
 
-/// Native executable + prefix arguments for launching Claude on Windows directly via argument array (zero shell strings).
+/// Native executable + prefix arguments for launching subscription CLIs on Windows directly via argument array (zero shell strings).
 struct ClaudeInvocation: Equatable, Sendable {
     let executable: String
     let prefixArguments: [String]
 
     private static let cmdCliJsPattern = try! NSRegularExpression(
-        pattern: #"(?:%~?dp0[\\/]|%dp0%[\\/])(node_modules[\\/][^"'\r\n]+?\.c?js)"#,
+        pattern: #"(?:%~?dp0[\\/]|%dp0%[\\/])(node_modules[\\/][^"'\r\n]+?\.(?:c|m)?js)"#,
         options: [.caseInsensitive]
     )
 
@@ -114,23 +153,47 @@ struct ClaudeInvocation: Equatable, Sendable {
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
         readFile: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) }
     ) throws -> ClaudeInvocation {
+        try resolveWindows(
+            rawPath,
+            toolDisplayName: "Claude",
+            defaultScriptPaths: [["node_modules", "@anthropic-ai", "claude-code", "cli.js"]],
+            environment: environment,
+            fileExists: fileExists,
+            readFile: readFile
+        )
+    }
+
+    /// Resolves a Windows `.exe` directly or an npm `.cmd` shim into a sibling `.exe` or `node.exe` + `[script.js/.cjs/.mjs]`.
+    /// Never falls back to `cmd.exe /c` or any shell interpreter.
+    static func resolveWindows(
+        _ rawPath: String,
+        toolDisplayName: String,
+        defaultScriptPaths: [[String]],
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        readFile: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) }
+    ) throws -> ClaudeInvocation {
         let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = path.lowercased()
         if lower.hasSuffix(".exe") {
             return ClaudeInvocation(executable: path, prefixArguments: [])
         }
         guard lower.hasSuffix(".cmd") else {
-            throw ClaudeCallError.failed("Claude path on Windows must point to claude.exe or claude.cmd.")
+            throw ClaudeCallError.failed("\(toolDisplayName) path on Windows must point to an .exe or .cmd file.")
+        }
+
+        // Prefer a native sibling .exe if present alongside the .cmd wrapper.
+        let siblingExe = String(path.dropLast(4)) + ".exe"
+        if fileExists(siblingExe) {
+            return ClaudeInvocation(executable: siblingExe, prefixArguments: [])
         }
 
         let (dir, sep) = splitParent(of: path)
         guard !dir.isEmpty else {
-            throw ClaudeCallError.failed("Claude was installed as a .cmd shim without Node. Install the native Windows claude.exe.")
+            throw ClaudeCallError.failed("\(toolDisplayName) was installed as a .cmd shim without Node. Install the native Windows .exe or Node.js.")
         }
 
-        var cliCandidates: [String] = [
-            join(dir, ["node_modules", "@anthropic-ai", "claude-code", "cli.js"], sep: sep),
-        ]
+        var cliCandidates: [String] = defaultScriptPaths.map { join(dir, $0, sep: sep) }
         if let shimText = readFile(path) {
             let range = NSRange(shimText.startIndex..., in: shimText)
             for match in cmdCliJsPattern.matches(in: shimText, range: range) {
@@ -146,7 +209,7 @@ struct ClaudeInvocation: Equatable, Sendable {
 
         guard let cliJs = cliCandidates.first(where: fileExists),
               let nodeExe = findWindowsNode(near: dir, sep: sep, environment: environment, fileExists: fileExists) else {
-            throw ClaudeCallError.failed("Claude was installed as a .cmd shim without Node. Install the native Windows claude.exe.")
+            throw ClaudeCallError.failed("\(toolDisplayName) was installed as a .cmd shim without Node. Install the native Windows .exe or Node.js.")
         }
         return ClaudeInvocation(executable: nodeExe, prefixArguments: [cliJs])
     }
@@ -229,13 +292,14 @@ enum ClaudeCommand {
     }
     #endif
 
-    /// Clean allow-listed Windows environment for Claude CLI: preserves WinSock/Schannel/DPAPI/user-profile variables while
-    /// stripping secrets (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`), TLS overrides (`NODE_TLS_REJECT_UNAUTHORIZED`),
-    /// proxy overrides, `NODE_OPTIONS`, `COMSPEC`, and `CLAUDE_MCP_*`.
+    /// Clean allow-listed Windows environment for subscription CLIs: preserves WinSock/Schannel/DPAPI/user-profile variables while
+    /// stripping secrets (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`), TLS overrides (`NODE_TLS_REJECT_UNAUTHORIZED`),
+    /// proxy overrides, `NODE_OPTIONS`, `COMSPEC`, and `CLAUDE_MCP_*`. Optional `extraAllowedKeys` forwards explicitly approved keys (e.g. `GOOGLE_CLOUD_PROJECT` for Gemini CLI).
     static func windowsEnvironment(
         scratchPath: String,
         executablePath: String,
         base: [String: String] = ProcessInfo.processInfo.environment,
+        extraAllowedKeys: [String] = [],
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) -> [String: String] {
         let systemRoot = WindowsEnvironmentLookup.value(for: "SystemRoot", in: base) ?? #"C:\Windows"#
@@ -261,6 +325,12 @@ enum ClaudeCommand {
         ]
 
         for key in ["PROCESSOR_ARCHITECTURE", "ProgramData", "ALLUSERSPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "USERNAME"] {
+            if let value = WindowsEnvironmentLookup.value(for: key, in: base) {
+                env[key] = value
+            }
+        }
+
+        for key in extraAllowedKeys {
             if let value = WindowsEnvironmentLookup.value(for: key, in: base) {
                 env[key] = value
             }
@@ -397,7 +467,7 @@ enum ClaudeOutput {
         let errorText = { (extra: String) in
             ([extra] + assistantErrors + noise + [result.stderr]).filter { !$0.isEmpty }.joined(separator: " ")
         }
-        if let final, (final["is_error"] as? Bool) == true {
+        if let final, JSONValues.bool(final["is_error"]) == true {
             throw classify(errorText(final["result"] as? String ?? ""), fallback: "Claude returned an error")
         }
         guard sawInit else {

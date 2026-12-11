@@ -37,7 +37,8 @@ public struct TodoDatabase: Sendable {
     }
 
     /// Cheap change detector: inode, size, and nanosecond mtime of the database and its WAL via POSIX `stat` on Apple platforms
-    /// (and `FileManager` attributes on Windows/Linux), avoiding 1-second mtime collisions without tripping on `-shm` read-lock updates.
+    /// (and Win32 100-ns `GetFileInformationByHandle` on Windows / `FileManager` attributes on Linux), avoiding 1-second mtime
+    /// collisions without tripping on `-shm` read-lock updates.
     public func fingerprint() -> String {
         #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
         [url.path, url.path + "-wal"].map { path -> String in
@@ -48,10 +49,7 @@ public struct TodoDatabase: Sendable {
         #else
         let basePath = TodoPlatformPaths.nativePath(for: url)
         return [basePath, basePath + "-wal"].map { path -> String in
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return "-" }
-            let size = TodoPlatformPaths.fileSize(in: attrs) ?? 0
-            let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            return "\(size)@\(mtime)"
+            TodoPlatformPaths.fileFingerprint(atPath: path) ?? "-"
         }.joined(separator: "|")
         #endif
     }

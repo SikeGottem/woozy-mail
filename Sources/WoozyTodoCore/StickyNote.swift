@@ -76,20 +76,68 @@ public struct StickyFile: Sendable {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temp = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        try Data(text.utf8).write(to: temp)
+        let data = Data(text.utf8)
         #if os(Windows)
-        let tempPath = TodoPlatformPaths.nativePath(for: temp)
-        let targetPath = TodoPlatformPaths.nativePath(for: url)
-        let moved = tempPath.withCString(encodedAs: UTF16.self) { fromWide in
-            targetPath.withCString(encodedAs: UTF16.self) { toWide in
-                MoveFileExW(fromWide, toWide, DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        let tempPath = TodoPlatformPaths.nativePath(for: temp).replacingOccurrences(of: "/", with: "\\")
+        let targetPath = TodoPlatformPaths.nativePath(for: url).replacingOccurrences(of: "/", with: "\\")
+        let tempW: [WCHAR] = Array(tempPath.utf16) + [0]
+        let targetW: [WCHAR] = Array(targetPath.utf16) + [0]
+        let created: HANDLE? = tempW.withUnsafeBufferPointer { ptr in
+            CreateFileW(
+                ptr.baseAddress,
+                DWORD(GENERIC_WRITE),
+                0,
+                nil,
+                DWORD(CREATE_NEW),
+                DWORD(FILE_ATTRIBUTE_NORMAL),
+                nil
+            )
+        }
+        guard let handle = created, handle != INVALID_HANDLE_VALUE else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        var writeOK = true
+        if !data.isEmpty {
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { writeOK = false; return }
+                var offset = 0
+                while offset < raw.count {
+                    let chunk = min(raw.count - offset, 64 * 1024)
+                    var written: DWORD = 0
+                    let ok = WriteFile(handle, base.advanced(by: offset), DWORD(chunk), &written, nil)
+                    if !ok || written == 0 { writeOK = false; return }
+                    offset += Int(written)
+                }
             }
         }
+        if writeOK { _ = FlushFileBuffers(handle) }
+        CloseHandle(handle)
+        guard writeOK else {
+            tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let moveFlags = DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        var moved = false
+        for attempt in 0..<6 {
+            moved = tempW.withUnsafeBufferPointer { fromWide in
+                targetW.withUnsafeBufferPointer { toWide in
+                    MoveFileExW(fromWide.baseAddress, toWide.baseAddress, moveFlags)
+                }
+            }
+            if moved { break }
+            let lastError = GetLastError()
+            if (lastError == DWORD(ERROR_SHARING_VIOLATION) || lastError == DWORD(ERROR_ACCESS_DENIED)) && attempt < 5 {
+                Thread.sleep(forTimeInterval: 0.025 * Double(attempt + 1))
+                continue
+            }
+            break
+        }
         guard moved else {
-            try? FileManager.default.removeItem(at: temp)
+            tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
             throw CocoaError(.fileWriteUnknown)
         }
         #else
+        try data.write(to: temp)
         guard rename(temp.path, url.path) == 0 else {
             unlink(temp.path)
             throw CocoaError(.fileWriteUnknown)

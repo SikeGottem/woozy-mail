@@ -86,6 +86,8 @@ actor EngineState {
     /// and the next real call settles it, so a fresh login that looks the same to the probe cannot stay locked out.
     static let loginFailureWindow: TimeInterval = 15 * 60
 
+    private let providerName: String
+    private let signInCommand: String
     private var cached: (status: EngineStatus, at: Date)?
     /// Set when a real call came back signed out. `fingerprint` is what `claude auth status` said then, so a later
     /// identical answer is not taken as proof that the login works again.
@@ -97,6 +99,11 @@ actor EngineState {
     private var probeSequence: UInt64 = 0
     private var inFlightProbe: (id: UInt64, task: Task<AuthProbe, Never>)?
     private var fingerprintTask: Task<Void, Never>?
+
+    init(providerName: String = "Claude", signInCommand: String = ClaudeCLIEngine.signInCommand) {
+        self.providerName = providerName
+        self.signInCommand = signInCommand
+    }
 
     func cachedStatus(now: Date) -> EngineStatus? {
         guard let cached, now.timeIntervalSince(cached.at) < Self.cacheLife else { return nil }
@@ -115,14 +122,14 @@ actor EngineState {
             lastFailureAt = nil
         }
         if let failure = loginFailure, now.timeIntervalSince(failure.at) < Self.cacheLife {
-            return ClaudeCallError.signedOut("").message
+            return signedOutMessage
         }
         if let cached, case .signedOut = cached.status, now.timeIntervalSince(cached.at) < Self.cacheLife {
-            return ClaudeCallError.signedOut("").message
+            return signedOutMessage
         }
         if failuresInARow >= Self.failuresBeforeFailing, let lastFailureAt {
             if now.timeIntervalSince(lastFailureAt) < Self.failingWindow {
-                return Self.failingMessage(lastFailure ?? "Unknown error.")
+                return failingMessage(lastFailure ?? "Unknown error.")
             }
             failuresInARow = 0
             lastFailure = nil
@@ -144,7 +151,7 @@ actor EngineState {
 
     func recordSignedOut(now: Date) {
         loginFailure = (nil, now)
-        cached = (.signedOut(fix: ClaudeCLIEngine.signInCommand), now)
+        cached = (.signedOut(fix: signInCommand), now)
     }
 
     func recordLoginFingerprint(_ fingerprint: String?) {
@@ -166,7 +173,7 @@ actor EngineState {
         // Never overwrite active signed-out or switched-off status with a generic failing state.
         if loginFailure != nil || switchedOff { return }
         if failuresInARow >= Self.failuresBeforeFailing {
-            cached = (.failing(message: Self.failingMessage(message)), now)
+            cached = (.failing(message: failingMessage(message)), now)
         }
     }
 
@@ -230,13 +237,21 @@ actor EngineState {
         }
     }
 
+    private var signedOutMessage: String {
+        "\(providerName) is signed out. Run \(signInCommand)."
+    }
+
+    private func failingMessage(_ detail: String) -> String {
+        "\(providerName) calls keep failing. \(detail)"
+    }
+
     static func failingMessage(_ detail: String) -> String {
         "Claude calls keep failing. \(detail)"
     }
 
     /// Combines a fresh probe with what real calls showed.
     func decide(probe: AuthProbe, now: Date) -> EngineStatus {
-        let signedOut = EngineStatus.signedOut(fix: ClaudeCLIEngine.signInCommand)
+        let signedOut = EngineStatus.signedOut(fix: signInCommand)
         let status: EngineStatus
         switch probe {
         case .signedOut:
@@ -276,7 +291,7 @@ actor EngineState {
         }
         if switchedOff, let lastFailure { return .failing(message: lastFailure) }
         if failuresInARow >= Self.failuresBeforeFailing, let lastFailure {
-            return .failing(message: Self.failingMessage(lastFailure))
+            return .failing(message: failingMessage(lastFailure))
         }
         return .ready
     }
@@ -293,7 +308,7 @@ enum AuthProbe: Equatable {
         let stdout = result.stdout.hasPrefix("\u{FEFF}") ? String(result.stdout.dropFirst()) : result.stdout
         if let start = stdout.firstIndex(of: "{"), let end = stdout.lastIndex(of: "}"), start < end,
            let object = (try? JSONSerialization.jsonObject(with: Data(stdout[start...end].utf8))) as? [String: Any],
-           let loggedIn = object["loggedIn"] as? Bool {
+           let loggedIn = JSONValues.bool(object["loggedIn"]) {
             guard loggedIn else { return .signedOut }
             let method = object["authMethod"].map { "\($0)" } ?? ""
             let expires = object["loginExpiresAt"].map { "\($0)" } ?? ""

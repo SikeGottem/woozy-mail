@@ -367,10 +367,11 @@ public struct BridgeRPCError: Error, Sendable {
     }
 }
 
-/// Scrubs error messages and diagnostic traces so passwords, bearer tokens, and raw email bodies never leak.
+/// Scrubs error messages and diagnostic traces so passwords, bearer tokens, API keys, and raw email bodies never leak.
 public enum BridgeScrub {
     private static let bearerRegex = try! NSRegularExpression(pattern: #"(?i)(bearer\s+)[A-Za-z0-9\-._~+/]+=*"#)
-    private static let secretParamRegex = try! NSRegularExpression(pattern: #"(?i)(password|refresh_token|access_token|device_code)\s*[:=]\s*\S+"#)
+    private static let secretParamRegex = try! NSRegularExpression(pattern: #"(?i)(password|refresh_token|access_token|device_code|api_key|apikey|x-api-key|x-goog-api-key|client_secret)\s*[:=]\s*\S+"#)
+    private static let providerKeyRegex = try! NSRegularExpression(pattern: #"\b(sk-(?:ant-|proj-|or-)?[A-Za-z0-9_\-]{12,}|gsk_[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{20,})\b"#)
 
     public static func message(_ raw: String) -> String {
         var text = raw.split(whereSeparator: \.isNewline)
@@ -381,6 +382,8 @@ public enum BridgeScrub {
         text = bearerRegex.stringByReplacingMatches(in: text, range: r1, withTemplate: "$1<redacted>")
         let r2 = NSRange(text.startIndex..., in: text)
         text = secretParamRegex.stringByReplacingMatches(in: text, range: r2, withTemplate: "$1=<redacted>")
+        let r3 = NSRange(text.startIndex..., in: text)
+        text = providerKeyRegex.stringByReplacingMatches(in: text, range: r3, withTemplate: "<redacted-key>")
         if text.count > 400 { text = String(text.prefix(400)) + "…" }
         return text
     }
@@ -596,10 +599,12 @@ public enum BridgeWire {
     }
 
     public static func brief(_ b: Brief) -> AnyCodable {
-        .object([
+        // v0.14.2 promo auto-fold guardrail: a low-importance promotional brief never reports kind == .needsYou.
+        let effectiveKind: BriefKind = (b.label == .promo && b.importance == .low) ? .fyi : b.kind
+        return .object([
             "threadKey": .string(b.threadKey),
             "messageId": .string(b.messageID),
-            "kind": .string(b.kind.rawValue),
+            "kind": .string(effectiveKind.rawValue),
             "ask": .string(b.ask),
             "want": .string(b.want),
             "deadline": b.deadline.map(deadline) ?? .null,
@@ -610,6 +615,12 @@ public enum BridgeWire {
                 "priority": .string(b.task.priority.rawValue),
             ]),
             "event": b.event.map(briefEvent) ?? .null,
+            "label": .optString(b.label?.rawValue),
+            "labelDisplayName": .optString(b.label?.displayName),
+            "labelSymbol": .optString(b.label?.symbolName),
+            "importance": .optString(b.importance?.rawValue),
+            "noiseConfidence": b.noiseConfidence.map(AnyCodable.double) ?? .null,
+            "needsReplyConfidence": b.needsReplyConfidence.map(AnyCodable.double) ?? .null,
             "generatedAt": .string(BridgeDates.format(b.generatedAt)),
         ])
     }
@@ -658,9 +669,56 @@ public enum BridgeWire {
         ])
     }
 
-    public static func inboxRow(_ row: InboxRow, handledMessageID: String? = nil, htmlMessageIDs: Set<String> = []) -> AnyCodable {
+    /// Returns the fresh brief for a row (matches newest incoming message, or latest message), applying the promo guardrail.
+    public static func freshBrief(for row: InboxRow) -> Brief? {
+        guard var brief = row.brief else { return nil }
+        let targetID = row.thread.lastIncoming?.id ?? row.thread.lastMessage?.id
+        if let targetID, brief.messageID != targetID { return nil }
+        if brief.label == .promo && brief.importance == .low {
+            brief.kind = .fyi
+        }
+        return brief
+    }
+
+    /// Evaluates macOS v0.14.2 smart auto-sort grouping and promo auto-fold guardrail for one inbox row.
+    public static func classifyRow(
+        _ row: InboxRow,
+        smartAutoSort: Bool = true,
+        promoAutoFold: Bool = true
+    ) -> (group: String, promoAutoFolded: Bool) {
+        if row.followUp != nil { return ("noReply", false) }
+        if row.thread.isBulk && !row.thread.isStarred { return ("bulk", false) }
+        guard let brief = freshBrief(for: row) else { return ("unread", false) }
+        let foldEnabled = smartAutoSort && promoAutoFold && !row.thread.isStarred
+        switch brief.kind {
+        case .needsYou:
+            if foldEnabled && brief.label == .promo && brief.importance == .low {
+                return ("bulk", true)
+            }
+            return row.isHandled ? ("fyi", false) : ("needsYou", false)
+        case .fyi:
+            let isConfidentNoise: Bool = {
+                if let conf = brief.noiseConfidence { return conf >= 0.80 }
+                return brief.label == .promo || brief.importance == .low
+            }()
+            if foldEnabled && isConfidentNoise {
+                return ("bulk", true)
+            }
+            return ("fyi", false)
+        }
+    }
+
+    public static func inboxRow(
+        _ row: InboxRow,
+        handledMessageID: String? = nil,
+        htmlMessageIDs: Set<String> = [],
+        smartAutoSort: Bool = true,
+        promoAutoFold: Bool = true
+    ) -> AnyCodable {
         var enriched = row
         if let handledMessageID { enriched.handled = handledMessageID }
+        let classification = classifyRow(enriched, smartAutoSort: smartAutoSort, promoAutoFold: promoAutoFold)
+        let fresh = freshBrief(for: enriched)
         return .object([
             "id": .string(enriched.id),
             "thread": thread(enriched.thread, htmlMessageIDs: htmlMessageIDs),
@@ -673,6 +731,10 @@ public enum BridgeWire {
             "followUp": enriched.followUp.map(followUp) ?? .null,
             "handled": .optString(enriched.handled),
             "isHandled": .bool(enriched.isHandled),
+            "autoSortGroup": .string(classification.group),
+            "promoAutoFolded": .bool(classification.promoAutoFolded),
+            "smartLabel": .optString(fresh?.label?.rawValue),
+            "importance": .optString(fresh?.importance?.rawValue),
         ])
     }
 

@@ -44,13 +44,20 @@ public protocol HTTPSending: Sendable {
 }
 
 /// Blocks cross-origin or non-HTTPS redirects so OAuth Bearer tokens can never leak to third-party hosts.
-private final class SameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let from = task.originalRequest?.url, let to = request.url,
+final class SameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static func isAllowedRedirect(from: URL?, to: URL?) -> Bool {
+        guard let from, let to,
               to.scheme?.lowercased() == "https",
               to.host?.lowercased() == from.host?.lowercased(),
               to.port == from.port else {
+            return false
+        }
+        return true
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard Self.isAllowedRedirect(from: task.originalRequest?.url, to: request.url) else {
             completionHandler(nil)
             return
         }

@@ -460,14 +460,28 @@ public struct IMAPProvider: MailProvider {
             try Quarantine.mark(temp)
             #if os(Windows)
             if !FileManager.default.fileExists(atPath: file.nativeFilePath) {
-                do {
-                    try FileManager.default.moveItem(at: temp, to: file)
-                } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: file.nativeFilePath) {
-                    return file
-                } catch {
-                    if FileManager.default.fileExists(atPath: file.nativeFilePath) { return file }
-                    throw error
+                let retryDelaysMs: [UInt64] = [10, 25, 50]
+                var lastError: Error?
+                var published = false
+                for attempt in 0...retryDelaysMs.count {
+                    do {
+                        try FileManager.default.moveItem(at: temp, to: file)
+                        if FileManager.default.fileExists(atPath: file.nativeFilePath) {
+                            published = true
+                            break
+                        }
+                    } catch {
+                        if FileManager.default.fileExists(atPath: file.nativeFilePath) {
+                            published = true
+                            break
+                        }
+                        lastError = error
+                        if attempt < retryDelaysMs.count {
+                            try? await Task.sleep(for: .milliseconds(retryDelaysMs[attempt]))
+                        }
+                    }
                 }
+                if !published, let lastError { throw lastError }
             }
             #else
             do {

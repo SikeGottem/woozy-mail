@@ -245,10 +245,21 @@ public enum IMAPAccounts {
             throw MailError("Couldn't write accounts.json.")
         }
 
-        let moved: Bool = tempW.withUnsafeBufferPointer { srcPtr in
-            destW.withUnsafeBufferPointer { dstPtr in
-                MoveFileExW(srcPtr.baseAddress, dstPtr.baseAddress, DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        let moveFlags = DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        var moved = false
+        for attempt in 0..<6 {
+            moved = tempW.withUnsafeBufferPointer { srcPtr in
+                destW.withUnsafeBufferPointer { dstPtr in
+                    MoveFileExW(srcPtr.baseAddress, dstPtr.baseAddress, moveFlags)
+                }
             }
+            if moved { break }
+            let lastError = GetLastError()
+            if (lastError == DWORD(ERROR_SHARING_VIOLATION) || lastError == DWORD(ERROR_ACCESS_DENIED)) && attempt < 5 {
+                Thread.sleep(forTimeInterval: 0.025 * Double(attempt + 1))
+                continue
+            }
+            break
         }
         guard moved else {
             tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }

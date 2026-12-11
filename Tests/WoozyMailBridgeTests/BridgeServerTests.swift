@@ -1073,18 +1073,21 @@ struct BridgeContractParityTests {
         #expect(pushedAccounts.contains { $0["email"]?.stringValue == "zero-threads@woozy.example" })
     }
 
-    @Test func settingsDefaultsHomeShownTrueAndTabQueryReturnsAll55Keys() async throws {
+    @Test func settingsDefaultsHomeShownTrueAndTabQueryReturnsAllKeys() async throws {
         let server = await makeDemoServer()
         defer { Task { await server.shutdown() } }
 
-        // CRITICAL-03 / Issue #9 + Issue #20
+        // CRITICAL-03 / Issue #9 + Issue #20 (expanded for v0.14.3 settings superset)
+        let expectedCount = SettingsStore.allSpecs.count
+        #expect(expectedCount >= 66)
         let allSettings = await rpc(server, "settings.get")
         #expect(allSettings.result?["ui"]?["homeShown"]?.boolValue == true)
-        #expect((allSettings.result?["preferences"]?.objectValue?.count ?? 0) == 55)
+        #expect((allSettings.result?["preferences"]?.objectValue?.count ?? 0) == expectedCount)
+        #expect(allSettings.result?["ftue"]?["steps"]?.arrayValue?.count == 7)
 
         let mailTab = await rpc(server, "settings.get", ["tab": "mail"])
         #expect(mailTab.error == nil)
-        #expect((mailTab.result?["preferences"]?.objectValue?.count ?? 0) == 55)
+        #expect((mailTab.result?["preferences"]?.objectValue?.count ?? 0) == expectedCount)
 
         _ = await rpc(server, "settings.update", ["ui": .object(["homeShown": false])])
         let afterToggle = await rpc(server, "settings.get")
@@ -1247,5 +1250,394 @@ struct BridgeContractParityTests {
         let rect = PortableRect(origin: origin, size: size)
         #expect(rect.origin.x == 10 && rect.origin.y == 0)
         #expect(rect.maxX == 250 && rect.maxY == 74)
+    }
+}
+
+// MARK: - v0.14.3 Feature Parity Tests
+
+@Suite("v0.14.3 Bridge Parity (Native OAuth, Multi-Provider AI, Auto-Sort, FTUE)")
+struct BridgeV14ParityTests {
+    @Test func mailDeleteAndMailTrashAreAlwaysRefusedAndSecretsAreScrubbed() async throws {
+        let server = await makeDemoServer()
+        defer { Task { await server.shutdown() } }
+
+        let delResp = await rpc(server, "mail.delete", ["threadKey": "studio@woozy.example/nadia"])
+        #expect(delResp.error?.code == RPCErrorCode.safetyViolation)
+
+        let trashResp = await rpc(server, "mail.trash", ["threadKey": "studio@woozy.example/nadia"])
+        #expect(trashResp.error?.code == RPCErrorCode.safetyViolation)
+
+        let scrubbed = BridgeScrub.message("HTTP 401 x-api-key=sk-ant-secret12345678901234 gsk_groqsecret1234567890 AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz")
+        #expect(!scrubbed.contains("sk-ant-secret"))
+        #expect(!scrubbed.contains("gsk_groqsecret"))
+        #expect(!scrubbed.contains("AIzaSyAbCd"))
+    }
+
+    @Test func nativeGoogleOAuthStartStatusSignInListAndSignOutRoundTrip() async throws {
+        let collector = NotificationCollector()
+        let server = await makeDemoServer(collector: collector)
+        defer { Task { await server.shutdown() } }
+
+        // Demo seeds native Google OAuth accounts.
+        let initialNative = await rpc(server, "accounts.gmail.listNative")
+        #expect(initialNative.error == nil)
+        #expect(initialNative.result?["clientConfigured"]?.boolValue == true)
+        let initialEmails = try #require(initialNative.result?["signedInEmails"]?.stringArrayValue)
+        #expect(initialEmails.contains("studio@woozy.example"))
+        #expect(initialEmails.contains("alex@woozy.example"))
+
+        // accounts.list exposes nativeOAuthConfigured and per-account authMode.
+        let listed = await rpc(server, "accounts.list")
+        #expect(listed.error == nil)
+        #expect(listed.result?["gmailReadiness"]?["nativeOAuthConfigured"]?.boolValue == true)
+        let listedAccounts = try #require(listed.result?["accounts"]?.arrayValue)
+        let studioEntry = try #require(listedAccounts.first { $0["account"]?["id"]?.stringValue == "studio@woozy.example" })
+        #expect(studioEntry["authMode"]?.stringValue == "oauth")
+
+        // Start native Google OAuth flow and verify accounts.google.com auth URL.
+        let started = await rpc(server, "accounts.gmail.startOAuth", [
+            "loginHint": "fresh.google@woozy.example",
+            "label": "Work Google",
+            "colorIndex": 3,
+        ])
+        #expect(started.error == nil)
+        let sessionId = try #require(started.result?["sessionId"]?.stringValue)
+        let authUrl = try #require(started.result?["authUrl"]?.stringValue)
+        #expect(authUrl.hasPrefix("https://accounts.google.com/"))
+
+        // Poll oauthStatus -> completes and registers account.
+        let polled = await rpc(server, "accounts.gmail.oauthStatus", ["sessionId": .string(sessionId)])
+        #expect(polled.error == nil)
+        #expect(polled.result?["status"]?.stringValue == "completed")
+        #expect(polled.result?["email"]?.stringValue == "fresh.google@woozy.example")
+        #expect(polled.result?["account"]?["label"]?.stringValue == "Work Google")
+
+        // accounts.gmail.signIn seamlessly delegates to native OAuth.
+        let signedIn = await rpc(server, "accounts.gmail.signIn", [
+            "email": "second.google@woozy.example",
+            "wait": true,
+        ])
+        #expect(signedIn.error == nil)
+        #expect(signedIn.result?["status"]?.stringValue == "completed")
+        #expect(signedIn.result?["email"]?.stringValue == "second.google@woozy.example")
+
+        // Sign out of native Google account cleanly.
+        let signedOut = await rpc(server, "accounts.gmail.signOut", ["email": "fresh.google@woozy.example"])
+        #expect(signedOut.error == nil)
+        #expect(signedOut.result?["signedOut"]?.boolValue == true)
+
+        let afterSignOut = await rpc(server, "accounts.gmail.listNative")
+        let remaining = try #require(afterSignOut.result?["signedInEmails"]?.stringArrayValue)
+        #expect(!remaining.contains("fresh.google@woozy.example"))
+        #expect(remaining.contains("second.google@woozy.example"))
+
+        // Import OAuth client validation rejects invalid JSON and accepts valid Google Desktop JSON.
+        let badImport = await rpc(server, "accounts.gmail.importOAuthClient", ["json": "{\"client_id\":\"bad\"}"])
+        #expect(badImport.error?.code == RPCErrorCode.invalidParams)
+
+        let goodImport = await rpc(server, "accounts.gmail.importOAuthClient", [
+            "json": "{\"installed\":{\"client_id\":\"123456.apps.googleusercontent.com\",\"client_secret\":\"demo-secret\"}}",
+        ])
+        #expect(goodImport.error == nil)
+        #expect(goodImport.result?["imported"]?.boolValue == true)
+    }
+
+    @Test func multiProviderAIConnectionsRoutingHealthAndSubscriptionsRoundTrip() async throws {
+        let server = await makeDemoServer()
+        defer { Task { await server.shutdown() } }
+
+        // 1. Presets include Jev System 1, Groq Free, Gemini Google OAuth, OpenAI, Anthropic, Ollama, LM Studio, and CLI subscriptions.
+        let presetsResp = await rpc(server, "ai.connections.presets")
+        #expect(presetsResp.error == nil)
+        let presets = try #require(presetsResp.result?["presets"]?.arrayValue)
+        let presetIDs = Set(presets.compactMap { $0["id"]?.stringValue })
+        #expect(presetIDs.contains("jev"))
+        #expect(presetIDs.contains("groq"))
+        #expect(presetIDs.contains("gemini"))
+        #expect(presetIDs.contains("openAI"))
+        #expect(presetIDs.contains("anthropic"))
+        #expect(presetIDs.contains("ollama"))
+        #expect(presetIDs.contains("lm-studio"))
+        let subPresets = try #require(presetsResp.result?["subscriptions"]?.arrayValue)
+        #expect(subPresets.count == 3)
+
+        // 2. List connections — never exposes plaintext API key, only boolean hasApiKey.
+        let listResp = await rpc(server, "ai.connections.list")
+        #expect(listResp.error == nil)
+        let conns = try #require(listResp.result?["connections"]?.arrayValue)
+        let groqConn = try #require(conns.first { $0["id"]?.stringValue == "groq" })
+        #expect(groqConn["enabled"]?.boolValue == true)
+        #expect(groqConn["hasApiKey"]?.boolValue == true)
+        #expect(groqConn["apiKey"] == nil)
+
+        // 3. Save Jev connection and LM Studio local connection; refuse remote plaintext HTTP endpoint!
+        let plaintextRefused = await rpc(server, "ai.connections.save", [
+            "id": "customOpenAI",
+            "kind": "customOpenAI",
+            "baseUrl": "http://remote-insecure.example/v1",
+            "enabled": true,
+        ])
+        #expect(plaintextRefused.error?.code == RPCErrorCode.safetyViolation)
+
+        let savedJev = await rpc(server, "ai.connections.save", [
+            "id": "jev",
+            "kind": "jev",
+            "apiKey": "jev-demo-secret-key-1234",
+            "enabled": true,
+        ])
+        #expect(savedJev.error == nil)
+        #expect(savedJev.result?["connection"]?["enabled"]?.boolValue == true)
+        #expect(savedJev.result?["connection"]?["hasApiKey"]?.boolValue == true)
+        #expect(savedJev.result?["connection"]?["supportsWriting"]?.boolValue == false)
+
+        let savedLM = await rpc(server, "ai.connections.save", [
+            "id": "lm-studio",
+            "kind": "lmStudio",
+            "enabled": true,
+        ])
+        #expect(savedLM.error == nil)
+        #expect(savedLM.result?["connection"]?["effectiveBaseUrl"]?.stringValue == "http://127.0.0.1:1234/v1")
+
+        // 4. Test Jev (healthy) + test simulated failure -> triggers health alert -> dismiss clears alert.
+        let jevTest = await rpc(server, "ai.connections.test", ["id": "jev"])
+        #expect(jevTest.error == nil)
+        #expect(jevTest.result?["ok"]?.boolValue == true)
+        #expect((jevTest.result?["latencyMs"]?.intValue ?? 0) > 0)
+
+        let failTest = await rpc(server, "ai.connections.test", ["id": "groq", "apiKey": "invalid"])
+        #expect(failTest.error == nil)
+        #expect(failTest.result?["ok"]?.boolValue == false)
+
+        let healthBroken = await rpc(server, "ai.health.get")
+        #expect((healthBroken.result?["brokenCount"]?.intValue ?? 0) >= 1)
+        #expect(healthBroken.result?["activeAlert"]?["fellBackToOnDevice"]?.boolValue == true)
+
+        let dismissed = await rpc(server, "ai.health.dismiss", ["id": "groq"])
+        #expect(dismissed.error == nil)
+        #expect(dismissed.result?["health"]?["activeAlert"]?.isNull == true)
+
+        // 5. Two-role routing: Jev allowed as scanner, refused as reply writer!
+        let jevAsWriterRefused = await rpc(server, "ai.routing.set", ["writer": "jev"])
+        #expect(jevAsWriterRefused.error?.code == RPCErrorCode.invalidParams)
+
+        let routingSet = await rpc(server, "ai.routing.set", [
+            "scanner": "jev",
+            "writer": "gemini",
+            "draftWriter": "geminiWhenAvailable",
+            "smartAutoSort": true,
+            "promoAutoFold": true,
+            "includeCrossThreadContext": true,
+            "sentMailVoiceMatching": true,
+            "voiceSampleCount": 4,
+            "customAutoSortLabels": .array([.string("Clients"), .string("Urgent")]),
+        ])
+        #expect(routingSet.error == nil)
+        #expect(routingSet.result?["scanner"]?["connectionId"]?.stringValue == "jev")
+        #expect(routingSet.result?["writer"]?["connectionId"]?.stringValue == "gemini")
+        #expect(routingSet.result?["voiceSampleCount"]?.intValue == 4)
+
+        // 6. Gemini Google OAuth flow + sign out.
+        let gemStart = await rpc(server, "ai.connections.startGoogleGeminiOAuth", ["loginHint": "ethan@woozy.example"])
+        #expect(gemStart.error == nil)
+        let gemSid = try #require(gemStart.result?["sessionId"]?.stringValue)
+        let gemStatus = await rpc(server, "ai.connections.googleGeminiOAuthStatus", ["sessionId": .string(gemSid)])
+        #expect(gemStatus.error == nil)
+        #expect(gemStatus.result?["status"]?.stringValue == "completed")
+        #expect(gemStatus.result?["email"]?.stringValue == "ethan@woozy.example")
+
+        let gemOut = await rpc(server, "ai.connections.signOutGoogleGemini")
+        #expect(gemOut.error == nil)
+        #expect(gemOut.result?["signedOut"]?.boolValue == true)
+
+        // 7. Delete custom LM Studio connection cleanly.
+        let delLM = await rpc(server, "ai.connections.delete", ["id": "lm-studio"])
+        #expect(delLM.error == nil)
+        #expect(delLM.result?["deleted"]?.boolValue == true)
+
+        // 8. Subscriptions detect & login.
+        let subsDetect = await rpc(server, "ai.subscriptions.detect")
+        #expect(subsDetect.error == nil)
+        #expect(subsDetect.result?["subscriptions"]?.arrayValue?.count == 3)
+        #expect(subsDetect.result?["onDevice"]?["available"]?.boolValue == true)
+
+        let claudeLogin = await rpc(server, "ai.subscriptions.login", ["provider": "claude"])
+        #expect(claudeLogin.error == nil)
+        #expect(claudeLogin.result?["started"]?.boolValue == true)
+
+        let geminiLogin = await rpc(server, "ai.subscriptions.login", ["provider": "gemini"])
+        #expect(geminiLogin.error == nil)
+        #expect(geminiLogin.result?["mode"]?.stringValue == "googleOAuth")
+    }
+
+    @Test func smartAutoSortPromoGuardrailBriefDraftRewriteSnippetsAndServiceState() async throws {
+        let server = await makeDemoServer()
+        defer { Task { await server.shutdown() } }
+
+        // 1. Snapshot includes all 8 BriefLabels & folds promo-saas out of Needs You.
+        let snap = await rpc(server, "mail.snapshot")
+        #expect(snap.error == nil)
+        #expect(snap.result?["smartAutoSort"]?.boolValue == true)
+        #expect(snap.result?["promoAutoFold"]?.boolValue == true)
+        let rows = try #require(snap.result?["rows"]?.arrayValue)
+        let labelsFound = Set(rows.compactMap { $0["brief"]?["label"]?.stringValue })
+        #expect(labelsFound == Set(["action", "finance", "meeting", "travel", "shipping", "updates", "personal", "promo"]))
+
+        let promoRow = try #require(rows.first { $0["id"]?.stringValue == "studio@woozy.example/promo-saas" })
+        #expect(promoRow["brief"]?["kind"]?.stringValue == "fyi")
+        #expect(promoRow["autoSortGroup"]?.stringValue == "bulk")
+        #expect(promoRow["promoAutoFolded"]?.boolValue == true)
+
+        let groups = try #require(snap.result?["groups"]?.objectValue)
+        let needKeys = try #require(groups["need"]?.stringArrayValue)
+        let bulkKeys = try #require(groups["bulk"]?.stringArrayValue)
+        #expect(!needKeys.contains("studio@woozy.example/promo-saas"))
+        #expect(bulkKeys.contains("studio@woozy.example/promo-saas"))
+
+        // Home snapshot also excludes promo-folded emails from Needs You cards.
+        let home = await rpc(server, "home.snapshot")
+        let homeCardIDs = (home.result?["cards"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue }
+        #expect(!homeCardIDs.contains("studio@woozy.example/promo-saas"))
+
+        // Disabling promoAutoFold un-folds promo-saas into fyi.
+        _ = await rpc(server, "settings.update", ["preferences": .object(["promoAutoFold": false])])
+        let briefUnfolded = await rpc(server, "mail.brief", ["threadKey": "studio@woozy.example/promo-saas"])
+        #expect(briefUnfolded.error == nil)
+        #expect(briefUnfolded.result?["promoAutoFolded"]?.boolValue == false)
+        #expect(briefUnfolded.result?["autoSortGroup"]?.stringValue == "fyi")
+
+        // Rebrief inbox works cleanly.
+        let rebriefed = await rpc(server, "mail.rebriefInbox")
+        #expect(rebriefed.error == nil)
+        #expect(rebriefed.result?["ok"]?.boolValue == true)
+
+        // 2. mail.draft with tone chip, writerOverride, cross-thread context, and sent-mail voice samples.
+        let drafted = await rpc(server, "mail.draft", [
+            "threadKey": "studio@woozy.example/nadia",
+            "direction": "Yes, Thursday works and I'll send the four drafts by 4pm.",
+            "tone": "formal-polished",
+            "writerOverride": .object(["kind": "connection", "connectionId": "groq", "model": "llama-3.3-70b-versatile"]),
+            "includeCrossThreadContext": true,
+            "includeVoiceSamples": true,
+            "voiceSampleCount": 3,
+        ])
+        #expect(drafted.error == nil)
+        #expect(drafted.result?["toneApplied"]?.stringValue == "formal-polished")
+        #expect(drafted.result?["modelUsed"]?.stringValue == "llama-3.3-70b-versatile")
+        #expect((drafted.result?["crossThreadCount"]?.intValue ?? 0) >= 1)
+        #expect(drafted.result?["voiceSamplesUsed"]?.intValue == 3)
+        #expect(drafted.result?["draft"]?.stringValue?.contains("Kind Regards") == true)
+
+        // 3. writing.tones & writing.rewrite.
+        let tones = await rpc(server, "writing.tones")
+        #expect(tones.error == nil)
+        #expect(tones.result?["tones"]?.arrayValue?.count == 4)
+
+        let rewritten = await rpc(server, "writing.rewrite", [
+            "text": "Hey Nadia,\n\nThanks so much for the note. I'll send the drafts on Thursday afternoon. Let me know if you want anything tweaked.\n\nCheers,\nAlex C",
+            "tone": "direct-crisp",
+            "instruction": "make it shorter",
+        ])
+        #expect(rewritten.error == nil)
+        #expect(rewritten.result?["toneApplied"]?.stringValue == "direct-crisp")
+        #expect((rewritten.result?["text"]?.stringValue?.isEmpty) == false)
+
+        // 4. Reply snippets & Calendar sets CRUD.
+        let snipSaved = await rpc(server, "writing.snippets.save", [
+            "name": "Intro link",
+            "shortcut": "intro",
+            "body": "Here is our studio deck: https://studio.example/deck",
+        ])
+        #expect(snipSaved.error == nil)
+        let snipID = try #require(snipSaved.result?["snippet"]?["id"]?.stringValue)
+        #expect(snipSaved.result?["snippet"]?["shortcut"]?.stringValue == ";intro")
+        let snipDel = await rpc(server, "writing.snippets.delete", ["id": .string(snipID)])
+        #expect(snipDel.result?["deleted"]?.boolValue == true)
+
+        let calSetSaved = await rpc(server, "calendar.sets.save", [
+            "name": "Deep Work",
+            "shownIds": .array([.string("freelance")]),
+        ])
+        #expect(calSetSaved.error == nil)
+        let calSetID = try #require(calSetSaved.result?["set"]?["id"]?.stringValue)
+        let calSetDel = await rpc(server, "calendar.sets.delete", ["id": .string(calSetID)])
+        #expect(calSetDel.result?["deleted"]?.boolValue == true)
+
+        // 5. Unified service.state & FTUE lifecycle.
+        let resetFTUE = await rpc(server, "ftue.reset")
+        #expect(resetFTUE.result?["completed"]?.boolValue == false)
+        #expect(resetFTUE.result?["currentStep"]?.intValue == 0)
+
+        let stepFTUE = await rpc(server, "ftue.update", ["currentStep": "voice"])
+        #expect(stepFTUE.result?["currentStep"]?.intValue == 2)
+        #expect(stepFTUE.result?["currentStepId"]?.stringValue == "voice")
+
+        let doneFTUE = await rpc(server, "ftue.complete")
+        #expect(doneFTUE.result?["completed"]?.boolValue == true)
+
+        let state = await rpc(server, "service.state")
+        #expect(state.error == nil)
+        #expect(state.result?["appVersion"]?.stringValue == "0.14.3")
+        #expect(state.result?["ftue"]?["completed"]?.boolValue == true)
+        #expect(state.result?["ai"]?["enabledConnectionCount"]?.intValue == 2)
+        #expect(state.result?["voice"]?["sentMailVoiceMatching"]?.boolValue == true)
+        #expect((state.result?["voice"]?["detectedSampleCount"]?.intValue ?? 0) >= 3)
+        #expect(state.result?["googleOAuth"]?["clientConfigured"]?.boolValue == true)
+    }
+
+    @Test func legacySettingsJsonRemainsBackwardsCompatibleAndV14SettingsPersist() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("woozy-bridge-v14-compat-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Write a minimal legacy pre-v0.14.3 settings.json without `ftue`, `themeColours`, or new preference keys.
+        let legacyJSON = """
+        {
+          "preferences": {
+            "refreshSeconds": 60,
+            "draftWriter": "onDeviceOnly"
+          },
+          "theme": "nordic",
+          "homeShown": false
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: dir.appendingPathComponent("settings.json"))
+
+        let store1 = SettingsStore(homeDir: dir, syncGlobalVoiceProfile: false)
+        let loaded = store1.getSettings()
+        #expect(loaded["appearance"]?["theme"]?.stringValue == "nordic")
+        #expect(loaded["ui"]?["homeShown"]?.boolValue == false)
+        #expect(loaded["preferences"]?["refreshSeconds"]?.intValue == 60)
+        #expect(loaded["preferences"]?["draftWriter"]?.stringValue == "onDeviceOnly")
+        #expect(loaded["preferences"]?["smartAutoSort"]?.boolValue == true)
+        #expect(loaded["preferences"]?["promoAutoFold"]?.boolValue == true)
+        #expect(loaded["ftue"]?["completed"]?.boolValue == false)
+
+        // Now save v0.14.3 fields (FTUE, tone preset, custom auto-sort labels, snippets, calendar sets) and reload.
+        _ = try store1.updateSettings(
+            preferences: [
+                "draftWriter": "geminiWhenAvailable",
+                "writingTonePreset": "direct-crisp",
+                "voiceSampleCount": 4,
+                "customAutoSortLabels": .array([.string("Clients"), .string("University")]),
+            ],
+            appearance: ["accent": "#3B82F6"],
+            ui: nil,
+            ftue: ["completed": true, "currentStep": 6]
+        )
+        _ = try store1.saveSnippet(BridgeReplySnippet(id: "s1", name: "Thanks", shortcut: "thx", body: "Thanks very much!"))
+        _ = try store1.saveCalendarSet(BridgeCalendarSet(id: "c1", name: "Work", shownIDs: ["primary"]))
+        store1.flush()
+
+        let store2 = SettingsStore(homeDir: dir, syncGlobalVoiceProfile: false)
+        let reloaded = store2.getSettings()
+        #expect(reloaded["preferences"]?["draftWriter"]?.stringValue == "geminiWhenAvailable")
+        #expect(reloaded["preferences"]?["writingTonePreset"]?.stringValue == "direct-crisp")
+        #expect(reloaded["preferences"]?["voiceSampleCount"]?.intValue == 4)
+        #expect(reloaded["preferences"]?["customAutoSortLabels"]?.stringArrayValue == ["Clients", "University"])
+        #expect(reloaded["appearance"]?["accent"]?.stringValue == "#3B82F6")
+        #expect(reloaded["ftue"]?["completed"]?.boolValue == true)
+        #expect(store2.listSnippets().count == 1)
+        #expect(store2.listCalendarSets().count == 1)
     }
 }

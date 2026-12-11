@@ -67,7 +67,7 @@ struct MailByHandProviderTests {
         #expect(outURL.deletingLastPathComponent().standardizedFileURL == url.deletingLastPathComponent().standardizedFileURL)
         #expect(outURL.lastPathComponent.hasPrefix(".") && outURL.lastPathComponent.hasSuffix(".part"))
         #expect(Array(args.dropFirst(3)) == Self.tail + ["--", "m1", "ANGjdJ8long"])
-        #expect(!FileManager.default.fileExists(atPath: outURL.path), "temp .part file is cleaned up")
+        #expect(!FileManager.default.fileExists(atPath: outURL.nativeFilePath), "temp .part file is cleaned up")
         #expect(try Data(contentsOf: url) == Data("pdf".utf8))
         let again = try await gmail.attachment(messageID: "m1", attachmentID: "ANGjdJ8long", name: "../../proof v2.pdf")
         #expect(again == url)
@@ -111,16 +111,16 @@ struct MailByHandProviderTests {
         await #expect(throws: MailError.self) {
             _ = try await gmail.attachment(messageID: "m1", attachmentID: "att-bad", name: "report.pdf")
         }
-        #expect(!FileManager.default.fileExists(atPath: target.path))
-        let afterFirst = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        #expect(!FileManager.default.fileExists(atPath: target.nativeFilePath))
+        let afterFirst = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.nativeFilePath)) ?? []
         #expect(afterFirst.isEmpty)
 
         // Second attempt times out after partial write: still clean.
         await #expect(throws: CommandTimedOut.self) {
             _ = try await gmail.attachment(messageID: "m1", attachmentID: "att-bad", name: "report.pdf")
         }
-        #expect(!FileManager.default.fileExists(atPath: target.path))
-        let afterSecond = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        #expect(!FileManager.default.fileExists(atPath: target.nativeFilePath))
+        let afterSecond = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.nativeFilePath)) ?? []
         #expect(afterSecond.isEmpty)
 
         // Third attempt succeeds, quarantines, and lands atomically.
@@ -128,7 +128,7 @@ struct MailByHandProviderTests {
         #expect(url == target)
         #expect(Quarantine.isMarked(url))
         #expect(try Data(contentsOf: url) == Data("complete-pdf".utf8))
-        let afterThird = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        let afterThird = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.nativeFilePath)) ?? []
         #expect(afterThird == ["report.pdf"])
     }
 

@@ -71,6 +71,20 @@ struct BodyHTMLTests {
         #expect(!doc.localizedCaseInsensitiveContains("data:text/html"))
     }
 
+    @Test func documentStripsNestedObfuscatedTagsToFixedPoint() {
+        let nested = """
+        <p>Safe text</p>
+        <scr<script>ipt>alert(1)</scr</script>ipt>
+        <if<iframe src="https://evil.example"></iframe>rame src="https://evil.example">
+        <no<noscript></noscript>script><img src="https://track.example/p.gif"></noscript>
+        """
+        let doc = BodyHTML.document(for: nested)
+        #expect(doc.contains("Safe text"))
+        #expect(!doc.localizedCaseInsensitiveContains("<script"))
+        #expect(!doc.localizedCaseInsensitiveContains("<iframe"))
+        #expect(!doc.localizedCaseInsensitiveContains("<noscript"))
+    }
+
     @Test func draftContextHabitsFindsNewestMatchingGreetingAndSignOff() {
         let earlier = MailMessage(
             id: "m1", threadID: "t1",

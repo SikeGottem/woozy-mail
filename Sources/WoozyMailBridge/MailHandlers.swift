@@ -23,22 +23,55 @@ extension BridgeServer {
         accounts: [MailAccount]?
     ) -> AnyCodable {
         let handled = settings.allHandledMarks()
-        let rows = latestMailSnapshot.rows.map { row in
-            BridgeWire.inboxRow(
+        let smartAutoSort = settings.smartAutoSort() && aiConfig.current.smartAutoSort
+        let promoAutoFold = settings.promoAutoFold()
+
+        var groupNoReply: [String] = []
+        var groupNeedHigh: [String] = []
+        var groupNeedOther: [String] = []
+        var groupFyi: [String] = []
+        var groupBulk: [String] = []
+        var groupUnread: [String] = []
+
+        let rows = latestMailSnapshot.rows.map { row -> AnyCodable in
+            var enriched = row
+            if let handledID = handled[row.id] { enriched.handled = handledID }
+            let classification = BridgeWire.classifyRow(enriched, smartAutoSort: smartAutoSort, promoAutoFold: promoAutoFold)
+            switch classification.group {
+            case "noReply": groupNoReply.append(row.id)
+            case "needsYou":
+                if smartAutoSort && BridgeWire.freshBrief(for: enriched)?.importance == .high {
+                    groupNeedHigh.append(row.id)
+                } else {
+                    groupNeedOther.append(row.id)
+                }
+            case "fyi": groupFyi.append(row.id)
+            case "bulk": groupBulk.append(row.id)
+            default: groupUnread.append(row.id)
+            }
+            return BridgeWire.inboxRow(
                 row,
                 handledMessageID: handled[row.id],
-                htmlMessageIDs: demoMailService?.htmlMessageIDs(for: row.id) ?? []
+                htmlMessageIDs: demoMailService?.htmlMessageIDs(for: row.id) ?? [],
+                smartAutoSort: smartAutoSort,
+                promoAutoFold: promoAutoFold
             )
         }
+        let groupNeed = groupNeedHigh + groupNeedOther
+
         let snoozed = latestMailSnapshot.snoozed.map { row in
             BridgeWire.inboxRow(
                 row,
                 handledMessageID: handled[row.id],
-                htmlMessageIDs: demoMailService?.htmlMessageIDs(for: row.id) ?? []
+                htmlMessageIDs: demoMailService?.htmlMessageIDs(for: row.id) ?? [],
+                smartAutoSort: smartAutoSort,
+                promoAutoFold: promoAutoFold
             )
         }
         let archivedJSON: AnyCodable = if includeArchived, let archived {
-            .array(archived.map { BridgeWire.inboxRow($0, handledMessageID: handled[$0.id]) })
+            .array(archived.map {
+                BridgeWire.inboxRow($0, handledMessageID: handled[$0.id], smartAutoSort: smartAutoSort, promoAutoFold: promoAutoFold)
+            })
         } else {
             .null
         }
@@ -66,6 +99,15 @@ extension BridgeServer {
             "accountErrors": .object(errorsJSON),
             "olderNotFetched": .int(latestMailSnapshot.olderNotFetched),
             "followUps": .object(followUpsJSON),
+            "smartAutoSort": .bool(smartAutoSort),
+            "promoAutoFold": .bool(promoAutoFold),
+            "groups": .object([
+                "noReply": .array(groupNoReply.map(AnyCodable.string)),
+                "need": .array(groupNeed.map(AnyCodable.string)),
+                "fyi": .array(groupFyi.map(AnyCodable.string)),
+                "bulk": .array(groupBulk.map(AnyCodable.string)),
+                "unread": .array(groupUnread.map(AnyCodable.string)),
+            ]),
         ])
     }
 
@@ -166,8 +208,16 @@ extension BridgeServer {
         }
 
         let handledID = settings.handledMessageID(for: threadKey)
+        let smartAutoSort = settings.smartAutoSort() && aiConfig.current.smartAutoSort
+        let promoAutoFold = settings.promoAutoFold()
         return .object([
-            "row": BridgeWire.inboxRow(currentRow, handledMessageID: handledID, htmlMessageIDs: htmlMessageIDs),
+            "row": BridgeWire.inboxRow(
+                currentRow,
+                handledMessageID: handledID,
+                htmlMessageIDs: htmlMessageIDs,
+                smartAutoSort: smartAutoSort,
+                promoAutoFold: promoAutoFold
+            ),
             "messagesHtml": .object(messagesHtml),
             "invite": inviteJSON,
         ])
@@ -332,28 +382,7 @@ extension BridgeServer {
     // MARK: - AI Drafting & Sending (Explicit User Action Only)
 
     func handleMailDraftReply(_ params: [String: AnyCodable]) async throws -> AnyCodable {
-        let threadKey = try RPCParams.requiredString("threadKey", in: params)
-        let direction = try RPCParams.requiredString("direction", in: params).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !direction.isEmpty else {
-            throw BridgeRPCError.invalidParams("Pick or type a direction for the reply.")
-        }
-        let facts = params["facts"]?.stringArrayValue ?? []
-        guard let service = mailService else { throw BridgeRPCError.storeUnavailable("Mail service is still starting.") }
-        let row = await findRow(threadKey: threadKey)
-        let answering = row?.thread.lastIncoming?.id
-        do {
-            let text = try await service.draft(threadKey: threadKey, direction: direction, facts: facts)
-            return .object([
-                "threadKey": .string(threadKey),
-                "draft": .string(text),
-                "answering": .optString(answering),
-            ])
-        } catch {
-            if latestMailSnapshot.engine != .ready {
-                throw BridgeRPCError.engineUnavailable(error.localizedDescription, status: latestMailSnapshot.engine)
-            }
-            throw error
-        }
+        try await handleMailDraftV14(params)
     }
 
     func handleMailAdjustDraft(_ params: [String: AnyCodable]) async throws -> AnyCodable {
@@ -1010,6 +1039,8 @@ extension BridgeServer {
         let gogCreds: Bool
         let gogMessage: String?
 
+        let nativeOAuthConfigured: Bool
+        let nativeEmails: Set<String>
         if let demo = demoMailService {
             listed = demo.listedAccounts()
             imapConfigs = [
@@ -1025,11 +1056,18 @@ extension BridgeServer {
             gogInstalled = true
             gogCreds = true
             gogMessage = nil
+            nativeOAuthConfigured = true
+            nativeEmails = demoNativeGoogleEmails
         } else {
             listed = await listLiveAccounts(whenGogFails: await mailService?.accounts() ?? [])
             let imapEntries = IMAPAccounts.load(home: config.homeDir)
             imapConfigs = Dictionary(uniqueKeysWithValues: imapEntries.map { ($0.email.lowercased(), $0) })
             outlookSettings = try? OutlookAccounts.load(home: config.homeDir)
+            let auth = liveGoogleAuth()
+            nativeOAuthConfigured = await auth.hasClientConfig()
+            let keychainEmails = await auth.signedInEmails()
+            let configuredNative = GmailAccounts.nativeAccounts(home: config.homeDir).map(\.id)
+            nativeEmails = Set(keychainEmails + configuredNative)
             let readiness = await GmailSignIn().readiness()
             switch readiness {
             case nil:
@@ -1045,6 +1083,11 @@ extension BridgeServer {
 
         let accountsJSON: [AnyCodable] = listed.map { entry in
             let id = entry.account.id
+            let authMode: String = switch entry.account.kind {
+            case .gmail: nativeEmails.contains(id) ? "oauth" : "gog"
+            case .outlook: "outlook"
+            case .imap: "imap"
+            }
             let imapMeta: AnyCodable = imapConfigs[id].map { cfg in
                 .object([
                     "imap": Self.serverSettingsJSON(cfg.imap),
@@ -1054,6 +1097,7 @@ extension BridgeServer {
             return .object([
                 "account": BridgeWire.account(entry.account),
                 "hidden": .bool(entry.hidden),
+                "authMode": .string(authMode),
                 "signature": .optString(signatures[id]),
                 "error": .optString(latestMailSnapshot.accountErrors[id].map(BridgeScrub.message)),
                 "imapConfig": imapMeta,
@@ -1065,6 +1109,8 @@ extension BridgeServer {
             "gmailReadiness": .object([
                 "gogInstalled": .bool(gogInstalled),
                 "credentialsConfigured": .bool(gogCreds),
+                "nativeOAuthConfigured": .bool(nativeOAuthConfigured),
+                "nativeEmails": .array(Array(nativeEmails).sorted().map(AnyCodable.string)),
                 "message": .optString(gogMessage),
             ]),
             "outlookConfig": .object([
@@ -1407,10 +1453,11 @@ extension BridgeServer {
             guard let removed = demo.removeAccount(id: accountId) else {
                 throw BridgeRPCError.notFound("Account '\(accountId)' was not found.")
             }
+            let wasNative = demoNativeGoogleEmails.remove(accountId) != nil
             syncDemoSnapshotIfNeeded()
             await emitMailUpdatedNow(reason: "accounts")
             emitStatusChanged()
-            let revoke: String? = removed.kind == .gmail ? "gog auth remove '\(removed.email)'" : nil
+            let revoke: String? = (removed.kind == .gmail && !wasNative) ? "gog auth remove '\(removed.email)'" : nil
             return .object([
                 "removed": .bool(true),
                 "accountId": .string(accountId),
@@ -1427,8 +1474,14 @@ extension BridgeServer {
         var manualRevoke: String? = nil
         switch existing.account.kind {
         case .gmail:
-            try settings.setGmailMeta(existing.account.email, hidden: true)
-            manualRevoke = "gog auth remove '\(existing.account.email)'"
+            let isNative = GmailAccounts.isNative(existing.account.email, home: config.homeDir)
+            if isNative {
+                try? await liveGoogleAuth().signOut(existing.account.email)
+                try? GmailAccounts.removeNative(existing.account.email, home: config.homeDir)
+            } else {
+                try settings.setGmailMeta(existing.account.email, hidden: true)
+                manualRevoke = "gog auth remove '\(existing.account.email)'"
+            }
         case .outlook:
             try OutlookAccounts.remove(email: existing.account.email, home: config.homeDir)
             try? PlatformTokenStore().removeRefreshToken(for: existing.account.email)

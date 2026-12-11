@@ -6,7 +6,32 @@ import WinSDK
 #endif
 import WoozyMailCore
 import WoozyMailIMAP
+import WoozyMailLocal
 import WoozyMailOutlook
+
+/// Windows-safe JSONSerialization value extractors (guards against NSNumber 0/1 matching `is Bool` on Windows).
+enum BridgeJSON {
+    static func boolValue(_ raw: Any?) -> Bool? {
+        guard let raw else { return nil }
+        if type(of: raw) == Bool.self, let b = raw as? Bool { return b }
+        if let num = raw as? NSNumber {
+            let code = num.objCType.pointee
+            if code == 66 || code == 99 { // 'B' (C++ bool) or 'c' (ObjC BOOL)
+                return num.boolValue
+            }
+            return nil
+        }
+        return nil
+    }
+
+    static func intValue(_ raw: Any?) -> Int? {
+        guard let raw else { return nil }
+        if boolValue(raw) != nil { return nil }
+        if let i = raw as? Int { return i }
+        if let num = raw as? NSNumber { return num.intValue }
+        return nil
+    }
+}
 
 // MARK: - Private Atomic File Writer (POSIX 0600 / Windows Owner-Only DACL)
 
@@ -116,10 +141,18 @@ enum BridgeFiles {
         }
 
         let flags = DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-        let moved: Bool = tempW.withUnsafeBufferPointer { src in
-            destW.withUnsafeBufferPointer { dst in
-                MoveFileExW(src.baseAddress, dst.baseAddress, flags)
+        var moved = false
+        for attempt in 0..<6 {
+            moved = tempW.withUnsafeBufferPointer { src in
+                destW.withUnsafeBufferPointer { dst in
+                    MoveFileExW(src.baseAddress, dst.baseAddress, flags)
+                }
             }
+            if moved { break }
+            let err = GetLastError()
+            let retryable = (err == DWORD(ERROR_SHARING_VIOLATION) || err == DWORD(ERROR_ACCESS_DENIED))
+            if !retryable || attempt == 5 { break }
+            Sleep(25)
         }
         guard moved else {
             tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
@@ -459,7 +492,256 @@ public struct BridgeHandledMark: Codable, Hashable, Sendable {
     public var markedAt: Date
 }
 
-// MARK: - Complete 55-Key Preferences Schema (§5.7.1)
+// MARK: - FTUE State, Writing Tone Presets, Snippets & Calendar Sets (v0.14.3)
+
+public enum BridgeFTUEStep: Int, CaseIterable, Codable, Hashable, Sendable {
+    case welcome = 0
+    case accounts = 1
+    case voice = 2
+    case look = 3
+    case workspace = 4
+    case focus = 5
+    case ready = 6
+
+    public var stepId: String {
+        switch self {
+        case .welcome: "welcome"
+        case .accounts: "accounts"
+        case .voice: "voice"
+        case .look: "look"
+        case .workspace: "workspace"
+        case .focus: "focus"
+        case .ready: "ready"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .welcome: "Welcome"
+        case .accounts: "Accounts"
+        case .voice: "Your Voice"
+        case .look: "Look & Theme"
+        case .workspace: "Workspace"
+        case .focus: "Focus & Safety"
+        case .ready: "All Set"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .welcome: "Welcome"
+        case .accounts: "Accounts"
+        case .voice: "Voice"
+        case .look: "Look"
+        case .workspace: "Workspace"
+        case .focus: "Focus"
+        case .ready: "All Set"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .welcome: "sparkles"
+        case .accounts: "at.badge.plus"
+        case .voice: "signature"
+        case .look: "paintpalette"
+        case .workspace: "square.grid.2x2"
+        case .focus: "bell.badge"
+        case .ready: "checkmark.seal"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .welcome: "A calm inbox, calendar, tasks, and drafts in your voice."
+        case .accounts: "Connect Gmail, Outlook, iCloud, Fastmail, or IMAP now or later."
+        case .voice: "Set your name, sign-offs, and how drafted replies sound."
+        case .look: "Pick a mood, theme, surface, and accent — updates live."
+        case .workspace: "Choose your places, inbox layout, and calendar basics."
+        case .focus: "Tune notifications, quiet hours, privacy shields, and undo send."
+        case .ready: "Review your setup at a glance and dive into Woozy Mail."
+        }
+    }
+
+    public static func from(idOrIndex value: AnyCodable) -> BridgeFTUEStep? {
+        if let n = value.intValue { return BridgeFTUEStep(rawValue: n) }
+        if let s = value.stringValue?.lowercased() {
+            return Self.allCases.first { $0.stepId == s }
+        }
+        return nil
+    }
+
+    public func descriptorJSON() -> AnyCodable {
+        .object([
+            "index": .int(rawValue),
+            "number": .int(rawValue + 1),
+            "id": .string(stepId),
+            "title": .string(title),
+            "shortTitle": .string(shortTitle),
+            "icon": .string(icon),
+            "subtitle": .string(subtitle),
+        ])
+    }
+}
+
+public struct BridgeFTUEState: Codable, Hashable, Sendable {
+    public var completed: Bool
+    public var currentStep: Int
+    public var visitedSteps: [Int]
+    public var skippedSteps: [Int]
+    public var completedAt: Date?
+
+    public init(
+        completed: Bool = false,
+        currentStep: Int = 0,
+        visitedSteps: [Int] = [0],
+        skippedSteps: [Int] = [],
+        completedAt: Date? = nil
+    ) {
+        self.completed = completed
+        self.currentStep = min(max(currentStep, 0), BridgeFTUEStep.allCases.count - 1)
+        let normalizedVisited = Array(Set(visitedSteps.filter { $0 >= 0 && $0 < BridgeFTUEStep.allCases.count } + [self.currentStep])).sorted()
+        self.visitedSteps = normalizedVisited
+        self.skippedSteps = Array(Set(skippedSteps.filter { $0 >= 0 && $0 < BridgeFTUEStep.allCases.count })).sorted()
+        self.completedAt = completedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? false
+        let currentStep = try c.decodeIfPresent(Int.self, forKey: .currentStep) ?? 0
+        let visitedSteps = try c.decodeIfPresent([Int].self, forKey: .visitedSteps) ?? [currentStep]
+        let skippedSteps = try c.decodeIfPresent([Int].self, forKey: .skippedSteps) ?? []
+        let completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+        self.init(completed: completed, currentStep: currentStep, visitedSteps: visitedSteps, skippedSteps: skippedSteps, completedAt: completedAt)
+    }
+
+    public func toAnyCodable() -> AnyCodable {
+        let stepEnum = BridgeFTUEStep(rawValue: currentStep) ?? .welcome
+        return .object([
+            "completed": .bool(completed),
+            "currentStep": .int(stepEnum.rawValue),
+            "currentStepId": .string(stepEnum.stepId),
+            "progressFraction": .double(Double(stepEnum.rawValue + 1) / Double(BridgeFTUEStep.allCases.count)),
+            "visitedSteps": .array(visitedSteps.map(AnyCodable.int)),
+            "skippedSteps": .array(skippedSteps.map(AnyCodable.int)),
+            "completedAt": .optDate(completedAt),
+            "steps": .array(BridgeFTUEStep.allCases.map { $0.descriptorJSON() }),
+        ])
+    }
+}
+
+public struct BridgeToneStarter: Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let icon: String
+    public let styleText: String
+    public let sampleCasual: String
+    public let sampleFormal: String
+
+    public static let all: [BridgeToneStarter] = [
+        BridgeToneStarter(
+            id: "warm-concise",
+            title: "Warm & concise",
+            icon: "sun.max",
+            styleText: VoiceProfile.plainStyle,
+            sampleCasual: "Hi Maya,\n\nSounds good, I'll look through the deck this afternoon and send notes before 2 pm.",
+            sampleFormal: "Hi Elena,\n\nSounds good, I'll look through the deck this afternoon and send notes before 2 pm."
+        ),
+        BridgeToneStarter(
+            id: "direct-crisp",
+            title: "Direct & crisp",
+            icon: "bolt",
+            styleText: "Clear, brisk, and straight to the point. Lead with the decision or answer in the first line. Short sentences, plain words, no small talk, no exclamation marks.",
+            sampleCasual: "Hi Maya,\n\nYes, I'll review the deck and send notes by 2 pm today.",
+            sampleFormal: "Hi Elena,\n\nYes, I'll review the deck and send notes by 2 pm today."
+        ),
+        BridgeToneStarter(
+            id: "friendly-detailed",
+            title: "Friendly & detailed",
+            icon: "bubble.left.and.text.bubble.right",
+            styleText: "Approachable, thoughtful, and thorough. Acknowledge context briefly, lay out clear next steps, and keep a natural conversational tone without stiff corporate phrasing.",
+            sampleCasual: "Hi Maya,\n\nThanks for pulling the deck together! I'll go through the launch slides this afternoon and send over my comments before 2 pm so we have plenty of buffer before 3.",
+            sampleFormal: "Hi Elena,\n\nThanks for pulling the deck together! I'll go through the launch slides this afternoon and send over my comments before 2 pm so we have plenty of buffer before 3."
+        ),
+        BridgeToneStarter(
+            id: "formal-polished",
+            title: "Formal & polished",
+            icon: "doc.plaintext",
+            styleText: "Measured, courteous, and professional. Complete sentences, crisp structure, and a respectful tone suited to clients, partners, and formal correspondence.",
+            sampleCasual: "Hi Maya,\n\nThank you for sharing the Friday launch deck. I will review the presentation this afternoon and provide my feedback prior to 2:00 pm.",
+            sampleFormal: "Hi Elena,\n\nThank you for sharing the Friday launch deck. I will review the presentation this afternoon and provide my feedback prior to 2:00 pm."
+        ),
+    ]
+
+    public static func find(_ id: String) -> BridgeToneStarter? {
+        all.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
+    }
+
+    public func toAnyCodable() -> AnyCodable {
+        .object([
+            "id": .string(id),
+            "title": .string(title),
+            "icon": .string(icon),
+            "styleText": .string(styleText),
+            "sampleCasual": .string(sampleCasual),
+            "sampleFormal": .string(sampleFormal),
+        ])
+    }
+}
+
+public struct BridgeReplySnippet: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var shortcut: String
+    public var body: String
+
+    public init(id: String = UUID().uuidString, name: String, shortcut: String = "", body: String) {
+        self.id = id
+        self.name = name
+        self.shortcut = Self.cleanShortcut(shortcut)
+        self.body = body
+    }
+
+    public static func cleanShortcut(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return "" }
+        let stripped = trimmed.drop(while: { $0 == ";" })
+        guard !stripped.isEmpty else { return "" }
+        return ";" + stripped.filter { !$0.isWhitespace }
+    }
+
+    public func toAnyCodable() -> AnyCodable {
+        .object([
+            "id": .string(id),
+            "name": .string(name),
+            "shortcut": .string(shortcut),
+            "body": .string(body),
+        ])
+    }
+}
+
+public struct BridgeCalendarSet: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var shownIDs: [String]
+
+    public init(id: String = UUID().uuidString, name: String, shownIDs: [String]) {
+        self.id = id
+        self.name = name
+        self.shownIDs = Array(Set(shownIDs)).sorted()
+    }
+
+    public func toAnyCodable() -> AnyCodable {
+        .object([
+            "id": .string(id),
+            "name": .string(name),
+            "shownIds": .array(shownIDs.map(AnyCodable.string)),
+        ])
+    }
+}
+
+// MARK: - Complete v0.14.3 Preferences Schema (Backwards-Compatible with 55-Key Legacy Schema)
 
 public enum BridgeSettingsTab: String, CaseIterable, Hashable, Sendable {
     case general, accounts, mail, calendar, tasks, writing, appearance, shortcuts
@@ -470,6 +752,7 @@ public struct BridgePreferenceSpec: Sendable {
         case bool
         case intChoices([Int])
         case stringChoices([String])
+        case stringArray
         case lastOrID
         case timeZoneOrOff
     }
@@ -489,7 +772,7 @@ public final class SettingsStore: @unchecked Sendable {
     ]
 
     public static let allSpecs: [BridgePreferenceSpec] = [
-        // General (16)
+        // General (18)
         .init(key: "opensOn", tab: .general, kind: .stringChoices(["home", "mail", "calendar", "tasks", "lastUsed"]), defaultValue: "home"),
         .init(key: "dockBadge", tab: .general, kind: .stringChoices(["needsYou", "allUnread", "off"]), defaultValue: "needsYou"),
         .init(key: "clock", tab: .general, kind: .stringChoices(["twelveHour", "twentyFourHour"]), defaultValue: "twelveHour"),
@@ -506,7 +789,9 @@ public final class SettingsStore: @unchecked Sendable {
         .init(key: "allDayMorning", tab: .general, kind: .bool, defaultValue: false),
         .init(key: "allDayHour", tab: .general, kind: .intChoices(Array(0...23)), defaultValue: 8),
         .init(key: "taskReminders", tab: .general, kind: .bool, defaultValue: true),
-        // Mail (16)
+        .init(key: "ftueCompleted", tab: .general, kind: .bool, defaultValue: false),
+        .init(key: "ftueStep", tab: .general, kind: .intChoices([0, 1, 2, 3, 4, 5, 6]), defaultValue: 0),
+        // Mail (19)
         .init(key: "undoSendSeconds", tab: .mail, kind: .intChoices([0, 5, 8, 15, 30]), defaultValue: 8),
         .init(key: "undoSeconds", tab: .mail, kind: .intChoices([5, 7, 10, 15]), defaultValue: 7),
         .init(key: "afterArchive", tab: .mail, kind: .stringChoices(["nextEmail", "backToList", "automatic"]), defaultValue: "automatic"),
@@ -523,11 +808,20 @@ public final class SettingsStore: @unchecked Sendable {
         .init(key: "snoozeLaterHours", tab: .mail, kind: .intChoices([1, 2, 3, 4, 6]), defaultValue: 3),
         .init(key: "todayBesideMail", tab: .mail, kind: .bool, defaultValue: true),
         .init(key: "secondLine", tab: .mail, kind: .bool, defaultValue: true),
+        .init(key: "smartAutoSort", tab: .mail, kind: .bool, defaultValue: true),
+        .init(key: "promoAutoFold", tab: .mail, kind: .bool, defaultValue: true),
+        .init(key: "customAutoSortLabels", tab: .mail, kind: .stringArray, defaultValue: .array([])),
         // Accounts (1)
         .init(key: "newMailFrom", tab: .accounts, kind: .lastOrID, defaultValue: "lastUsed"),
-        // Writing (2)
+        // Writing (8)
         .init(key: "draftsAhead", tab: .writing, kind: .bool, defaultValue: false),
-        .init(key: "draftWriter", tab: .writing, kind: .stringChoices(["claudeWhenAvailable", "onDeviceOnly"]), defaultValue: "claudeWhenAvailable"),
+        .init(key: "draftWriter", tab: .writing, kind: .stringChoices(["claudeWhenAvailable", "codexWhenAvailable", "geminiWhenAvailable", "onDeviceOnly"]), defaultValue: "claudeWhenAvailable"),
+        .init(key: "writingTonePreset", tab: .writing, kind: .stringChoices(["warm-concise", "direct-crisp", "friendly-detailed", "formal-polished", "custom"]), defaultValue: "warm-concise"),
+        .init(key: "sentMailVoiceMatching", tab: .writing, kind: .bool, defaultValue: true),
+        .init(key: "voiceSampleCount", tab: .writing, kind: .intChoices([0, 1, 2, 3, 4, 5]), defaultValue: 3),
+        .init(key: "includeCrossThreadContext", tab: .writing, kind: .bool, defaultValue: true),
+        .init(key: "aiScannerRole", tab: .writing, kind: .lastOrID, defaultValue: "automatic"),
+        .init(key: "aiWriterRole", tab: .writing, kind: .lastOrID, defaultValue: "automatic"),
         // Calendar (8)
         .init(key: "weekStart", tab: .calendar, kind: .stringChoices(["monday", "sunday", "saturday"]), defaultValue: "monday"),
         .init(key: "calendarOpensOn", tab: .calendar, kind: .stringChoices(["lastUsed", "day", "week", "month"]), defaultValue: "lastUsed"),
@@ -564,6 +858,28 @@ public final class SettingsStore: @unchecked Sendable {
         var homeWallpaper: Bool = true
         var calendarHidden: [String] = []
         var treeDirections: [String: String] = [:]
+        var ftue: BridgeFTUEState = BridgeFTUEState()
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            preferences = try c.decodeIfPresent([String: AnyCodable].self, forKey: .preferences) ?? [:]
+            theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? "classic"
+            accent = try c.decodeIfPresent(String.self, forKey: .accent)
+            themeColours = try c.decodeIfPresent([String: [String: String]].self, forKey: .themeColours) ?? [:]
+            homeShown = try c.decodeIfPresent(Bool.self, forKey: .homeShown) ?? true
+            homeWallpaper = try c.decodeIfPresent(Bool.self, forKey: .homeWallpaper) ?? true
+            calendarHidden = try c.decodeIfPresent([String].self, forKey: .calendarHidden) ?? []
+            treeDirections = try c.decodeIfPresent([String: String].self, forKey: .treeDirections) ?? [:]
+            if let loadedFTUE = try c.decodeIfPresent(BridgeFTUEState.self, forKey: .ftue) {
+                ftue = loadedFTUE
+            } else {
+                let done = preferences["ftueCompleted"]?.boolValue ?? false
+                let step = preferences["ftueStep"]?.intValue ?? 0
+                ftue = BridgeFTUEState(completed: done, currentStep: step)
+            }
+        }
     }
 
     private let lock = NSLock()
@@ -578,6 +894,8 @@ public final class SettingsStore: @unchecked Sendable {
     private var drafts = BridgeSavedDrafts()
     private var handledMarks: [String: BridgeHandledMark] = [:]
     private var stepLabels: [Int: String] = [:]
+    private var snippets: [BridgeReplySnippet] = []
+    private var calendarSets: [BridgeCalendarSet] = []
     private var demoSignatures: [String: String] = [:]
 
     public init(homeDir: URL?, syncGlobalVoiceProfile: Bool? = nil) {
@@ -603,6 +921,8 @@ public final class SettingsStore: @unchecked Sendable {
     private var draftsURL: URL? { homeDir?.appendingPathComponent("drafts.json") }
     private var handledURL: URL? { homeDir?.appendingPathComponent("handled.json") }
     private var stepLabelsURL: URL? { homeDir?.appendingPathComponent("step-labels.json") }
+    private var snippetsURL: URL? { homeDir?.appendingPathComponent("snippets.json") }
+    private var calendarSetsURL: URL? { homeDir?.appendingPathComponent("calendar-sets.json") }
 
     private func loadAllFromDisk(home: URL) {
         // Preferences (prefers preferences.json, falls back to settings.json)
@@ -669,18 +989,59 @@ public final class SettingsStore: @unchecked Sendable {
             }
             stepLabels = parsed
         }
+
+        // Reply snippets
+        if let url = snippetsURL, let data = try? Data(contentsOf: url),
+           let loaded = try? BridgeCodec.decoder.decode([BridgeReplySnippet].self, from: data) {
+            snippets = loaded
+        }
+
+        // Calendar focus sets
+        if let url = calendarSetsURL, let data = try? Data(contentsOf: url),
+           let loaded = try? BridgeCodec.decoder.decode([BridgeCalendarSet].self, from: data) {
+            calendarSets = loaded
+        }
     }
 
     // MARK: - Demo Seeding (In-Memory Only)
 
-    public func seedDemo(now: Date, scheduled: [BridgeScheduledEmail], drafts: BridgeSavedDrafts, stepLabels: [Int: String], signatures: [String: String]) {
+    public func seedDemo(
+        now: Date,
+        scheduled: [BridgeScheduledEmail],
+        drafts: BridgeSavedDrafts,
+        stepLabels: [Int: String],
+        signatures: [String: String],
+        snippets: [BridgeReplySnippet] = [],
+        calendarSets: [BridgeCalendarSet] = [],
+        ftueCompleted: Bool = true
+    ) {
         lock.withLock {
             self.scheduledItems = scheduled
             self.drafts = drafts
             self.stepLabels = stepLabels
             self.demoSignatures = signatures
+            self.snippets = snippets
+            self.calendarSets = calendarSets
             self.voiceProfile = .sample
             self.profileConfigured = true
+            self.persisted.ftue = BridgeFTUEState(
+                completed: ftueCompleted,
+                currentStep: ftueCompleted ? BridgeFTUEStep.ready.rawValue : BridgeFTUEStep.welcome.rawValue,
+                visitedSteps: ftueCompleted ? Array(0..<BridgeFTUEStep.allCases.count) : [0],
+                skippedSteps: [],
+                completedAt: ftueCompleted ? now : nil
+            )
+            self.persisted.preferences["ftueCompleted"] = .bool(ftueCompleted)
+            self.persisted.preferences["ftueStep"] = .int(self.persisted.ftue.currentStep)
+            self.persisted.preferences["smartAutoSort"] = .bool(true)
+            self.persisted.preferences["promoAutoFold"] = .bool(true)
+            self.persisted.preferences["customAutoSortLabels"] = .array([.string("Clients"), .string("Studio")])
+            self.persisted.preferences["writingTonePreset"] = .string("warm-concise")
+            self.persisted.preferences["sentMailVoiceMatching"] = .bool(true)
+            self.persisted.preferences["voiceSampleCount"] = .int(3)
+            self.persisted.preferences["includeCrossThreadContext"] = .bool(true)
+            self.persisted.preferences["aiScannerRole"] = .string("groq")
+            self.persisted.preferences["aiWriterRole"] = .string("gemini")
         }
         if syncGlobalVoiceProfile {
             VoiceProfile.current = .sample
@@ -690,7 +1051,7 @@ public final class SettingsStore: @unchecked Sendable {
     // MARK: - Preferences
 
     public func getSettings(tab: BridgeSettingsTab? = nil) -> AnyCodable {
-        // Always return the full 55-key Preferences schema matching TypeScript SettingsBundle (tab is validated by caller).
+        // Always return the full v0.14.3 Preferences schema (superset of legacy 55-key SettingsBundle; tab is validated by caller).
         _ = tab
         return lock.withLock {
             var prefs: [String: AnyCodable] = [:]
@@ -701,6 +1062,8 @@ public final class SettingsStore: @unchecked Sendable {
                     prefs[spec.key] = spec.defaultValue
                 }
             }
+            prefs["ftueCompleted"] = .bool(persisted.ftue.completed)
+            prefs["ftueStep"] = .int(persisted.ftue.currentStep)
             let coloursObj: [String: AnyCodable] = persisted.themeColours.mapValues { dict in
                 .object(dict.mapValues(AnyCodable.string))
             }
@@ -717,11 +1080,17 @@ public final class SettingsStore: @unchecked Sendable {
                     "calendarHidden": .array(persisted.calendarHidden.map(AnyCodable.string)),
                     "treeDirections": .object(persisted.treeDirections.mapValues(AnyCodable.string)),
                 ]),
+                "ftue": persisted.ftue.toAnyCodable(),
             ])
         }
     }
 
-    public func updateSettings(preferences: [String: AnyCodable]?, appearance: [String: AnyCodable]?, ui: [String: AnyCodable]?) throws -> (settings: AnyCodable, changedKeys: Set<String>) {
+    public func updateSettings(
+        preferences: [String: AnyCodable]?,
+        appearance: [String: AnyCodable]?,
+        ui: [String: AnyCodable]?,
+        ftue: [String: AnyCodable]? = nil
+    ) throws -> (settings: AnyCodable, changedKeys: Set<String>) {
         // Validate atomically before mutating anything.
         var validatedPrefs: [String: AnyCodable] = [:]
         if let preferences {
@@ -774,6 +1143,36 @@ public final class SettingsStore: @unchecked Sendable {
                 nextColours = parsed
             }
         }
+        var ftueCompletedUpdate: Bool?
+        var ftueStepUpdate: Int?
+        var ftueVisitedUpdate: [Int]?
+        var ftueSkippedUpdate: [Int]?
+        if let ftue {
+            if let completedVal = ftue["completed"] {
+                guard let b = completedVal.boolValue else {
+                    throw BridgeRPCError.invalidParams("ftue.completed must be a boolean.")
+                }
+                ftueCompletedUpdate = b
+            }
+            if let stepVal = ftue["currentStep"] ?? ftue["step"] {
+                guard let parsed = BridgeFTUEStep.from(idOrIndex: stepVal) else {
+                    throw BridgeRPCError.invalidParams("ftue.currentStep must be 0..6 or a valid step id.")
+                }
+                ftueStepUpdate = parsed.rawValue
+            }
+            if let visitedVal = ftue["visitedSteps"] {
+                guard let arr = visitedVal.intArrayValue else {
+                    throw BridgeRPCError.invalidParams("ftue.visitedSteps must be an array of step indices.")
+                }
+                ftueVisitedUpdate = arr
+            }
+            if let skippedVal = ftue["skippedSteps"] {
+                guard let arr = skippedVal.intArrayValue else {
+                    throw BridgeRPCError.invalidParams("ftue.skippedSteps must be an array of step indices.")
+                }
+                ftueSkippedUpdate = arr
+            }
+        }
 
         var changed = Set<String>()
         try lock.withLock {
@@ -783,6 +1182,36 @@ public final class SettingsStore: @unchecked Sendable {
                     persisted.preferences[k] = v
                     changed.insert(k)
                 }
+            }
+            if let b = validatedPrefs["ftueCompleted"]?.boolValue {
+                persisted.ftue.completed = b
+                persisted.ftue.completedAt = b ? (persisted.ftue.completedAt ?? Date()) : nil
+            }
+            if let step = validatedPrefs["ftueStep"]?.intValue {
+                persisted.ftue = BridgeFTUEState(
+                    completed: persisted.ftue.completed,
+                    currentStep: step,
+                    visitedSteps: persisted.ftue.visitedSteps + [step],
+                    skippedSteps: persisted.ftue.skippedSteps,
+                    completedAt: persisted.ftue.completedAt
+                )
+            }
+            if ftueCompletedUpdate != nil || ftueStepUpdate != nil || ftueVisitedUpdate != nil || ftueSkippedUpdate != nil {
+                let nextCompleted = ftueCompletedUpdate ?? persisted.ftue.completed
+                let nextStep = ftueStepUpdate ?? persisted.ftue.currentStep
+                let nextVisited = ftueVisitedUpdate ?? (persisted.ftue.visitedSteps + [nextStep])
+                let nextSkipped = ftueSkippedUpdate ?? persisted.ftue.skippedSteps
+                let nextCompletedAt: Date? = nextCompleted ? (persisted.ftue.completedAt ?? Date()) : nil
+                persisted.ftue = BridgeFTUEState(
+                    completed: nextCompleted,
+                    currentStep: nextStep,
+                    visitedSteps: nextVisited,
+                    skippedSteps: nextSkipped,
+                    completedAt: nextCompletedAt
+                )
+                persisted.preferences["ftueCompleted"] = .bool(nextCompleted)
+                persisted.preferences["ftueStep"] = .int(nextStep)
+                changed.insert("ftue")
             }
             if let nextTheme { persisted.theme = nextTheme; changed.insert("theme") }
             if hasAccentUpdate { persisted.accent = nextAccent; changed.insert("accent") }
@@ -814,6 +1243,8 @@ public final class SettingsStore: @unchecked Sendable {
         try lock.withLock {
             let backup = persisted
             for spec in Self.allSpecs where spec.tab == tab {
+                // Never reset FTUE completion when resetting General preferences.
+                if spec.key == "ftueCompleted" || spec.key == "ftueStep" { continue }
                 if persisted.preferences.removeValue(forKey: spec.key) != nil {
                     changed.insert(spec.key)
                 }
@@ -840,13 +1271,143 @@ public final class SettingsStore: @unchecked Sendable {
         return (getSettings(), changed)
     }
 
+    // MARK: - FTUE Helpers
+
+    public func getFTUE() -> BridgeFTUEState {
+        lock.withLock { persisted.ftue }
+    }
+
+    public func completeFTUE(now: Date = Date()) throws -> BridgeFTUEState {
+        try lock.withLock {
+            let backup = persisted
+            persisted.ftue = BridgeFTUEState(
+                completed: true,
+                currentStep: BridgeFTUEStep.ready.rawValue,
+                visitedSteps: Array(0..<BridgeFTUEStep.allCases.count),
+                skippedSteps: persisted.ftue.skippedSteps,
+                completedAt: now
+            )
+            persisted.preferences["ftueCompleted"] = .bool(true)
+            persisted.preferences["ftueStep"] = .int(BridgeFTUEStep.ready.rawValue)
+            do {
+                try savePreferencesToDiskLocked()
+                return persisted.ftue
+            } catch {
+                persisted = backup
+                throw error
+            }
+        }
+    }
+
+    public func resetFTUE() throws -> BridgeFTUEState {
+        try lock.withLock {
+            let backup = persisted
+            persisted.ftue = BridgeFTUEState(completed: false, currentStep: 0, visitedSteps: [0], skippedSteps: [], completedAt: nil)
+            persisted.preferences["ftueCompleted"] = .bool(false)
+            persisted.preferences["ftueStep"] = .int(0)
+            do {
+                try savePreferencesToDiskLocked()
+                return persisted.ftue
+            } catch {
+                persisted = backup
+                throw error
+            }
+        }
+    }
+
     // Typed preference readers for bridge subsystems
     public func refreshSeconds() -> Int {
         lock.withLock { persisted.preferences["refreshSeconds"]?.intValue ?? 30 }
     }
 
+    public func draftWriterKey() -> String {
+        lock.withLock { persisted.preferences["draftWriter"]?.stringValue ?? "claudeWhenAvailable" }
+    }
+
+    public func draftWriterProvider() -> WriterProvider {
+        switch draftWriterKey() {
+        case "codexWhenAvailable": return .codex
+        case "geminiWhenAvailable": return .gemini
+        case "onDeviceOnly": return .onDeviceOnly
+        default: return .claude
+        }
+    }
+
     public func draftWriterOnDeviceOnly() -> Bool {
-        lock.withLock { persisted.preferences["draftWriter"]?.stringValue == "onDeviceOnly" }
+        draftWriterProvider() == .onDeviceOnly
+    }
+
+    public func smartAutoSort() -> Bool {
+        lock.withLock { persisted.preferences["smartAutoSort"]?.boolValue ?? true }
+    }
+
+    public func promoAutoFold() -> Bool {
+        lock.withLock { persisted.preferences["promoAutoFold"]?.boolValue ?? true }
+    }
+
+    public func customAutoSortLabels() -> [String] {
+        lock.withLock { persisted.preferences["customAutoSortLabels"]?.stringArrayValue ?? [] }
+    }
+
+    public func writingTonePreset() -> String {
+        lock.withLock { persisted.preferences["writingTonePreset"]?.stringValue ?? "warm-concise" }
+    }
+
+    public func sentMailVoiceMatching() -> Bool {
+        lock.withLock { persisted.preferences["sentMailVoiceMatching"]?.boolValue ?? true }
+    }
+
+    public func voiceSampleCount() -> Int {
+        lock.withLock { min(max(persisted.preferences["voiceSampleCount"]?.intValue ?? 3, 0), 5) }
+    }
+
+    public func includeCrossThreadContext() -> Bool {
+        lock.withLock { persisted.preferences["includeCrossThreadContext"]?.boolValue ?? true }
+    }
+
+    public func aiScannerRole() -> String {
+        lock.withLock { persisted.preferences["aiScannerRole"]?.stringValue ?? "automatic" }
+    }
+
+    public func aiWriterRole() -> String {
+        lock.withLock { persisted.preferences["aiWriterRole"]?.stringValue ?? "automatic" }
+    }
+
+    /// Synchronizes AI routing & smart auto-sort keys into `preferences.json` without validation recursion.
+    public func syncFromAIRouting(
+        scanner: String? = nil,
+        writer: String? = nil,
+        draftWriter: String? = nil,
+        smartAutoSort: Bool? = nil,
+        promoAutoFold: Bool? = nil,
+        includeCrossThreadContext: Bool? = nil,
+        sentMailVoiceMatching: Bool? = nil,
+        voiceSampleCount: Int? = nil,
+        customAutoSortLabels: [String]? = nil
+    ) throws {
+        try lock.withLock {
+            let backup = persisted
+            if let scanner { persisted.preferences["aiScannerRole"] = .string(scanner) }
+            if let writer { persisted.preferences["aiWriterRole"] = .string(writer) }
+            if let draftWriter { persisted.preferences["draftWriter"] = .string(draftWriter) }
+            if let smartAutoSort { persisted.preferences["smartAutoSort"] = .bool(smartAutoSort) }
+            if let promoAutoFold { persisted.preferences["promoAutoFold"] = .bool(promoAutoFold) }
+            if let includeCrossThreadContext { persisted.preferences["includeCrossThreadContext"] = .bool(includeCrossThreadContext) }
+            if let sentMailVoiceMatching { persisted.preferences["sentMailVoiceMatching"] = .bool(sentMailVoiceMatching) }
+            if let voiceSampleCount { persisted.preferences["voiceSampleCount"] = .int(min(max(voiceSampleCount, 0), 5)) }
+            if let customAutoSortLabels {
+                let clean = customAutoSortLabels
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                persisted.preferences["customAutoSortLabels"] = .array(clean.map(AnyCodable.string))
+            }
+            do {
+                try savePreferencesToDiskLocked()
+            } catch {
+                persisted = backup
+                throw error
+            }
+        }
     }
 
     public func loadRemoteImagesDefault() -> Bool {
@@ -913,6 +1474,9 @@ public final class SettingsStore: @unchecked Sendable {
         case .stringChoices(let allowed):
             guard let s = value.stringValue else { return false }
             return allowed.contains(s)
+        case .stringArray:
+            guard let list = value.stringArrayValue else { return false }
+            return list.count <= 32 && list.allSatisfy { $0.count <= 64 }
         case .lastOrID:
             guard let s = value.stringValue else { return false }
             return !s.trimmingCharacters(in: .whitespaces).isEmpty
@@ -948,7 +1512,10 @@ public final class SettingsStore: @unchecked Sendable {
         )
         try lock.withLock {
             if let url = profileURL {
-                try normalized.save(to: url)
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let data = try enc.encode(normalized)
+                try BridgeFiles.writePrivately(data, to: url)
             }
             voiceProfile = normalized
             profileConfigured = true
@@ -1187,6 +1754,103 @@ public final class SettingsStore: @unchecked Sendable {
         return cleaned
     }
 
+    // MARK: - Reply Snippets & Calendar Sets
+
+    public func listSnippets() -> [BridgeReplySnippet] {
+        lock.withLock { snippets }
+    }
+
+    public func saveSnippet(_ snippet: BridgeReplySnippet) throws -> BridgeReplySnippet {
+        try lock.withLock {
+            let backup = snippets
+            if let idx = snippets.firstIndex(where: { $0.id == snippet.id }) {
+                snippets[idx] = snippet
+            } else {
+                snippets.append(snippet)
+            }
+            do {
+                try saveSnippetsToDiskLocked()
+                return snippet
+            } catch {
+                snippets = backup
+                throw error
+            }
+        }
+    }
+
+    @discardableResult
+    public func deleteSnippet(id: String) throws -> Bool {
+        try lock.withLock {
+            let backup = snippets
+            let before = snippets.count
+            snippets.removeAll { $0.id == id }
+            guard snippets.count != before else { return false }
+            do {
+                try saveSnippetsToDiskLocked()
+                return true
+            } catch {
+                snippets = backup
+                throw error
+            }
+        }
+    }
+
+    private func saveSnippetsToDiskLocked() throws {
+        guard let url = snippetsURL else { return }
+        let enc = BridgeCodec.encoder
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try BridgeFiles.writePrivately(try enc.encode(snippets), to: url)
+    }
+
+    public func listCalendarSets() -> [BridgeCalendarSet] {
+        lock.withLock { calendarSets }
+    }
+
+    public func saveCalendarSet(_ set: BridgeCalendarSet) throws -> BridgeCalendarSet {
+        try lock.withLock {
+            let backup = calendarSets
+            if let idx = calendarSets.firstIndex(where: { $0.id == set.id }) {
+                calendarSets[idx] = set
+            } else if let byName = calendarSets.firstIndex(where: { $0.name.caseInsensitiveCompare(set.name) == .orderedSame }) {
+                calendarSets[byName].name = set.name
+                calendarSets[byName].shownIDs = set.shownIDs
+            } else {
+                calendarSets.append(set)
+            }
+            do {
+                try saveCalendarSetsToDiskLocked()
+                return calendarSets.first { $0.id == set.id || $0.name.caseInsensitiveCompare(set.name) == .orderedSame } ?? set
+            } catch {
+                calendarSets = backup
+                throw error
+            }
+        }
+    }
+
+    @discardableResult
+    public func deleteCalendarSet(id: String) throws -> Bool {
+        try lock.withLock {
+            let backup = calendarSets
+            let before = calendarSets.count
+            calendarSets.removeAll { $0.id == id }
+            guard calendarSets.count != before else { return false }
+            do {
+                try saveCalendarSetsToDiskLocked()
+                return true
+            } catch {
+                calendarSets = backup
+                throw error
+            }
+        }
+    }
+
+    private func saveCalendarSetsToDiskLocked() throws {
+        guard let url = calendarSetsURL else { return }
+        let enc = BridgeCodec.encoder
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try BridgeFiles.writePrivately(try enc.encode(calendarSets), to: url)
+    }
+
     // MARK: - Non-Secret Account Metadata (accounts.json)
 
     public struct GmailOverride: Equatable, Sendable {
@@ -1205,11 +1869,9 @@ public final class SettingsStore: @unchecked Sendable {
         for entry in entries {
             guard let email = (entry["email"] as? String)?.lowercased(), !email.isEmpty else { continue }
             let label = (entry["label"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-            let colorIndex: Int?
-            if let i = entry["colorIndex"] as? Int { colorIndex = i }
-            else if let n = entry["colorIndex"] as? NSNumber { colorIndex = n.intValue }
-            else { colorIndex = nil }
-            found[email] = GmailOverride(label: label, colorIndex: colorIndex, hidden: (entry["hidden"] as? Bool) ?? false)
+            let colorIndex = BridgeJSON.intValue(entry["colorIndex"])
+            let hidden = BridgeJSON.boolValue(entry["hidden"]) ?? false
+            found[email] = GmailOverride(label: label, colorIndex: colorIndex, hidden: hidden)
         }
         return found
     }
@@ -1290,6 +1952,8 @@ public final class SettingsStore: @unchecked Sendable {
             try? savePreferencesToDiskLocked()
             _ = saveScheduledToDiskLocked()
             try? saveDraftsToDiskLocked()
+            try? saveSnippetsToDiskLocked()
+            try? saveCalendarSetsToDiskLocked()
         }
     }
 }

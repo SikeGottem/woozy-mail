@@ -156,4 +156,44 @@ struct OutlookWindowsPortabilityTests {
         #expect(OutlookGraphProvider.retryDelay(response, attempt: 2) == 4)
         #expect(OutlookGraphProvider.retryDelay(response, attempt: 3) == 8)
     }
+
+    @Test func redirectGuardAndGraphNextLinkValidationPreventTokenLeakage() {
+        let graphOrigin = URL(string: "https://graph.microsoft.com/v1.0/me/messages")!
+        #expect(SameOriginRedirectGuard.isAllowedRedirect(
+            from: graphOrigin,
+            to: URL(string: "https://graph.microsoft.com/v1.0/me/messages?$skip=10")
+        ))
+        #expect(!SameOriginRedirectGuard.isAllowedRedirect(
+            from: graphOrigin,
+            to: URL(string: "https://evil.example/steal")
+        ))
+        #expect(!SameOriginRedirectGuard.isAllowedRedirect(
+            from: graphOrigin,
+            to: URL(string: "http://graph.microsoft.com/v1.0/me/messages")
+        ))
+        #expect(!SameOriginRedirectGuard.isAllowedRedirect(
+            from: graphOrigin,
+            to: URL(string: "https://graph.microsoft.com:8443/v1.0/me/messages")
+        ))
+        #expect(!SameOriginRedirectGuard.isAllowedRedirect(from: nil, to: graphOrigin))
+
+        #expect(OutlookGraphProvider.validatedGraphURL("https://graph.microsoft.com/v1.0/me/messages?$skiptoken=abc") != nil)
+        #expect(OutlookGraphProvider.validatedGraphURL("http://graph.microsoft.com/v1.0/me/messages") == nil)
+        #expect(OutlookGraphProvider.validatedGraphURL("https://graph.microsoft.com:8443/v1.0/me/messages") == nil)
+        #expect(OutlookGraphProvider.validatedGraphURL("https://evil.example/v1.0/me/messages") == nil)
+    }
+
+    @Test func cooldownRespectsActiveDeadlineAndFingerprintTracksFlags() {
+        let state = OutlookSyncState()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        state.recordThrottle(delay: 30, now: start)
+        state.clearCooldown(now: start.addingTimeInterval(10))
+        #expect(state.remainingCooldown(now: start.addingTimeInterval(10)) == 20)
+        state.clearCooldown(now: start.addingTimeInterval(30))
+        #expect(state.remainingCooldown(now: start.addingTimeInterval(30)) == 0)
+
+        let unflagged = GraphMessage(id: "m1", conversationId: "c1", isRead: true, isDraft: false, flag: GraphFollowupFlag(flagStatus: "notFlagged"))
+        let flagged = GraphMessage(id: "m1", conversationId: "c1", isRead: true, isDraft: false, flag: GraphFollowupFlag(flagStatus: "flagged"))
+        #expect(OutlookSyncState.fingerprint(of: [unflagged]) != OutlookSyncState.fingerprint(of: [flagged]))
+    }
 }

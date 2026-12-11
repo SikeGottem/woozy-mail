@@ -402,15 +402,86 @@ struct WindowsPortabilityTests {
         #expect(AttachmentNames.safe("console.pdf") == "console.pdf")
         #expect(AttachmentNames.safe("null.txt") == "null.txt")
         #expect(AttachmentNames.safe("<>|?*") == "attachment")
+        #expect(AttachmentNames.safe(". ..") == "attachment")
+        #expect(AttachmentNames.safe("CON\u{202E}.txt") == "_CON.txt")
+        #expect(AttachmentNames.safe(". .CON .") == "_CON")
     }
 
-    @Test func voiceProfileSavesAndLoadsCleanly() throws {
+    @Test func voiceProfileSavesOverwritesAndLeavesNoTempArtifacts() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-profile-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("nested/profile.json")
-        let profile = VoiceProfile.suggested(fullName: "Ethan Wu")
-        try profile.save(to: url)
-        #expect(VoiceProfile.load(from: url) == profile)
+        let nested = dir.appendingPathComponent("nested", isDirectory: true)
+        let url = nested.appendingPathComponent("profile.json")
+        let first = VoiceProfile.suggested(fullName: "Ethan Wu")
+        try first.save(to: url)
+        #expect(VoiceProfile.load(from: url) == first)
+
+        let second = VoiceProfile.suggested(fullName: "Alex Chen")
+        try second.save(to: url)
+        #expect(VoiceProfile.load(from: url) == second)
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: nested.nativeFilePath)
+        #expect(entries == ["profile.json"])
+    }
+
+    @Test func briefV014FieldsRoundTripAndDecodeLegacyCacheCleanly() throws {
+        let brief = Brief(
+            threadKey: "gmail:a@example.com/t1",
+            messageID: "m1",
+            kind: .fyi,
+            ask: "Spring sale announcement",
+            want: "Promotional discount offer.",
+            directions: [],
+            task: SuggestedTask(title: "Review sale", priority: .low),
+            label: .promo,
+            importance: .low,
+            noiseConfidence: 0.94,
+            needsReplyConfidence: 0.03,
+            generatedAt: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        let data = try JSONEncoder().encode(brief)
+        let decoded = try JSONDecoder().decode(Brief.self, from: data)
+        #expect(decoded == brief)
+        #expect(decoded.label == .promo)
+        #expect(decoded.importance == .low)
+        #expect(decoded.noiseConfidence == 0.94)
+        #expect(decoded.needsReplyConfidence == 0.03)
+
+        // Legacy v0.10 cached brief JSON (without label/importance/confidence keys) must still decode.
+        let legacyJSON = """
+        {
+            "threadKey": "gmail:a@example.com/t0",
+            "messageID": "m0",
+            "kind": "needsYou",
+            "ask": "Confirm time",
+            "want": "Pick a slot.",
+            "directions": ["Works for me"],
+            "task": {"title": "Reply", "priority": "medium"},
+            "generatedAt": 1800000000
+        }
+        """
+        let legacy = try JSONDecoder().decode(Brief.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.threadKey == "gmail:a@example.com/t0")
+        #expect(legacy.label == nil)
+        #expect(legacy.importance == nil)
+        #expect(legacy.noiseConfidence == nil)
+        #expect(legacy.needsReplyConfidence == nil)
+
+        for label in BriefLabel.allCases {
+            #expect(!label.displayName.isEmpty)
+            #expect(!label.symbolName.isEmpty)
+        }
+        #expect(BriefImportance.allCases == [.high, .normal, .low])
+
+        let ctx = DraftContext(
+            facts: ["Free at 2pm"],
+            greeting: "Hey",
+            signOff: "Cheers,\nEthan",
+            history: ["[2026-12-01] \"Launch\" — Agreed on Friday"],
+            voiceSamples: ["Sounds good — see you at 2pm."]
+        )
+        #expect(ctx.history.count == 1)
+        #expect(ctx.voiceSamples.count == 1)
     }
 
     @Test func windowsCommandLineQuotingAndUnicodeEnvironmentBlock() {

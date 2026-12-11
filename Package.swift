@@ -111,6 +111,9 @@ var packageTargets: [Target] = [
         ],
         linkerSettings: [
             .linkedLibrary("Advapi32", .when(platforms: [.windows])),
+            .linkedLibrary("Crypt32", .when(platforms: [.windows])),
+            .linkedLibrary("Ws2_32", .when(platforms: [.windows])),
+            .linkedLibrary("Secur32", .when(platforms: [.windows])),
         ]
     ),
     .target(
@@ -143,6 +146,9 @@ var packageTargets: [Target] = [
         ],
         linkerSettings: [
             .linkedLibrary("Advapi32", .when(platforms: [.windows])),
+            .linkedLibrary("Crypt32", .when(platforms: [.windows])),
+            .linkedLibrary("Ws2_32", .when(platforms: [.windows])),
+            .linkedLibrary("Secur32", .when(platforms: [.windows])),
         ]
     ),
     // Cross-platform end-to-end verification binary exercising Core, Service, TodoCore, IMAP, and Bridge.

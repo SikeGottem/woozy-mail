@@ -6,7 +6,7 @@ public enum GmailAccounts {
     /// Accounts from native Google OAuth (`accounts.json` with `"auth": "oauth"` or Keychain tokens) merged with any legacy `gog auth list` accounts.
     public static func discover(
         home: URL? = nil,
-        tokenStore: GoogleTokenStore = KeychainGoogleTokenStore(),
+        tokenStore: GoogleTokenStore = PlatformGoogleTokenStore(),
         runner: CommandRunning = ProcessRunner()
     ) async -> [MailAccount] {
         await list(home: home, tokenStore: tokenStore, runner: runner) ?? []
@@ -151,14 +151,14 @@ public enum GmailAccounts {
             let index = accounts.count
             let label = (entry["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let finalLabel = (label?.isEmpty == false) ? label! : (index == 0 ? "Personal" : "Gmail \(index + 1)")
-            let colorIndex = (entry["colorIndex"] as? NSNumber)?.intValue ?? index
+            let colorIndex = GmailJSON.int(entry["colorIndex"]) ?? index
             accounts.append(MailAccount(email: email, kind: .gmail, label: finalLabel, colorIndex: colorIndex))
         }
         return accounts
     }
 
-    /// True when the account has a native Google OAuth refresh token in Keychain or is recorded as `"auth": "oauth"` in `accounts.json`.
-    public static func isNative(_ email: String, home: URL, tokenStore: GoogleTokenStore = KeychainGoogleTokenStore()) -> Bool {
+    /// True when the account has a native Google OAuth refresh token in the OS credential store or is recorded as `"auth": "oauth"` in `accounts.json`.
+    public static func isNative(_ email: String, home: URL, tokenStore: GoogleTokenStore = PlatformGoogleTokenStore()) -> Bool {
         let key = email.lowercased()
         if ((try? tokenStore.refreshToken(for: key)) ?? nil)?.isEmpty == false {
             return true
@@ -190,9 +190,8 @@ public enum GmailAccounts {
         }
         gmail["accounts"] = entries
         root["gmail"] = gmail
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: url, options: .atomic)
+        try GmailAtomicFile.write(data, to: url, privatePermissions: true)
     }
 
     /// Removes a native Google OAuth account entry from `accounts.json`.
@@ -207,14 +206,14 @@ public enum GmailAccounts {
         gmail["accounts"] = entries
         root["gmail"] = gmail
         let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try encoded.write(to: url, options: .atomic)
+        try GmailAtomicFile.write(encoded, to: url, privatePermissions: true)
     }
 
     /// Returns native OAuth accounts merged with any legacy `gog` accounts.
     /// Returns nil only when `home` has no native accounts AND `gog` could not be asked (preserving existing reload behavior).
     public static func list(
         home: URL? = nil,
-        tokenStore: GoogleTokenStore = KeychainGoogleTokenStore(),
+        tokenStore: GoogleTokenStore = PlatformGoogleTokenStore(),
         runner: CommandRunning = ProcessRunner()
     ) async -> [MailAccount]? {
         var combined: [MailAccount] = []

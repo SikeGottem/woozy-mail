@@ -388,6 +388,16 @@ private func runBridgeChecks() -> [CheckOutcome] {
         (6, "projects.flowLayout", ["projectId": 1, "availableWidth": 960, "axis": "horizontal"]),
         (7, "settings.get", [:]),
         (8, "mail.delete", ["threadKey": "demo-any"]),
+        (9, "mail.trash", ["threadKey": "demo-any"]),
+        (10, "accounts.gmail.listNative", [:]),
+        (11, "ai.connections.presets", [:]),
+        (12, "ai.connections.list", [:]),
+        (13, "ai.routing.get", [:]),
+        (14, "ai.health.get", [:]),
+        (15, "ai.subscriptions.detect", [:]),
+        (16, "service.state", [:]),
+        (17, "writing.rewrite", ["text": "Hi Maya,\n\nI will check the deck later today and send detailed notes.\n\nCheers,\nAlex C", "tone": "direct-crisp"]),
+        (18, "mail.brief", ["threadKey": "studio@woozy.example/promo-saas"]),
     ]
 
     do {
@@ -545,10 +555,58 @@ private func runBridgeChecks() -> [CheckOutcome] {
                 throw MailError("settings.get missing 55 prefs or ui.homeShown != true")
             }
             guard let delErr = responsesByID[8]?["error"] as? [String: Any],
-                  (delErr["code"] as? Int) == -32022 else {
-                throw MailError("mail.delete was not refused with SAFETY_VIOLATION (-32022)")
+                  (delErr["code"] as? Int) == -32022,
+                  let trashErr = responsesByID[9]?["error"] as? [String: Any],
+                  (trashErr["code"] as? Int) == -32022 else {
+                throw MailError("mail.delete/mail.trash was not refused with SAFETY_VIOLATION (-32022)")
             }
-            return "\(cols.count) cols, \(frames.count) frames, \(paths.count) wires, \(prefs.count) prefs, delete blocked"
+            return "\(cols.count) cols, \(frames.count) frames, \(paths.count) wires, \(prefs.count) prefs, delete+trash blocked"
+        }
+
+        verify(10, "v0.14.3 OAuth + AI + guardrails") { resp in
+            guard let nativeRes = resp["result"] as? [String: Any],
+                  let emails = nativeRes["signedInEmails"] as? [String], !emails.isEmpty else {
+                throw MailError("accounts.gmail.listNative missing demo native Google emails")
+            }
+            guard let presetsRes = responsesByID[11]?["result"] as? [String: Any],
+                  let presets = presetsRes["presets"] as? [[String: Any]],
+                  presets.contains(where: { ($0["id"] as? String) == "jev" }),
+                  presets.contains(where: { ($0["id"] as? String) == "groq" }),
+                  presets.contains(where: { ($0["id"] as? String) == "lm-studio" }) else {
+                throw MailError("ai.connections.presets missing jev/groq/lm-studio")
+            }
+            guard let connsRes = responsesByID[12]?["result"] as? [String: Any],
+                  let conns = connsRes["connections"] as? [[String: Any]], !conns.isEmpty else {
+                throw MailError("ai.connections.list returned empty connections")
+            }
+            guard let routingRes = responsesByID[13]?["result"] as? [String: Any],
+                  let builtIn = routingRes["builtInLabels"] as? [[String: Any]], builtIn.count == 8 else {
+                throw MailError("ai.routing.get missing 8 built-in smart labels")
+            }
+            guard let healthRes = responsesByID[14]?["result"] as? [String: Any],
+                  let broken = healthRes["brokenCount"] as? Int, broken == 0 else {
+                throw MailError("ai.health.get expected brokenCount=0 in standard demo")
+            }
+            guard let subsRes = responsesByID[15]?["result"] as? [String: Any],
+                  let subs = subsRes["subscriptions"] as? [[String: Any]], subs.count == 3 else {
+                throw MailError("ai.subscriptions.detect expected 3 subscription providers")
+            }
+            guard let stateRes = responsesByID[16]?["result"] as? [String: Any],
+                  (stateRes["appVersion"] as? String) == "0.14.3",
+                  stateRes["ftue"] as? [String: Any] != nil else {
+                throw MailError("service.state missing appVersion 0.14.3 or ftue")
+            }
+            guard let rewriteRes = responsesByID[17]?["result"] as? [String: Any],
+                  let rewritten = rewriteRes["text"] as? String, !rewritten.isEmpty else {
+                throw MailError("writing.rewrite returned empty text")
+            }
+            guard let briefRes = responsesByID[18]?["result"] as? [String: Any],
+                  (briefRes["autoSortGroup"] as? String) == "bulk",
+                  let briefObj = briefRes["brief"] as? [String: Any],
+                  (briefObj["kind"] as? String) == "fyi" else {
+                throw MailError("mail.brief promo auto-fold guardrail did not clamp promo-saas to fyi/bulk")
+            }
+            return "\(emails.count) native Google, \(presets.count) AI presets, \(subs.count) subs, promo guardrail ok"
         }
     } catch {
         results.append(CheckOutcome(

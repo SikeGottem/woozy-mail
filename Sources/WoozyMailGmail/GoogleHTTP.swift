@@ -1,5 +1,8 @@
 // The small HTTP seam for Google OAuth, Gmail API and Google Calendar API calls; the live sender uses an ephemeral TLS 1.2+ URLSession with a same-origin redirect guard and never logs tokens or bodies.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import WoozyMailCore
 
 public struct GoogleHTTPRequest: Hashable, Sendable {
@@ -65,9 +68,14 @@ public struct GoogleURLSessionHTTP: GoogleHTTPSending {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = max(timeout * 4, 120)
-        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
         config.urlCache = nil
+        #if !canImport(FoundationNetworking)
+        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        #endif
         session = URLSession(configuration: config, delegate: GoogleSameOriginRedirectGuard(), delegateQueue: nil)
     }
 
@@ -79,7 +87,11 @@ public struct GoogleURLSessionHTTP: GoogleHTTPSending {
         let data: Data
         let response: URLResponse
         do {
+            #if canImport(FoundationNetworking)
+            (data, response) = try await sendTask(urlRequest)
+            #else
             (data, response) = try await session.data(for: urlRequest)
+            #endif
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -98,6 +110,87 @@ public struct GoogleURLSessionHTTP: GoogleHTTPSending {
         }
         return GoogleHTTPResponse(status: http.statusCode, headers: headers, body: data)
     }
+
+    #if canImport(FoundationNetworking)
+    /// Bridges `URLSession.dataTask(with:completionHandler:)` to async/await on platforms where `FoundationNetworking`
+    /// lacks the native `async` `data(for:)` API, preserving task cancellation and single-resume guarantees.
+    private func sendTask(_ urlRequest: URLRequest) async throws -> (Data, URLResponse) {
+        final class State: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+            private var task: URLSessionDataTask?
+            private var finished = false
+            private var early: Result<(Data, URLResponse), Error>?
+
+            func start(task: URLSessionDataTask, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+                let immediate: Result<(Data, URLResponse), Error>? = lock.withLock {
+                    if let early { return early }
+                    if Task.isCancelled {
+                        finished = true
+                        return .failure(CancellationError())
+                    }
+                    self.task = task
+                    self.continuation = continuation
+                    return nil
+                }
+                if let immediate {
+                    task.cancel()
+                    continuation.resume(with: immediate)
+                } else {
+                    task.resume()
+                }
+            }
+
+            func finish(_ result: Result<(Data, URLResponse), Error>) {
+                let waiting: CheckedContinuation<(Data, URLResponse), Error>? = lock.withLock {
+                    guard !finished else { return nil }
+                    finished = true
+                    let c = continuation
+                    continuation = nil
+                    task = nil
+                    if c == nil { early = result }
+                    return c
+                }
+                waiting?.resume(with: result)
+            }
+
+            func cancel() {
+                let (waiting, active): (CheckedContinuation<(Data, URLResponse), Error>?, URLSessionDataTask?) = lock.withLock {
+                    guard !finished else { return (nil, nil) }
+                    finished = true
+                    let c = continuation
+                    let t = task
+                    continuation = nil
+                    task = nil
+                    if c == nil { early = .failure(CancellationError()) }
+                    return (c, t)
+                }
+                active?.cancel()
+                waiting?.resume(throwing: CancellationError())
+            }
+        }
+
+        let state = State()
+        let task = session.dataTask(with: urlRequest) { data, response, error in
+            if let error {
+                state.finish(.failure(error))
+                return
+            }
+            guard let response else {
+                state.finish(.failure(URLError(.badServerResponse)))
+                return
+            }
+            state.finish(.success((data ?? Data(), response)))
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.start(task: task, continuation: continuation)
+            }
+        } onCancel: {
+            state.cancel()
+        }
+    }
+    #endif
 }
 
 /// Strict RFC 3986 URL query and form encoding for Google APIs.

@@ -567,11 +567,7 @@ public struct VoiceProfile: Hashable, Sendable, Codable {
     public func save(to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try encoder.encode(self).write(to: url, options: [.atomic])
-        #if !os(Windows)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.nativeFilePath)
-        #endif
+        try PlatformPaths.writeAtomically(try encoder.encode(self), to: url, privatePermissions: true)
     }
 }
 

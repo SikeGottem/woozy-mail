@@ -39,9 +39,11 @@ public enum GoogleOAuthConfig {
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
         checkGogFallback: Bool = true
     ) -> GoogleOAuthClient? {
-        if let envID = environment["WOOZY_GOOGLE_CLIENT_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let envID = PlatformPaths.environmentValue("WOOZY_GOOGLE_CLIENT_ID", in: environment)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
            !envID.isEmpty {
-            let client = GoogleOAuthClient(clientID: envID, clientSecret: environment["WOOZY_GOOGLE_CLIENT_SECRET"])
+            let envSecret = PlatformPaths.environmentValue("WOOZY_GOOGLE_CLIENT_SECRET", in: environment)
+            let client = GoogleOAuthClient(clientID: envID, clientSecret: envSecret)
             if client.isValid { return client }
         }
 
@@ -58,11 +60,11 @@ public enum GoogleOAuthConfig {
         }
 
         if checkGogFallback {
-            let gogCreds = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/gogcli/credentials.json")
-            if let data = try? Data(contentsOf: gogCreds),
-               let parsed = parse(data), parsed.isValid {
-                return parsed
+            for gogCreds in gogCredentialsCandidates(environment: environment) {
+                if let data = try? Data(contentsOf: gogCreds),
+                   let parsed = parse(data), parsed.isValid {
+                    return parsed
+                }
             }
         }
 
@@ -87,18 +89,46 @@ public enum GoogleOAuthConfig {
         return client.isValid ? client : nil
     }
 
-    /// Saves a Google OAuth client (e.g. imported from a Google Cloud `client_secret_*.json` file) into `$WOOZY_MAIL_HOME/google-oauth.json` with `0600` permissions.
+    /// Candidate paths where legacy `gogcli` stores OAuth client credentials on the current platform.
+    static func gogCredentialsCandidates(environment: [String: String]) -> [URL] {
+        #if os(Windows)
+        return windowsGogCredentialsPaths(environment: environment).map { URL(fileURLWithPath: $0) }
+        #else
+        return [
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/gogcli/credentials.json"),
+        ]
+        #endif
+    }
+
+    /// Windows `gogcli` credential locations (`%APPDATA%\gogcli\credentials.json`, `%LOCALAPPDATA%\gogcli\credentials.json`,
+    /// `%USERPROFILE%\AppData\Roaming\gogcli\credentials.json`), kept platform-independent for unit testing.
+    static func windowsGogCredentialsPaths(environment: [String: String]) -> [String] {
+        var paths: [String] = []
+        var seen = Set<String>()
+        func add(_ base: String?, _ parts: String...) {
+            guard var dir = base?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty else { return }
+            dir = dir.replacingOccurrences(of: "/", with: "\\")
+            while dir.hasSuffix("\\") && dir.count > 3 { dir.removeLast() }
+            let full = ([dir] + parts).joined(separator: "\\")
+            if seen.insert(full.lowercased()).inserted { paths.append(full) }
+        }
+        add(PlatformPaths.environmentValue("APPDATA", in: environment, caseInsensitive: true), "gogcli", "credentials.json")
+        add(PlatformPaths.environmentValue("LOCALAPPDATA", in: environment, caseInsensitive: true), "gogcli", "credentials.json")
+        add(PlatformPaths.environmentValue("USERPROFILE", in: environment, caseInsensitive: true), "AppData", "Roaming", "gogcli", "credentials.json")
+        return paths
+    }
+
+    /// Saves a Google OAuth client (e.g. imported from a Google Cloud `client_secret_*.json` file) into `$WOOZY_MAIL_HOME/google-oauth.json` privately and atomically.
     public static func save(_ client: GoogleOAuthClient, home: URL) throws {
         guard client.isValid else {
             throw MailError("That file doesn't look like a Google Desktop OAuth client JSON (missing a .apps.googleusercontent.com client_id).")
         }
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         var payload: [String: String] = ["client_id": client.clientID]
         if let secret = client.clientSecret { payload["client_secret"] = secret }
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
         let destination = file(home: home)
-        try data.write(to: destination, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        try GmailAtomicFile.write(data, to: destination, privatePermissions: true)
     }
 
     /// Reads and validates a Google Cloud `client_secret_*.json` file chosen by the user and saves it into `home`.

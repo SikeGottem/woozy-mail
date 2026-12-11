@@ -1,6 +1,12 @@
 // Subscription-backed AI engines (ChatGPT/Codex CLI and Google Gemini CLI) alongside Claude, all pinned to fast writing-tier
 // models (Haiku/Sonnet, GPT-mini with low reasoning, Gemini Flash) with no tools, no user hooks, and zero-token auth probing.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if os(Windows)
+import WinSDK
+#endif
 import WoozyMailCore
 
 /// Any subscription AI provider Woozy Mail can connect to through its official CLI login.
@@ -53,24 +59,91 @@ public enum AISubscriptionProvider: String, CaseIterable, Hashable, Identifiable
     }
 
     public var installCommand: String {
+        #if os(Windows)
+        switch self {
+        case .claude: "irm https://claude.ai/install.ps1 | iex"
+        case .codex: "npm install -g @openai/codex"
+        case .gemini: "npm install -g @google/gemini-cli"
+        }
+        #else
         switch self {
         case .claude: "curl -fsSL https://claude.ai/install.sh | bash"
         case .codex: "npm install -g @openai/codex"
         case .gemini: "npm install -g @google/gemini-cli"
         }
+        #endif
     }
 
     public var executablePath: String? {
+        executablePath(environment: ProcessInfo.processInfo.environment)
+    }
+
+    public func executablePath(environment: [String: String]) -> String? {
+        executablePath(environment: environment, finder: { Tool.find($0, extra: $1) })
+    }
+
+    func executablePath(
+        environment: [String: String],
+        finder: (String, [String]) -> String?
+    ) -> String? {
         switch self {
         case .claude:
-            return ClaudeCLIEngine.defaultClaudePath()
+            return ClaudeCLIEngine.defaultClaudePath(environment: environment, finder: finder)
         case .codex:
-            if let override = ProcessInfo.processInfo.environment["WOOZY_MAIL_CODEX"], !override.isEmpty { return override }
-            return Tool.find("codex")
+            return Self.resolveToolPath(name: "codex", envOverride: "WOOZY_MAIL_CODEX", environment: environment, finder: finder)
         case .gemini:
-            if let override = ProcessInfo.processInfo.environment["WOOZY_MAIL_GEMINI"], !override.isEmpty { return override }
-            return Tool.find("gemini")
+            return Self.resolveToolPath(name: "gemini", envOverride: "WOOZY_MAIL_GEMINI", environment: environment, finder: finder)
         }
+    }
+
+    var defaultWindowsScriptPaths: [[String]] {
+        switch self {
+        case .claude:
+            [["node_modules", "@anthropic-ai", "claude-code", "cli.js"]]
+        case .codex:
+            [
+                ["node_modules", "@openai", "codex", "bin", "codex.js"],
+                ["node_modules", "@openai", "codex", "bin", "codex.mjs"],
+            ]
+        case .gemini:
+            [
+                ["node_modules", "@google", "gemini-cli", "dist", "index.js"],
+                ["node_modules", "@google", "gemini-cli", "bundle", "gemini.js"],
+            ]
+        }
+    }
+
+    static func resolveToolPath(
+        name: String,
+        envOverride: String,
+        environment: [String: String],
+        finder: (String, [String]) -> String?
+    ) -> String? {
+        #if os(Windows)
+        if let override = WindowsEnvironmentLookup.value(for: envOverride, in: environment)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return override
+        }
+        if let found = finder(name, ClaudeExecutable.windowsCandidates(for: name, environment: environment)),
+           ClaudeExecutable.isValidWindowsPath(found) {
+            return found
+        }
+        return nil
+        #else
+        if let override = environment[envOverride], !override.isEmpty { return override }
+        return finder(name, [])
+        #endif
+    }
+
+    static func isInstalledExecutable(atPath path: String) -> Bool {
+        #if os(Windows)
+        guard ClaudeExecutable.isValidWindowsPath(path) else { return false }
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        #else
+        return FileManager.default.isExecutableFile(atPath: path)
+        #endif
     }
 }
 
@@ -91,31 +164,61 @@ public enum AISubscriptionAuth {
     public static func probe(
         _ provider: AISubscriptionProvider,
         runner: CommandRunning = ProcessRunner(),
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory: URL = URL(fileURLWithPath: PlatformPaths.homeDirectory(), isDirectory: true)
     ) async -> AISubscriptionStatus {
-        guard let path = provider.executablePath, FileManager.default.isExecutableFile(atPath: path) else {
+        guard let path = provider.executablePath, AISubscriptionProvider.isInstalledExecutable(atPath: path) else {
             return .notInstalled
         }
+        return await probeInstalled(provider, path: path, runner: runner, homeDirectory: homeDirectory)
+    }
+
+    static func probeInstalled(
+        _ provider: AISubscriptionProvider,
+        path: String,
+        runner: CommandRunning,
+        homeDirectory: URL
+    ) async -> AISubscriptionStatus {
         switch provider {
         case .claude:
             return await probeClaude(path: path, runner: runner)
         case .codex:
             return await probeCodex(path: path, runner: runner)
         case .gemini:
-            return probeGemini(homeDirectory: homeDirectory)
+            return probeGeminiCredentials(homeDirectory: homeDirectory)
         }
     }
 
     private static func probeClaude(path: String, runner: CommandRunning) async -> AISubscriptionStatus {
         guard let scratch = try? ScratchDirectory.make() else { return .signedOut }
         defer { scratch.remove() }
-        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["auth", "status", "--json"], workingDirectory: scratch.path)
-        guard let result = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: 12) else {
+        let result: ShellResult
+        #if os(Windows)
+        guard let invocation = try? ClaudeInvocation.resolveWindows(path) else { return .signedOut }
+        let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+        let args = invocation.prefixArguments + ["auth", "status", "--json"]
+        guard let ran = try? await runner.run(
+            invocation.executable,
+            args,
+            stdin: nil,
+            environment: env,
+            replaceEnvironment: true,
+            workingDirectory: scratch.url,
+            timeout: 12
+        ) else {
             return .signedOut
         }
-        if let start = result.stdout.firstIndex(of: "{"), let end = result.stdout.lastIndex(of: "}"), start < end,
-           let object = (try? JSONSerialization.jsonObject(with: Data(result.stdout[start...end].utf8))) as? [String: Any],
-           let loggedIn = object["loggedIn"] as? Bool {
+        result = ran
+        #else
+        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["auth", "status", "--json"], workingDirectory: scratch.path)
+        guard let ran = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: 12) else {
+            return .signedOut
+        }
+        result = ran
+        #endif
+        let stdout = result.stdout.hasPrefix("\u{FEFF}") ? String(result.stdout.dropFirst()) : result.stdout
+        if let start = stdout.firstIndex(of: "{"), let end = stdout.lastIndex(of: "}"), start < end,
+           let object = (try? JSONSerialization.jsonObject(with: Data(stdout[start...end].utf8))) as? [String: Any],
+           let loggedIn = JSONValues.bool(object["loggedIn"]) {
             guard loggedIn else { return .signedOut }
             let email = (object["email"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let sub = (object["subscriptionType"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -127,10 +230,36 @@ public enum AISubscriptionAuth {
     private static func probeCodex(path: String, runner: CommandRunning) async -> AISubscriptionStatus {
         guard let scratch = try? ScratchDirectory.make() else { return .signedOut }
         defer { scratch.remove() }
-        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["login", "status"], workingDirectory: scratch.path)
-        guard let result = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: 12) else {
+        let result: ShellResult
+        #if os(Windows)
+        guard let invocation = try? ClaudeInvocation.resolveWindows(
+            path,
+            toolDisplayName: "ChatGPT (Codex CLI)",
+            defaultScriptPaths: AISubscriptionProvider.codex.defaultWindowsScriptPaths
+        ) else {
             return .signedOut
         }
+        let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+        let args = invocation.prefixArguments + ["login", "status"]
+        guard let ran = try? await runner.run(
+            invocation.executable,
+            args,
+            stdin: nil,
+            environment: env,
+            replaceEnvironment: true,
+            workingDirectory: scratch.url,
+            timeout: 12
+        ) else {
+            return .signedOut
+        }
+        result = ran
+        #else
+        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["login", "status"], workingDirectory: scratch.path)
+        guard let ran = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: 12) else {
+            return .signedOut
+        }
+        result = ran
+        #endif
         let combined = (result.stdout + "\n" + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
         if result.succeeded && combined.localizedCaseInsensitiveContains("logged in") {
             let line = combined.split(whereSeparator: \.isNewline).first.map(String.init)
@@ -139,13 +268,16 @@ public enum AISubscriptionAuth {
         return .signedOut
     }
 
-    private static func probeGemini(homeDirectory: URL) -> AISubscriptionStatus {
+    static func probeGeminiCredentials(homeDirectory: URL) -> AISubscriptionStatus {
         let dir = homeDirectory.appendingPathComponent(".gemini", isDirectory: true)
         let accountsFile = dir.appendingPathComponent("google_accounts.json")
-        if let data = try? Data(contentsOf: accountsFile),
-           let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let active = object["active"] as? String, !active.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .connected(detail: active)
+        if let data = try? Data(contentsOf: accountsFile) {
+            let text = String(decoding: data, as: UTF8.self)
+            let cleaned = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+            if let object = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any],
+               let active = object["active"] as? String, !active.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .connected(detail: active.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
         }
         let oauthFile = dir.appendingPathComponent("oauth_creds.json")
         if let data = try? Data(contentsOf: oauthFile), data.count > 20 {
@@ -154,19 +286,26 @@ public enum AISubscriptionAuth {
         return .signedOut
     }
 
-    /// Creates a temporary executable `.command` script that launches the provider's subscription login (or install + login)
-    /// in Terminal so browser OAuth and any fallback confirmation codes work without extra AppleScript permissions.
+    /// Creates a temporary executable script (`.command` on macOS, `.ps1` on Windows) that launches the provider's
+    /// subscription login (or install + login) in a user terminal so browser OAuth works cleanly.
     public static func makeSignInScript(for provider: AISubscriptionProvider) throws -> URL {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("woozy-mail-ai-login", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #if os(Windows)
+        let scriptURL = folder.appendingPathComponent("connect-\(provider.rawValue).ps1")
+        let installed = provider.executablePath.flatMap { AISubscriptionProvider.isInstalledExecutable(atPath: $0) ? $0 : nil }
+        let body = windowsSignInScriptBody(for: provider, installedPath: installed)
+        try writeAtomicallyWindows(Data(body.utf8), to: scriptURL)
+        return scriptURL
+        #else
         let scriptURL = folder.appendingPathComponent("connect-\(provider.rawValue).command")
 
         let shellQuote: (String) -> String = { raw in
             "'" + raw.replacingOccurrences(of: "'", with: "'\\''") + "'"
         }
         let body: String
-        if let path = provider.executablePath, FileManager.default.isExecutableFile(atPath: path) {
+        if let path = provider.executablePath, AISubscriptionProvider.isInstalledExecutable(atPath: path) {
             let cmd: String
             switch provider {
             case .claude: cmd = "\(shellQuote(path)) auth login"
@@ -200,7 +339,102 @@ public enum AISubscriptionAuth {
         try Data(body.utf8).write(to: scriptURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
         return scriptURL
+        #endif
     }
+
+    /// Generates a PowerShell sign-in helper script using single-quoted escaping (`'` -> `''`, zero interpolation).
+    static func windowsSignInScriptBody(for provider: AISubscriptionProvider, installedPath: String?) -> String {
+        let psQuote: (String) -> String = { raw in
+            let safe = raw.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\0", with: "")
+            return "'" + safe.replacingOccurrences(of: "'", with: "''") + "'"
+        }
+        if let path = installedPath, !path.isEmpty {
+            let invocation: String
+            switch provider {
+            case .claude: invocation = "& \(psQuote(path)) auth login"
+            case .codex: invocation = "& \(psQuote(path)) login"
+            case .gemini: invocation = "& \(psQuote(path))"
+            }
+            return [
+                "Clear-Host",
+                "Write-Host \(psQuote("Connecting \(provider.displayName) (\(provider.subscriptionLabel)) to Woozy Mail..."))",
+                "Write-Host ''",
+                invocation,
+                "Write-Host ''",
+                "Write-Host 'All set - you can close this window and return to Woozy Mail.'",
+            ].joined(separator: "\r\n") + "\r\n"
+        }
+        let installCmd: String = switch provider {
+        case .claude: "irm https://claude.ai/install.ps1 | iex"
+        case .codex: "npm install -g @openai/codex"
+        case .gemini: "npm install -g @google/gemini-cli"
+        }
+        return [
+            "Clear-Host",
+            "Write-Host \(psQuote("\(provider.displayName) CLI is not installed yet."))",
+            "Write-Host ''",
+            "Write-Host 'Install command:'",
+            "Write-Host \(psQuote("  \(installCmd)"))",
+            "Write-Host ''",
+            "Write-Host 'Then run:'",
+            "Write-Host \(psQuote("  \(provider.signInCommand)"))",
+            "Write-Host ''",
+            "Read-Host 'Press Enter to close'",
+        ].joined(separator: "\r\n") + "\r\n"
+    }
+
+    #if os(Windows)
+    private static func writeAtomicallyWindows(_ data: Data, to destination: URL) throws {
+        let temp = destination.deletingLastPathComponent().appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
+        let tempW: [WCHAR] = Array(temp.nativeFilePath.replacingOccurrences(of: "/", with: "\\").utf16) + [0]
+        let destW: [WCHAR] = Array(destination.nativeFilePath.replacingOccurrences(of: "/", with: "\\").utf16) + [0]
+
+        let created: HANDLE? = tempW.withUnsafeBufferPointer { ptr in
+            CreateFileW(ptr.baseAddress, DWORD(GENERIC_WRITE), 0, nil, DWORD(CREATE_NEW), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+        }
+        guard let handle = created, handle != INVALID_HANDLE_VALUE else {
+            throw MailError("Could not create \(destination.lastPathComponent) (Win32 error \(GetLastError())).")
+        }
+        var writeOK = true
+        if !data.isEmpty {
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { writeOK = false; return }
+                var offset = 0
+                while offset < raw.count {
+                    let chunk = min(raw.count - offset, 64 * 1024)
+                    var written: DWORD = 0
+                    let ok = WriteFile(handle, base.advanced(by: offset), DWORD(chunk), &written, nil)
+                    if !ok || written == 0 { writeOK = false; return }
+                    offset += Int(written)
+                }
+            }
+        }
+        if writeOK { _ = FlushFileBuffers(handle) }
+        CloseHandle(handle)
+        guard writeOK else {
+            tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
+            throw MailError("Could not write \(destination.lastPathComponent).")
+        }
+        let moveFlags = DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        var lastError: DWORD = 0
+        for attempt in 0..<6 {
+            let moved: Bool = tempW.withUnsafeBufferPointer { src in
+                destW.withUnsafeBufferPointer { dst in
+                    MoveFileExW(src.baseAddress, dst.baseAddress, moveFlags)
+                }
+            }
+            if moved { return }
+            lastError = GetLastError()
+            if (lastError == DWORD(ERROR_SHARING_VIOLATION) || lastError == DWORD(ERROR_ACCESS_DENIED)) && attempt < 5 {
+                Thread.sleep(forTimeInterval: 0.025 * Double(attempt + 1))
+                continue
+            }
+            break
+        }
+        tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
+        throw MailError("Could not save \(destination.lastPathComponent) (Win32 error \(lastError)).")
+    }
+    #endif
 }
 
 // MARK: - Codex (ChatGPT Subscription) Engine
@@ -222,7 +456,7 @@ public final class CodexCLIEngine: BriefEngine {
     private let retryDelay: Duration
     private let now: @Sendable () -> Date
     private let gate = CallGate(limit: 2)
-    private let state = EngineState()
+    private let state = EngineState(providerName: "ChatGPT", signInCommand: CodexCLIEngine.signInCommand)
 
     public init(
         runner: CommandRunning = ProcessRunner(),
@@ -243,21 +477,60 @@ public final class CodexCLIEngine: BriefEngine {
 
     public func status() async -> EngineStatus {
         guard let path = installedPath() else { return .missing }
+        #if os(Windows)
+        do {
+            _ = try ClaudeInvocation.resolveWindows(
+                path,
+                toolDisplayName: "ChatGPT (Codex CLI)",
+                defaultScriptPaths: AISubscriptionProvider.codex.defaultWindowsScriptPaths
+            )
+        } catch let error as ClaudeCallError {
+            return .failing(message: error.message)
+        } catch {
+            return .failing(message: error.localizedDescription)
+        }
+        #endif
         return await state.resolveStatus(now: now) { [self] in await self.probe(path) }
     }
 
     private func installedPath() -> String? {
-        guard let path = findPath(), FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        guard let path = findPath(), AISubscriptionProvider.isInstalledExecutable(atPath: path) else { return nil }
         return path
     }
 
     private func probe(_ path: String) async -> AuthProbe {
         guard let scratch = try? ScratchDirectory.make() else { return .unknown }
         defer { scratch.remove() }
-        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["login", "status"], workingDirectory: scratch.path)
-        guard let result = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: Self.probeTimeout) else {
+        let result: ShellResult
+        #if os(Windows)
+        guard let invocation = try? ClaudeInvocation.resolveWindows(
+            path,
+            toolDisplayName: "ChatGPT (Codex CLI)",
+            defaultScriptPaths: AISubscriptionProvider.codex.defaultWindowsScriptPaths
+        ) else {
             return .unknown
         }
+        let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+        let args = invocation.prefixArguments + ["login", "status"]
+        guard let ran = try? await runner.run(
+            invocation.executable,
+            args,
+            stdin: nil,
+            environment: env,
+            replaceEnvironment: true,
+            workingDirectory: scratch.url,
+            timeout: Self.probeTimeout
+        ) else {
+            return .unknown
+        }
+        result = ran
+        #else
+        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["login", "status"], workingDirectory: scratch.path)
+        guard let ran = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: Self.probeTimeout) else {
+            return .unknown
+        }
+        result = ran
+        #endif
         let text = result.stdout + "\n" + result.stderr
         if result.succeeded && text.localizedCaseInsensitiveContains("logged in") {
             return .signedIn(fingerprint: text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -358,7 +631,11 @@ public final class CodexCLIEngine: BriefEngine {
 
     private func call(model: String, system: String, input: String, priority: CallPriority) async throws -> String {
         try Task.checkCancellation()
+        #if os(Windows)
+        guard let path = installedPath() else { throw MailError("ChatGPT (Codex CLI) isn't installed on this PC.") }
+        #else
         guard let path = installedPath() else { throw MailError("ChatGPT (Codex CLI) isn't installed on this Mac.") }
+        #endif
         if let blocked = await state.openCircuitMessage(now: now()) { throw MailError(blocked) }
 
         return try await gate.run(priority: priority) { [self] in
@@ -372,7 +649,8 @@ public final class CodexCLIEngine: BriefEngine {
             """
             let scratch = try ScratchDirectory.make()
             defer { scratch.remove() }
-            let outPath = URL(fileURLWithPath: scratch.path).appendingPathComponent("reply.txt").path
+            let outURL = scratch.url.appendingPathComponent("reply.txt")
+            let outPath = outURL.nativeFilePath
             let codexArgs = [
                 "exec",
                 "--ephemeral",
@@ -385,9 +663,35 @@ public final class CodexCLIEngine: BriefEngine {
                 "-o", outPath,
                 "-",
             ]
+            let result: ShellResult
+            #if os(Windows)
+            let invocation: ClaudeInvocation
+            do {
+                invocation = try ClaudeInvocation.resolveWindows(
+                    path,
+                    toolDisplayName: "ChatGPT (Codex CLI)",
+                    defaultScriptPaths: AISubscriptionProvider.codex.defaultWindowsScriptPaths
+                )
+            } catch let error as ClaudeCallError {
+                throw MailError(error.message)
+            }
+            let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+            result = try await runner.run(
+                invocation.executable,
+                invocation.prefixArguments + codexArgs,
+                stdin: combined,
+                environment: env,
+                replaceEnvironment: true,
+                workingDirectory: scratch.url,
+                timeout: callTimeout
+            )
+            #else
             let wrapped = ClaudeCommand.wrapped(claudePath: path, claudeArguments: codexArgs, workingDirectory: scratch.path)
-            let result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
-            let outputText = (try? String(contentsOfFile: outPath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
+            #endif
+            let rawOutput = (try? String(contentsOf: outURL, encoding: .utf8)) ?? ""
+            let cleanedOutput = rawOutput.hasPrefix("\u{FEFF}") ? String(rawOutput.dropFirst()) : rawOutput
+            let outputText = cleanedOutput.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.succeeded && !outputText.isEmpty {
                 await state.recordSuccess(now: now())
                 return outputText
@@ -420,8 +724,9 @@ public final class GeminiCLIEngine: BriefEngine {
     private let callTimeout: TimeInterval
     private let retryDelay: Duration
     private let now: @Sendable () -> Date
+    private let homeDirectory: URL
     private let gate = CallGate(limit: 2)
-    private let state = EngineState()
+    private let state = EngineState(providerName: "Gemini", signInCommand: GeminiCLIEngine.signInCommand)
 
     public init(
         runner: CommandRunning = ProcessRunner(),
@@ -429,7 +734,8 @@ public final class GeminiCLIEngine: BriefEngine {
         briefModel: String = GeminiCLIEngine.defaultBriefModel,
         draftModel: String = GeminiCLIEngine.defaultDraftModel,
         callTimeout: TimeInterval = 120,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        homeDirectory: URL = URL(fileURLWithPath: PlatformPaths.homeDirectory(), isDirectory: true)
     ) {
         self.runner = runner
         self.findPath = findPath
@@ -438,20 +744,34 @@ public final class GeminiCLIEngine: BriefEngine {
         self.callTimeout = callTimeout
         self.retryDelay = .milliseconds(150)
         self.now = now
+        self.homeDirectory = homeDirectory
     }
 
     public func status() async -> EngineStatus {
-        guard installedPath() != nil else { return .missing }
+        guard let path = installedPath() else { return .missing }
+        #if os(Windows)
+        do {
+            _ = try ClaudeInvocation.resolveWindows(
+                path,
+                toolDisplayName: "Gemini CLI",
+                defaultScriptPaths: AISubscriptionProvider.gemini.defaultWindowsScriptPaths
+            )
+        } catch let error as ClaudeCallError {
+            return .failing(message: error.message)
+        } catch {
+            return .failing(message: error.localizedDescription)
+        }
+        #endif
         return await state.resolveStatus(now: now) { [self] in await self.probe() }
     }
 
     private func installedPath() -> String? {
-        guard let path = findPath(), FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        guard let path = findPath(), AISubscriptionProvider.isInstalledExecutable(atPath: path) else { return nil }
         return path
     }
 
     private func probe() async -> AuthProbe {
-        switch await AISubscriptionAuth.probe(.gemini, runner: runner) {
+        switch AISubscriptionAuth.probeGeminiCredentials(homeDirectory: homeDirectory) {
         case .connected(let detail): return .signedIn(fingerprint: detail ?? "gemini")
         case .signedOut, .notInstalled: return .signedOut
         }
@@ -550,7 +870,11 @@ public final class GeminiCLIEngine: BriefEngine {
 
     private func call(model: String, system: String, input: String, priority: CallPriority) async throws -> String {
         try Task.checkCancellation()
+        #if os(Windows)
+        guard let path = installedPath() else { throw MailError("Gemini CLI isn't installed on this PC.") }
+        #else
         guard let path = installedPath() else { throw MailError("Gemini CLI isn't installed on this Mac.") }
+        #endif
         if let blocked = await state.openCircuitMessage(now: now()) { throw MailError(blocked) }
 
         return try await gate.run(priority: priority) { [self] in
@@ -570,6 +894,33 @@ public final class GeminiCLIEngine: BriefEngine {
                 "--allowed-mcp-server-names", "",
                 "--allowed-tools", "",
             ]
+            let result: ShellResult
+            #if os(Windows)
+            let invocation: ClaudeInvocation
+            do {
+                invocation = try ClaudeInvocation.resolveWindows(
+                    path,
+                    toolDisplayName: "Gemini CLI",
+                    defaultScriptPaths: AISubscriptionProvider.gemini.defaultWindowsScriptPaths
+                )
+            } catch let error as ClaudeCallError {
+                throw MailError(error.message)
+            }
+            let env = ClaudeCommand.windowsEnvironment(
+                scratchPath: scratch.path,
+                executablePath: invocation.executable,
+                extraAllowedKeys: ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID", "GEMINI_API_KEY", "GOOGLE_API_KEY"]
+            )
+            result = try await runner.run(
+                invocation.executable,
+                invocation.prefixArguments + geminiArgs,
+                stdin: combined,
+                environment: env,
+                replaceEnvironment: true,
+                workingDirectory: scratch.url,
+                timeout: callTimeout
+            )
+            #else
             // Include /usr/local/bin and /opt/homebrew/bin in PATH because gemini CLI is a node script,
             // and forward Google Cloud project / Gemini env vars so Workspace accounts don't fail with ProjectIdRequiredError.
             var envPairs = ClaudeCommand.childEnvironment().filter { !$0.hasPrefix("PATH=") }
@@ -581,7 +932,8 @@ public final class GeminiCLIEngine: BriefEngine {
                 }
             }
             let wrapped = ["-i", "-C", scratch.path] + envPairs + [path] + geminiArgs
-            let result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
+            result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
+            #endif
 
             if result.succeeded {
                 if let parsed = Self.extractResponse(from: result.stdout), !parsed.isEmpty {
@@ -606,13 +958,14 @@ public final class GeminiCLIEngine: BriefEngine {
     }
 
     static func extractResponse(from stdout: String) -> String? {
-        if let start = stdout.firstIndex(of: "{"), let end = stdout.lastIndex(of: "}"), start < end,
-           let data = stdout[start...end].data(using: .utf8),
+        let cleaned = stdout.hasPrefix("\u{FEFF}") ? String(stdout.dropFirst()) : stdout
+        if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}"), start < end,
+           let data = cleaned[start...end].data(using: .utf8),
            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let response = object["response"] as? String {
             return response.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let plain = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         return plain.isEmpty ? nil : plain
     }
 }

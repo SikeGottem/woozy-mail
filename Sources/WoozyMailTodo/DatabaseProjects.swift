@@ -752,8 +752,7 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
                     world.items[item.id] = item
                 }
                 world.extra = ["read_only": .bool(true), "note": .string(DatabaseProjects.exportNote)]
-                try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-                try TasksFile.encode(world).write(to: exportFile, options: .atomic)
+                try PlatformPaths.writeAtomically(TasksFile.encode(world), to: exportFile)
                 stats.exportWrites += 1
             } catch {
                 Log.note("tasks", "the read-only export couldn't be written")

@@ -14,7 +14,7 @@ import WoozyTodoCore
 
 /// Launch configuration for `WoozyMailBridge`.
 public struct BridgeConfig: Sendable {
-    public static let bridgeVersion = "0.1.0"
+    public static let bridgeVersion = "0.14.3"
     public static let protocolVersion = "1.0"
 
     public var isDemo: Bool
@@ -154,13 +154,22 @@ public actor BridgeServer {
     public let settings: SettingsStore
     let startedAt = Date()
 
-    // Mail subsystem
+    // Mail & AI subsystem
     var mailService: (any MailService)!
     var liveMailService: LiveMailService?
     var demoMailService: DemoMailService?
     var latestMailSnapshot = InboxSnapshot()
     var knownAccounts: [MailAccount] = []
     let writerChoice = WriterChoice()
+    let aiConfig: AIConfigStore
+    let aiKeys: AIKeyStore
+    let aiHealth: AIConnectionHealth
+    var routingEngine: RoutingEngine?
+    var googleAuthInstance: GoogleAuth?
+    var googleGeminiAuthInstance: GoogleAuth?
+    let cachedGeminiOAuthEmail = LockedOptionalString()
+    var googleOAuthSessions: [String: GoogleOAuthBridgeSession] = [:]
+    var demoNativeGoogleEmails: Set<String> = []
 
     // Calendar subsystem
     var calendarSource: (any CalendarSource)?
@@ -214,6 +223,39 @@ public actor BridgeServer {
         self.calendarLoadedTo = cal.date(byAdding: .day, value: 14, to: monday) ?? now.addingTimeInterval(14 * 86_400)
 
         if config.isDemo {
+            var demoConns = AIRoutingConfig.defaultConnections
+            if let groqIdx = demoConns.firstIndex(where: { $0.kind == .groq }) {
+                demoConns[groqIdx].enabled = true
+            }
+            if let gemIdx = demoConns.firstIndex(where: { $0.kind == .gemini }) {
+                demoConns[gemIdx].enabled = true
+            }
+            let demoAIRouting = AIRoutingConfig(
+                connections: demoConns,
+                scanner: .connection(AIProviderKind.groq.rawValue),
+                writer: .connection(AIProviderKind.gemini.rawValue),
+                smartAutoSort: true,
+                includeCrossThreadContext: true
+            )
+            self.aiConfig = AIConfigStore(url: nil, initial: demoAIRouting)
+            self.aiKeys = InMemoryAIKeyStore(["groq": "demo-placeholder-key"])
+            let health = AIConnectionHealth()
+            health.recordSuccess(id: AIProviderKind.groq.rawValue, providerName: AIProviderKind.groq.displayName, latencyMs: 138, at: now)
+            health.recordSuccess(id: AIProviderKind.gemini.rawValue, providerName: AIProviderKind.gemini.displayName, latencyMs: 210, at: now)
+            health.recordSuccess(id: "claude", providerName: "Claude", latencyMs: 420, at: now)
+            if config.demoScenario == "aiAlert" {
+                health.recordFailure(
+                    id: AIProviderKind.groq.rawValue,
+                    providerName: AIProviderKind.groq.displayName,
+                    message: "Rate limit reached (HTTP 429)",
+                    fellBackToOnDevice: true,
+                    at: now
+                )
+            }
+            self.aiHealth = health
+            self.cachedGeminiOAuthEmail.current = "alex@woozy.example"
+            self.demoNativeGoogleEmails = [DemoMailService.freelance.id, DemoMailService.personal.id]
+
             let demoMail = DemoMailService(scenario: config.demoScenario, now: now)
             let demoCal = DemoCalendarSource(scenario: config.demoScenario, now: now)
             let demoTasks = DemoProjectsAndTasks(now: now)
@@ -230,7 +272,7 @@ public actor BridgeServer {
             self.isReady = true
             self.scheduledSynced = true
 
-            // Seed demo scheduled send, draft, step labels, and signatures (in-memory only).
+            // Seed demo scheduled send, draft, step labels, snippets, calendar sets, and signatures (in-memory only).
             let tomorrowMorning = cal.date(bySettingHour: 8, minute: 30, second: 0, of: cal.date(byAdding: .day, value: 1, to: now) ?? now) ?? now.addingTimeInterval(86_400)
             let demoScheduled = [
                 BridgeScheduledEmail(
@@ -255,19 +297,48 @@ public actor BridgeServer {
                 replyAll: true,
                 answering: "nadia-1"
             )
+            let demoSnippets = [
+                BridgeReplySnippet(id: "demo-snip-1", name: "Send booking link", shortcut: ";cal", body: "Happy to chat — feel free to grab any open slot here: https://cal.example/alex"),
+                BridgeReplySnippet(id: "demo-snip-2", name: "Confirm receipt", shortcut: ";gotit", body: "Got this, thanks! I'll take a look and get back to you shortly."),
+            ]
+            let demoCalendarSets = [
+                BridgeCalendarSet(id: "demo-set-1", name: "Client work", shownIDs: ["freelance"]),
+                BridgeCalendarSet(id: "demo-set-2", name: "Personal & Uni", shownIDs: ["primary", "uni"]),
+            ]
             self.settings.seedDemo(
                 now: now,
                 scheduled: demoScheduled,
                 drafts: demoDrafts,
                 stepLabels: [1: "Prep", 4: "Electronics", 81: "Spreads", 82: "Spreads", 83: "Spreads", 84: "Spreads", 85: "Spreads", 86: "Spreads"],
-                signatures: [DemoMailService.freelance.id: "Alex Chen\nDesign & Brand Studio"]
+                signatures: [DemoMailService.freelance.id: "Alex Chen\nDesign & Brand Studio"],
+                snippets: demoSnippets,
+                calendarSets: demoCalendarSets,
+                ftueCompleted: config.demoScenario != "ftue"
             )
+        } else {
+            self.aiConfig = AIConfigStore(url: AIConfigStore.defaultURL(home: config.homeDir))
+            self.aiKeys = BridgeAIKeyStore()
+            self.aiHealth = AIConnectionHealth.shared
         }
+    }
+
+    func liveGoogleAuth() -> GoogleAuth {
+        if let existing = googleAuthInstance { return existing }
+        let created = GoogleAuth.live(home: config.homeDir)
+        googleAuthInstance = created
+        return created
+    }
+
+    func liveGoogleGeminiAuth() -> GoogleAuth {
+        if let existing = googleGeminiAuthInstance { return existing }
+        let created = GoogleAuth.geminiLive(home: config.homeDir)
+        googleGeminiAuthInstance = created
+        return created
     }
 
     /// Starts live services (or demo snapshot streaming) and background read-only timers.
     public func start() async {
-        writerChoice.onDeviceOnly = settings.draftWriterOnDeviceOnly()
+        writerChoice.provider = settings.draftWriterProvider()
 
         if config.isDemo {
             if let cal = demoCalendarSource {
@@ -318,22 +389,46 @@ public actor BridgeServer {
     private func bootstrapLiveServices() async {
         let home = config.homeDir
         let env = config.environment
+        let gAuth = liveGoogleAuth()
+        let gemAuth = liveGoogleGeminiAuth()
+        cachedGeminiOAuthEmail.current = await gemAuth.primarySignedInEmail()
+
         let discovered = await discoverLiveAccounts(whenGogFails: [])
         self.knownAccounts = discovered
         let providers = makeLiveProviders(for: discovered, home: home)
-        let engine = PreferredEngine(
+
+        let gemSession = geminiOAuthSession()
+        let keyStore = self.aiKeys
+        let oauthGemini = HTTPBriefEngine(
+            connection: AIConnection(kind: .gemini, enabled: true),
+            apiKey: { try? keyStore.apiKey(for: AIProviderKind.gemini.rawValue) },
+            geminiOAuth: gemSession
+        )
+        let hybridGemini = BridgeHybridGeminiEngine(oauth: oauthGemini, cli: GeminiCLIEngine())
+        let preferred = PreferredEngine(
             local: LocalModelEngine(environment: env, homeDir: home),
             claude: ClaudeCLIEngine(findClaudePath: { ClaudeCLIEngine.defaultClaudePath(environment: env) }),
+            codex: CodexCLIEngine(),
+            gemini: hybridGemini,
             writer: writerChoice
         )
+        let routing = RoutingEngine(
+            fallback: preferred,
+            configStore: aiConfig,
+            keyStore: keyStore,
+            geminiOAuth: gemSession,
+            health: aiHealth
+        )
+        self.routingEngine = routing
+
         let todo = self.todoBridge ?? DatabaseProjects(database: config.resolvedTodoDBURL(), home: home, mayCreate: true)
         let pollSecs = TimeInterval(settings.refreshSeconds())
 
         let live = LiveMailService(
             providers: providers,
-            engine: engine,
+            engine: routing,
             todo: todo,
-            calendar: GogCalendarBridge(),
+            calendar: HybridCalendarBridge(auth: gAuth),
             pages: EventPageReader(),
             storePath: home.appendingPathComponent("mail.db"),
             pollInterval: pollSecs
@@ -346,9 +441,8 @@ public actor BridgeServer {
         self.mailService = live
         await live.start()
 
-        // Wire live Google Calendar across visible Gmail accounts.
-        let gmailEmails = discovered.filter { $0.kind == .gmail }.map(\.email)
-        self.calendarSource = gmailEmails.isEmpty ? nil : AccountsCalendarSource(accounts: gmailEmails)
+        // Wire live Google Calendar across visible Gmail accounts (native REST API when signed in, gog fallback otherwise).
+        self.calendarSource = makeLiveCalendarSource(for: discovered, home: home, googleAuth: gAuth)
 
         self.isReady = true
         startMailSnapshotWatcher()
@@ -368,6 +462,10 @@ public actor BridgeServer {
             session.cancel()
         }
         outlookSessions.removeAll()
+        for session in googleOAuthSessions.values {
+            session.cancel()
+        }
+        googleOAuthSessions.removeAll()
 
         // Wait up to 5 seconds for any already-dispatched send to settle cleanly.
         let deadline = Date().addingTimeInterval(5)
@@ -492,7 +590,7 @@ public actor BridgeServer {
 
     func listLiveAccounts(whenGogFails: [MailAccount]) async -> [(account: MailAccount, hidden: Bool)] {
         let home = config.homeDir
-        let gog = await GmailAccounts.list() ?? whenGogFails.filter { $0.kind == .gmail }
+        let gog = await GmailAccounts.list(home: home) ?? whenGogFails.filter { $0.kind == .gmail }
         let overrides = settings.gmailOverrides()
         var listed: [(account: MailAccount, hidden: Bool)] = gog.map { account in
             var copy = account
@@ -523,11 +621,16 @@ public actor BridgeServer {
     }
 
     func makeLiveProviders(for accounts: [MailAccount], home: URL) -> [MailProvider] {
-        let auth = accounts.contains { $0.kind == .outlook } ? OutlookAccounts.makeAuth(home: home) : nil
+        let outlookAuth = accounts.contains { $0.kind == .outlook } ? OutlookAccounts.makeAuth(home: home) : nil
+        let gAuth = accounts.contains { $0.kind == .gmail } ? liveGoogleAuth() : nil
         return accounts.compactMap { account -> MailProvider? in
             switch account.kind {
-            case .gmail: return GmailGogProvider(account: account)
-            case .outlook: return auth.map { OutlookGraphProvider(account: account, auth: $0) }
+            case .gmail:
+                if let gAuth, GmailAccounts.isNative(account.email, home: home) {
+                    return GmailAPIProvider(account: account, auth: gAuth)
+                }
+                return GmailGogProvider(account: account)
+            case .outlook: return outlookAuth.map { OutlookGraphProvider(account: account, auth: $0) }
             case .imap:
                 return IMAPAccounts.load(home: home).first { $0.email.lowercased() == account.id }.map { entry in
                     var cfg = entry
@@ -538,6 +641,18 @@ public actor BridgeServer {
         }
     }
 
+    func makeLiveCalendarSource(for accounts: [MailAccount], home: URL, googleAuth: GoogleAuth) -> (any CalendarSource)? {
+        let gmailEmails = accounts.filter { $0.kind == .gmail }.map(\.email)
+        guard !gmailEmails.isEmpty else { return nil }
+        let gogPath = Tool.find("gog")
+        return AccountsCalendarSource(accounts: gmailEmails) { email in
+            if GmailAccounts.isNative(email, home: home) {
+                return GoogleCalendarSource(accountEmail: email, auth: googleAuth)
+            }
+            return GogCalendarSource(accountEmail: email, gogPath: gogPath)
+        }
+    }
+
     func reloadLiveAccounts(renewing: Set<String> = [], forgetting: Set<String> = []) async {
         guard !config.isDemo, let live = liveMailService else { return }
         let current = await live.accounts()
@@ -545,8 +660,7 @@ public actor BridgeServer {
         self.knownAccounts = nextAccounts
         let providers = makeLiveProviders(for: nextAccounts, home: config.homeDir)
         await live.replaceProviders(providers, renewing: renewing, forgetting: forgetting)
-        let gmailEmails = nextAccounts.filter { $0.kind == .gmail }.map(\.email)
-        self.calendarSource = gmailEmails.isEmpty ? nil : AccountsCalendarSource(accounts: gmailEmails)
+        self.calendarSource = makeLiveCalendarSource(for: nextAccounts, home: config.homeDir, googleAuth: liveGoogleAuth())
         await emitMailUpdatedNow(reason: "accounts")
         emitStatusChanged()
     }
@@ -686,16 +800,19 @@ public actor BridgeServer {
 
     private func dispatch(method: String, params: [String: AnyCodable]) async throws -> AnyCodable {
         switch method {
-        // System
+        // System & Unified Service State
         case "system.hello": return handleSystemHello(params)
         case "system.status": return await handleSystemStatus()
         case "system.ping": return handleSystemPing(params)
+        case "service.state": return await handleServiceState()
         case "home.snapshot": return try await handleHomeSnapshot(params)
 
         // Mail
         case "mail.snapshot": return try await handleMailSnapshot(params)
         case "mail.refresh": return try await handleMailRefresh(params)
         case "mail.thread": return try await handleMailThread(params)
+        case "mail.brief": return try await handleMailBrief(params)
+        case "mail.rebriefInbox": return try await handleMailRebriefInbox()
         case "mail.search": return try await handleMailSearch(params)
         case "mail.archive": return try await handleMailArchive(params)
         case "mail.unarchive": return try await handleMailUnarchive(params)
@@ -705,6 +822,7 @@ public actor BridgeServer {
         case "mail.snooze": return try await handleMailSnooze(params)
         case "mail.unsnooze": return try await handleMailUnsnooze(params)
         case "mail.markHandled": return try await handleMailMarkHandled(params)
+        case "mail.draft": return try await handleMailDraftV14(params)
         case "mail.draftReply": return try await handleMailDraftReply(params)
         case "mail.adjustDraft": return try await handleMailAdjustDraft(params)
         case "mail.composeDraft": return try await handleMailComposeDraft(params)
@@ -727,17 +845,46 @@ public actor BridgeServer {
         case "mail.delete", "mail.trash":
             throw BridgeRPCError.safetyViolation("Woozy Mail never deletes email. Use mail.archive instead.")
 
-        // Accounts
+        // Writing Tools & Snippets (v0.14.3)
+        case "writing.rewrite": return try await handleWritingRewrite(params)
+        case "writing.tones": return handleWritingTones()
+        case "writing.snippets.list": return handleWritingSnippetsList()
+        case "writing.snippets.save": return try handleWritingSnippetsSave(params)
+        case "writing.snippets.delete": return try handleWritingSnippetsDelete(params)
+
+        // Accounts & Native Google OAuth
         case "accounts.list": return try await handleAccountsList()
         case "accounts.updateMeta": return try await handleAccountsUpdateMeta(params)
         case "accounts.addGmail": return try await handleAccountsAddGmail(params)
+        case "accounts.gmail.startOAuth": return try await handleAccountsGmailStartOAuth(params)
+        case "accounts.gmail.oauthStatus": return try await handleAccountsGmailOAuthStatus(params)
+        case "accounts.gmail.signOut": return try await handleAccountsGmailSignOut(params)
+        case "accounts.gmail.listNative": return await handleAccountsGmailListNative()
+        case "accounts.gmail.signIn": return try await handleAccountsGmailSignIn(params)
+        case "accounts.gmail.importOAuthClient": return try handleAccountsGmailImportOAuthClient(params)
         case "accounts.outlookDeviceStart": return try await handleAccountsOutlookDeviceStart(params)
         case "accounts.outlookDevicePoll": return try await handleAccountsOutlookDevicePoll(params)
         case "accounts.testImap": return try await handleAccountsTestImap(params)
         case "accounts.addImap": return try await handleAccountsAddImap(params)
         case "accounts.remove": return try await handleAccountsRemove(params)
 
-        // Calendar
+        // Multi-Provider AI Connections, Routing, Health & Subscriptions (v0.14.3)
+        case "ai.connections.list": return await handleAIConnectionsList()
+        case "ai.connections.presets": return handleAIConnectionsPresets()
+        case "ai.connections.save": return try await handleAIConnectionsSave(params)
+        case "ai.connections.delete": return try await handleAIConnectionsDelete(params)
+        case "ai.connections.test": return try await handleAIConnectionsTest(params)
+        case "ai.connections.startGoogleGeminiOAuth": return try await handleAIConnectionsStartGoogleGeminiOAuth(params)
+        case "ai.connections.googleGeminiOAuthStatus": return try await handleAIConnectionsGoogleGeminiOAuthStatus(params)
+        case "ai.connections.signOutGoogleGemini": return try await handleAIConnectionsSignOutGoogleGemini()
+        case "ai.routing.get": return handleAIRoutingGet()
+        case "ai.routing.set": return try await handleAIRoutingSet(params)
+        case "ai.health.get": return handleAIHealthGet()
+        case "ai.health.dismiss": return handleAIHealthDismiss(params)
+        case "ai.subscriptions.detect": return await handleAISubscriptionsDetect()
+        case "ai.subscriptions.login": return try await handleAISubscriptionsLogin(params)
+
+        // Calendar & Calendar Sets
         case "calendar.snapshot": return try handleCalendarSnapshot(params)
         case "calendar.refresh": return try await handleCalendarRefresh(params)
         case "calendar.createEvent": return try await handleCalendarCreateEvent(params)
@@ -745,6 +892,9 @@ public actor BridgeServer {
         case "calendar.deleteEvent": return try await handleCalendarDeleteEvent(params)
         case "calendar.freeTimes": return try handleCalendarFreeTimes(params)
         case "calendar.respondInvite": return try await handleCalendarRespondInvite(params)
+        case "calendar.sets.list": return handleCalendarSetsList()
+        case "calendar.sets.save": return try handleCalendarSetsSave(params)
+        case "calendar.sets.delete": return try handleCalendarSetsDelete(params)
 
         // Tasks
         case "tasks.snapshot": return try await handleTasksSnapshot(params)
@@ -770,12 +920,16 @@ public actor BridgeServer {
         case "projects.setStepLabel": return try await handleProjectsSetStepLabel(params)
         case "projects.setStepDue": return try await handleProjectsSetStepDue(params)
 
-        // Settings & Profile
+        // Settings, Profile & FTUE
         case "settings.get": return try handleSettingsGet(params)
         case "settings.update": return try await handleSettingsUpdate(params)
         case "settings.resetTab": return try await handleSettingsResetTab(params)
         case "profile.get": return handleProfileGet()
         case "profile.save": return try handleProfileSave(params)
+        case "ftue.get": return handleFTUEGet()
+        case "ftue.update": return try handleFTUEUpdate(params)
+        case "ftue.complete": return try handleFTUEComplete()
+        case "ftue.reset": return try handleFTUEReset()
 
         default:
             throw BridgeRPCError(code: RPCErrorCode.methodNotFound, errorType: "METHOD_NOT_FOUND", message: "Unknown RPC method '\(method)'.")
@@ -799,9 +953,20 @@ public actor BridgeServer {
                 "localAi": .bool(localAI),
                 "claudeCli": .bool(true),
                 "gmailGog": .bool(true),
+                "nativeGoogleOAuth": .bool(true),
                 "outlookGraph": .bool(true),
                 "imapSmtp": .bool(true),
                 "progressiveSearch": .bool(true),
+                "multiProviderAi": .bool(true),
+                "twoRoleAiRouting": .bool(true),
+                "aiHealthAlerts": .bool(true),
+                "aiSubscriptions": .bool(true),
+                "smartAutoSort": .bool(true),
+                "promoAutoFold": .bool(true),
+                "sentMailVoiceMatching": .bool(true),
+                "crossThreadContext": .bool(true),
+                "writingToneChips": .bool(true),
+                "ftueStudio": .bool(true),
             ]),
             "seq": .int(seq),
         ])
@@ -845,6 +1010,8 @@ public actor BridgeServer {
                 "failedCount": .int(counts.failed),
                 "clockArmed": .bool(clockArmed),
             ]),
+            "aiHealthAlert": Self.serializeHealthAlert(aiHealth.activeAlert),
+            "brokenAiCount": .int(aiHealth.allStates.values.filter(\.isBroken).count),
         ])
     }
 

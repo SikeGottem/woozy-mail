@@ -693,6 +693,68 @@ struct LiveMailServiceTests {
         #expect(await service.accounts().map(\.id) == [personal.id])
         #expect(await service.contacts().map(\.email) == ["nadia@example.com"], "people who have written are offered for To")
     }
+
+    @Test("Cross-thread history, sent-mail voice samples, and rebriefInbox work end to end")
+    func crossThreadHistoryVoiceSamplesAndRebrief() async throws {
+        let harness = Harness()
+        let priorSentBody = "Hey Nadia,\r\n\r\n\r\nSounds great — I'll send the updated deck over by Thursday afternoon.\r\n\r\nCheers,\r\nAlex"
+        let priorThread = MailThread(
+            id: "prior",
+            accountID: personal.id,
+            subject: "Q4 Deck",
+            messages: [
+                MailMessage(id: "p1", threadID: "prior", from: MailAddress(name: "Nadia", email: "NADIA@example.com"),
+                            to: [MailAddress(email: personal.email)], subject: "Q4 Deck",
+                            date: base.addingTimeInterval(10), bodyText: "Line one\r\nLine two", snippet: "Line one\r\nLine two", isFromMe: false),
+                MailMessage(id: "p2", threadID: "prior", from: MailAddress(name: "Alex", email: personal.email),
+                            to: [MailAddress(email: "nadia@example.com")], subject: "Re: Q4 Deck",
+                            date: base.addingTimeInterval(20), bodyText: priorSentBody, isFromMe: true),
+            ]
+        )
+        let forwardedSent = MailThread(
+            id: "fwd",
+            accountID: personal.id,
+            subject: "Fwd: Notes",
+            messages: [
+                MailMessage(id: "f1", threadID: "fwd", from: MailAddress(name: "Alex", email: personal.email),
+                            to: [MailAddress(email: "sam@example.com")], subject: "Fwd: Notes",
+                            date: base.addingTimeInterval(25),
+                            bodyText: "Sharing this along for review:\n---------- Forwarded message ---------\nDetails here.",
+                            isFromMe: true),
+            ]
+        )
+        let currentThread = MailThread(
+            id: "current",
+            accountID: personal.id,
+            subject: "Friday Follow-up",
+            messages: [
+                MailMessage(id: "c1", threadID: "current", from: MailAddress(name: "Nadia", email: "nadia@example.com"),
+                            to: [MailAddress(email: personal.email)], subject: "Friday Follow-up",
+                            date: base.addingTimeInterval(60), bodyText: "Still good for Friday?", isFromMe: false),
+            ]
+        )
+        let provider = FakeProvider(personal, [currentThread, priorThread, forwardedSent])
+        let service = harness.service([provider])
+        await harness.pass(service)
+
+        _ = try await service.draft(threadKey: "\(personal.id)/current", direction: "Confirm Friday")
+        let ctx = try #require(await harness.engine.draftContexts.last)
+        #expect(ctx.history.count == 1)
+        #expect(ctx.history[0].contains("Q4 Deck"))
+        #expect(!ctx.history[0].contains("\r"))
+        #expect(ctx.voiceSamples.count == 1)
+        #expect(ctx.voiceSamples[0].contains("updated deck"))
+        #expect(!ctx.voiceSamples[0].contains("\r"))
+        #expect(!ctx.voiceSamples[0].contains("\n\n\n"))
+
+        // rebriefInbox clears inbox briefs and rescans inbox threads immediately.
+        let callsBefore = await harness.engine.briefCalls.count
+        await service.rebriefInbox()
+        await service.waitForBriefs()
+        let callsAfter = await harness.engine.briefCalls.count
+        #expect(callsAfter > callsBefore)
+        #expect(await service.currentSnapshot.rows.first { $0.thread.id == "current" }?.brief != nil)
+    }
 }
 
 @Suite("LiveMailService's poll interval")

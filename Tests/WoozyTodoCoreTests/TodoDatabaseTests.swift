@@ -137,6 +137,23 @@ final class LaneTests: CopyTestCase {
         try db.addTask(title: "fingerprint probe")
         XCTAssertNotEqual(before, db.fingerprint())
     }
+
+    func testCleanWALReadWithBeginDeferredLeavesNoStrayShm() throws {
+        // Put the DB in WAL mode, write a task, checkpoint & close cleanly so -wal/-shm are gone,
+        // then verify loadSnapshot and loadTodayTasks read cleanly via immutable=1 + BEGIN DEFERRED.
+        TestDB.exec(url, "PRAGMA journal_mode=WAL")
+        _ = try db.addTask(title: "WAL immutable probe", toToday: true)
+        TestDB.exec(url, "PRAGMA wal_checkpoint(TRUNCATE)")
+        let basePath = TodoPlatformPaths.nativePath(for: url)
+        try? FileManager.default.removeItem(atPath: basePath + "-wal")
+        try? FileManager.default.removeItem(atPath: basePath + "-shm")
+
+        let snapshot = try db.loadSnapshot()
+        XCTAssertTrue(snapshot.today.contains { $0.title == "WAL immutable probe" })
+        let today = try db.loadTodayTasks()
+        XCTAssertTrue(today.contains { $0.title == "WAL immutable probe" })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: basePath + "-shm"))
+    }
 }
 
 final class WriteTests: CopyTestCase {

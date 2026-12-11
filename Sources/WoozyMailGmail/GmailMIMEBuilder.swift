@@ -1,6 +1,8 @@
 // Builds RFC 5322 MIME emails (UTF-8 encoded headers, quoted-printable body, multipart/mixed attachments) and base64url-encodes them for Gmail's REST messages.send API.
 import Foundation
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 import WoozyMailCore
 
 enum GmailMIMEBuilder {
@@ -31,7 +33,7 @@ enum GmailMIMEBuilder {
             if totalSize > maxAttachmentBytes {
                 throw SendFailure.notSent("The attachments are too large to send together (over 20 MB).")
             }
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            let mime = Self.mimeType(forExtension: url.pathExtension)
             files.append((url.lastPathComponent, mime, data))
         }
 
@@ -144,15 +146,103 @@ enum GmailMIMEBuilder {
     }
 
     private static func nameParameter(_ key: String, _ name: String) -> String {
-        if name.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x20 && $0 != "\"" && $0 != "\\" }) {
-            return "\(key)=\"\(name)\""
+        let normalized = name.precomposedStringWithCanonicalMapping
+        if normalized.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x20 && $0 != "\"" && $0 != "\\" }) {
+            return "\(key)=\"\(normalized)\""
         }
-        let encoded = Data(name.utf8).map { byte -> String in
+        let encoded = Data(normalized.utf8).map { byte -> String in
             let c = Character(Unicode.Scalar(byte))
-            return byte < 0x80 && (c.isLetter || c.isNumber || "-._~".contains(c)) ? String(c) : String(format: "%%%02X", byte)
+            if byte < 0x80 && (c.isLetter || c.isNumber || "-._~".contains(c)) {
+                return String(c)
+            }
+            let hi = Unicode.Scalar(hexDigits[Int(byte >> 4)])
+            let lo = Unicode.Scalar(hexDigits[Int(byte & 0x0F)])
+            return "%\(hi)\(lo)"
         }.joined()
         return "\(key)*=utf-8''\(encoded)"
     }
+
+    static func mimeType(forExtension ext: String) -> String {
+        #if canImport(UniformTypeIdentifiers)
+        if let mime = UTType(filenameExtension: ext)?.preferredMIMEType {
+            return mime
+        }
+        #endif
+        return portableMIMEType(forExtension: ext)
+    }
+
+    /// Deterministic extension-to-MIME lookup for platforms without UniformTypeIdentifiers (e.g. Windows).
+    static func portableMIMEType(forExtension ext: String) -> String {
+        let key = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+        guard !key.isEmpty else { return "application/octet-stream" }
+        return portableMIMETable[key] ?? "application/octet-stream"
+    }
+
+    private static let portableMIMETable: [String: String] = [
+        // Documents & Text
+        "pdf": "application/pdf",
+        "txt": "text/plain",
+        "text": "text/plain",
+        "log": "text/plain",
+        "csv": "text/csv",
+        "tsv": "text/tab-separated-values",
+        "rtf": "application/rtf",
+        "md": "text/markdown",
+        "markdown": "text/markdown",
+        "html": "text/html",
+        "htm": "text/html",
+        "xml": "application/xml",
+        "json": "application/json",
+        "yaml": "application/yaml",
+        "yml": "application/yaml",
+        "ics": "text/calendar",
+        "ical": "text/calendar",
+        "vcf": "text/vcard",
+        "eml": "message/rfc822",
+        "epub": "application/epub+zip",
+        // Office
+        "doc": "application/msword",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls": "application/vnd.ms-excel",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt": "application/vnd.ms-powerpoint",
+        "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt": "application/vnd.oasis.opendocument.text",
+        "ods": "application/vnd.oasis.opendocument.spreadsheet",
+        "odp": "application/vnd.oasis.opendocument.presentation",
+        // Images
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "gif": "image/gif",
+        "webp": "image/webp",
+        "svg": "image/svg+xml",
+        "bmp": "image/bmp",
+        "ico": "image/vnd.microsoft.icon",
+        "tif": "image/tiff",
+        "tiff": "image/tiff",
+        "heic": "image/heic",
+        "avif": "image/avif",
+        // Audio & Video
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "m4a": "audio/mp4",
+        "aac": "audio/aac",
+        "ogg": "audio/ogg",
+        "flac": "audio/flac",
+        "mp4": "video/mp4",
+        "mov": "video/quicktime",
+        "webm": "video/webm",
+        "mkv": "video/x-matroska",
+        "avi": "video/x-msvideo",
+        // Archives
+        "zip": "application/zip",
+        "gz": "application/gzip",
+        "tgz": "application/gzip",
+        "tar": "application/x-tar",
+        "7z": "application/x-7z-compressed",
+        "rar": "application/vnd.rar",
+    ]
 
     private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
 

@@ -1341,7 +1341,8 @@ extension BridgeServer {
         let prefs = params["preferences"]?.objectValue
         let appearance = params["appearance"]?.objectValue
         let ui = params["ui"]?.objectValue
-        let outcome = try settings.updateSettings(preferences: prefs, appearance: appearance, ui: ui)
+        let ftue = params["ftue"]?.objectValue
+        let outcome = try settings.updateSettings(preferences: prefs, appearance: appearance, ui: ui, ftue: ftue)
         await applySettingsSideEffects(changedKeys: outcome.changedKeys)
         return outcome.settings
     }
@@ -1361,16 +1362,52 @@ extension BridgeServer {
             await live.setPollInterval(TimeInterval(settings.refreshSeconds()))
         }
         if changedKeys.contains("draftWriter") {
-            writerChoice.onDeviceOnly = settings.draftWriterOnDeviceOnly()
+            writerChoice.provider = settings.draftWriterProvider()
+        }
+        let aiKeysTouched = !changedKeys.isDisjoint(with: ["smartAutoSort", "includeCrossThreadContext", "aiScannerRole", "aiWriterRole"])
+        if aiKeysTouched {
+            var cfg = aiConfig.current
+            if changedKeys.contains("smartAutoSort") {
+                cfg.smartAutoSort = settings.smartAutoSort()
+            }
+            if changedKeys.contains("includeCrossThreadContext") {
+                cfg.includeCrossThreadContext = settings.includeCrossThreadContext()
+            }
+            if changedKeys.contains("aiScannerRole") {
+                let role = settings.aiScannerRole()
+                if role == "automatic" || role == "__auto__" {
+                    cfg.scanner = .automatic
+                } else if cfg.connection(id: role)?.enabled == true {
+                    cfg.scanner = .connection(role)
+                }
+            }
+            if changedKeys.contains("aiWriterRole") {
+                let role = settings.aiWriterRole()
+                if role == "automatic" || role == "__auto__" {
+                    cfg.writer = .automatic
+                } else if let conn = cfg.connection(id: role), conn.enabled, conn.kind.supportsWriting {
+                    cfg.writer = .connection(role)
+                }
+            }
+            _ = try? aiConfig.save(cfg)
+            emitAIConfigChanged()
+        }
+        if changedKeys.contains("smartAutoSort") || changedKeys.contains("promoAutoFold") {
+            await emitMailUpdatedNow(reason: "settings")
         }
     }
 
     func handleProfileGet() -> AnyCodable {
         let current = settings.getProfile()
+        let samples = config.isDemo ? (demoMailService?.sentVoiceSamples() ?? []) : []
         return .object([
             "profile": BridgeWire.voiceProfile(current.profile),
             "isConfigured": .bool(current.isConfigured),
             "suggested": .null,
+            "tonePreset": .string(settings.writingTonePreset()),
+            "sentMailVoiceMatching": .bool(settings.sentMailVoiceMatching()),
+            "voiceSampleCount": .int(settings.voiceSampleCount()),
+            "voiceSamples": .array(samples.map(AnyCodable.string)),
         ])
     }
 
@@ -1406,13 +1443,24 @@ extension BridgeServer {
         let weekdayName = weekdays[max(0, min(6, (parts.weekday ?? 1) - 1))]
         let handled = settings.allHandledMarks()
 
-        let activeRows = latestMailSnapshot.rows.filter { !$0.thread.isBulk }
-        let needRows = activeRows.filter { row in
-            guard !row.thread.isReplied else { return false }
-            let isHandled = handled[row.id] != nil && handled[row.id] == row.thread.lastIncoming?.id
-            return !isHandled && row.brief?.kind == .needsYou
+        let smartAutoSort = settings.smartAutoSort() && aiConfig.current.smartAutoSort
+        let promoAutoFold = settings.promoAutoFold()
+        var needRows: [InboxRow] = []
+        var readingRows: [InboxRow] = []
+        for row in latestMailSnapshot.rows {
+            var enriched = row
+            if let hid = handled[row.id] { enriched.handled = hid }
+            let cls = BridgeWire.classifyRow(enriched, smartAutoSort: smartAutoSort, promoAutoFold: promoAutoFold)
+            if cls.group == "needsYou" && !row.thread.isReplied {
+                needRows.append(row)
+            } else if cls.group == "fyi" || cls.group == "unread" {
+                readingRows.append(row)
+            }
         }
-        let readingRows = activeRows.filter { row in !needRows.contains(where: { $0.id == row.id }) }
+        if smartAutoSort && needRows.count > 1 {
+            needRows = needRows.filter { BridgeWire.freshBrief(for: $0)?.importance == .high }
+                + needRows.filter { BridgeWire.freshBrief(for: $0)?.importance != .high }
+        }
 
         let todayStart = cal.startOfDay(for: now)
         let tomorrowStart = cal.date(byAdding: .day, value: 1, to: todayStart) ?? now.addingTimeInterval(86_400)
@@ -1462,9 +1510,13 @@ extension BridgeServer {
             "dateLine": .string("\(weekdayName), \(parts.year ?? 2026)"),
             "sentence": .string(sentence),
             "needCount": .int(needRows.count),
-            "cards": .array(needRows.prefix(6).map { BridgeWire.inboxRow($0, handledMessageID: handled[$0.id], htmlMessageIDs: demoMailService?.htmlMessageIDs(for: $0.id) ?? []) }),
+            "cards": .array(needRows.prefix(6).map {
+                BridgeWire.inboxRow($0, handledMessageID: handled[$0.id], htmlMessageIDs: demoMailService?.htmlMessageIDs(for: $0.id) ?? [], smartAutoSort: smartAutoSort, promoAutoFold: promoAutoFold)
+            }),
             "more": .int(max(0, needRows.count - 6)),
-            "reading": .array(needRows.isEmpty ? readingRows.prefix(3).map { BridgeWire.inboxRow($0, handledMessageID: handled[$0.id], htmlMessageIDs: demoMailService?.htmlMessageIDs(for: $0.id) ?? []) } : []),
+            "reading": .array(needRows.isEmpty ? readingRows.prefix(3).map {
+                BridgeWire.inboxRow($0, handledMessageID: handled[$0.id], htmlMessageIDs: demoMailService?.htmlMessageIDs(for: $0.id) ?? [], smartAutoSort: smartAutoSort, promoAutoFold: promoAutoFold)
+            } : []),
             "events": .array(todayEvents.prefix(5).map { BridgeWire.calendarEvent($0, calendarCanEdit: editMap[$0.calendarID] ?? false) }),
             "projects": .array(projects.prefix(5).map(BridgeWire.projectSummary)),
             "todos": .array(todosJSON),

@@ -66,7 +66,12 @@ public struct PreferredEngine: BriefEngine {
         if own == .ready { return .ready }
         if await fallbackBriefEngine() != nil { return .ready }
         #if os(Windows)
-        return Self.resolveWindowsStatus(local: own, claude: await claude.status())
+        let chosen = selectedCloudEngine() ?? claude
+        var cloudStatus = await chosen.status()
+        if cloudStatus == .missing && writer.provider != .claude && writer.provider != .onDeviceOnly {
+            cloudStatus = await claude.status()
+        }
+        return Self.resolveWindowsStatus(local: own, claude: cloudStatus)
         #else
         return own
         #endif

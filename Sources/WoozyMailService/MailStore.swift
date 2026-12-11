@@ -492,7 +492,9 @@ final class MailStore {
                     return "[\(day)] \"\(subject)\" — \(brief.ask). \(detail)"
                 }
                 let snippet = String((thread.lastMessage?.snippet ?? thread.lastMessage?.bodyText ?? "")
+                    .replacingOccurrences(of: "\r\n", with: " ")
                     .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .prefix(120))
                 return snippet.isEmpty ? "[\(day)] \"\(subject)\"" : "[\(day)] \"\(subject)\" — \(snippet)"
@@ -510,6 +512,8 @@ final class MailStore {
                 guard let thread = decode(MailThread.self, raw) else { continue }
                 for msg in thread.messages.reversed() where msg.isFromMe {
                     let body = BodyText.plain(msg.bodyText)
+                        .replacingOccurrences(of: "\r\n", with: "\n")
+                        .replacingOccurrences(of: "\r", with: "\n")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     // Skip tiny 1-word acks and huge forwarded blocks; pick crisp human replies (40..320 chars).
                     guard body.count >= 40, body.count <= 450,

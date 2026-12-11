@@ -321,7 +321,7 @@ public struct GmailGogProvider: MailProvider {
 
     /// Publishes a quarantined temp file to its final cache path atomically, falling back cleanly when hard links aren't
     /// supported or when Windows antivirus briefly locks a newly created file.
-    private static func publishAttachment(from temp: URL, to file: URL) async throws {
+    static func publishAttachment(from temp: URL, to file: URL) async throws {
         let filePath = nativePath(for: file)
         #if os(Windows)
         // Skip linkItem on Windows: swift-corelibs-foundation's linkItem behavior diverges from POSIX link(2),

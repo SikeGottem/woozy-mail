@@ -195,6 +195,22 @@ final class RepeatWriteTests: CopyTestCase {
         XCTAssertNotNil(successor(of: id))
     }
 
+    func testRollOverDeduplicatesPerProjectAndPreservesSortOrder() throws {
+        TestDB.exec(url, """
+        INSERT INTO projects (id, name, status) VALUES (901, 'Alpha', 'active'), (902, 'Beta', 'active');
+        INSERT INTO tasks (title, project_id, status, due_date, recurring, section, sort_order)
+        VALUES ('Weekly sync', 901, 'todo', '2026-11-09', 'weekly_mon', 'this_week', 42),
+               ('Weekly sync', 902, 'todo', '2026-11-16', 'weekly_mon', 'this_week', 7);
+        """)
+        let alphaID = try XCTUnwrap(TestDB.scalar(url, "SELECT id FROM tasks WHERE project_id = 901 AND title = 'Weekly sync'").flatMap(Int64.init))
+        _ = try db.complete(taskID: alphaID, now: saturday)
+        // Project 902's open "Weekly sync" must NOT suppress Project 901's rollover, and sort_order 42 must carry over.
+        let next = try XCTUnwrap(successor(of: alphaID))
+        let row = TestDB.query(url, "SELECT project_id, sort_order, due_date FROM tasks WHERE id = \(next)").first
+        XCTAssertEqual(row, ["901", "42", "2026-11-16"])
+        XCTAssertEqual(TestDB.count(url, "SELECT COUNT(*) FROM tasks WHERE title = 'Weekly sync' AND status = 'todo'"), 2)
+    }
+
     func testPlainTaskDoesNotRollOver() throws {
         let id = try db.addTask(title: "one off thing", dueDate: "2026-11-09")
         _ = try db.complete(taskID: id, now: saturday)

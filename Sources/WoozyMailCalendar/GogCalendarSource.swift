@@ -407,8 +407,8 @@ public struct GogCalendarSource: CalendarSource {
         return CalendarInfo(
             id: id, accountEmail: account, title: text("summaryOverride") ?? text("summary") ?? id, colorHex: color,
             canEdit: role == "owner" || role == "writer",
-            isPrimary: (object["primary"] as? Bool) == true || id.caseInsensitiveCompare(account) == .orderedSame,
-            isSelected: (object["selected"] as? Bool) ?? false)
+            isPrimary: jsonBool(object["primary"]) == true || id.caseInsensitiveCompare(account) == .orderedSame,
+            isSelected: jsonBool(object["selected"]) ?? false)
     }
 
     private static func isHexColor(_ text: String) -> Bool {
@@ -440,7 +440,7 @@ public struct GogCalendarSource: CalendarSource {
             .flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
         let original = (object["originalStartTime"] as? [String: Any]).flatMap { ($0["dateTime"] as? String) ?? ($0["date"] as? String) }
         let guests = (object["attendees"] as? [[String: Any]]) ?? []
-        let me = guests.first { ($0["self"] as? Bool) == true }
+        let me = guests.first { jsonBool($0["self"]) == true }
         let recurring = ((object["recurringEventId"] as? String)?.isEmpty == false)
 
         var event = CalendarEvent(
@@ -449,7 +449,7 @@ public struct GogCalendarSource: CalendarSource {
             location: place?.isEmpty == false ? place : nil, notes: notes?.isEmpty == false ? notes : nil, webURL: link,
             isRecurring: recurring, originalStart: recurring ? original : nil,
             isFree: (object["transparency"] as? String) == "transparent",
-            guestCount: guests.filter { ($0["self"] as? Bool) != true }.count,
+            guestCount: guests.filter { jsonBool($0["self"]) != true }.count,
             myResponse: me?["responseStatus"] as? String,
             meetingURL: meetingURL(object, place: place, notes: notes), alertMinutes: alertMinutes(object),
             seriesID: recurring ? (object["recurringEventId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
@@ -459,9 +459,25 @@ public struct GogCalendarSource: CalendarSource {
 
     /// The event's own popup alert nearest its start, in minutes before. Nil when it uses the calendar's default or sets none.
     static func alertMinutes(_ object: [String: Any]) -> Int? {
-        guard let reminders = object["reminders"] as? [String: Any], (reminders["useDefault"] as? Bool) != true else { return nil }
+        guard let reminders = object["reminders"] as? [String: Any], jsonBool(reminders["useDefault"]) != true else { return nil }
         let popups = ((reminders["overrides"] as? [[String: Any]]) ?? []).filter { ($0["method"] as? String) == "popup" }
         return popups.compactMap { jsonInt($0["minutes"]) }.filter { $0 >= 0 }.min()
+    }
+
+    static func jsonBool(_ value: Any?) -> Bool? {
+        guard let value else { return nil }
+        #if canImport(CoreFoundation) && !os(Windows)
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
+        if type(of: value) == Bool.self, let b = value as? Bool { return b }
+        return nil
+        #else
+        if type(of: value) == Bool.self, let b = value as? Bool { return b }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode == "B" || typeCode == "c" { return number.boolValue }
+        }
+        return nil
+        #endif
     }
 
     private static func jsonInt(_ value: Any?) -> Int? {

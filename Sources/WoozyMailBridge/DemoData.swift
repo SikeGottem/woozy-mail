@@ -448,9 +448,9 @@ final class DemoMailService: MailService, @unchecked Sendable {
         let file = folder.appendingPathComponent(safeName)
         if safeName.lowercased().hasSuffix(".ics") {
             let ics = Self.sampleInviteICS(now: clock())
-            try Data(ics.utf8).write(to: file, options: .atomic)
+            try BridgeFiles.writePrivately(Data(ics.utf8), to: file)
         } else {
-            try Data(Self.samplePDF.utf8).write(to: file, options: .atomic)
+            try BridgeFiles.writePrivately(Data(Self.samplePDF.utf8), to: file)
         }
         try Quarantine.mark(file)
         return file
@@ -499,6 +499,33 @@ final class DemoMailService: MailService, @unchecked Sendable {
     }
 
     func readNow(threadKey: String) async {}
+
+    func rebriefInbox() async {
+        lock.withLock { readUpTo = clock() }
+        publish()
+    }
+
+    /// Number of prior threads involving the sender of `thread` in the demo store (for cross-thread context reporting).
+    func crossThreadHistoryCount(for thread: MailThread) -> Int {
+        guard let sender = thread.lastIncoming?.from.email.lowercased() else { return 0 }
+        return lock.withLock {
+            let all = threads + archivedThreads + olderThreads + sentThreads
+            return all.filter { other in
+                other.key != thread.key && other.messages.contains {
+                    $0.from.email.lowercased() == sender || $0.to.contains { $0.email.lowercased() == sender }
+                }
+            }.count
+        }
+    }
+
+    /// Representative recent sent replies used to demonstrate v0.14.3 sent-mail voice matching in `--demo`.
+    func sentVoiceSamples() -> [String] {
+        [
+            "Hi Nadia,\n\nThursday works. I'll send all four drafts through by end of day with the new cleanser post up front.\n\nCheers,\nAlex C",
+            "Hi Maren,\n\nInvoice 0151 for stage 2 of the rebrand is attached. Let me know if you need the PO reference added.\n\nKind Regards,\nAlex",
+            "Hey Jonah,\n\nGot the Drive link, thanks. I'll pick the sharpest shots for the homepage tonight.\n\nCheers,\nAlex C",
+        ]
+    }
 
     func addEvent(threadKey: String, event: BriefEvent) async throws -> EventLink {
         let link: EventLink = try lock.withLock {
@@ -611,12 +638,16 @@ final class DemoMailService: MailService, @unchecked Sendable {
 
         func addBrief(
             _ thread: MailThread, _ kind: BriefKind, ask: String, want: String,
-            deadline: BriefDeadline? = nil, directions: [(String, String)], task: SuggestedTask, event: BriefEvent? = nil
+            deadline: BriefDeadline? = nil, directions: [(String, String)], task: SuggestedTask, event: BriefEvent? = nil,
+            label: BriefLabel? = nil, importance: BriefImportance? = nil,
+            noiseConfidence: Double? = nil, needsReplyConfidence: Double? = nil
         ) {
             let read = thread.lastIncoming ?? thread.messages[0]
             briefs[thread.key] = Brief(
                 threadKey: thread.key, messageID: read.id, kind: kind, ask: ask, want: want,
                 deadline: deadline, directions: directions.map(\.0), task: task, event: event,
+                label: label, importance: importance,
+                noiseConfidence: noiseConfidence, needsReplyConfidence: needsReplyConfidence,
                 generatedAt: read.date.addingTimeInterval(15)
             )
             cannedDrafts[thread.key] = Dictionary(directions.map { ($0.0, $0.1) }, uniquingKeysWith: { first, _ in first })
@@ -643,7 +674,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 ("Need until Monday", "Hi Nadia,\n\nI'm flat out with uni this week. Would Monday be okay for the four drafts? I'd rather send them properly finished than rushed.\n\nCheers,\nAlex C"),
                 ("Ask about cleanser shots", "Hi Nadia,\n\nHappy to. Before I start, do you have product shots of the new cleanser, or should I shoot it from the sample you sent?\n\nCheers,\nAlex C"),
             ],
-            task: SuggestedTask(title: "Send Nadia the 4 December post drafts", project: "Juniper Skincare", priority: .high)
+            task: SuggestedTask(title: "Send Nadia the 4 December post drafts", project: "Juniper Skincare", priority: .high),
+            label: .action, importance: .high, noiseConfidence: 0.03, needsReplyConfidence: 0.96
         )
 
         // 2. Maren (Gmail Freelance) — Needs you, attachments + CC + BriefEvent
@@ -670,7 +702,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 ("I'll check tonight", "Hi Maren,\n\nThanks for sending this. I'll compare it against the brand swatches tonight and get back to you tomorrow morning.\n\nKind Regards,\nAlex"),
             ],
             task: SuggestedTask(title: "Check Fernhill signage proof and reply to Maren", project: "Fernhill", priority: .medium),
-            event: BriefEvent(title: "Fernhill site walk", date: inFiveDay, time: "10:30", endTime: "11:30", place: "Marrickville centre", quote: "site walk at the Marrickville centre on \(inFiveDay) at 10:30am")
+            event: BriefEvent(title: "Fernhill site walk", date: inFiveDay, time: "10:30", endTime: "11:30", place: "Marrickville centre", quote: "site walk at the Marrickville centre on \(inFiveDay) at 10:30am"),
+            label: .action, importance: .high, noiseConfidence: 0.02, needsReplyConfidence: 0.94
         )
 
         // 3. Claire (IMAP Fastmail) — Needs you, attachment + deadline
@@ -694,7 +727,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 ("Confirm the $265 quote", "Hi Claire,\n\nThat quote looks great — please go ahead and lock in the press slot for Tuesday.\n\nCheers,\nAlex C"),
                 ("Ask about 170gsm cover", "Hi Claire,\n\nThanks for sending this through. How much extra would a 170gsm cover be for the 50 copies?\n\nCheers,\nAlex C"),
             ],
-            task: SuggestedTask(title: "Confirm zine print quote with Studio Printworks", project: "Zine fair", priority: .high)
+            task: SuggestedTask(title: "Confirm zine print quote with Studio Printworks", project: "Zine fair", priority: .high),
+            label: .finance, importance: .high, noiseConfidence: 0.05, needsReplyConfidence: 0.92
         )
 
         // 4. Kofi (Gmail Personal) — Needs you
@@ -715,7 +749,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 ("Go with B", "Hi Kofi,\n\nB, the paw coin. It ties in nicely with the currency.\n\nCheers,\nAlex C"),
                 ("See both in the HUD", "Hi Kofi,\n\nCan you screenshot both in the HUD at phone size? Hard to call from the raw files.\n\nCheers,\nAlex C"),
             ],
-            task: SuggestedTask(title: "Pick the shop icon for Kofi", project: "Tidepool", priority: .medium)
+            task: SuggestedTask(title: "Pick the shop icon for Kofi", project: "Tidepool", priority: .medium),
+            label: .personal, importance: .normal, noiseConfidence: 0.04, needsReplyConfidence: 0.91
         )
 
         // 5. Dr. Liam Chen (Outlook Northfield) — Needs you, deadline in 2 days
@@ -737,7 +772,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 ("Take 1:30pm slot", "Hi Liam,\n\nThe 1:30pm slot works best for me. Thanks for organising.\n\nKind Regards,\nAlex"),
                 ("Take 3:00pm slot", "Hi Liam,\n\nCould I please take the 3:00pm slot? Thank you.\n\nKind Regards,\nAlex"),
             ],
-            task: SuggestedTask(title: "Pick Site studio critique slot", project: "Site studio", priority: .medium)
+            task: SuggestedTask(title: "Pick Site studio critique slot", project: "Site studio", priority: .medium),
+            label: .meeting, importance: .normal, noiseConfidence: 0.06, needsReplyConfidence: 0.89
         )
 
         // 6. Jonah (Gmail Personal) — Multi-message thread, starred, FYI
@@ -773,7 +809,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 jonahUpdated, .fyi, ask: "Board photos are in the Drive",
                 want: "Nothing to reply to. The surfboard photos for the Saltline site are ready in Drive.",
                 directions: [("Say thanks", "Hi Jonah,\n\nGot them, thanks. I'll pick the best ones for the homepage.\n\nCheers,\nAlex C")],
-                task: SuggestedTask(title: "Pick Saltline board photos for the homepage", project: "Saltline", priority: .low)
+                task: SuggestedTask(title: "Pick Saltline board photos for the homepage", project: "Saltline", priority: .low),
+                label: .personal, importance: .normal, noiseConfidence: 0.08, needsReplyConfidence: 0.25
             )
         }
 
@@ -793,7 +830,78 @@ final class DemoMailService: MailService, @unchecked Sendable {
             timetable, .fyi, ask: "Term 1 timetable is out",
             want: "Nothing to reply to. Your Term 1 class timetable can now be viewed in myNorthfield.",
             directions: [],
-            task: SuggestedTask(title: "Check Term 1 timetable", project: "Northfield", priority: .low)
+            task: SuggestedTask(title: "Check Term 1 timetable", project: "Northfield", priority: .low),
+            label: .updates, importance: .normal, noiseConfidence: 0.22, needsReplyConfidence: 0.08
+        )
+
+        // 7b. Shipping/Delivery & Travel labeled threads so all 8 BriefLabel categories appear in --demo.
+        let parcel = addThread(
+            "delivery-studio", Self.personal, name: "AusPost", email: "updates@auspost.example",
+            subject: "Your parcel from Core Electronics arrives tomorrow", minutesAgo: 390,
+            body: [
+                "Hi Alex,",
+                "Your Core Electronics order (4x MG996R servos + PCA9685 driver) is out for delivery tomorrow between 9am and 1pm.",
+            ],
+            unread: false
+        )
+        addBrief(
+            parcel, .fyi, ask: "Servo parts arrive tomorrow morning",
+            want: "Nothing to reply to. Core Electronics delivery is scheduled between 9am and 1pm.",
+            directions: [],
+            task: SuggestedTask(title: "Collect Core Electronics delivery", project: "Robot arm", priority: .low),
+            label: .shipping, importance: .normal, noiseConfidence: 0.14, needsReplyConfidence: 0.02
+        )
+
+        let flight = addThread(
+            "travel-melb", Self.personal, name: "Qantas", email: "bookings@qantas.example",
+            subject: "Booking confirmation: Sydney to Melbourne (QF427)", minutesAgo: 405,
+            body: [
+                "Hi Alex Chen,",
+                "Your flight QF427 from Sydney (SYD) to Melbourne (MEL) is confirmed for \(inFiveDay) at 08:15am.",
+            ],
+            unread: false
+        )
+        addBrief(
+            flight, .fyi, ask: "Flight QF427 to Melbourne confirmed",
+            want: "Nothing to reply to. Boarding starts 40 minutes before the 08:15am departure.",
+            directions: [],
+            task: SuggestedTask(title: "Check in for QF427", project: nil, priority: .low),
+            event: BriefEvent(title: "Flight QF427 SYD → MEL", date: inFiveDay, time: "08:15", endTime: "09:50", place: "Sydney Airport T3", quote: "confirmed for \(inFiveDay) at 08:15am"),
+            label: .travel, importance: .normal, noiseConfidence: 0.05, needsReplyConfidence: 0.01
+        )
+
+        // 7c. Promo auto-fold demo threads (non-bulk headers, low-importance promo clamped out of Needs You by v0.14.2 guardrail).
+        let promoSaas = addThread(
+            "promo-saas", Self.freelance, name: "Liam from MetricPulse", email: "liam@metricpulse-growth.example",
+            subject: "Quick 15-min chat about your Q4 design pipeline?", minutesAgo: 410,
+            body: [
+                "Hey Alex,",
+                "Saw your studio's work and thought MetricPulse could 3x your outbound leads this quarter. Do you have 15 minutes Thursday?",
+            ],
+            unread: true, bulk: false
+        )
+        addBrief(
+            promoSaas, .needsYou, ask: "Reply to cold sales pitch",
+            want: "Cold sales outreach pitching MetricPulse lead generation.",
+            directions: [],
+            task: SuggestedTask(title: "Review MetricPulse pitch", project: nil, priority: .low),
+            label: .promo, importance: .low, noiseConfidence: 0.94, needsReplyConfidence: 0.06
+        )
+
+        let promoDeal = addThread(
+            "promo-deal", Self.personal, name: "CloudFonts", email: "hello@cloudfonts.example",
+            subject: "48 hours left: 40% off Studio Pro font bundle", minutesAgo: 415,
+            body: [
+                "Last chance to save 40% on our complete Studio Pro variable font library before midnight.",
+            ],
+            unread: false, bulk: false
+        )
+        addBrief(
+            promoDeal, .fyi, ask: "Font bundle discount ends soon",
+            want: "Nothing to reply to. Promotional discount on CloudFonts Studio Pro.",
+            directions: [],
+            task: SuggestedTask(title: "Check CloudFonts sale", project: nil, priority: .low),
+            label: .promo, importance: .low, noiseConfidence: 0.97, needsReplyConfidence: 0.02
         )
         htmlBodies["\(timetable.key)#\(timetable.id)-1"] = Self.sampleTimetableHTML
         if let pos = threads.firstIndex(where: { $0.id == timetable.id }) {
@@ -850,7 +958,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 inviteThread, .needsYou, ask: "RSVP to Fernhill brand review",
                 want: "Maren sent a calendar invite for the Fernhill brand review.",
                 directions: [("Accept and confirm", "Hi Maren,\n\nI'll be there.\n\nKind Regards,\nAlex")],
-                task: SuggestedTask(title: "RSVP to Fernhill brand review", project: "Fernhill", priority: .medium)
+                task: SuggestedTask(title: "RSVP to Fernhill brand review", project: "Fernhill", priority: .medium),
+                label: .meeting, importance: .high, noiseConfidence: 0.02, needsReplyConfidence: 0.95
             )
         } else if scenario == "signedOut" {
             _ = addThread(

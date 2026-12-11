@@ -111,6 +111,37 @@ public enum TodoPlatformPaths {
         #endif
     }
 
+    /// High-resolution change fingerprint (`volume:fileIndex:size@100nsTicks` on Windows via `GetFileInformationByHandle`),
+    /// avoiding 1-second `FileManager` mtime collisions when SQLite writes rapidly.
+    public static func fileFingerprint(atPath path: String) -> String? {
+        #if os(Windows)
+        let created: HANDLE? = path.withCString(encodedAs: UTF16.self) { wide in
+            CreateFileW(
+                wide,
+                DWORD(FILE_READ_ATTRIBUTES),
+                DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                nil,
+                DWORD(OPEN_EXISTING),
+                DWORD(FILE_FLAG_BACKUP_SEMANTICS),
+                nil
+            )
+        }
+        guard let handle = created, handle != INVALID_HANDLE_VALUE else { return nil }
+        defer { _ = CloseHandle(handle) }
+        var info = BY_HANDLE_FILE_INFORMATION()
+        guard GetFileInformationByHandle(handle, &info) else { return nil }
+        let index = (UInt64(info.nFileIndexHigh) << 32) | UInt64(info.nFileIndexLow)
+        let size = (UInt64(info.nFileSizeHigh) << 32) | UInt64(info.nFileSizeLow)
+        let mtime = (UInt64(info.ftLastWriteTime.dwHighDateTime) << 32) | UInt64(info.ftLastWriteTime.dwLowDateTime)
+        return "\(info.dwVolumeSerialNumber):\(index):\(size)@\(mtime)"
+        #else
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+        let size = fileSize(in: attrs) ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(size)@\(mtime)"
+        #endif
+    }
+
     /// Reads a file's byte size portably regardless of whether Foundation returns `UInt64`, `Int64`, `Int`, or `NSNumber`.
     public static func fileSize(atPath path: String, using manager: FileManager = .default) -> Int64? {
         guard let attrs = try? manager.attributesOfItem(atPath: path) else { return nil }
