@@ -1,6 +1,28 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.7.1
+
+A stability and performance release across mail, calendar, tasks, on-device AI and the to-do bar.
+
+### Mail
+- **Faster inbox, search and scrolling.** Inbox grouping, search and row lookups are cached instead of rebuilding on every keystroke or background sync, and local mail search now uses a full-text index.
+- **Quieter syncing across Gmail, Outlook and IMAP.** Unchanged mail is no longer rewritten on every 30-second poll, IMAP skips redundant round-trips for cached messages and stays connected past 10 minutes, Outlook caches unchanged conversations and backs off cleanly on rate limits, and HTML body cleaning runs in a single pass.
+- **Safer, steadier mail actions.** Guarded Send later, Make task, Add event and Archive against double-clicks and overlapping syncs; HTML email views tear down cleanly with bounded memory; attachments are quarantined before landing in cache; and background saves and wallpaper loading stay off the main thread.
+
+### Calendar
+- **Smoother calendar editing and scrolling.** Typing in the event form and dragging events no longer redraw the whole week, busy overlapping days and Month view lay out cleanly, and the Today strip beside mail stays where you scroll it.
+- **Reliable time zones and alerts.** Moving between time zones now re-anchors Today and event columns cleanly, waking your Mac updates the day, and deleted or completed alerts are cleared on launch so stale notifications do not linger.
+- **Steadier calendar syncing.** Multi-account refreshes run with bounded concurrency, one failing shared calendar no longer blanks the rest, and saving or deleting events stays tracked until complete.
+
+### Tasks & To-Do Bar
+- **Much lower idle CPU and battery use.** The to-do bar clips animated themes to the collapsed pill, pauses heavy effects in Low Power Mode, stops running hidden pill animations, and ignores clicks far from the pill instead of inspecting windows Mac-wide.
+- **Faster tasks and projects.** Added missing task database indexes, single-transaction project snapshots with change detection, debounced background exports, smoother horizontal scrolling in project trees, and safe display handling when screens disconnect.
+
+### AI & Under the Hood
+- **No more AI stalls.** On-device Apple Intelligence calls now have timeouts and a shared priority queue so clicking Draft reply or Sort jumps ahead of background briefs, date-less emails skip the redundant date pass, and failing or signed-out engines fail fast instead of piling up retries.
+- **Cleaner background tools.** Replaced thread-blocking subprocess handling with event-driven I/O, bounded output caps and clean timeout teardown.
+
 ## 0.7.0
 
 ### Mail
