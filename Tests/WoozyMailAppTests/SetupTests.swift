@@ -370,6 +370,7 @@ private func tempFile() -> URL {
         let reusedDefaults = try #require(UserDefaults(suiteName: suite))
         let resumedAtAccounts = AppModel(service: SampleMailService(now: snapshotNow, draftDelay: .zero), clock: { snapshotNow }, defaults: reusedDefaults)
         resumedAtAccounts.profileURL = file
+        resumedAtAccounts.useProfile = { _ in }
         var madeAccountsModel = false
         resumedAtAccounts.makeAccountsSettings = {
             madeAccountsModel = true
@@ -394,6 +395,7 @@ private func tempFile() -> URL {
 
         let relaunched = AppModel(service: SampleMailService(now: snapshotNow, draftDelay: .zero), clock: { snapshotNow }, defaults: reusedDefaults)
         relaunched.profileURL = file
+        relaunched.useProfile = { _ in }
         relaunched.loadProfile(macUserName: "Other Name")
         #expect(relaunched.setup?.step == .look)
         #expect(relaunched.setup?.visitedSteps.contains(.voice) == true)
