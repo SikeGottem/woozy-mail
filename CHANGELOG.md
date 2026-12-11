@@ -1,6 +1,16 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.8.0
+
+### Mail & Calendar
+- **Share free times.** Beside Attach in a reply or new email (and in Calendar and ⌘K), pick *Next 3 workdays*, *Today and tomorrow*, *Rest of this week* or *Next week* to insert your real open slots across visible calendars — respecting busy/free flags, declined invites and buffers — or copy them to the clipboard. If the calendar hasn't loaded those days yet, it says so instead of claiming you're free.
+- **Reply snippets.** Keep reusable blurbs, links and templates locally on your Mac (`~/.woozy-mail/snippets.json`). Insert one from the quote button in a reply or new email, from ⌘K, or by typing its `;shortcut` followed by a space. Manage them under Settings › Writing.
+
+### Calendar
+- **Second time zone ruler.** Turn on a second time zone under Settings › Calendar (or ⌘K) to show another city's hours right beside your day and week grid — including half-hour zones — and automatically include it when sharing free times.
+- **Calendar sets.** Save focused combinations of visible calendars (such as Work, Uni or Personal) under the calendar list and switch between them in one click or from ⌘K, with Undo.
+
 ## 0.7.1
 
 A stability and performance release across mail, calendar, tasks, on-device AI and the to-do bar.

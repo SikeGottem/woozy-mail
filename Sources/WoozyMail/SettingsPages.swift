@@ -280,6 +280,9 @@ struct CalendarSettings: View {
                 SettingRow(label: "Days start at", note: "The first hour in view when the calendar first shows a day or week without today in it.", key: .dayStartsHour) {
                     ChoiceMenu.hours(prefs.dayStartsHour, in: 0...12, label: "Days start at") { prefs.dayStartsHour = $0 }
                 }
+                SettingRow(label: "Second time zone", note: "Shown beside the day and week hours, and included when you share free times.", key: .secondTimeZone) {
+                    ChoiceMenu(value: shownSecondTimeZone, options: secondTimeZoneOptions, label: "Second time zone") { prefs.secondTimeZone = $0 }
+                }
             }
             SettingsSection(title: "New events") {
                 SettingRow(label: "Length", key: .eventLength) {
@@ -308,6 +311,22 @@ struct CalendarSettings: View {
     private var shownCalendar: LastOrPicked {
         let kept = model.preferences.newEventCalendar
         return calendarOptions.contains { $0.value == kept } ? kept : .lastUsed
+    }
+
+    private var secondTimeZoneOptions: [ChoiceMenu<SecondTimeZone>.Option] {
+        var options: [ChoiceMenu<SecondTimeZone>.Option] = [.init(value: .off, title: "Off")]
+        for preset in SecondTimeZone.presets {
+            options.append(.init(value: .zone(preset.identifier), title: "\(preset.city) (\(preset.code))"))
+        }
+        let current = model.preferences.secondTimeZone
+        if case .zone = current, !options.contains(where: { $0.value == current }) {
+            options.append(.init(value: current, title: current.title))
+        }
+        return options
+    }
+
+    private var shownSecondTimeZone: SecondTimeZone {
+        model.preferences.secondTimeZone
     }
 }
 
@@ -384,6 +403,7 @@ struct WritingSettings: View {
                     ChoiceMenu(prefs.draftWriter, label: "Replies written by") { prefs.draftWriter = $0 }
                 }
             }
+            SnippetsSettingsSection(model: model)
             ResetRow(preferences: prefs, page: .writing)
         }
     }

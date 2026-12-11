@@ -233,6 +233,8 @@ struct SendRow<Trailing: View>: View {
     /// Opens Send later (ScheduledViews.swift), when it is offered; `laterOn` while its menu is open.
     var later: (() -> Void)? = nil
     var laterOn = false
+    /// Optional writing tools (Share free times & Reply snippets) shown beside Attach when provided.
+    var toolsModel: AppModel? = nil
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
@@ -246,8 +248,59 @@ struct SendRow<Trailing: View>: View {
             }
             IconButton(icon: "paperclip", label: "Attach files", help: attachHelp, action: attach)
                 .disabled(attachDisabled)
+            if let toolsModel {
+                WritingToolMenus(model: toolsModel, disabled: attachDisabled)
+            }
             Spacer(minLength: Space.s)
             trailing
+        }
+    }
+}
+
+/// Quiet toolbar menus beside Attach in Reply and Compose: Share free times (from your live calendar) and Reply snippets.
+struct WritingToolMenus: View {
+    @Bindable var model: AppModel
+    var disabled: Bool
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    var body: some View {
+        if !isSnapshot {
+            if model.calendarIsOn {
+                Menu {
+                    ForEach(FreeTimes.RangeChoice.allCases, id: \.self) { choice in
+                        Button(choice.title) { _ = model.shareFreeTimes(choice) }
+                    }
+                } label: {
+                    IconFace(icon: "calendar.badge.clock", size: .compact)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(disabled)
+                .help("Insert free times from your calendar")
+                .accessibilityLabel("Insert free times")
+            }
+            Menu {
+                if model.snippets.items.isEmpty {
+                    Text("No snippets yet")
+                } else {
+                    ForEach(model.snippets.items) { snippet in
+                        Button(snippet.shortcut.isEmpty ? snippet.name : "\(snippet.name)  \(snippet.shortcut)") {
+                            _ = model.useSnippet(snippet.id)
+                        }
+                    }
+                }
+                Divider()
+                Button("Manage snippets…") { model.openSetup(page: .writing) }
+            } label: {
+                IconFace(icon: "text.quote", size: .compact)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(disabled)
+            .help("Insert a saved snippet (or type its ;shortcut)")
+            .accessibilityLabel("Insert snippet")
         }
     }
 }
@@ -330,7 +383,8 @@ struct DraftPane: View {
                     sendLabel: "Send to \(model.replyWords(row).sendTo)", sendHint: "Sends this reply. Command Return.",
                     attachHelp: "Attach files. You can also drop them on the reply.", attachDisabled: draft.sending,
                     send: { Task { await model.sendReply() } }, attach: { FilePanels.pickFiles { model.addReplyFiles($0) } },
-                    later: { model.toggleSendLater(.reply(row.id)) }, laterOn: model.scheduled.menu == .reply(row.id)) {
+                    later: { model.toggleSendLater(.reply(row.id)) }, laterOn: model.scheduled.menu == .reply(row.id),
+                    toolsModel: model) {
                 // Under the box it describes, so it never pushes the sentence's blank onto a line of its own.
                 if draft.kept != nil && draft.text == draft.kept {
                     Text("Kept from earlier").type(.note).foregroundStyle(ink.secondary).fixedSize()
@@ -340,8 +394,11 @@ struct DraftPane: View {
         }
         // Files dropped anywhere on the reply go with it. Not in a still: ImageRenderer can't draw a drop target.
         .modifier(FileDropTarget(on: !isSnapshot) { model.addReplyFiles($0) })
-        // Typing while a draft is on its way calls the draft off and keeps what was typed.
-        .onChange(of: model.draft.text) { _, text in if draft.writing && !text.isEmpty { model.stopDrafting() } }
+        // Typing while a draft is on its way calls the draft off and keeps what was typed; also expands ;shortcut snippets.
+        .onChange(of: model.draft.text) { _, text in
+            if draft.writing && !text.isEmpty { model.stopDrafting() }
+            model.checkReplySnippetExpansion(text)
+        }
         .onChange(of: model.draft.text.isEmpty) { wasEmpty, isEmpty in
             // A draft arriving puts the cursor in it.
             if wasEmpty && !isEmpty && !model.draft.writing && focus == nil { focus = .text }

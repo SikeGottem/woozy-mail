@@ -65,6 +65,13 @@ struct CalendarColumn: View {
                 .padding(.trailing, Edge.box + Space.xs)
                 .padding(.top, Space.s)
 
+            if !isSnapshot, !calendar.calendars.isEmpty {
+                CalendarSetsBar(model: model)
+                    .padding(.leading, Edge.text)
+                    .padding(.trailing, Edge.box + Space.xs)
+                    .padding(.top, Space.xs)
+            }
+
             if isSnapshot {
                 lists.frame(maxHeight: .infinity, alignment: .top).clipped()
             } else {
@@ -319,8 +326,18 @@ struct WeekSheet: View {
 
     static let hourHeight: CGFloat = 50
     static let gutter: CGFloat = 54
+    static let secondGutter: CGFloat = 46
     /// The toolbar row and its padding: 36 plus 12 above and below, rounded up to the grid's own space.
     static let toolbarHeight: CGFloat = 60
+
+    private var activeSecondZone: TimeZone? {
+        let day = calendar.days.first ?? calendar.now
+        return model.preferences.secondTimeZone.activeTimeZone(differingFrom: LocalTime.timeZone, on: day)
+    }
+
+    private var gutterWidth: CGFloat {
+        activeSecondZone == nil ? Self.gutter : Self.gutter + Self.secondGutter
+    }
 
     private var calendar: CalendarModel { model.calendar }
 
@@ -508,8 +525,27 @@ struct WeekSheet: View {
         // The day after the ones on show is drawn too, off the edge, for a sideways scroll; its all-day events take room only
         // once a scroll brings it in, or when a day on show has some anyway.
         let shownHaveAllDay = days.contains { !calendar.allDay(on: $0).isEmpty } || calendar.allDaySlot != nil
+        let secondZone = activeSecondZone
+        let totalGutter = secondZone == nil ? Self.gutter : Self.gutter + Self.secondGutter
+        let refDay = days.first ?? calendar.now
         return HStack(alignment: .top, spacing: 0) {
-            Color.clear.frame(width: Self.gutter, height: 1)
+            if let secondZone {
+                HStack(spacing: 0) {
+                    Text(SecondTimeZone.shortLabel(for: secondZone, at: refDay))
+                        .type(.small, .semibold)
+                        .foregroundStyle(ink.secondary)
+                        .frame(width: Self.secondGutter - 6, alignment: .trailing)
+                    Spacer(minLength: 6)
+                    Text(SecondTimeZone.shortLabel(for: LocalTime.timeZone, at: refDay))
+                        .type(.small, .semibold)
+                        .foregroundStyle(ink.secondary)
+                        .frame(width: Self.gutter - 8, alignment: .trailing)
+                    Spacer(minLength: 8)
+                }
+                .frame(width: totalGutter, height: Height.compact, alignment: .center)
+            } else {
+                Color.clear.frame(width: Self.gutter, height: 1)
+            }
             dayStrip { day in
                 let isShown = daySet.contains(day)
                 VStack(alignment: .leading, spacing: Space.xs) {
@@ -526,7 +562,7 @@ struct WeekSheet: View {
         // The row's name, in the hour gutter beside the place a click makes one.
         .overlay(alignment: .bottomLeading) {
             Text("all-day").type(.small).foregroundStyle(ink.secondary)
-                .frame(width: Self.gutter - 8, height: AllDayAdd.height, alignment: .trailing)
+                .frame(width: totalGutter - 8, height: AllDayAdd.height, alignment: .trailing)
                 .accessibilityHidden(true)
         }
         .clipped()
@@ -536,7 +572,26 @@ struct WeekSheet: View {
     }
 
     private var grid: some View {
-        HStack(alignment: .top, spacing: 0) {
+        let secondZone = activeSecondZone
+        let totalGutter = secondZone == nil ? Self.gutter : Self.gutter + Self.secondGutter
+        let refDay = calendar.days.first ?? calendar.now
+        return HStack(alignment: .top, spacing: 0) {
+            if let secondZone {
+                VStack(spacing: 0) {
+                    ForEach(0..<24, id: \.self) { hour in
+                        Text(hour == 0 ? "" : SecondTimeZone.hourLabel(forLocalHour: hour, on: refDay, secondZone: secondZone))
+                            .type(.small)
+                            .foregroundStyle(ink.secondary.opacity(0.8))
+                            .monospacedDigit()
+                            .frame(width: Self.secondGutter - 6, height: Self.hourHeight, alignment: .topTrailing)
+                            .offset(y: -7)
+                    }
+                }
+                .frame(width: Self.secondGutter, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { calendar.clickAway() }
+                .accessibilityHidden(true)
+            }
             VStack(spacing: 0) {
                 ForEach(0..<24, id: \.self) { hour in
                     Text(hour == 0 ? "" : readableTime(String(format: "%02d:00", hour)) ?? "")
@@ -570,7 +625,7 @@ struct WeekSheet: View {
                     Rectangle().fill(ink.rule.opacity(0.7)).frame(height: ink.hairline).frame(height: Self.hourHeight, alignment: .top)
                 }
             }
-            .padding(.leading, Self.gutter)
+            .padding(.leading, totalGutter)
             .padding(.top, 8)
         }
     }

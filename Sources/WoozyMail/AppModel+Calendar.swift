@@ -1,6 +1,7 @@
 // The keys while the calendar is on show, New event from either side, and the once-a-minute clock that keeps the now line moving and the calendar fresh.
 import Foundation
 import WoozyMailCalendar
+import WoozyMailCore
 
 extension AppModel {
     /// Keys while the calendar is on show. Arrows move the focused day (in a time grid Up and Down walk its events), J and K or
@@ -106,6 +107,28 @@ extension AppModel {
             let hidden = calendar.isHidden(info)
             items.append(CommandItem(id: "calendar-\(info.id)", label: hidden ? "Show \(info.title)" : "Hide \(info.title)", hint: "",
                                      action: .toggleCalendar(info.id), search: "calendar toggle"))
+        }
+        if !calendarSets.sets.isEmpty {
+            for set in calendarSets.sets {
+                items.append(CommandItem(id: "calset-\(set.id)", label: "Calendar set: \(set.name)", hint: "",
+                                         action: .applyCalendarSet(set.id), search: "calendar set focus view \(set.name)"))
+            }
+            if !calendar.hidden.isEmpty {
+                items.append(CommandItem(id: "calset-all", label: "Show all calendars", hint: "",
+                                         action: .showAllCalendars, search: "calendar set all show"))
+            }
+        }
+        for choice in [FreeTimes.RangeChoice.nextThreeWorkdays, .todayAndTomorrow, .thisWeek, .nextWeek] {
+            items.append(CommandItem(id: "free-\(choice.rawValue)", label: "Copy free times: \(choice.shortTitle)", hint: "",
+                                     action: .shareFreeTimes(choice), search: "availability free times slots share copy"))
+        }
+        if preferences.secondTimeZone != .off {
+            items.append(CommandItem(id: "tz-off", label: "Hide second time zone", hint: preferences.secondTimeZone.title,
+                                     action: .setSecondTimeZone(.off), search: "time zone timezone world clock hide off"))
+        }
+        for preset in SecondTimeZone.presets where preset.identifier != LocalTime.timeZone.identifier && preferences.secondTimeZone != .zone(preset.identifier) {
+            items.append(CommandItem(id: "tz-\(preset.identifier)", label: "Second time zone: \(preset.city)", hint: preset.code,
+                                     action: .setSecondTimeZone(.zone(preset.identifier)), search: "time zone timezone world clock \(preset.city) \(preset.code)"))
         }
         items.append(CommandItem(id: "refresh-calendar", label: "Refresh calendar", hint: "⌘R", action: .refreshCalendar, search: "sync fetch"))
         if showsHome { items.append(showHomeItem) }

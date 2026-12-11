@@ -199,6 +199,10 @@ extension AppModel.CommandItem {
         case .treeDirection(let axis): axis.glyph
         case .theme: "paintpalette"
         case .accentColour: "eyedropper"
+        case .shareFreeTimes: "calendar.badge.clock"
+        case .useSnippet: "text.quote"
+        case .applyCalendarSet, .showAllCalendars: "square.stack"
+        case .setSecondTimeZone: "globe"
         }
     }
 }

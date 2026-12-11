@@ -167,11 +167,17 @@ final class AppModel {
         case treeDirection(FlowAxis)
         case theme(String)
         case accentColour
+        case shareFreeTimes(FreeTimes.RangeChoice)
+        case useSnippet(String)
+        case applyCalendarSet(String)
+        case showAllCalendars
+        case setSecondTimeZone(SecondTimeZone)
 
         /// True for what acts on the calendar, so running it from the mail side brings the calendar forward first.
         var isCalendar: Bool {
             switch self {
-            case .newEvent, .quickAdd, .today, .stepPeriod, .span, .toggleCalendar, .refreshCalendar, .showCalendar, .goTo, .openEvent: true
+            case .newEvent, .quickAdd, .today, .stepPeriod, .span, .toggleCalendar, .refreshCalendar, .showCalendar, .goTo, .openEvent,
+                 .applyCalendarSet, .showAllCalendars, .setSecondTimeZone: true
             default: false
             }
         }
@@ -460,6 +466,7 @@ final class AppModel {
         var projectsScreen: ProjectsModel.Screen
         var projectsDirection: FlowAxis
         var nowMinute: Int
+        var writingToolsKey: String
     }
 
     private static func indexRows(_ rows: [InboxRow]) -> [String: InboxRow] {
@@ -652,6 +659,10 @@ final class AppModel {
     let invites = InviteBook()
     /// Emails and replies set to go later, and the Send later menu (AppModel+Scheduled.swift).
     let scheduled = ScheduledBook()
+    /// Local reply snippets (Snippets.swift).
+    var snippets = SnippetBook()
+    /// Saved calendar focus sets (CalendarSets.swift).
+    var calendarSets = CalendarSetBook()
     /// Threads whose event page is being fetched and read right now.
     private(set) var readingPage: Set<String> = []
     /// Threads whose event is on its way into the calendar right now.
@@ -2754,7 +2765,8 @@ final class AppModel {
                 projectsCount: projects.projects.count,
                 projectsScreen: projects.screen,
                 projectsDirection: projects.direction,
-                nowMinute: Int(now.timeIntervalSince1970 / 60)
+                nowMinute: Int(now.timeIntervalSince1970 / 60),
+                writingToolsKey: "\(isWritingMessage)|\(snippets.items.count)|\(calendarSets.sets.count)|\(preferences.secondTimeZone.preference)"
             )
             if let cached = cachedCommand, cached.key == key { return cached.items }
             let computed = buildCommandItems()
@@ -2830,6 +2842,18 @@ final class AppModel {
         items.append(CommandItem(id: "bulk", label: bulkOpen ? "Hide receipts and newsletters" : "Show receipts and newsletters", hint: "",
                                  action: .toggleBulk, search: "receipts newsletters fold"))
         items.append(CommandItem(id: "new-email", label: compose.isEmpty ? "New email" : "Go on with your new email", hint: "⌘N", action: .newEmail, search: "new email compose write unsent"))
+        if calendarIsOn {
+            let verb = isWritingMessage ? "Insert" : "Copy"
+            for choice in [FreeTimes.RangeChoice.nextThreeWorkdays, .todayAndTomorrow, .thisWeek, .nextWeek] {
+                items.append(CommandItem(id: "free-\(choice.rawValue)", label: "\(verb) free times: \(choice.shortTitle)", hint: "",
+                                         action: .shareFreeTimes(choice), search: "availability free times slots schedule share calendar"))
+            }
+        }
+        for snippet in snippets.items {
+            let verb = isWritingMessage ? "Insert" : "Copy"
+            items.append(CommandItem(id: "snippet-\(snippet.id)", label: "\(verb) snippet: \(snippet.name)", hint: snippet.shortcut,
+                                     action: .useSnippet(snippet.id), search: "snippet template blurb \(snippet.name) \(snippet.shortcut)"))
+        }
         if !groups.bulk.isEmpty {
             items.append(CommandItem(id: "archive-bulk", label: "Archive all receipts and newsletters", hint: "", action: .archiveBulk, search: "archive all receipts newsletters clear"))
         }
@@ -2864,7 +2888,7 @@ final class AppModel {
         closeCommandBar()
         // Each item acts on its own side, which comes forward first so the change is in sight. Refresh and Keys stay put.
         switch item.action {
-        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .showHome, .theme, .accentColour: break
+        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .showHome, .theme, .accentColour, .shareFreeTimes, .useSnippet: break
         default:
             if item.action.isCalendar { show(.calendar) } else if item.action.isTasks { show(.tasks) } else if mode != .mail { show(.mail) }
         }
@@ -2916,6 +2940,11 @@ final class AppModel {
         case .openEvent(let id): openEvent(id)
         case .keys: toggleKeys()
         case .resumeReply(let key): resumeReply(key)
+        case .shareFreeTimes(let range): _ = shareFreeTimes(range)
+        case .useSnippet(let id): _ = useSnippet(id)
+        case .applyCalendarSet(let id): applyCalendarSet(id)
+        case .showAllCalendars: showAllCalendarsWithUndo()
+        case .setSecondTimeZone(let zone): setSecondTimeZone(zone)
         }
     }
 

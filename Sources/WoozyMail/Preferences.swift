@@ -385,6 +385,7 @@ final class Preferences {
         case dayStartsHour = "prefs.dayStartsHour"
         case showsWeekends = "prefs.showsWeekends"
         case newEventCalendar = "prefs.newEventCalendar"
+        case secondTimeZone = "prefs.secondTimeZone"
         // Tasks
         case tasksOpenOn = "prefs.tasksOpenOn"
         case treeDirection = "prefs.treeDirection"
@@ -407,7 +408,7 @@ final class Preferences {
             // Drawn beside the accounts it names.
             case .newMailFrom: .accounts
             case .draftsAhead, .draftWriter: .writing
-            case .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .showsWeekends, .newEventCalendar: .calendar
+            case .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .showsWeekends, .newEventCalendar, .secondTimeZone: .calendar
             case .tasksOpenOn, .treeDirection, .tableSort: .tasks
             case .appearance, .font, .textSize, .corners, .increaseContrast: .appearance
             }
@@ -452,6 +453,7 @@ final class Preferences {
             case .newEventHour: 9.preference
             case .dayStartsHour: 7.preference
             case .newEventCalendar: LastOrPicked.lastUsed.preference
+            case .secondTimeZone: SecondTimeZone.off.preference
             case .tasksOpenOn: TasksOpenOn.tree.preference
             case .treeDirection: TreeDirection.lastUsed.preference
             case .tableSort: ProjectsModel.TableSort.treeOrder.preference
@@ -586,6 +588,7 @@ final class Preferences {
         case .dayStartsHour: access(keyPath: \.dayStartsHour)
         case .showsWeekends: access(keyPath: \.showsWeekends)
         case .newEventCalendar: access(keyPath: \.newEventCalendar)
+        case .secondTimeZone: access(keyPath: \.secondTimeZone)
         case .tasksOpenOn: access(keyPath: \.tasksOpenOn)
         case .treeDirection: access(keyPath: \.treeDirection)
         case .tableSort: access(keyPath: \.tableSort)
@@ -641,6 +644,7 @@ final class Preferences {
         case .dayStartsHour: withMutation(keyPath: \.dayStartsHour, body)
         case .showsWeekends: withMutation(keyPath: \.showsWeekends, body)
         case .newEventCalendar: withMutation(keyPath: \.newEventCalendar, body)
+        case .secondTimeZone: withMutation(keyPath: \.secondTimeZone, body)
         case .tasksOpenOn: withMutation(keyPath: \.tasksOpenOn, body)
         case .treeDirection: withMutation(keyPath: \.treeDirection, body)
         case .tableSort: withMutation(keyPath: \.tableSort, body)
@@ -735,6 +739,8 @@ final class Preferences {
     /// Saturday and Sunday are columns of the week view. Off, the week is Monday to Friday whatever day it starts on.
     var showsWeekends: Bool { get { value(.showsWeekends) } set { set(.showsWeekends, newValue) } }
     var newEventCalendar: LastOrPicked { get { value(.newEventCalendar) } set { set(.newEventCalendar, newValue) } }
+    /// Optional second time zone shown beside the week/day hour gutter and included when sharing free times.
+    var secondTimeZone: SecondTimeZone { get { value(.secondTimeZone) } set { set(.secondTimeZone, newValue) } }
 
     // MARK: Tasks
 

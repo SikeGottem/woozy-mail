@@ -668,6 +668,7 @@ struct ComposeView: View {
                        disabled: compose.sending, focus: $focus, field: .body, minHeight: 220,
                        stop: { compose.stopWriting() })
                 .padding(.top, Space.m)
+                .onChange(of: compose.body) { _, text in model.checkComposeSnippetExpansion(text) }
 
             if !compose.files.isEmpty {
                 FileList(files: compose.files) { compose.removeFile($0) }.padding(.top, Space.m)
@@ -685,7 +686,8 @@ struct ComposeView: View {
                     sendHint: "Sends this email. Command Return.",
                     attachHelp: "Attach files. You can also drop them here.", attachDisabled: compose.sending,
                     send: { Task { await compose.send() } }, attach: { FilePanels.pickFiles { compose.addFiles($0) } },
-                    later: { model.toggleSendLater(.compose) }, laterOn: model.scheduled.menu == .compose) {
+                    later: { model.toggleSendLater(.compose) }, laterOn: model.scheduled.menu == .compose,
+                    toolsModel: model) {
                 if !compose.isEmpty {
                     TextButton(title: Verb.discardDraft, tone: .destructive, size: .regular) { compose.discard() }
                         .disabled(compose.sending)

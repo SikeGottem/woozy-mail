@@ -766,6 +766,54 @@ final class CalendarModel {
         if let editing = form?.editing, hidden.contains(editing.calendarID) { dropIdleForm() }
     }
 
+    /// Replaces which calendars are hidden (used by Calendar Sets and Show all calendars).
+    func applyHidden(_ next: Set<String>) {
+        guard hidden != next else { return }
+        hidden = next
+        defaults?.set(Array(hidden).sorted(), forKey: Self.hiddenKey)
+        if let selected, hidden.contains(selected.calendarID) { self.selected = nil }
+        if let editing = form?.editing, hidden.contains(editing.calendarID) { dropIdleForm() }
+    }
+
+    /// Shows every loaded calendar.
+    func showAllCalendars() {
+        applyHidden([])
+    }
+
+    enum FreeTimesOutcome: Equatable {
+        case ready(String)
+        case notLoaded
+        case noneOpen
+    }
+
+    /// Computes formatted availability across all visible calendars for `range`. Never claims you're free if the calendar
+    /// has not loaded those days yet.
+    func freeTimes(range: FreeTimes.RangeChoice, clock: ClockStyle = ClockWords.style) -> FreeTimesOutcome {
+        let cal = LocalTime.calendar
+        let targetDays = FreeTimes.days(
+            for: range,
+            now: now,
+            weekStart: preferences.weekStart,
+            includeWeekends: preferences.showsWeekends,
+            calendar: cal
+        )
+        guard let firstDay = targetDays.first,
+              let lastDay = targetDays.last,
+              let lastEnd = cal.date(byAdding: .day, value: 1, to: lastDay)
+        else { return .noneOpen }
+        // Honest staleness: never tell someone you're free if those days haven't been loaded from the calendar.
+        guard let loaded, loaded.from <= firstDay, loaded.to >= lastEnd else {
+            return .notLoaded
+        }
+        let slots = FreeTimes.compute(events: visible, days: targetDays, now: now, calendar: cal)
+        let localZone = LocalTime.timeZone
+        let second = preferences.secondTimeZone.activeTimeZone(differingFrom: localZone, on: firstDay)
+        guard let text = FreeTimes.format(slots, now: now, localZone: localZone, secondZone: second, clock: clock) else {
+            return .noneOpen
+        }
+        return .ready(text)
+    }
+
     private struct DayBucket {
         var allDay: [CalendarEvent] = []
         var timed: [CalendarEvent] = []

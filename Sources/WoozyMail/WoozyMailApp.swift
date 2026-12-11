@@ -29,6 +29,11 @@ struct WoozyMailApp: App {
                              handled: demo ? nil : HandledStore.inFolder(MailHome.url(), asyncWrites: true))
         // Emails set to go later are kept in the app's own folder; the demo keeps them in memory.
         model.useScheduledStore(demo ? nil : ScheduledStore.inFolder(MailHome.url()))
+        // Reply snippets and saved calendar sets live in ~/.woozy-mail/; the demo keeps them in memory.
+        model.useWritingStores(
+            snippets: demo ? nil : SnippetStore(url: MailHome.url().appendingPathComponent("snippets.json")),
+            calendarSets: demo ? nil : CalendarSetStore(url: MailHome.url().appendingPathComponent("calendar-sets.json"))
+        )
         // Send holds for Settings' Undo send time (8 seconds unless changed), so Undo can take it back.
         model.followUndoSend()
         // The live service polls as often as Settings says and drafts with whom it says, from launch and on each change.
@@ -362,6 +367,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             guard let model = Self.model else { return .terminateNow }
             model.rememberState()
+            model.snippets.flush()
+            model.calendarSets.flush()
             guard model.hasPending || model.hasDatabaseTasksExport else {
                 model.saveDraftsNow()
                 model.handledStore?.flush()
