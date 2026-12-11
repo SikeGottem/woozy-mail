@@ -30,14 +30,14 @@ struct FTUEView: View {
                 }
 
             if isSnapshot {
-                studioCard(height: nil)
+                studioCard(width: Self.width, height: nil)
                     .frame(width: Self.width)
                     .padding(Space.l)
             } else {
                 GeometryReader { proxy in
-                    let w = min(Self.width, max(620, proxy.size.width - 2 * Space.l))
-                    let h = min(Self.height, max(460, proxy.size.height - 2 * Space.l))
-                    studioCard(height: h)
+                    let w = min(Self.width, max(360, proxy.size.width - 2 * Space.l))
+                    let h = min(Self.height, max(360, proxy.size.height - 2 * Space.l))
+                    studioCard(width: w, height: h)
                         .frame(width: w, height: h)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -50,47 +50,159 @@ struct FTUEView: View {
 
     // MARK: - Studio Shell
 
-    private func studioCard(height: CGFloat?) -> some View {
+    private func studioCard(width: CGFloat, height: CGFloat?) -> some View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous)
-        return HStack(alignment: .top, spacing: 0) {
-            leftRail(height: height)
-                .frame(width: Self.railWidth)
-                .frame(maxHeight: height == nil ? nil : .infinity, alignment: .top)
+        let compactRail = width < 680
+        let stageWidth = compactRail ? width : (width - Self.railWidth)
+        return Group {
+            if compactRail {
+                VStack(spacing: 0) {
+                    compactTopRail
+                    Rectangle()
+                        .fill(ink.rule)
+                        .frame(height: ink.hairline)
+                        .accessibilityHidden(true)
+                    stageHeader
+                    Rectangle()
+                        .fill(ink.rule)
+                        .frame(height: ink.hairline)
+                        .accessibilityHidden(true)
+                    stageBody(stageWidth: stageWidth)
+                    Rectangle()
+                        .fill(ink.rule)
+                        .frame(height: ink.hairline)
+                        .accessibilityHidden(true)
+                    bottomBar
+                }
+                .frame(maxWidth: .infinity, maxHeight: height == nil ? nil : .infinity, alignment: .topLeading)
+            } else {
+                HStack(alignment: .top, spacing: 0) {
+                    leftRail(height: height)
+                        .frame(width: Self.railWidth)
+                        .frame(maxHeight: height == nil ? nil : .infinity, alignment: .top)
 
-            VStack(spacing: 0) {
-                stageHeader
-                Rectangle()
-                    .fill(ink.rule)
-                    .frame(height: ink.hairline)
-                    .accessibilityHidden(true)
-                stageBody
-                Rectangle()
-                    .fill(ink.rule)
-                    .frame(height: ink.hairline)
-                    .accessibilityHidden(true)
-                bottomBar
+                    VStack(spacing: 0) {
+                        stageHeader
+                        Rectangle()
+                            .fill(ink.rule)
+                            .frame(height: ink.hairline)
+                            .accessibilityHidden(true)
+                        stageBody(stageWidth: stageWidth)
+                        Rectangle()
+                            .fill(ink.rule)
+                            .frame(height: ink.hairline)
+                            .accessibilityHidden(true)
+                        bottomBar
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: height == nil ? nil : .infinity, alignment: .topLeading)
+                }
+                .background(alignment: .leading) {
+                    if ink.style.cards != .ruled {
+                        ink.wash.opacity(0.42)
+                            .frame(width: Self.railWidth)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(ink.rule)
+                        .frame(width: ink.hairline)
+                        .padding(.leading, Self.railWidth)
+                        .accessibilityHidden(true)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: height == nil ? nil : .infinity, alignment: .topLeading)
         }
         .frame(height: height)
-        .background(alignment: .leading) {
-            if ink.style.cards != .ruled {
-                ink.wash.opacity(0.42)
-                    .frame(width: Self.railWidth)
-                    .accessibilityHidden(true)
-            }
-        }
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(ink.rule)
-                .frame(width: ink.hairline)
-                .padding(.leading, Self.railWidth)
-                .accessibilityHidden(true)
-        }
         .background(shape.fill(ink.paper))
         .clipShape(shape)
         .blockOutline(ink, shape: shape)
         .hardShadow(ink, shape: shape)
+    }
+
+    private var compactTopRail: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(spacing: Space.s) {
+                ftueAppMark
+                Text("Woozy Mail")
+                    .type(.note, .bold)
+                    .foregroundStyle(ink.primary)
+                Text("· \(isReplay ? "Setup replay" : "Welcome setup")")
+                    .type(.tiny)
+                    .foregroundStyle(ink.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+
+            GeometryReader { geo in
+                let trackShape = RoundedRectangle(cornerRadius: ink.radius.compact == 0 ? 0 : 2, style: .continuous)
+                ZStack(alignment: .leading) {
+                    trackShape.fill(ink.rule.opacity(0.45))
+                    trackShape
+                        .fill(ink.accent)
+                        .frame(width: max(8, geo.size.width * step.progressFraction))
+                        .animation(Moves.snappy(reduce: reduceMotion), value: step)
+                }
+            }
+            .frame(height: 2.5)
+            .accessibilityHidden(true)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.xs) {
+                    ForEach(FTUEStep.allCases) { item in
+                        let active = item == step
+                        let completed = isStepCompleted(item)
+                        let needsAttention = item == .voice && !(model.setup?.canSave ?? false) && visited.contains(.voice)
+                        let pillShape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+                        Button {
+                            withAnimation(Moves.snappy(reduce: reduceMotion)) {
+                                model.ftueGo(to: item)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if completed {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(ink.green)
+                                } else {
+                                    Text("\(item.number)")
+                                        .type(.tiny, active ? .bold : .medium)
+                                        .monospacedDigit()
+                                        .foregroundStyle(active ? ink.accentText : (needsAttention ? ink.amber : ink.secondary))
+                                }
+                                Text(item.shortTitle)
+                                    .type(.tiny, active ? .semibold : .regular)
+                                    .foregroundStyle(active ? ink.primary : ink.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background {
+                                if active {
+                                    pillShape.fill(ink.selection)
+                                }
+                            }
+                            .overlay {
+                                if active {
+                                    pillShape.strokeBorder(ink.accent.opacity(0.45), lineWidth: ink.hairline)
+                                }
+                            }
+                            .contentShape(pillShape)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Step \(item.number): \(item.title)")
+                        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.m)
+        .background {
+            if ink.style.cards != .ruled {
+                ink.wash.opacity(0.42)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     // MARK: - Left Interactive Step Rail
@@ -226,10 +338,11 @@ struct FTUEView: View {
     // MARK: - Scrollable Stage Body
 
     @ViewBuilder
-    private var stageBody: some View {
+    private func stageBody(stageWidth: CGFloat) -> some View {
+        let padX: CGFloat = stageWidth < 460 ? Space.l : Space.xl
         if isSnapshot {
-            stepContent
-                .padding(.horizontal, Space.xl)
+            stepContent(stageWidth: stageWidth)
+                .padding(.horizontal, padX)
                 .padding(.vertical, Space.l)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         } else {
@@ -237,8 +350,8 @@ struct FTUEView: View {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 0) {
                         Color.clear.frame(height: 0).id(Self.scrollTopID)
-                        stepContent
-                            .padding(.horizontal, Space.xl)
+                        stepContent(stageWidth: stageWidth)
+                            .padding(.horizontal, padX)
                             .padding(.vertical, Space.l)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -253,16 +366,16 @@ struct FTUEView: View {
     }
 
     @ViewBuilder
-    private var stepContent: some View {
+    private func stepContent(stageWidth: CGFloat) -> some View {
         Group {
             switch step {
-            case .welcome: FTUEWelcomeStep(model: model)
-            case .accounts: FTUEAccountsStep(model: model)
-            case .voice: FTUEVoiceStep(model: model)
+            case .welcome: FTUEWelcomeStep(model: model, stageWidth: stageWidth)
+            case .accounts: FTUEAccountsStep(model: model, stageWidth: stageWidth)
+            case .voice: FTUEVoiceStep(model: model, stageWidth: stageWidth)
             case .look: FTUELookStep(model: model)
-            case .workspace: FTUEWorkspaceStep(model: model)
-            case .focus: FTUEFocusStep(model: model)
-            case .ready: FTUEReadyStep(model: model)
+            case .workspace: FTUEWorkspaceStep(model: model, stageWidth: stageWidth)
+            case .focus: FTUEFocusStep(model: model, stageWidth: stageWidth)
+            case .ready: FTUEReadyStep(model: model, stageWidth: stageWidth)
             }
         }
         .transition(.opacity)
@@ -284,7 +397,11 @@ struct FTUEView: View {
             Spacer(minLength: Space.m)
 
             // Contextual quiet skip / secondary action
-            if step == .accounts && model.accounts.isEmpty && (model.accountsSettings?.listed.isEmpty ?? true) {
+            if step.isFirst && !isReplay {
+                TextButton(title: "Skip setup", tone: .quiet, size: .regular, help: "Start right away with defaults — you can customize anytime in Settings") {
+                    model.skipFTUE()
+                }
+            } else if step == .accounts && model.accounts.isEmpty && (model.accountsSettings?.listed.isEmpty ?? true) {
                 TextButton(title: "Skip for now", tone: .quiet, size: .regular, help: "You can connect accounts anytime in Settings → Accounts") {
                     withAnimation(Moves.snappy(reduce: reduceMotion)) {
                         model.ftueNext()
@@ -401,7 +518,10 @@ private struct FTUERailRow: View {
 
 private struct FTUEWelcomeStep: View {
     @Bindable var model: AppModel
+    var stageWidth: CGFloat = FTUEView.width - 224
     @Environment(\.ink) private var ink
+
+    private var narrowStage: Bool { stageWidth < 520 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.l) {
@@ -409,27 +529,16 @@ private struct FTUEWelcomeStep: View {
             welcomeHero
 
             // 3 Core Value Pillars
-            HStack(alignment: .top, spacing: Space.m) {
-                pillarCard(
-                    icon: "tray.and.arrow.down",
-                    tint: ink.dots[0],
-                    title: "Smart, Calm Inbox",
-                    detail: "Separates mail that needs your reply from FYI updates and receipts."
-                )
-                pillarCard(
-                    icon: "calendar.badge.checkmark",
-                    tint: ink.dots[1],
-                    title: "Calendar & Tasks",
-                    detail: "See today's schedule beside every thread and turn emails into tasks."
-                )
-                pillarCard(
-                    icon: "pencil.line",
-                    tint: ink.dots[2],
-                    title: "Drafts in Your Voice",
-                    detail: "Replies are pre-written in your tone and signed your way — never auto-sent."
-                )
+            if narrowStage {
+                VStack(alignment: .leading, spacing: Space.m) {
+                    pillarCards
+                }
+            } else {
+                HStack(alignment: .top, spacing: Space.m) {
+                    pillarCards
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize(horizontal: false, vertical: true)
 
             // Quick 2-minute roadmap strip
             VStack(alignment: .leading, spacing: Space.s) {
@@ -505,8 +614,9 @@ private struct FTUEWelcomeStep: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // Stylized miniature workspace illustration
-            VStack(alignment: .leading, spacing: 6) {
+            if !narrowStage {
+                // Stylized miniature workspace illustration
+                VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 4) {
                     Circle().fill(Color.hex(0xFF5F56)).frame(width: 6, height: 6)
                     Circle().fill(Color.hex(0xFFBD2E)).frame(width: 6, height: 6)
@@ -555,6 +665,7 @@ private struct FTUEWelcomeStep: View {
             .background(RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.control, style: .continuous).fill(ink.ground.base))
             .overlay(RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.control, style: .continuous).strokeBorder(ink.rule, lineWidth: ink.hairline))
             .accessibilityHidden(true)
+            }
         }
         .padding(Space.l)
         .background {
@@ -574,6 +685,28 @@ private struct FTUEWelcomeStep: View {
             shape.strokeBorder(ink.increaseContrast ? ink.rule : ink.accent.opacity(0.25), lineWidth: ink.increaseContrast ? Stroke.outline : ink.hairline)
         }
         .blockOutline(ink, shape: shape)
+    }
+
+    @ViewBuilder
+    private var pillarCards: some View {
+        pillarCard(
+            icon: "tray.and.arrow.down",
+            tint: ink.dots[0],
+            title: "Smart, Calm Inbox",
+            detail: "Separates mail that needs your reply from FYI updates and receipts."
+        )
+        pillarCard(
+            icon: "calendar.badge.checkmark",
+            tint: ink.dots[1],
+            title: "Calendar & Tasks",
+            detail: "See today's schedule beside every thread and turn emails into tasks."
+        )
+        pillarCard(
+            icon: "pencil.line",
+            tint: ink.dots[2],
+            title: "Drafts in Your Voice",
+            detail: "Replies are pre-written in your tone and signed your way — never auto-sent."
+        )
     }
 
     private func pillarCard(icon: String, tint: Color, title: String, detail: String) -> some View {
@@ -600,16 +733,20 @@ private struct FTUEWelcomeStep: View {
 
 private struct FTUEAccountsStep: View {
     @Bindable var model: AppModel
+    var stageWidth: CGFloat = FTUEView.width - 224
     @Environment(\.ink) private var ink
+    @State private var loadedAccounts: MailAccountsModel?
+
+    private var activeAccounts: MailAccountsModel? { model.accountsSettings ?? loadedAccounts }
 
     private var connectedCount: Int {
-        max(model.accounts.count, model.accountsSettings?.listed.filter { !$0.hidden }.count ?? 0)
+        max(model.accounts.count, activeAccounts?.listed.filter { !$0.hidden }.count ?? 0)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             // Embedded live MailAccountsContent when available, else visual provider guide cards
-            if let accounts = model.accountsSettings {
+            if let accounts = activeAccounts {
                 VStack(alignment: .leading, spacing: Space.m) {
                     if connectedCount > 0 {
                         HStack(spacing: 6) {
@@ -653,14 +790,22 @@ private struct FTUEAccountsStep: View {
                 providerGuideGrid
             }
         }
+        .onAppear {
+            if loadedAccounts == nil {
+                loadedAccounts = model.accountsSettingsModel()
+            }
+        }
     }
 
     private var providerGuideGrid: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
+        let cols = stageWidth < 460
+            ? [GridItem(.flexible(), spacing: Space.m)]
+            : [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)]
+        return VStack(alignment: .leading, spacing: Space.s) {
             Text("Supported providers")
                 .type(.note, .semibold)
                 .foregroundStyle(ink.primary)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)], spacing: Space.m) {
+            LazyVGrid(columns: cols, spacing: Space.m) {
                 providerCard(icon: "envelope.fill", tint: ink.dots[0], name: "Gmail & Google Workspace",
                              note: "One-click Continue with Google — full labels, search, and Google Calendar sync.")
                 providerCard(icon: "building.2", tint: ink.dots[1], name: "Outlook & Microsoft 365",
@@ -702,6 +847,7 @@ private struct FTUEAccountsStep: View {
 
 private struct FTUEVoiceStep: View {
     @Bindable var model: AppModel
+    var stageWidth: CGFloat = FTUEView.width - 224
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -732,14 +878,27 @@ private struct FTUEVoiceStep: View {
                     LineField(label: "Your name", text: nameBinding, placeholder: "First and last name", focus: $focus, field: .name, width: nil)
                 }
 
-                HStack(alignment: .top, spacing: Space.m) {
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        Text("Casual sign-off (people you know)").type(.small, .semibold, role: .label).foregroundStyle(ink.secondary)
-                        LineField(label: "Sign-off for people you know", text: casualBinding, placeholder: "Cheers, Alex C", focus: $focus, field: .casual, width: nil)
+                if stageWidth < 460 {
+                    VStack(alignment: .leading, spacing: Space.m) {
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            Text("Casual sign-off (people you know)").type(.small, .semibold, role: .label).foregroundStyle(ink.secondary)
+                            LineField(label: "Sign-off for people you know", text: casualBinding, placeholder: "Cheers, Alex C", focus: $focus, field: .casual, width: nil)
+                        }
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            Text("Formal sign-off (new contacts)").type(.small, .semibold, role: .label).foregroundStyle(ink.secondary)
+                            LineField(label: "Sign-off for formal mail", text: formalBinding, placeholder: "Kind Regards, Alex", focus: $focus, field: .formal, width: nil)
+                        }
                     }
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        Text("Formal sign-off (new contacts)").type(.small, .semibold, role: .label).foregroundStyle(ink.secondary)
-                        LineField(label: "Sign-off for formal mail", text: formalBinding, placeholder: "Kind Regards, Alex", focus: $focus, field: .formal, width: nil)
+                } else {
+                    HStack(alignment: .top, spacing: Space.m) {
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            Text("Casual sign-off (people you know)").type(.small, .semibold, role: .label).foregroundStyle(ink.secondary)
+                            LineField(label: "Sign-off for people you know", text: casualBinding, placeholder: "Cheers, Alex C", focus: $focus, field: .casual, width: nil)
+                        }
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            Text("Formal sign-off (new contacts)").type(.small, .semibold, role: .label).foregroundStyle(ink.secondary)
+                            LineField(label: "Sign-off for formal mail", text: formalBinding, placeholder: "Kind Regards, Alex", focus: $focus, field: .formal, width: nil)
+                        }
                     }
                 }
             }
@@ -1027,6 +1186,7 @@ private struct FTUELookStep: View {
 
 private struct FTUEWorkspaceStep: View {
     @Bindable var model: AppModel
+    var stageWidth: CGFloat = FTUEView.width - 224
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1053,7 +1213,10 @@ private struct FTUEWorkspaceStep: View {
                 Text("Your places")
                     .type(.note, .semibold)
                     .foregroundStyle(ink.primary)
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)], spacing: Space.m) {
+                let placeColumns = stageWidth < 460
+                    ? [GridItem(.flexible(), spacing: Space.m)]
+                    : [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)]
+                LazyVGrid(columns: placeColumns, spacing: Space.m) {
                     placeCard(
                         icon: "house",
                         tint: ink.dots[0],
@@ -1146,22 +1309,40 @@ private struct FTUEWorkspaceStep: View {
                 Text("Inbox layout")
                     .type(.note, .semibold)
                     .foregroundStyle(ink.primary)
-                HStack(spacing: Space.m) {
-                    layoutToggleCard(
-                        title: "Second line in list",
-                        subtitle: "Shows the AI ask or subject under each sender.",
-                        on: prefs.secondLine,
-                        preview: AnyView(secondLineWireframe(on: prefs.secondLine))
-                    ) { prefs.secondLine.toggle() }
+                if stageWidth < 460 {
+                    VStack(alignment: .leading, spacing: Space.m) {
+                        layoutToggleCard(
+                            title: "Second line in list",
+                            subtitle: "Shows the AI ask or subject under each sender.",
+                            on: prefs.secondLine,
+                            preview: AnyView(secondLineWireframe(on: prefs.secondLine))
+                        ) { prefs.secondLine.toggle() }
 
-                    layoutToggleCard(
-                        title: "Today beside mail",
-                        subtitle: "Keeps today's calendar & tasks strip visible in wide windows.",
-                        on: prefs.todayBesideMail,
-                        preview: AnyView(todayStripWireframe(on: prefs.todayBesideMail))
-                    ) { prefs.todayBesideMail.toggle() }
+                        layoutToggleCard(
+                            title: "Today beside mail",
+                            subtitle: "Keeps today's calendar & tasks strip visible in wide windows.",
+                            on: prefs.todayBesideMail,
+                            preview: AnyView(todayStripWireframe(on: prefs.todayBesideMail))
+                        ) { prefs.todayBesideMail.toggle() }
+                    }
+                } else {
+                    HStack(spacing: Space.m) {
+                        layoutToggleCard(
+                            title: "Second line in list",
+                            subtitle: "Shows the AI ask or subject under each sender.",
+                            on: prefs.secondLine,
+                            preview: AnyView(secondLineWireframe(on: prefs.secondLine))
+                        ) { prefs.secondLine.toggle() }
+
+                        layoutToggleCard(
+                            title: "Today beside mail",
+                            subtitle: "Keeps today's calendar & tasks strip visible in wide windows.",
+                            on: prefs.todayBesideMail,
+                            preview: AnyView(todayStripWireframe(on: prefs.todayBesideMail))
+                        ) { prefs.todayBesideMail.toggle() }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
 
                 // Receipts & newsletters fold behavior
                 HStack(spacing: Space.m) {
@@ -1354,6 +1535,7 @@ private struct FTUEWorkspaceStep: View {
 
 private struct FTUEFocusStep: View {
     @Bindable var model: AppModel
+    var stageWidth: CGFloat = FTUEView.width - 224
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1372,27 +1554,16 @@ private struct FTUEFocusStep: View {
                     permissionBadge
                 }
 
-                HStack(spacing: Space.m) {
-                    notifyScopeCard(
-                        scope: .needsYou,
-                        icon: "bell.badge",
-                        title: "Needs you",
-                        subtitle: "Calm focus — only alert for mail needing your reply."
-                    )
-                    notifyScopeCard(
-                        scope: .allUnread,
-                        icon: "bell",
-                        title: "All new mail",
-                        subtitle: "Show a banner for every incoming unread message."
-                    )
-                    notifyScopeCard(
-                        scope: .off,
-                        icon: "bell.slash",
-                        title: "No banners",
-                        subtitle: "Zero interruptions — check mail on your own schedule."
-                    )
+                if stageWidth < 520 {
+                    VStack(alignment: .leading, spacing: Space.m) {
+                        notifyScopeCards
+                    }
+                } else {
+                    HStack(spacing: Space.m) {
+                        notifyScopeCards
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
 
                 if permission != .allowed && prefs.notifications != .off {
                     HStack(spacing: Space.s) {
@@ -1467,24 +1638,16 @@ private struct FTUEFocusStep: View {
                 Text("Privacy shields")
                     .type(.note, .semibold)
                     .foregroundStyle(ink.primary)
-                HStack(spacing: Space.m) {
-                    shieldCard(
-                        icon: "eye.slash",
-                        title: "Block tracking pixels",
-                        subtitle: "Strips invisible 1×1 read receipts automatically.",
-                        active: prefs.blockTrackers,
-                        badge: prefs.blockTrackers ? "Protected" : "Off"
-                    ) { prefs.blockTrackers.toggle() }
-
-                    shieldCard(
-                        icon: "photo.badge.checkmark",
-                        title: "Remote web images",
-                        subtitle: prefs.remoteImages == .block ? "Blocked until you choose to load them." : "Loaded automatically (trackers still stripped).",
-                        active: prefs.remoteImages == .block,
-                        badge: prefs.remoteImages == .block ? "Blocked" : "Loaded"
-                    ) { prefs.remoteImages = prefs.remoteImages == .load ? .block : .load }
+                if stageWidth < 460 {
+                    VStack(alignment: .leading, spacing: Space.m) {
+                        shieldCards(prefs: prefs)
+                    }
+                } else {
+                    HStack(spacing: Space.m) {
+                        shieldCards(prefs: prefs)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
             }
 
             // Send Safety & Snooze Morning
@@ -1549,6 +1712,47 @@ private struct FTUEFocusStep: View {
         case .notDetermined:
             Text("Not asked yet").type(.tiny).foregroundStyle(ink.secondary)
         }
+    }
+
+    @ViewBuilder
+    private var notifyScopeCards: some View {
+        notifyScopeCard(
+            scope: .needsYou,
+            icon: "bell.badge",
+            title: "Needs you",
+            subtitle: "Calm focus — only alert for mail needing your reply."
+        )
+        notifyScopeCard(
+            scope: .allUnread,
+            icon: "bell",
+            title: "All new mail",
+            subtitle: "Show a banner for every incoming unread message."
+        )
+        notifyScopeCard(
+            scope: .off,
+            icon: "bell.slash",
+            title: "No banners",
+            subtitle: "Zero interruptions — check mail on your own schedule."
+        )
+    }
+
+    @ViewBuilder
+    private func shieldCards(prefs: Preferences) -> some View {
+        shieldCard(
+            icon: "eye.slash",
+            title: "Block tracking pixels",
+            subtitle: "Strips invisible 1×1 read receipts automatically.",
+            active: prefs.blockTrackers,
+            badge: prefs.blockTrackers ? "Protected" : "Off"
+        ) { prefs.blockTrackers.toggle() }
+
+        shieldCard(
+            icon: "photo.badge.checkmark",
+            title: "Remote web images",
+            subtitle: prefs.remoteImages == .block ? "Blocked until you choose to load them." : "Loaded automatically (trackers still stripped).",
+            active: prefs.remoteImages == .block,
+            badge: prefs.remoteImages == .block ? "Blocked" : "Loaded"
+        ) { prefs.remoteImages = prefs.remoteImages == .load ? .block : .load }
     }
 
     private func notifyScopeCard(scope: NotifyScope, icon: String, title: String, subtitle: String) -> some View {
@@ -1626,10 +1830,11 @@ private struct FTUEFocusStep: View {
 
 private struct FTUEReadyStep: View {
     @Bindable var model: AppModel
+    var stageWidth: CGFloat = FTUEView.width - 224
     @Environment(\.ink) private var ink
 
     private var accountCount: Int {
-        max(model.accounts.count, model.accountsSettings?.listed.count ?? 0)
+        max(model.accounts.count, model.accountsSettings?.listed.filter { !$0.hidden }.count ?? 0)
     }
 
     private var voiceReady: Bool {
@@ -1664,7 +1869,10 @@ private struct FTUEReadyStep: View {
             .ftueStatusBanner(positive: voiceReady)
 
             // 2-Column Readiness Checklist across all 6 configured pillars
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)], spacing: Space.m) {
+            let summaryColumns = stageWidth < 460
+                ? [GridItem(.flexible(), spacing: Space.m)]
+                : [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)]
+            LazyVGrid(columns: summaryColumns, spacing: Space.m) {
                 summaryCard(
                     step: .accounts,
                     title: "Mail Accounts",

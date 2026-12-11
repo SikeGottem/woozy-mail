@@ -92,6 +92,76 @@ struct InboxWindowTests {
         #expect(await service.currentSnapshot.snoozed.map(\.thread.id) == ["o1"])
     }
 
+    @Test("An older-than-window snoozed thread survives unsnooze and woken markRead without vanishing")
+    func olderSnoozedThreadSurvivesUnsnoozeAndWokenMarkRead() async throws {
+        let bench = Bench()
+        let provider = FakeProvider(personal, old)
+        let service = bench.service([provider])
+        await service.refreshNow()
+        let keyUnsnooze = "\(personal.id)/o1"
+        let keyWakeRead = "\(personal.id)/o2"
+        try await service.snooze(threadKey: keyUnsnooze, until: bench.clock.now.addingTimeInterval(7 * 86_400))
+        try await service.snooze(threadKey: keyWakeRead, until: bench.clock.now.addingTimeInterval(3600))
+
+        // Push o1 and o2 past the fetch window (`in_inbox = 2`).
+        await provider.setInbox(newer(LiveMailService.fetchLimit) + old)
+        await service.refreshNow()
+        #expect(Set(await service.currentSnapshot.snoozed.map(\.thread.id)) == ["o1", "o2"])
+
+        // 1. Unsnoozing o1 promotes it to `in_inbox = 3` so it stays in the inbox across subsequent full-window refreshes.
+        await service.unsnooze(threadKey: keyUnsnooze)
+        var snap = await service.currentSnapshot
+        #expect(snap.rows.contains { $0.thread.id == "o1" }, "unsnoozed older thread must stay visible in inbox")
+        #expect(!snap.snoozed.contains { $0.thread.id == "o1" })
+        await service.refreshNow()
+        snap = await service.currentSnapshot
+        #expect(snap.rows.contains { $0.thread.id == "o1" }, "unsnoozed older thread must survive full-window refreshNow")
+
+        // 2. Waking o2 and opening it (markRead) clears the woken snooze AND promotes o2 to `in_inbox = 3`.
+        bench.clock.advance(3601)
+        await service.wakeDue()
+        snap = await service.currentSnapshot
+        #expect(snap.rows.contains { $0.thread.id == "o2" })
+        await service.markRead(threadKey: keyWakeRead)
+        snap = await service.currentSnapshot
+        #expect(snap.rows.contains { $0.thread.id == "o2" }, "woken older thread must remain visible after markRead clears snooze")
+        #expect(snap.snoozed.isEmpty)
+        await service.refreshNow()
+        snap = await service.currentSnapshot
+        #expect(snap.rows.contains { $0.thread.id == "o1" }, "unsnoozed older thread must remain visible after later full-window refreshNow")
+        #expect(snap.rows.contains { $0.thread.id == "o2" }, "woken older thread must remain visible after markRead and full-window refreshNow")
+        #expect(snap.olderNotFetched == 1, "only o3 remains outside the window")
+    }
+
+    @Test("olderInboxCount only counts active accounts so hidden or removed accounts do not leak phantom footer counts")
+    func olderInboxCountFiltersActiveAccounts() async throws {
+        let bench = Bench()
+        let personalProvider = FakeProvider(personal, old)
+        let studioOld = [
+            thread("s1", account: freelance, [message("s1-1", thread: "s1", at: 3)], unread: false),
+            thread("s2", account: freelance, [message("s2-1", thread: "s2", at: 2)], unread: false),
+        ]
+        let studioNewer = (0..<LiveMailService.fetchLimit).map { index in
+            thread("sn\(index)", account: freelance, [message("sn\(index)-1", thread: "sn\(index)", at: Double(1000 - index))], unread: false)
+        }
+        let studioProvider = FakeProvider(freelance, studioOld)
+        let service = bench.service([personalProvider, studioProvider])
+        await service.refreshNow()
+
+        await personalProvider.setInbox(newer(LiveMailService.fetchLimit) + old)
+        await studioProvider.setInbox(studioNewer + studioOld)
+        await service.refreshNow()
+        #expect(await service.currentSnapshot.olderNotFetched == 5)
+
+        // Hide/drop studio without forgetting its cache: its 2 older rows must no longer appear in olderNotFetched.
+        await service.replaceProviders([personalProvider])
+        #expect(await service.currentSnapshot.olderNotFetched == 3)
+
+        // Drop all accounts: olderNotFetched must be 0.
+        await service.replaceProviders([])
+        #expect(await service.currentSnapshot.olderNotFetched == 0)
+    }
+
     @Test("A search result does not turn older inbox mail into archived mail")
     func aSearchLeavesOlderMailAlone() async throws {
         let bench = Bench()

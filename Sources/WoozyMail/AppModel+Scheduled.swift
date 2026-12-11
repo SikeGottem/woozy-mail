@@ -348,7 +348,7 @@ extension AppModel {
             let words = failed.count == 1
                 ? "A scheduled email to \(failed[0].name) didn't go. \(failed[0].reason ?? "")"
                 : "\(failed.count) scheduled emails didn't go."
-            showToast(words, action: "Show", duration: .seconds(10)) { [weak self] in self?.showScheduled() }
+            showToast(words, action: "Show", duration: .seconds(10), offer: true) { [weak self] in self?.showScheduled() }
             return
         }
         guard !sent.isEmpty else { return }

@@ -788,4 +788,327 @@ describe('AppContext state, live sync & preference fixes', () => {
     client.dispose();
     demoClient.dispose();
   });
+
+  it('auto-opens FTUE after demo -> electron startup-race upgrade once status.ready transitions true, and syncs settings.updated live (WIN-03 / WIN-04 / FTUE-10)', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+    await demoClient.ftue.reset();
+
+    let bridgeStarted = false;
+    let serviceReady = false;
+    let pushCb: ((ev: { method: string; params?: Record<string, unknown> }) => void) | null = null;
+    const baseMail = await demoClient.mail.snapshot({ includeArchived: true });
+    const baseAcc = await demoClient.accounts.list();
+    let mailSnapshotCalls = 0;
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (!bridgeStarted) {
+          throw { code: RPC_ERROR_CODE.STORE_UNAVAILABLE, message: 'Bridge is still starting' };
+        }
+        if (method === 'system.hello') {
+          return { ...MOCK_HELLO, mode: 'live', demoScenario: null, bridgeVersion: '0.14.3' } as T;
+        }
+        if (method === 'system.status') {
+          const st = await demoClient.system.status();
+          return { ...st, mode: 'live', ready: serviceReady, accountCount: 0 } as T;
+        }
+        if (method === 'mail.snapshot') {
+          mailSnapshotCalls += 1;
+          return { ...baseMail, accounts: [], rows: [] } as T;
+        }
+        if (method === 'accounts.list') {
+          return { ...baseAcc, accounts: [] } as T;
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+      onNotification: (cb) => {
+        pushCb = cb;
+        return () => {
+          pushCb = null;
+        };
+      },
+    };
+
+    // Fast handshake timeout forces initial fallback to demo mode (simulating cold startup race)
+    const client = new BridgeClient({
+      preferredMode: 'auto',
+      preload,
+      handshakeTimeoutMs: 40,
+      handshakeRetryDelaysMs: [],
+    });
+
+    const { getApp } = renderWithApp(client);
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+    expect(getApp().bridgeMode).toBe('demo');
+    expect(getApp().ftueOpen).toBe(false);
+
+    // Bridge finishes spawning -> emits bridge.status ready -> client auto-upgrades demo -> electron!
+    bridgeStarted = true;
+    await act(async () => {
+      pushCb?.({
+        method: 'bridge.status',
+        params: {
+          state: 'ready',
+          mode: 'live',
+          binaryPath: '/bin/WoozyMailBridge',
+          pid: 1001,
+          restartCount: 0,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    });
+
+    await waitFor(() => expect(getApp().bridgeMode).toBe('electron'));
+    // Still waiting for bootstrapLiveServices() (status.ready === false) -> FTUE stays closed until ready!
+    expect(getApp().status.ready).toBe(false);
+    expect(getApp().ftueOpen).toBe(false);
+
+    // Now Swift finishes bootstrapLiveServices() and emits status.changed(ready: true)
+    const callsBeforeReady = mailSnapshotCalls;
+    serviceReady = true;
+    const baseStatus = await demoClient.system.status();
+    await act(async () => {
+      pushCb?.({
+        method: 'status.changed',
+        params: {
+          seq: 10,
+          timestamp: new Date().toISOString(),
+          status: { ...baseStatus, mode: 'live', ready: true, accountCount: 0 },
+        },
+      });
+    });
+
+    // Re-fetches mail/accounts/calendar on ready transition AND auto-opens FTUE!
+    await waitFor(() => expect(mailSnapshotCalls).toBeGreaterThan(callsBeforeReady));
+    await waitFor(() => expect(getApp().ftueOpen).toBe(true));
+
+    // settings.updated push updates preferences live immediately
+    const bundle = await demoClient.settings.get();
+    await act(async () => {
+      pushCb?.({
+        method: 'settings.updated',
+        params: {
+          seq: 11,
+          timestamp: new Date().toISOString(),
+          bundle: {
+            ...bundle,
+            preferences: { ...bundle.preferences, clock: 'twentyFourHour', undoSendSeconds: 30 },
+          },
+        },
+      });
+    });
+    expect(getApp().preferences.clock).toBe('twentyFourHour');
+    expect(getApp().preferences.undoSendSeconds).toBe(30);
+
+    client.dispose();
+    demoClient.dispose();
+  });
+
+  it('sets isBootstrapping=true synchronously during async demo -> electron bootstrap so FTUE never locks in against stale Demo Mode state', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+    await demoClient.ftue.reset();
+
+    let bridgeStarted = false;
+    let pushCb: ((ev: { method: string; params?: Record<string, unknown> }) => void) | null = null;
+    let releaseSettings: (() => void) | null = null;
+    const baseMail = await demoClient.mail.snapshot({ includeArchived: true });
+    const baseAcc = await demoClient.accounts.list();
+    const baseSettings = await demoClient.settings.get();
+    const baseStatus = await demoClient.system.status();
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (!bridgeStarted) {
+          throw { code: RPC_ERROR_CODE.STORE_UNAVAILABLE, message: 'Bridge is still starting' };
+        }
+        if (method === 'system.hello') {
+          return { ...MOCK_HELLO, mode: 'live', demoScenario: null, bridgeVersion: '0.14.3' } as T;
+        }
+        if (method === 'system.status') {
+          return { ...baseStatus, mode: 'live', ready: true, accountCount: 0 } as T;
+        }
+        if (method === 'mail.snapshot') {
+          return { ...baseMail, accounts: [], rows: [] } as T;
+        }
+        if (method === 'accounts.list') {
+          return { ...baseAcc, accounts: [] } as T;
+        }
+        if (method === 'settings.get') {
+          return new Promise<T>((resolve) => {
+            releaseSettings = () =>
+              resolve({
+                ...baseSettings,
+                appearance: { ...baseSettings.appearance, theme: 'night' },
+              } as T);
+          });
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+      onNotification: (cb) => {
+        pushCb = cb;
+        return () => {
+          pushCb = null;
+        };
+      },
+    };
+
+    const client = new BridgeClient({
+      preferredMode: 'auto',
+      preload,
+      handshakeTimeoutMs: 40,
+      handshakeRetryDelaysMs: [],
+    });
+
+    const { getApp } = renderWithApp(client);
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+    expect(getApp().bridgeMode).toBe('demo');
+    expect(getApp().accounts.length).toBeGreaterThan(0);
+    expect(getApp().ftueOpen).toBe(false);
+
+    // Upgrade demo -> electron while bootstrap() is held mid-flight on settings.get
+    bridgeStarted = true;
+    await act(async () => {
+      pushCb?.({
+        method: 'bridge.status',
+        params: {
+          state: 'ready',
+          mode: 'live',
+          binaryPath: '/bin/WoozyMailBridge',
+          pid: 2002,
+          restartCount: 0,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    });
+
+    await waitFor(() => expect(getApp().bridgeMode).toBe('electron'));
+    await waitFor(() => expect(releaseSettings).not.toBeNull());
+    // While async electron bootstrap is still in-flight, isBootstrapping MUST be true
+    // so neither FTUE auto-open nor App theme hydration locks in against stale Demo Mode state!
+    expect(getApp().isBootstrapping).toBe(true);
+    expect(getApp().ftueOpen).toBe(false);
+
+    // Release electron bootstrap -> fresh live state arrives -> FTUE auto-opens cleanly
+    await act(async () => {
+      releaseSettings?.();
+    });
+
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+    expect(getApp().appearance.theme).toBe('night');
+    expect(getApp().accounts).toHaveLength(0);
+    await waitFor(() => expect(getApp().ftueOpen).toBe(true));
+
+    client.dispose();
+    demoClient.dispose();
+  });
+
+  it('preserves status.ready=true and live mail/accounts/calendar when status.changed(ready: true) arrives mid-bootstrap()', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+
+    const liveMail = await demoClient.mail.snapshot({ includeArchived: true, includeContacts: true });
+    const liveAcc = await demoClient.accounts.list();
+    const liveCal = await demoClient.calendar.snapshot();
+    const baseSettings = await demoClient.settings.get();
+    const baseStatus = await demoClient.system.status();
+    expect(liveMail.rows.length).toBeGreaterThan(0);
+    expect(liveMail.accounts.length).toBeGreaterThan(0);
+    expect(liveCal.events.length).toBeGreaterThan(0);
+
+    let serviceReady = false;
+    let releaseSettings: (() => void) | null = null;
+    let pushCb: ((ev: { method: string; params?: Record<string, unknown> }) => void) | null = null;
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') {
+          return { ...MOCK_HELLO, mode: 'live', demoScenario: null, bridgeVersion: '0.14.3' } as T;
+        }
+        if (method === 'system.status') {
+          return {
+            ...baseStatus,
+            mode: 'live',
+            ready: serviceReady,
+            accountCount: serviceReady ? liveMail.accounts.length : 0,
+          } as T;
+        }
+        if (method === 'mail.snapshot') {
+          return (serviceReady
+            ? liveMail
+            : { ...liveMail, rows: [], snoozed: [], archived: [], accounts: [] }) as T;
+        }
+        if (method === 'accounts.list') {
+          return (serviceReady ? liveAcc : { ...liveAcc, accounts: [] }) as T;
+        }
+        if (method === 'calendar.snapshot') {
+          return (serviceReady ? liveCal : { ...liveCal, calendars: [], events: [] }) as T;
+        }
+        if (method === 'settings.get') {
+          return new Promise<T>((resolve) => {
+            releaseSettings = () => resolve(baseSettings as T);
+          });
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+      onNotification: (cb) => {
+        pushCb = cb;
+        return () => {
+          pushCb = null;
+        };
+      },
+    };
+
+    const client = new BridgeClient({ preferredMode: 'electron', preload });
+    const { getApp } = renderWithApp(client);
+
+    // Wait until bootstrap() has dispatched its pre-ready RPCs and is waiting on settings.get
+    await waitFor(() => expect(releaseSettings).not.toBeNull());
+    expect(getApp().isBootstrapping).toBe(true);
+
+    // Mid-bootstrap(), Swift finishes starting live services and emits status.changed(ready: true)
+    serviceReady = true;
+    await act(async () => {
+      pushCb?.({
+        method: 'status.changed',
+        params: {
+          seq: 2,
+          timestamp: new Date().toISOString(),
+          status: {
+            ...baseStatus,
+            mode: 'live',
+            ready: true,
+            accountCount: liveMail.accounts.length,
+          },
+        },
+      });
+    });
+
+    // Wait for unsubStatus ready-fetch to hydrate live mail/accounts/calendar
+    await waitFor(() => {
+      expect(getApp().status.ready).toBe(true);
+      expect(getApp().mailRows.length).toBe(liveMail.rows.length);
+      expect(getApp().accounts.length).toBe(liveMail.accounts.length);
+      expect(getApp().calendarEvents.length).toBe(liveCal.events.length);
+    });
+
+    // Now finish the earlier bootstrap() whose Promise.all holds pre-ready empty snapshots!
+    await act(async () => {
+      releaseSettings?.();
+    });
+
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+    // status.ready MUST remain true and live mail/accounts/calendar MUST NOT be clobbered!
+    expect(getApp().status.ready).toBe(true);
+    expect(getApp().mailRows.length).toBe(liveMail.rows.length);
+    expect(getApp().accounts.length).toBe(liveMail.accounts.length);
+    expect(getApp().calendarEvents.length).toBe(liveCal.events.length);
+
+    client.dispose();
+    demoClient.dispose();
+  });
 });

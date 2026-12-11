@@ -60,7 +60,8 @@ struct LocalSearchTests {
             for try await batch in service.searchProgressively("tiles", limit: 30) { batches.append(batch.map(\.thread.id)) }
         }
         #expect(batches == [["inv"]], "what this Mac keeps arrives before the failure")
-        #expect(try await service.search("tiles", limit: 30).map(\.thread.id) == ["inv"])
+        // Non-progressive search throws whenever remote providers fail and return nothing, even if local cache matched.
+        await #expect(throws: MailError.self) { _ = try await service.search("tiles", limit: 30) }
         // With nothing kept to show, the failure is still said.
         await #expect(throws: MailError.self) { _ = try await service.search("tiramisu", limit: 30) }
     }

@@ -76,7 +76,7 @@ extension Theme {
             t.effects.completion = CompletionEffect(kind: .glowPulse, colors: [.same(accent)], duration: 0.85, scale: 2.2, origin: .title, clip: .row,
                                                     then: .init(kind: .ripple, delay: 0.1, duration: 0.8, colors: [.same(accent)], origin: .tick),
                                                     intensity: 1.3)
-            t.effects.motion = ThemeMotionStyle(.calm, hover: .none, count: .fade)
+            t.effects.motion = ThemeMotionStyle(.calm, hover: HoverResponse.none, count: .fade)
         }
         return t
     }

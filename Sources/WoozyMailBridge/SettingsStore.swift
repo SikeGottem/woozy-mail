@@ -141,8 +141,10 @@ enum BridgeFiles {
         }
 
         let flags = DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        // Exponential backoff across 10 attempts (~1.5s total) to survive brief Windows Defender / search indexer locks.
+        let retryDelaysMs: [DWORD] = [15, 25, 40, 65, 100, 150, 220, 320, 565]
         var moved = false
-        for attempt in 0..<6 {
+        for attempt in 0..<10 {
             moved = tempW.withUnsafeBufferPointer { src in
                 destW.withUnsafeBufferPointer { dst in
                     MoveFileExW(src.baseAddress, dst.baseAddress, flags)
@@ -150,9 +152,13 @@ enum BridgeFiles {
             }
             if moved { break }
             let err = GetLastError()
-            let retryable = (err == DWORD(ERROR_SHARING_VIOLATION) || err == DWORD(ERROR_ACCESS_DENIED))
-            if !retryable || attempt == 5 { break }
-            Sleep(25)
+            let retryable = (
+                err == DWORD(ERROR_SHARING_VIOLATION)
+                    || err == DWORD(ERROR_ACCESS_DENIED)
+                    || err == DWORD(ERROR_LOCK_VIOLATION)
+            )
+            if !retryable || attempt >= retryDelaysMs.count { break }
+            Sleep(retryDelaysMs[attempt])
         }
         guard moved else {
             tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
@@ -518,12 +524,12 @@ public enum BridgeFTUEStep: Int, CaseIterable, Codable, Hashable, Sendable {
     public var title: String {
         switch self {
         case .welcome: "Welcome"
-        case .accounts: "Accounts"
-        case .voice: "Your Voice"
+        case .accounts: "Connect Mail"
+        case .voice: "AI & Your Voice"
         case .look: "Look & Theme"
         case .workspace: "Workspace"
         case .focus: "Focus & Safety"
-        case .ready: "All Set"
+        case .ready: "Ready"
         }
     }
 
@@ -531,11 +537,11 @@ public enum BridgeFTUEStep: Int, CaseIterable, Codable, Hashable, Sendable {
         switch self {
         case .welcome: "Welcome"
         case .accounts: "Accounts"
-        case .voice: "Voice"
+        case .voice: "AI & Voice"
         case .look: "Look"
         case .workspace: "Workspace"
         case .focus: "Focus"
-        case .ready: "All Set"
+        case .ready: "Ready"
         }
     }
 
@@ -1217,15 +1223,27 @@ public final class SettingsStore: @unchecked Sendable {
             if hasAccentUpdate { persisted.accent = nextAccent; changed.insert("accent") }
             if let nextColours { persisted.themeColours = nextColours; changed.insert("themeColours") }
             if let ui {
-                if let v = ui["homeShown"]?.boolValue { persisted.homeShown = v }
-                if let v = ui["homeWallpaper"]?.boolValue { persisted.homeWallpaper = v }
-                if let arr = ui["calendarHidden"]?.stringArrayValue { persisted.calendarHidden = arr }
+                if let v = ui["homeShown"]?.boolValue, persisted.homeShown != v {
+                    persisted.homeShown = v
+                    changed.insert("homeShown")
+                }
+                if let v = ui["homeWallpaper"]?.boolValue, persisted.homeWallpaper != v {
+                    persisted.homeWallpaper = v
+                    changed.insert("homeWallpaper")
+                }
+                if let arr = ui["calendarHidden"]?.stringArrayValue, persisted.calendarHidden != arr {
+                    persisted.calendarHidden = arr
+                    changed.insert("calendarHidden")
+                }
                 if let dirObj = ui["treeDirections"]?.objectValue {
                     var dirs: [String: String] = [:]
                     for (k, v) in dirObj {
                         if let s = v.stringValue, (s == "horizontal" || s == "vertical") { dirs[k] = s }
                     }
-                    persisted.treeDirections = dirs
+                    if persisted.treeDirections != dirs {
+                        persisted.treeDirections = dirs
+                        changed.insert("treeDirections")
+                    }
                 }
             }
             do {
@@ -1451,8 +1469,14 @@ public final class SettingsStore: @unchecked Sendable {
 
     public func setTreeDirection(_ axis: String, forProject projectID: Int) throws {
         try lock.withLock {
+            let backup = persisted
             persisted.treeDirections[String(projectID)] = axis
-            try savePreferencesToDiskLocked()
+            do {
+                try savePreferencesToDiskLocked()
+            } catch {
+                persisted = backup
+                throw error
+            }
         }
     }
 
@@ -1657,29 +1681,53 @@ public final class SettingsStore: @unchecked Sendable {
 
     public func saveReplyDraft(threadKey: String, reply: BridgeSavedDrafts.Reply) throws {
         try lock.withLock {
+            let backup = drafts
             drafts.replies[threadKey] = reply
-            try saveDraftsToDiskLocked()
+            do {
+                try saveDraftsToDiskLocked()
+            } catch {
+                drafts = backup
+                throw error
+            }
         }
     }
 
     public func saveNewEmailDraft(_ email: BridgeSavedDrafts.NewEmail) throws {
         try lock.withLock {
+            let backup = drafts
             drafts.newEmail = email
-            try saveDraftsToDiskLocked()
+            do {
+                try saveDraftsToDiskLocked()
+            } catch {
+                drafts = backup
+                throw error
+            }
         }
     }
 
     public func deleteReplyDraft(threadKey: String) throws {
         try lock.withLock {
+            let backup = drafts
             drafts.replies.removeValue(forKey: threadKey)
-            try saveDraftsToDiskLocked()
+            do {
+                try saveDraftsToDiskLocked()
+            } catch {
+                drafts = backup
+                throw error
+            }
         }
     }
 
     public func deleteNewEmailDraft() throws {
         try lock.withLock {
+            let backup = drafts
             drafts.newEmail = nil
-            try saveDraftsToDiskLocked()
+            do {
+                try saveDraftsToDiskLocked()
+            } catch {
+                drafts = backup
+                throw error
+            }
         }
     }
 
@@ -1687,7 +1735,7 @@ public final class SettingsStore: @unchecked Sendable {
         guard let url = draftsURL else { return }
         if drafts.isEmpty {
             if FileManager.default.fileExists(atPath: url.nativeFilePath) {
-                try? FileManager.default.removeItem(at: url)
+                try FileManager.default.removeItem(at: url)
             }
             return
         }
@@ -1709,18 +1757,26 @@ public final class SettingsStore: @unchecked Sendable {
 
     public func setHandled(threadKey: String, messageID: String?, now: Date = Date()) throws {
         try lock.withLock {
+            let backup = handledMarks
             if let messageID {
                 handledMarks[threadKey] = BridgeHandledMark(messageID: messageID, markedAt: now)
             } else {
                 handledMarks.removeValue(forKey: threadKey)
             }
             guard let url = handledURL else { return }
-            if handledMarks.isEmpty {
-                try? FileManager.default.removeItem(at: url)
-            } else {
-                let enc = BridgeCodec.encoder
-                enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-                try BridgeFiles.writePrivately(try enc.encode(handledMarks), to: url)
+            do {
+                if handledMarks.isEmpty {
+                    if FileManager.default.fileExists(atPath: url.nativeFilePath) {
+                        try FileManager.default.removeItem(at: url)
+                    }
+                } else {
+                    let enc = BridgeCodec.encoder
+                    enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                    try BridgeFiles.writePrivately(try enc.encode(handledMarks), to: url)
+                }
+            } catch {
+                handledMarks = backup
+                throw error
             }
         }
     }
@@ -1734,6 +1790,7 @@ public final class SettingsStore: @unchecked Sendable {
     public func setStepLabel(_ rawLabel: String?, for stepIDs: [Int]) throws -> String? {
         let cleaned = StepLabels.clean(rawLabel)
         try lock.withLock {
+            let backup = stepLabels
             for id in stepIDs where id > 0 {
                 if let cleaned {
                     stepLabels[id] = cleaned
@@ -1742,13 +1799,20 @@ public final class SettingsStore: @unchecked Sendable {
                 }
             }
             guard let url = stepLabelsURL else { return }
-            if stepLabels.isEmpty {
-                try? FileManager.default.removeItem(at: url)
-            } else {
-                let stringMap = Dictionary(uniqueKeysWithValues: stepLabels.map { (String($0.key), $0.value) })
-                let enc = JSONEncoder()
-                enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-                try BridgeFiles.writePrivately(try enc.encode(stringMap), to: url)
+            do {
+                if stepLabels.isEmpty {
+                    if FileManager.default.fileExists(atPath: url.nativeFilePath) {
+                        try FileManager.default.removeItem(at: url)
+                    }
+                } else {
+                    let stringMap = Dictionary(uniqueKeysWithValues: stepLabels.map { (String($0.key), $0.value) })
+                    let enc = JSONEncoder()
+                    enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    try BridgeFiles.writePrivately(try enc.encode(stringMap), to: url)
+                }
+            } catch {
+                stepLabels = backup
+                throw error
             }
         }
         return cleaned
@@ -1860,81 +1924,93 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func gmailOverrides() -> [String: GmailOverride] {
-        guard let home = homeDir else { return [:] }
-        let url = OutlookAccounts.file(home: home)
-        guard let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let entries = (root["gmail"] as? [String: Any])?["accounts"] as? [[String: Any]] else { return [:] }
-        var found: [String: GmailOverride] = [:]
-        for entry in entries {
-            guard let email = (entry["email"] as? String)?.lowercased(), !email.isEmpty else { continue }
-            let label = (entry["label"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-            let colorIndex = BridgeJSON.intValue(entry["colorIndex"])
-            let hidden = BridgeJSON.boolValue(entry["hidden"]) ?? false
-            found[email] = GmailOverride(label: label, colorIndex: colorIndex, hidden: hidden)
+        lock.withLock {
+            guard let home = homeDir else { return [:] }
+            let url = OutlookAccounts.file(home: home)
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let entries = (root["gmail"] as? [String: Any])?["accounts"] as? [[String: Any]] else { return [:] }
+            var found: [String: GmailOverride] = [:]
+            for entry in entries {
+                guard let email = (entry["email"] as? String)?.lowercased(), !email.isEmpty else { continue }
+                let label = (entry["label"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+                let colorIndex = BridgeJSON.intValue(entry["colorIndex"])
+                let hidden = BridgeJSON.boolValue(entry["hidden"]) ?? false
+                found[email] = GmailOverride(label: label, colorIndex: colorIndex, hidden: hidden)
+            }
+            return found
         }
-        return found
     }
 
     public func setGmailMeta(_ email: String, label: String? = nil, colorIndex: Int? = nil, hidden: Bool? = nil) throws {
-        guard let home = homeDir else { return }
-        try editAccountsJSON(home: home) { root in
-            var gmail = root["gmail"] as? [String: Any] ?? [:]
-            var entries = gmail["accounts"] as? [[String: Any]] ?? []
-            let key = email.lowercased()
-            var index = entries.firstIndex { ($0["email"] as? String)?.lowercased() == key }
-            if index == nil {
-                entries.append(["email": email])
-                index = entries.count - 1
+        try lock.withLock {
+            guard let home = homeDir else { return }
+            try editAccountsJSONLocked(home: home) { root in
+                var gmail = root["gmail"] as? [String: Any] ?? [:]
+                var entries = gmail["accounts"] as? [[String: Any]] ?? []
+                let key = email.lowercased()
+                var index = entries.firstIndex { ($0["email"] as? String)?.lowercased() == key }
+                if index == nil {
+                    entries.append(["email": email])
+                    index = entries.count - 1
+                }
+                if let label { entries[index!]["label"] = label }
+                if let colorIndex { entries[index!]["colorIndex"] = colorIndex }
+                if let hidden { entries[index!]["hidden"] = hidden ? true : nil }
+                gmail["accounts"] = entries
+                root["gmail"] = gmail
             }
-            if let label { entries[index!]["label"] = label }
-            if let colorIndex { entries[index!]["colorIndex"] = colorIndex }
-            if let hidden { entries[index!]["hidden"] = hidden ? true : nil }
-            gmail["accounts"] = entries
-            root["gmail"] = gmail
         }
     }
 
     public func allSignatures() -> [String: String] {
-        guard let home = homeDir else {
-            return lock.withLock { demoSignatures }
-        }
-        let url = OutlookAccounts.file(home: home)
-        guard let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let kept = root["signatures"] as? [String: Any] else { return [:] }
-        var out: [String: String] = [:]
-        for (id, val) in kept {
-            if let s = (val as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
-                out[id.lowercased()] = s
+        lock.withLock {
+            guard let home = homeDir else {
+                return demoSignatures
             }
+            let url = OutlookAccounts.file(home: home)
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let kept = root["signatures"] as? [String: Any] else { return [:] }
+            var out: [String: String] = [:]
+            for (id, val) in kept {
+                if let s = (val as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                    out[id.lowercased()] = s
+                }
+            }
+            return out
         }
-        return out
     }
 
     public func setSignature(_ text: String?, for accountID: String) throws {
         let cleaned = text?.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         let finalText = (cleaned?.isEmpty == false) ? cleaned : nil
-        guard let home = homeDir else {
-            lock.withLock { demoSignatures[accountID.lowercased()] = finalText }
-            return
-        }
-        try editAccountsJSON(home: home) { root in
-            var kept = root["signatures"] as? [String: Any] ?? [:]
-            kept[accountID.lowercased()] = finalText
-            root["signatures"] = kept.isEmpty ? nil : kept
+        try lock.withLock {
+            guard let home = homeDir else {
+                demoSignatures[accountID.lowercased()] = finalText
+                return
+            }
+            try editAccountsJSONLocked(home: home) { root in
+                var kept = root["signatures"] as? [String: Any] ?? [:]
+                kept[accountID.lowercased()] = finalText
+                root["signatures"] = kept.isEmpty ? nil : kept
+            }
         }
     }
 
     /// Reads and atomically rewrites `accounts.json` privately while stripping any stray `"password"` keys (SECURITY.md).
-    private func editAccountsJSON(home: URL, _ mutate: (inout [String: Any]) throws -> Void) throws {
+    /// Caller MUST hold `lock`.
+    private func editAccountsJSONLocked(home: URL, _ mutate: (inout [String: Any]) throws -> Void) throws {
         let url = OutlookAccounts.file(home: home)
         var root: [String: Any] = [:]
-        if let data = try? Data(contentsOf: url), !data.isEmpty {
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw MailError("accounts.json is not a JSON object.")
+        if FileManager.default.fileExists(atPath: url.nativeFilePath) {
+            let data = try Data(contentsOf: url)
+            if !data.isEmpty {
+                guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw MailError("accounts.json is not a JSON object.")
+                }
+                root = obj
             }
-            root = obj
         }
         try mutate(&root)
         // Defense in depth: strip any hand-edited password keys from imap entries on save.

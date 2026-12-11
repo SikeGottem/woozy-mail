@@ -1908,7 +1908,8 @@ export function HomeScreen({
         )}
 
         {/* Active toast stack anchored bottom-center inside Home panel (hidden while a modal overlay is open) */}
-        {!app.settingsOpen &&
+        {!app.ftueOpen &&
+          !app.settingsOpen &&
           !app.accountsModalOpen &&
           !app.shortcutsOpen &&
           !app.commandBarOpen &&

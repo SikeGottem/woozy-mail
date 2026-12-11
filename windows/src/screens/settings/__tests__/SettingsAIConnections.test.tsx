@@ -1,21 +1,33 @@
 // Unit & integration tests for Multi-Provider AI Connections, Two-Role Routing, Jev writer exclusion, strict HTTPS/loopback validation, Credential Manager zero-localStorage guarantee, Gemini OAuth lifecycle & cancel teardown, AI Health Alert banner, and CLI subscriptions.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BridgeClient } from '../../../bridge/client';
-import { AppProvider } from '../../../state/AppContext';
+import { AppProvider, useApp } from '../../../state/AppContext';
 import { ThemeProvider } from '../../../theme/ThemeProvider';
 import { SettingsAIConnectionsCard } from '../SettingsAIConnectionsCard';
 
-function renderAIConnections(client?: BridgeClient) {
+function BootstrapProbe() {
+  const { isBootstrapping } = useApp();
+  return <span data-testid="ai-test-bootstrapped">{isBootstrapping ? 'loading' : 'ready'}</span>;
+}
+
+async function renderAIConnections(client?: BridgeClient) {
   const bridge = client ?? new BridgeClient({ preferredMode: 'demo' });
   const utils = render(
     <ThemeProvider initialThemeId="classic" persist={false}>
       <AppProvider client={bridge}>
+        <BootstrapProbe />
         <SettingsAIConnectionsCard />
       </AppProvider>
     </ThemeProvider>
   );
-  return { ...utils, bridge };
+  // Wait for AppProvider bootstrap, SettingsAIConnectionsCard, and AIWriterPicker async loads to settle inside act()
+  await waitFor(() => {
+    expect(screen.getByTestId('ai-test-bootstrapped').textContent).toBe('ready');
+  });
+  const grid = await screen.findByTestId('ai-provider-grid');
+  await screen.findByTestId('ai-sub-card-claude');
+  return { ...utils, bridge, grid };
 }
 
 afterEach(() => {
@@ -26,9 +38,7 @@ afterEach(() => {
 
 describe('SettingsAIConnectionsCard & Two-Role Routing', () => {
   it('renders all 8+1 provider cards (including LM Studio and Jev System 1) and enforces Jev writer exclusion', async () => {
-    renderAIConnections();
-
-    const grid = await screen.findByTestId('ai-provider-grid');
+    const { grid } = await renderAIConnections();
     for (const id of [
       'gemini',
       'groq',
@@ -72,6 +82,14 @@ describe('SettingsAIConnectionsCard & Two-Role Routing', () => {
     expect(screen.getByRole('option', { name: /Jev/i })).toBeTruthy();
     fireEvent.click(screen.getByRole('option', { name: /Jev/i }));
 
+    // Let async ai.routing.set + ai.configChanged refresh settle cleanly inside act()
+    await waitFor(() => {
+      expect(scannerBtn.textContent).toMatch(/Jev/i);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
     const writerBtn = screen.getByRole('button', { name: /Reasoning Writer role/i });
     fireEvent.click(writerBtn);
     expect(screen.queryByRole('option', { name: /Jev/i })).toBeNull();
@@ -80,9 +98,7 @@ describe('SettingsAIConnectionsCard & Two-Role Routing', () => {
   });
 
   it('saves Groq API key via bridge, reports latency, wipes key input, and NEVER writes secrets to localStorage (BUG-1 & SECURITY.md)', async () => {
-    renderAIConnections();
-
-    const grid = await screen.findByTestId('ai-provider-grid');
+    const { grid } = await renderAIConnections();
     fireEvent.click(within(grid).getByTestId('ai-provider-card-groq'));
 
     const keyInput = screen.getByTestId('ai-api-key-input') as HTMLInputElement;
@@ -106,9 +122,7 @@ describe('SettingsAIConnectionsCard & Two-Role Routing', () => {
   });
 
   it('rejects remote plaintext http:// endpoints while permitting https:// and localhost/127.0.0.1 loopback', async () => {
-    renderAIConnections();
-
-    const grid = await screen.findByTestId('ai-provider-grid');
+    const { grid } = await renderAIConnections();
     fireEvent.click(within(grid).getByTestId('ai-provider-card-customOpenAI'));
 
     const urlInput = screen.getByLabelText('Endpoint Base URL') as HTMLInputElement;
@@ -131,9 +145,7 @@ describe('SettingsAIConnectionsCard & Two-Role Routing', () => {
   });
 
   it('triggers AI Health Alert banner on failed test and dismisses cleanly via ai.health.dismiss', async () => {
-    renderAIConnections();
-
-    const grid = await screen.findByTestId('ai-provider-grid');
+    const { grid } = await renderAIConnections();
     fireEvent.click(within(grid).getByTestId('ai-provider-card-openAI'));
 
     const urlInput = screen.getByLabelText('Endpoint Base URL') as HTMLInputElement;
@@ -152,9 +164,7 @@ describe('SettingsAIConnectionsCard & Two-Role Routing', () => {
 
   it('runs Google Gemini native OAuth, validates accounts.google.com origin, and cancels cleanly on Cancel/unmount (BUG-6)', async () => {
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
-    renderAIConnections();
-
-    const grid = await screen.findByTestId('ai-provider-grid');
+    const { grid } = await renderAIConnections();
     fireEvent.click(within(grid).getByTestId('ai-provider-card-gemini'));
 
     const geminiSection = await screen.findByTestId('gemini-oauth-section');
@@ -180,7 +190,7 @@ describe('SettingsAIConnectionsCard & Two-Role Routing', () => {
   });
 
   it('renders Claude Code, ChatGPT Codex, and Gemini CLI subscription cards with copyable commands', async () => {
-    renderAIConnections();
+    await renderAIConnections();
 
     const picker = await screen.findByTestId('ai-subscriptions-picker');
     expect(within(picker).getByTestId('ai-sub-card-claude')).toBeTruthy();

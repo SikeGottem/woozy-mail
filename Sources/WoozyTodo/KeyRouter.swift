@@ -26,7 +26,7 @@ final class KeyRouter {
         let key = KeyInput(code: event.keyCode, command: flags.contains(.command), option: flags.contains(.option), isRepeat: event.isARepeat,
                            shift: flags.contains(.shift))
         // Typing on a sticky is his: no panel shortcut runs, and Return, arrows and Tab go to the text.
-        if let editor, editor is StickyTextView || editor.delegate is TaskStickyTextField {
+        if let editor, editor is StickyTextView || (editor.delegate as AnyObject) is TaskStickyTextField {
             return apply(routeStickyKey(key, hasMarkedText: editor.hasMarkedText(), singleLine: !(editor is StickyTextView)), event)
         }
         let context = KeyContext(hasMarkedText: editor?.hasMarkedText() ?? false,

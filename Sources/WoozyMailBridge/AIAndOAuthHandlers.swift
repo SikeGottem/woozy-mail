@@ -1263,7 +1263,7 @@ extension BridgeServer {
                     "status": .string("connected"),
                     "detail": .string("Claude Pro"),
                     "authMode": .string("cli"),
-                    "executablePath": .string("/usr/local/bin/claude"),
+                    "executablePath": .string(Self.demoCLIExecutablePath(for: .claude)),
                     "signInCommand": .string(AISubscriptionProvider.claude.signInCommand),
                     "installCommand": .string(Self.platformInstallCommand(for: .claude)),
                     "selected": .bool(selected == "claudeWhenAvailable"),
@@ -1277,7 +1277,7 @@ extension BridgeServer {
                     "status": .string("connected"),
                     "detail": .string("ChatGPT Plus"),
                     "authMode": .string("cli"),
-                    "executablePath": .string("/usr/local/bin/codex"),
+                    "executablePath": .string(Self.demoCLIExecutablePath(for: .codex)),
                     "signInCommand": .string(AISubscriptionProvider.codex.signInCommand),
                     "installCommand": .string(Self.platformInstallCommand(for: .codex)),
                     "selected": .bool(selected == "codexWhenAvailable"),
@@ -1404,7 +1404,7 @@ extension BridgeServer {
                 "installCommand": .string(Self.platformInstallCommand(for: provider)),
                 "installed": .bool(true),
                 "argv": .array((provider == .claude ? ["auth", "login"] : ["login"]).map(AnyCodable.string)),
-                "executablePath": .string("/usr/local/bin/\(provider.cliName)"),
+                "executablePath": .string(Self.demoCLIExecutablePath(for: provider)),
                 "scriptPath": .null,
             ])
         }
@@ -1449,6 +1449,18 @@ extension BridgeServer {
         }
         #else
         return provider.installCommand
+        #endif
+    }
+
+    private static func demoCLIExecutablePath(for provider: AISubscriptionProvider) -> String {
+        #if os(Windows)
+        switch provider {
+        case .claude: "C:\\Users\\demo\\AppData\\Local\\Programs\\claude\\claude.exe"
+        case .codex: "C:\\Users\\demo\\AppData\\Roaming\\npm\\codex.cmd"
+        case .gemini: "C:\\Users\\demo\\AppData\\Roaming\\npm\\gemini.cmd"
+        }
+        #else
+        return "/usr/local/bin/\(provider.cliName)"
         #endif
     }
 
@@ -1786,17 +1798,20 @@ extension BridgeServer {
     }
 
     func handleFTUEUpdate(_ params: [String: AnyCodable]) throws -> AnyCodable {
-        _ = try settings.updateSettings(preferences: nil, appearance: nil, ui: nil, ftue: params)
+        let outcome = try settings.updateSettings(preferences: nil, appearance: nil, ui: nil, ftue: params)
+        emitSettingsUpdated(changedKeys: outcome.changedKeys.isEmpty ? ["ftue"] : Array(outcome.changedKeys))
         return settings.getFTUE().toAnyCodable()
     }
 
     func handleFTUEComplete() throws -> AnyCodable {
         let state = try settings.completeFTUE()
+        emitSettingsUpdated(changedKeys: ["ftue", "ftueCompleted", "ftueStep"])
         return state.toAnyCodable()
     }
 
     func handleFTUEReset() throws -> AnyCodable {
         let state = try settings.resetFTUE()
+        emitSettingsUpdated(changedKeys: ["ftue", "ftueCompleted", "ftueStep"])
         return state.toAnyCodable()
     }
 

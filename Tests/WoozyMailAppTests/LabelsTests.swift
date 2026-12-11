@@ -200,7 +200,7 @@ private func row(_ id: String, kind: BriefKind? = nil, bulk: Bool = false, repli
     // No account at all is a first launch, not a fault: it is welcomed, and the line still names what is missing.
     #expect(inboxHeadline(none).headline == "Welcome to Woozy Mail.")
     #expect(inboxHeadline(none).subline == "One step left: connect your mail.")
-    #expect(statusItems(none, now: sydney()).contains { $0.tone == .error && $0.text.contains("Google") })
+    #expect(statusItems(none, now: sydney()).contains { $0.tone == .warn && $0.action == .openAccounts && $0.text.contains("Google") })
 }
 
 @Test func gmailLabelsAndColoursCanBeOverridden() throws {

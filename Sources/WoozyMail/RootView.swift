@@ -21,6 +21,7 @@ struct RootView: View {
             // The time words read Settings' clock choice outside SwiftUI: a change draws every screen again, with the new words.
             .id(model.preferences.clock)
             .overlay { SetupCard(model: model) }
+            .overlay(alignment: .bottom) { ToastOverlayView(model: model, reduceMotion: reduceMotion) }
             .inked()
             .environment(\.theme, model.themeID)
             .environment(\.accentHex, model.accentHex)
@@ -73,7 +74,6 @@ private struct RootBody: View {
                     if compact {
                         WeekSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                             .background(SheetFill().ignoresSafeArea())
-                            .overlay(alignment: .bottom) { toastLayer }
                     } else {
                         HStack(alignment: .top, spacing: 0) {
                             CalendarColumn(model: model)
@@ -88,11 +88,9 @@ private struct RootBody: View {
                     if model.screen == .inbox && !model.compose.isOpen {
                         ListColumn(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                             .floodPane()
-                            .overlay(alignment: .bottom) { toastLayer }
                     } else {
                         ReadingPane(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                             .background(SheetFill().ignoresSafeArea())
-                            .overlay(alignment: .bottom) { toastLayer }
                     }
                 } else {
                     HStack(alignment: .top, spacing: 0) {
@@ -234,7 +232,7 @@ private struct RootBody: View {
             .frame(maxHeight: .infinity, alignment: .top)
             .floodPane()
             if email > 0 {
-                onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top), toasts: mail)
+                onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
                     .frame(width: email)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .leading)))
             }
@@ -247,7 +245,7 @@ private struct RootBody: View {
                         WeekSheet(model: model, shared: model.emailBesideShown).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                             .transition(.opacity)
                     }
-                }, toasts: !mail)
+                })
                 .frame(width: calendar)
             }
         }
@@ -262,7 +260,6 @@ private struct RootBody: View {
         if compact {
             TasksSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(SheetFill().ignoresSafeArea())
-                .overlay(alignment: .bottom) { toastLayer }
         } else {
             HStack(alignment: .top, spacing: 0) {
                 ProjectsColumn(model: model.projects)
@@ -278,11 +275,9 @@ private struct RootBody: View {
     private static let sheetGap: CGFloat = 8
     private var sheet: RoundedRectangle { RoundedRectangle(cornerRadius: ink.radius.sheet, style: .continuous) }
 
-    /// Lays a pane on the white sheet: rounded, a hair of shadow, running up into the title bar, with the toast under it.
-    private func onSheet(_ pane: some View, toasts: Bool = true) -> some View {
+    /// Lays a pane on the white sheet: rounded, a hair of shadow, running up into the title bar.
+    private func onSheet(_ pane: some View) -> some View {
         pane
-            // The toast belongs to what the sheet shows, so it centres under the sheet in use.
-            .overlay(alignment: .bottom) { if toasts { toastLayer } }
             .mask { sheet.fill(.black).padding(.top, Self.sheetGap).ignoresSafeArea(edges: .top) }
             .overlay {
                 // A sheet whose edge is drawn line work keeps it over strips that cover the sheet (a toolbar, the tasks list).
@@ -326,11 +321,6 @@ private struct RootBody: View {
         }
         .animation(Moves.snappy(reduce: reduceMotion), value: model.commandOpen)
         .animation(Moves.snappy(reduce: reduceMotion), value: model.keysOpen)
-    }
-
-    /// The toasts, isolated in a child view so showing/dismissing a toast never invalidates `RootBody`.
-    private var toastLayer: some View {
-        ToastOverlayView(model: model, reduceMotion: reduceMotion)
     }
 }
 

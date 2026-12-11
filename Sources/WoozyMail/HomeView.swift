@@ -39,9 +39,6 @@ struct HomeScreen: View {
         .padding(.leading, railed ? 0 : Self.gap)
         .padding([.trailing, .bottom], Self.gap)
         .ignoresSafeArea(edges: .top)
-        .overlay(alignment: .bottom) {
-            ToastOverlayView(model: model, reduceMotion: reduceMotion, bottomPadding: Space.xl + Self.gap)
-        }
     }
 
     // MARK: Wide: three columns
