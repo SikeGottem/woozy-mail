@@ -1,0 +1,476 @@
+# macOS continuous verification, packaging smoke test, and signed/notarized draft release workflow for Woozy Mail.
+name: macOS Build, Test & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+      - "!windows-v*"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "Sources/**"
+      - "Tests/**"
+      - "Assets/**"
+      - "Scripts/**"
+      - "packaging/**"
+      - "Package.swift"
+      - "Package.resolved"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Build signed/notarized macOS assets and attach to a Draft GitHub Release"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Optional tag override for workflow_dispatch (defaults to v<VERSION> from Scripts/version.sh)"
+        required: false
+        default: ""
+        type: string
+      upload_unsigned_artifact:
+        description: "Upload clearly labeled UNSIGNED CI artifact if signing/notarization secrets are absent"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  verify:
+    name: Verify, Test & Package Smoke (macOS 26 arm64)
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Print macOS, Xcode & Swift environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Run static script, plist, lockstep & packaging self-tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n Scripts/*.sh
+          plutil -lint Scripts/entitlements/*.entitlements
+          node Scripts/sync-version.mjs --check
+          Scripts/test-mac-packaging.sh
+
+      - name: Cache SwiftPM dependencies and build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-arm64-swiftpm-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-arm64-swiftpm-
+
+      - name: Run full macOS Swift test suite (all 14 targets) and WoozyMailCheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift test
+          swift build --product WoozyMailBridge
+          swift build --product WoozyMailCheck
+          BIN_DIR="$(swift build --show-bin-path)"
+          WOOZY_MAIL_BRIDGE_PATH="$BIN_DIR/WoozyMailBridge" "$BIN_DIR/WoozyMailCheck"
+
+      - name: Ad-hoc packaging smoke test & dist audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          WOOZY_ADHOC_SIGN=1 WOOZY_SKIP_GOOGLE_OAUTH=1 WOOZY_DMG_HEADLESS=1 Scripts/make-dmg.sh
+          Scripts/test-mac-packaging.sh --verify-dist
+
+      - name: Upload CI-only UNSIGNED ad-hoc smoke artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: woozy-mail-macos-UNSIGNED-adhoc-${{ github.sha }}
+          path: dist/Woozy-Mail-*.dmg
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Signed & Notarized macOS Draft Release
+    needs: verify
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/windows-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: macos-release
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Cache SwiftPM dependencies and build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-arm64-swiftpm-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-arm64-swiftpm-
+
+      - name: Preflight signing & notarization secrets (graceful fallback if absent)
+        id: preflight
+        shell: bash
+        env:
+          HAS_CERT_P12: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+          HAS_CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          HAS_SIGN_ID: ${{ secrets.MACOS_SIGN_IDENTITY != '' }}
+          HAS_NOTARY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 != '' }}
+          HAS_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID != '' }}
+          HAS_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
+          HAS_APPLE_TEAM: ${{ secrets.APPLE_TEAM_ID != '' }}
+          HAS_APPLE_PASS: ${{ secrets.APPLE_APP_PASSWORD != '' }}
+          HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+          HAS_GOOGLE_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID != '' }}
+          HAS_GOOGLE_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          source Scripts/version.sh
+
+          RELEASE_TAG="v${VERSION}"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RELEASE_TAG="$REF_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+          fi
+
+          MISSING=()
+          HAS_SIGNING="false"
+          if [[ "$HAS_CERT_P12" == "true" && "$HAS_CERT_PASS" == "true" && "$HAS_SIGN_ID" == "true" ]]; then
+            HAS_SIGNING="true"
+          else
+            [[ "$HAS_CERT_P12" != "true" ]] && MISSING+=("MACOS_CERT_P12_BASE64")
+            [[ "$HAS_CERT_PASS" != "true" ]] && MISSING+=("MACOS_CERT_PASSWORD")
+            [[ "$HAS_SIGN_ID" != "true" ]] && MISSING+=("MACOS_SIGN_IDENTITY")
+          fi
+
+          NOTARY_MODE="none"
+          if [[ "$HAS_NOTARY_P8" == "true" && "$HAS_NOTARY_KEY_ID" == "true" && "$HAS_NOTARY_ISSUER" == "true" ]]; then
+            NOTARY_MODE="api_key"
+          elif [[ "$HAS_APPLE_ID" == "true" && "$HAS_APPLE_TEAM" == "true" && "$HAS_APPLE_PASS" == "true" ]]; then
+            NOTARY_MODE="apple_id"
+          else
+            MISSING+=("APPLE_NOTARY_KEY_P8_BASE64 + APPLE_NOTARY_KEY_ID + APPLE_NOTARY_ISSUER_ID (or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD)")
+          fi
+
+          CAN_RELEASE="false"
+          if [[ "$HAS_SIGNING" == "true" && "$NOTARY_MODE" != "none" ]]; then
+            CAN_RELEASE="true"
+          else
+            MISSING_STR="$(printf '%s, ' "${MISSING[@]}")"
+            MISSING_STR="${MISSING_STR%, }"
+            echo "::notice::macOS release signing/notarization skipped because required secrets are missing: ${MISSING_STR}. No GitHub Release or appcast.xml will be created or modified."
+            {
+              echo "## macOS Signed Release Skipped (Secrets Not Configured)"
+              echo
+              echo "- **Version:** \`v${VERSION}\` (build \`${BUILD}\`)"
+              echo "- **Missing secrets:** ${MISSING_STR}"
+              echo "- **Action taken:** Did **not** create/edit any GitHub Release or \`appcast.xml\` so users never receive a Gatekeeper-blocked unsigned release."
+              echo "- See \`RELEASING.md\` for the GitHub Secrets setup table."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          {
+            echo "can_release=${CAN_RELEASE}"
+            echo "notary_mode=${NOTARY_MODE}"
+            echo "has_sparkle_key=${HAS_SPARKLE_KEY}"
+            echo "has_google_oauth=$([[ "$HAS_GOOGLE_ID" == "true" ]] && echo true || echo false)"
+            echo "version=${VERSION}"
+            echo "build=${BUILD}"
+            echo "release_tag=${RELEASE_TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build fallback UNSIGNED workflow artifact only (when secrets are absent)
+        if: ${{ steps.preflight.outputs.can_release != 'true' && (github.event_name != 'workflow_dispatch' || inputs.upload_unsigned_artifact != false) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          WOOZY_ADHOC_SIGN=1 WOOZY_SKIP_GOOGLE_OAUTH=1 WOOZY_DMG_HEADLESS=1 Scripts/make-dmg.sh
+
+      - name: Upload UNSIGNED workflow artifact only (never attached to GitHub Release)
+        if: ${{ steps.preflight.outputs.can_release != 'true' && (github.event_name != 'workflow_dispatch' || inputs.upload_unsigned_artifact != false) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: woozy-mail-macos-UNSIGNED-adhoc-v${{ steps.preflight.outputs.version }}
+          path: dist/Woozy-Mail-*.dmg
+          retention-days: 14
+
+      - name: Validate tag, version lockstep & Mac-Windows parity
+        if: ${{ steps.preflight.outputs.can_release == 'true' }}
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.preflight.outputs.release_tag }}
+          VERSION: ${{ steps.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: invalid release tag '${RELEASE_TAG}' (must match ^vX.Y.Z$)." >&2
+            exit 1
+          fi
+          if [[ "$RELEASE_TAG" != "v${VERSION}" ]]; then
+            echo "error: release tag '${RELEASE_TAG}' does not match Scripts/version.sh ('v${VERSION}'); refusing to diverge from appcast.xml." >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "push" && "$REF_NAME" != "v${VERSION}" ]]; then
+            echo "error: pushed tag '${REF_NAME}' does not match Scripts/version.sh ('v${VERSION}')." >&2
+            exit 1
+          fi
+          node Scripts/sync-version.mjs --check
+          node Scripts/check-parity.mjs
+
+      - name: Set up ephemeral locked Keychain & Apple Notary credentials
+        if: ${{ steps.preflight.outputs.can_release == 'true' }}
+        shell: bash
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_MODE: ${{ steps.preflight.outputs.notary_mode }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          KEYCHAIN_PATH="${RUNNER_TEMP}/woozy-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          echo "::add-mask::${KEYCHAIN_PASSWORD}"
+          echo "WOOZY_KEYCHAIN_PATH=${KEYCHAIN_PATH}" >> "$GITHUB_ENV"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          # Prepend ephemeral keychain and make it default for codesign & notarytool.
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r line; do
+            cleaned="$(sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//' <<<"$line")"
+            [[ -n "$cleaned" ]] && EXISTING_KEYCHAINS+=("$cleaned")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" ${EXISTING_KEYCHAINS[@]+"${EXISTING_KEYCHAINS[@]}"}
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+
+          CERT_P12="${RUNNER_TEMP}/cert.p12"
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$CERT_P12"
+          security import "$CERT_P12" \
+            -k "$KEYCHAIN_PATH" \
+            -P "$MACOS_CERT_PASSWORD" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+          rm -f "$CERT_P12"
+
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "$KEYCHAIN_PASSWORD" \
+            "$KEYCHAIN_PATH"
+
+          if ! security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep -q "Developer ID Application:"; then
+            echo "error: no valid Developer ID Application identity imported into ephemeral Keychain." >&2
+            exit 1
+          fi
+
+          if [[ "$NOTARY_MODE" == "api_key" ]]; then
+            NOTARY_P8="${RUNNER_TEMP}/notary-key.p8"
+            printf '%s' "$APPLE_NOTARY_KEY_P8_BASE64" | base64 --decode > "$NOTARY_P8"
+            chmod 600 "$NOTARY_P8"
+            xcrun notarytool store-credentials "woozy-notary" \
+              --key "$NOTARY_P8" \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --keychain "$KEYCHAIN_PATH"
+            rm -f "$NOTARY_P8"
+          else
+            xcrun notarytool store-credentials "woozy-notary" \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --keychain "$KEYCHAIN_PATH"
+          fi
+
+      - name: Build, Developer ID sign, notarize, staple & package release
+        if: ${{ steps.preflight.outputs.can_release == 'true' }}
+        shell: bash
+        env:
+          WOOZY_CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          WOOZY_NOTARY_PROFILE: woozy-notary
+          WOOZY_REQUIRE_DEVELOPER_ID: "1"
+          WOOZY_NOTARIZE: "1"
+          WOOZY_DMG_HEADLESS: "1"
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          WOOZY_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          WOOZY_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          HAS_GOOGLE_OAUTH: ${{ steps.preflight.outputs.has_google_oauth }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_GOOGLE_OAUTH" != "true" ]]; then
+            export WOOZY_SKIP_GOOGLE_OAUTH=1
+          fi
+          Scripts/release.sh --ci
+
+      - name: Independent post-notarization verification (.app, helper, .dmg, Sparkle .zip, appcast.xml)
+        if: ${{ steps.preflight.outputs.can_release == 'true' }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.preflight.outputs.version }}
+          HAS_SPARKLE_KEY: ${{ steps.preflight.outputs.has_sparkle_key }}
+        run: |
+          set -euo pipefail
+          APP="dist/Woozy Mail.app"
+          HELPER="$APP/Contents/Helpers/Woozy Todo.app"
+          DMG="dist/Woozy-Mail-${VERSION}.dmg"
+          ZIP="dist/Woozy-Mail-${VERSION}.zip"
+          APPCAST="dist/appcast.xml"
+
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          APP_INFO="$(codesign -dvv "$APP" 2>&1)"
+          grep -q "^Authority=Developer ID Application:" <<<"$APP_INFO"
+          grep -Eq "flags=.*runtime" <<<"$APP_INFO"
+          grep -q "^Timestamp=" <<<"$APP_INFO"
+          xcrun stapler validate "$APP"
+          spctl -a -vvv -t exec "$APP"
+
+          codesign --verify --strict --verbose=2 "$HELPER"
+          HELPER_INFO="$(codesign -dvv "$HELPER" 2>&1)"
+          grep -q "^Authority=Developer ID Application:" <<<"$HELPER_INFO"
+          grep -Eq "flags=.*runtime" <<<"$HELPER_INFO"
+          grep -q "^Timestamp=" <<<"$HELPER_INFO"
+          spctl -a -vvv -t exec "$HELPER"
+
+          hdiutil verify "$DMG"
+          codesign --verify --verbose=2 "$DMG"
+          DMG_INFO="$(codesign -dvv "$DMG" 2>&1)"
+          grep -q "^Authority=Developer ID Application:" <<<"$DMG_INFO"
+          grep -q "^Timestamp=" <<<"$DMG_INFO"
+          xcrun stapler validate "$DMG"
+          spctl -a -vvv -t open --context context:primary-signature "$DMG"
+
+          VERIFY_DIR="${RUNNER_TEMP}/verify-zip"
+          rm -rf "$VERIFY_DIR"
+          mkdir -p "$VERIFY_DIR"
+          ditto -x -k "$ZIP" "$VERIFY_DIR"
+          codesign --verify --deep --strict "$VERIFY_DIR/Woozy Mail.app"
+          xcrun stapler validate "$VERIFY_DIR/Woozy Mail.app"
+          spctl -a -vvv -t exec "$VERIFY_DIR/Woozy Mail.app"
+          rm -rf "$VERIFY_DIR"
+
+          if [[ "$HAS_SPARKLE_KEY" == "true" ]]; then
+            test -f "$APPCAST"
+            xmllint --noout "$APPCAST"
+          else
+            echo "::warning::SPARKLE_ED_PRIVATE_KEY was unset; appcast.xml was not generated."
+          fi
+
+      - name: Attach whitelisted macOS assets to Draft GitHub Release
+        if: ${{ steps.preflight.outputs.can_release == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.preflight.outputs.release_tag }}
+          VERSION: ${{ steps.preflight.outputs.version }}
+          GIT_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            "dist/Woozy-Mail-${VERSION}.dmg"
+            "dist/Woozy-Mail-${VERSION}.zip"
+            "dist/Woozy-Mail-${VERSION}-macos.sha256"
+          )
+          if [[ -f "dist/appcast.xml" ]]; then
+            ASSETS+=("dist/appcast.xml")
+          fi
+          for asset in "${ASSETS[@]}"; do
+            if [[ ! -f "$asset" ]]; then
+              echo "error: expected release asset missing: $asset" >&2
+              exit 1
+            fi
+          done
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO" --clobber
+            ACTION="Uploaded whitelisted macOS assets to existing release \`${TAG}\`."
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --repo "$REPO" \
+              --draft \
+              --target "$GIT_SHA" \
+              --title "Woozy Mail ${VERSION}" \
+              --notes "Signed and notarized macOS release ${VERSION}. Publish this draft release to activate Sparkle auto-updates and automatically trigger Windows installer packaging."
+            ACTION="Created **DRAFT** release \`${TAG}\` with signed & notarized macOS assets."
+          fi
+
+          DMG_SHA256="$(shasum -a 256 "dist/Woozy-Mail-${VERSION}.dmg" | awk '{print $1}')"
+          {
+            echo "## macOS Signed & Notarized Release Ready"
+            echo
+            echo "- ${ACTION}"
+            echo "- **DMG SHA-256:** \`${DMG_SHA256}\`"
+            echo "- **Next step:** Review and publish the draft release (GitHub UI or \`gh release edit ${TAG} --draft=false\`) to make \`appcast.xml\` live and trigger \`.github/workflows/windows.yml\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up ephemeral Keychain & temporary signing material
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${WOOZY_KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "$WOOZY_KEYCHAIN_PATH" 2>/dev/null || true
+          fi
+          if [[ -f "$HOME/Library/Keychains/login.keychain-db" ]]; then
+            security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null || true
+            security default-keychain -d user -s "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null || true
+          fi
+          rm -rf \
+            "${RUNNER_TEMP}/cert.p12" \
+            "${RUNNER_TEMP}/notary-key.p8" \
+            "${RUNNER_TEMP}/woozy-signing.keychain-db" \
+            "${RUNNER_TEMP}/woozy-signing.keychain-db"* \
+            "${RUNNER_TEMP}/verify-zip"

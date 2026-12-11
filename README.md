@@ -27,26 +27,54 @@ colours. Settings' **Opens on** can start the app on Mail, Calendar, Tasks or wh
 
 ## Download
 
-1. Get `Woozy-Mail-<version>.dmg` from the [latest release](https://github.com/SikeGottem/woozy-mail/releases/latest).
-2. Open it and drag **Woozy Mail** onto **Applications**.
-3. Open Woozy Mail from Applications. macOS will refuse the first time, because the app is not signed with a paid Apple
-   developer account. Open **System Settings > Privacy & Security**, scroll down to the line about Woozy Mail, and click
-   **Open Anyway**. You only do this once.
+**System requirements:** Apple silicon (`arm64`) Mac running **macOS 26 (Tahoe)** with **Apple Intelligence turned on** (**System Settings > Apple Intelligence & Siri**). That on-device model reads your mail locally — no email leaves your Mac.
 
-You need a Mac with Apple silicon on **macOS 26**, with **Apple Intelligence turned on** (System Settings > Apple
-Intelligence & Siri). That is the model that reads your mail, and it does so on your Mac: no email leaves it.
+### Recommended (signed & notarized release)
 
-To see it before connecting anything, click **Look around with sample mail** on the first screen. That opens the app
-on made-up mail. Quit and reopen it to come back.
+1. Download `Woozy-Mail-<version>.dmg` from the [latest release](https://github.com/SikeGottem/woozy-mail/releases/latest).
+2. Open the disk image and drag **Woozy Mail** into **Applications**.
+   - **Do not double-click Woozy Mail directly inside the mounted DMG.** Launching from a read-only disk image triggers macOS App Translocation, which prevents ejecting the DMG and breaks automatic Sparkle updates.
+3. Open **Woozy Mail** from **Applications** — Developer-ID-signed and Apple-notarized releases open cleanly with no Gatekeeper warning.
+4. *(Once Developer-ID-signed releases are published to the Homebrew tap)* you can also install via Homebrew Cask (template in [`packaging/homebrew/woozy-mail.rb`](packaging/homebrew/woozy-mail.rb)):
+   ```sh
+   brew install --cask SikeGottem/tap/woozy-mail
+   ```
+
+### Installing an unsigned / ad-hoc build (macOS 15 Sequoia / macOS 26 Tahoe)
+
+Earlier releases (`v0.14.3` and before) or local ad-hoc test builds are not signed with an Apple Developer ID certificate. After dragging **Woozy Mail** into **Applications**, macOS Gatekeeper may show one of two dialogs:
+
+- **"Apple could not verify 'Woozy Mail' is free of malware…"**
+  1. Click **Done** (never **Move to Bin**).
+  2. Open **System Settings > Privacy & Security**, scroll down to the line about **Woozy Mail**, and click **Open Anyway**.
+- **"Woozy Mail is damaged and can't be opened. You should move it to the Bin."** *(common on Apple silicon with ad-hoc-signed bundles; **Open Anyway** does not appear)*
+  1. Click **Cancel** (never **Move to Bin**).
+  2. Verify the DMG's SHA-256 checksum against the release page, make sure **Woozy Mail.app** is in `/Applications`, and either:
+     - **Build locally from source (recommended, zero Gatekeeper prompts):**
+       ```sh
+       Scripts/install.sh --open
+       ```
+     - **Install the verified DMG with the helper script:**
+       ```sh
+       Scripts/install.sh --dmg ~/Downloads/Woozy-Mail-<version>.dmg --sha256 <sha256> --allow-adhoc --open
+       ```
+     - **Or clear quarantine strictly on that single app bundle** (this also clears the embedded `Contents/Helpers/Woozy Todo.app` helper):
+       ```sh
+       xattr -dr com.apple.quarantine "/Applications/Woozy Mail.app"
+       ```
+
+> **Security note:** Never disable Gatekeeper globally (`spctl --master-disable` is never needed and leaves your Mac unprotected).
+
+To see the app before connecting anything, click **Look around with sample mail** on the first screen. That opens the app on made-up mail. Quit and reopen it to come back.
 
 ## Updates
 
 Woozy Mail checks for a new version each time it opens and every hour while it is open, and asks before installing it. To look straight away, use
-**Woozy Mail > Check for updates…**. Updates are signed, and the app refuses one that is not signed with the key it
+**Woozy Mail > Check for updates…**. Updates are signed with an EdDSA key, and the app refuses any update that is not signed with the key it
 was built with.
 
-Version 0.1.0 cannot update itself. If you have it, download the newest disk image by hand once, as above; from then
-on updates come by themselves.
+- **Upgrading from an ad-hoc build (`v0.14.3` or earlier) to a Developer-ID-signed release:** Sparkle 2 enforces strict code-signing continuity, so moving from an ad-hoc build to the first Developer-ID-signed & notarized release requires a one-time manual DMG drag into **Applications**. From then on, automatic updates work normally.
+- **Version 0.1.0** cannot update itself; download the newest disk image by hand once, as above.
 
 ## First launch
 
@@ -57,7 +85,7 @@ lines on how you write. Drafts are written to sound like that and signed that wa
 ## Settings
 
 **Woozy Mail > Settings…** (Command-comma, or the gear at the bottom of the rail) has a tab for each part: **General**
-(where the app opens, Home, whether Calendar and Tasks are places at all and whether the rail lists projects, the Dock badge, the to-do bar, 12 or 24-hour times, the daily update check), **Accounts**
+(where the app opens, Home, whether Calendar and Tasks are places at all and whether the rail lists projects, the Dock badge, the to-do bar, 12 or 24-hour times, the hourly update check), **Accounts**
 (the accounts themselves, as in Mail Accounts, and which one new emails are sent from), **Mail** (how long Undo send and
 Undo last, whom Reply goes to, whether opening an email marks it read, pictures from the web, designed emails as plain
 text, what comes after archiving, how often new mail is checked, the list's opening filter and receipts fold, its second
@@ -70,30 +98,25 @@ wait for **Save**. **Reset this tab** puts a tab's choices back as they came.
 
 ## Connect your Gmail
 
-Woozy Mail reads and sends Gmail through [gog](https://github.com/openclaw/gogcli), a free command-line tool. This is
-the one part that takes a few minutes, and it is done in Terminal.
+### Native one-click sign-in (recommended)
 
-1. Install [Homebrew](https://brew.sh) if you don't have it, then gog:
+Woozy Mail signs in directly to Gmail and Google Calendar using native **OAuth 2.0 with PKCE**:
 
+1. Open **Woozy Mail > Mail Accounts…** (or **Settings > Accounts**), pick **Gmail**, and click **Continue with Google**.
+2. Sign in on Google's own page in your browser and allow Gmail and Calendar access.
+3. Your inbox and Google Calendar appear immediately with no relaunch.
+
+Your Google refresh token is stored only in your macOS login Keychain (`com.woozy.mail.google`); access tokens stay in memory only and never touch disk files or logs (see [SECURITY.md](SECURITY.md)). If you built the app yourself without an embedded Google Desktop OAuth client, the window lets you import a Google Cloud Desktop client JSON once (or place it at gitignored `Scripts/google-oauth.local.json` before packaging).
+
+### Legacy / optional `gog` CLI fallback
+
+If you already use [gog](https://github.com/openclaw/gogcli) on your Mac, existing `gog` sign-ins remain supported as a migration fallback:
+
+1. Install [Homebrew](https://brew.sh) and `gog`:
    ```sh
    brew install openclaw/tap/gogcli
    ```
-
-2. gog signs in with a Google sign-in key of your own. In a
-   [Google Cloud project](https://console.cloud.google.com/auth/clients), create an OAuth client of the type
-   **Desktop app**, turn on the Gmail API and the Google Calendar API for the project, and download the client's JSON
-   file. gog's own [README](https://github.com/openclaw/gogcli#readme) walks through this. Then hand the file to gog:
-
-   ```sh
-   gog auth credentials set ~/Downloads/client_secret_*.json
-   ```
-
-3. In Woozy Mail, open **Woozy Mail > Mail Accounts…**, pick **Gmail**, type your address and click
-   **Add Gmail account**. Your browser opens on Google's own sign-in page; sign in there. (This runs
-   `gog auth add you@gmail.com --services gmail,calendar` for you; typing that in Terminal does the same.) Your inbox
-   appears without a relaunch, and your Google Calendar with it.
-
-Your Google password and tokens stay with gog and Google; Woozy Mail never sees them.
+2. Create a Google Cloud Desktop OAuth client (with Gmail API and Google Calendar API enabled), register its JSON with `gog auth credentials set ~/Downloads/client_secret_*.json`, and run `gog auth add you@gmail.com --services gmail,calendar`.
 
 ## Connect more accounts
 
@@ -252,7 +275,7 @@ words after "sounds like", used by the small on-device model) and the full `styl
 
 - **Times follow your Mac's time zone**, and move with it when you travel. The to-do bar's own task list still works in
   Sydney time, as its task engine does.
-- **The app is not signed by Apple**, which is why the first open needs the step above.
+- **Code signing & Gatekeeper:** Releases signed with a Developer ID Application certificate and notarized by Apple open cleanly out of the box. Earlier ad-hoc releases (`v0.14.3` and before) or local dev builds need the ad-hoc steps in [Download](#download) above (or a local build via `Scripts/install.sh`).
 - **Only the newest 50 inbox threads** per account are fetched. Older ones are still in Gmail, and the footer says how many.
 - **Reply drafts are a starting point.** The on-device model is small. Read a draft before you send it; the card says
   what it was written to say.
@@ -271,9 +294,12 @@ swift build
 swift test
 swift run WoozyMail --demo     # made-up mail, nothing connected
 swift run WoozyMail            # the live app: your real accounts
+Scripts/install.sh --open      # build from source & install cleanly to /Applications (zero Gatekeeper prompts)
 Scripts/package-app.sh         # dist/Woozy Mail.app
 Scripts/make-dmg.sh            # dist/Woozy-Mail-<version>.dmg
-Scripts/release.sh 0.2.1 3     # a release's files; see RELEASING.md
+Scripts/doctor-release.sh      # preflight check for Developer ID cert, notarytool, Sparkle key & parity
+Scripts/test-mac-packaging.sh  # hermetic packaging & security-invariant self-tests
+Scripts/release.sh 0.14.4 31   # signed, notarized & verified release files; see RELEASING.md
 ```
 
 The version is set in `Scripts/version.sh`.
