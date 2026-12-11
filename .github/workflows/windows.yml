@@ -121,7 +121,19 @@ jobs:
           swift build --build-tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $testTargets = @(
+          $failed = New-Object System.Collections.Generic.List[string]
+
+          # Run all XCTest suites (WoozyTodoCoreTests) without --filter so SwiftPM does not expand 600+ test names past
+          # Windows's 32,767-character CreateProcessW command-line limit (ERROR_FILENAME_EXCED_RANGE / Win32 206).
+          Write-Host "=== Testing XCTest suites (WoozyTodoCoreTests) ==="
+          $global:LASTEXITCODE = 0
+          swift test --skip-build --enable-xctest --disable-swift-testing --no-parallel
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::XCTest suites failed (exit $LASTEXITCODE)"
+            $failed.Add("WoozyTodoCoreTests (XCTest)")
+          }
+
+          $swiftTestingTargets = @(
             "WoozyMailCoreTests",
             "WoozyMailGmailTests",
             "WoozyMailOutlookTests",
@@ -132,14 +144,12 @@ jobs:
             "WoozyMailEventsTests",
             "WoozyMailTodoTests",
             "WoozyMailServiceTests",
-            "WoozyTodoCoreTests",
             "WoozyMailBridgeTests"
           )
-          $failed = New-Object System.Collections.Generic.List[string]
-          foreach ($target in $testTargets) {
+          foreach ($target in $swiftTestingTargets) {
             Write-Host "=== Testing $target ==="
             $global:LASTEXITCODE = 0
-            swift test --skip-build --no-parallel --filter "^${target}\."
+            swift test --skip-build --disable-xctest --enable-swift-testing --no-parallel --filter "^${target}\."
             if ($LASTEXITCODE -ne 0) {
               Write-Host "::error::Test target failed: $target (exit $LASTEXITCODE)"
               $failed.Add($target)
@@ -447,9 +457,14 @@ jobs:
           '@
 
           $assetPaths = @($files | ForEach-Object { $_.FullName })
+          $prevEAP = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
           $global:LASTEXITCODE = 0
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
+          & gh release view $tag > $null 2>&1
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEAP
+          $global:LASTEXITCODE = 0
+          if ($releaseExists) {
             gh release upload $tag @assetPaths --clobber
           } else {
             gh release create $tag @assetPaths `
