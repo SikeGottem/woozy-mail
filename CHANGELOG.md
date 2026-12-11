@@ -1,6 +1,12 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.14.3
+
+Fixes **"Continue with Google"** failing with `Network.NWError error 22 - Invalid argument` on macOS.
+
+- **Rock-solid local OAuth loopback listener:** Replaced `NWListener` (which rejects `requiredLocalEndpoint` with `port: .any` on macOS with `EINVAL`) with a direct POSIX `127.0.0.1:0` loopback socket + `DispatchSource` in `GoogleLoopbackServer.swift`, verified with a live end-to-end HTTP callback test.
+
 ## 0.14.2
 
 - **Deterministic promo auto-fold guardrail:** Any email classified as `promo` + `low` importance is now clamped to `fyi` (no reply suggestions) and automatically folded into *Everything else* (unless starred), even when a small local scanner mistakenly tags `kind: needsYou`.

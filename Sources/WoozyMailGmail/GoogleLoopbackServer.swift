@@ -1,6 +1,6 @@
-// Ephemeral RFC 8252 loopback HTTP callback server (127.0.0.1:<random-port>/callback) using Apple's Network framework for one-click "Continue with Google" OAuth.
+// Ephemeral RFC 8252 loopback HTTP callback server (127.0.0.1:<random-port>/callback) backed by a POSIX AF_INET loopback socket + DispatchSource for reliable one-click "Continue with Google" OAuth.
+import Darwin
 import Foundation
-import Network
 
 public struct GoogleOAuthCallback: Hashable, Sendable {
     public var code: String?
@@ -27,7 +27,8 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
     public let port: UInt16
     public var redirectURI: String { "http://127.0.0.1:\(port)/callback" }
 
-    private let listener: NWListener
+    private let listenFD: Int32
+    private let source: DispatchSourceRead
     private let queue = DispatchQueue(label: "com.woozy.mail.google-oauth-loopback")
     private let lock = NSLock()
     private var expectedState: String?
@@ -35,52 +36,80 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
     private var bufferedResult: Result<GoogleOAuthCallback, Error>?
     private var stopped = false
 
-    private init(listener: NWListener, port: UInt16) {
-        self.listener = listener
+    private init(fd: Int32, port: UInt16) {
+        self.listenFD = fd
         self.port = port
-        listener.newConnectionHandler = { [weak self] connection in
-            self?.handle(connection)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        self.source = source
+        source.setEventHandler { [weak self] in
+            self?.acceptPendingConnections()
         }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        source.resume()
     }
 
-    /// Binds to 127.0.0.1 on an available ephemeral port and waits until the listener is ready to accept connections.
+    deinit {
+        cancel()
+    }
+
+    /// Binds to 127.0.0.1 on an available ephemeral port chosen by macOS.
     public static func start() async throws -> GoogleLoopbackServer {
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        params.allowLocalEndpointReuse = true
-        let listener = try NWListener(using: params)
-        let queue = DispatchQueue(label: "com.woozy.mail.google-oauth-listener-start")
-
-        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            let resumed = LockedOnce()
-            listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if let assigned = listener.port?.rawValue, assigned > 0 {
-                        resumed.run { continuation.resume(returning: assigned) }
-                    } else {
-                        listener.cancel()
-                        resumed.run { continuation.resume(throwing: GoogleAuthError.loopbackFailed("macOS didn't assign a local callback port.")) }
-                    }
-                case .failed(let err):
-                    listener.cancel()
-                    resumed.run { continuation.resume(throwing: GoogleAuthError.loopbackFailed(err.localizedDescription)) }
-                case .cancelled:
-                    resumed.run { continuation.resume(throwing: CancellationError()) }
-                default:
-                    break
-                }
-            }
-            listener.start(queue: queue)
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw GoogleAuthError.loopbackFailed(Self.errnoMessage("socket"))
         }
 
-        let server = GoogleLoopbackServer(listener: listener, port: port)
-        listener.stateUpdateHandler = { [weak server] state in
-            if case .failed(let err) = state {
-                server?.finish(with: .failure(GoogleAuthError.loopbackFailed(err.localizedDescription)))
+        var closedOnError = true
+        defer { if closedOnError { Darwin.close(fd) } }
+
+        var one: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
+
+        let bindResult: Int32 = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        return server
+        guard bindResult == 0 else {
+            throw GoogleAuthError.loopbackFailed(Self.errnoMessage("bind"))
+        }
+
+        guard Darwin.listen(fd, 8) == 0 else {
+            throw GoogleAuthError.loopbackFailed(Self.errnoMessage("listen"))
+        }
+
+        var bound = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult: Int32 = withUnsafeMutablePointer(to: &bound) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.getsockname(fd, sockPtr, &boundLen)
+            }
+        }
+        guard nameResult == 0 else {
+            throw GoogleAuthError.loopbackFailed(Self.errnoMessage("getsockname"))
+        }
+
+        let assignedPort = UInt16(bigEndian: bound.sin_port)
+        guard assignedPort > 0 else {
+            throw GoogleAuthError.loopbackFailed("macOS didn't assign a local callback port.")
+        }
+
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        closedOnError = false
+        return GoogleLoopbackServer(fd: fd, port: assignedPort)
     }
 
     public func waitForCallback(expectedState: String) async throws -> GoogleOAuthCallback {
@@ -120,63 +149,100 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
             if cont == nil { bufferedResult = result }
             return cont
         }
-        listener.cancel()
+        source.cancel()
         pending?.resume(with: result)
     }
 
-    private func handle(_ connection: NWConnection) {
-        connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, _, _ in
-            guard let self else { connection.cancel(); return }
-            guard let data, let requestText = String(data: data, encoding: .utf8),
-                  let parsed = Self.parseHTTPRequest(requestText) else {
-                self.sendResponse(connection, status: "400 Bad Request", html: Self.htmlPage(
-                    title: "Sign-in link couldn't be read",
-                    body: "Please return to Woozy Mail and try again.",
-                    ok: false
-                ))
+    private func acceptPendingConnections() {
+        while true {
+            let isStopped = lock.withLock { stopped }
+            if isStopped { return }
+            let clientFD = Darwin.accept(listenFD, nil, nil)
+            if clientFD < 0 {
                 return
             }
-
-            // Ignore browser preflight/favicon requests without ending the wait.
-            if parsed.path != "/callback" {
-                self.sendResponse(connection, status: "404 Not Found", html: "<!doctype html><title>Not Found</title>")
-                return
-            }
-
-            let expected = self.lock.withLock { self.expectedState }
-            if let expected, parsed.callback.state != expected {
-                self.sendResponse(connection, status: "400 Bad Request", html: Self.htmlPage(
-                    title: "Sign-in didn't match",
-                    body: "This browser reply didn't match the active Woozy Mail sign-in. Close this tab and try again.",
-                    ok: false
-                ))
-                self.finish(with: .failure(GoogleAuthError.stateMismatch))
-                return
-            }
-
-            if let err = parsed.callback.error {
-                let declined = err == "access_denied"
-                self.sendResponse(connection, status: "200 OK", html: Self.htmlPage(
-                    title: declined ? "Sign-in cancelled" : "Google couldn't finish sign-in",
-                    body: declined ? "No account was connected. You can close this tab and return to Woozy Mail."
-                                   : "You can close this tab and check Woozy Mail for details.",
-                    ok: false
-                ))
-                self.finish(with: .success(parsed.callback))
-                return
-            }
-
-            self.sendResponse(connection, status: "200 OK", html: Self.htmlPage(
-                title: "Connected to Woozy Mail",
-                body: "You're all set. You can close this tab and return to Woozy Mail.",
-                ok: true
-            ))
-            self.finish(with: .success(parsed.callback))
+            handleClient(clientFD)
         }
     }
 
-    private func sendResponse(_ connection: NWConnection, status: String, html: String) {
+    private func handleClient(_ clientFD: Int32) {
+        defer {
+            Darwin.shutdown(clientFD, SHUT_RDWR)
+            Darwin.close(clientFD)
+        }
+
+        // macOS accepted sockets inherit O_NONBLOCK from the listener; clear it so recv() waits cleanly up to SO_RCVTIMEO.
+        let clientFlags = Darwin.fcntl(clientFD, F_GETFL, 0)
+        if clientFlags >= 0 {
+            _ = Darwin.fcntl(clientFD, F_SETFL, clientFlags & ~O_NONBLOCK)
+        }
+
+        var one: Int32 = 1
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+        var requestData = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while requestData.count < 16_384 {
+            let n = Darwin.recv(clientFD, &buffer, buffer.count, 0)
+            if n <= 0 { break }
+            requestData.append(buffer, count: n)
+            if requestData.range(of: Data("\r\n\r\n".utf8)) != nil
+                || requestData.range(of: Data("\n\n".utf8)) != nil {
+                break
+            }
+        }
+
+        guard let requestText = String(data: requestData, encoding: .utf8),
+              let parsed = Self.parseHTTPRequest(requestText) else {
+            sendResponse(clientFD, status: "400 Bad Request", html: Self.htmlPage(
+                title: "Sign-in link couldn't be read",
+                body: "Please return to Woozy Mail and try again.",
+                ok: false
+            ))
+            return
+        }
+
+        // Ignore browser favicon/preflight requests without ending the wait.
+        if parsed.path != "/callback" {
+            sendResponse(clientFD, status: "404 Not Found", html: "<!doctype html><title>Not Found</title>")
+            return
+        }
+
+        let expected = lock.withLock { expectedState }
+        if let expected, parsed.callback.state != expected {
+            sendResponse(clientFD, status: "400 Bad Request", html: Self.htmlPage(
+                title: "Sign-in didn't match",
+                body: "This browser reply didn't match the active Woozy Mail sign-in. Close this tab and try again.",
+                ok: false
+            ))
+            finish(with: .failure(GoogleAuthError.stateMismatch))
+            return
+        }
+
+        if let err = parsed.callback.error {
+            let declined = err == "access_denied"
+            sendResponse(clientFD, status: "200 OK", html: Self.htmlPage(
+                title: declined ? "Sign-in cancelled" : "Google couldn't finish sign-in",
+                body: declined ? "No account was connected. You can close this tab and return to Woozy Mail."
+                               : "You can close this tab and check Woozy Mail for details.",
+                ok: false
+            ))
+            finish(with: .success(parsed.callback))
+            return
+        }
+
+        sendResponse(clientFD, status: "200 OK", html: Self.htmlPage(
+            title: "Connected to Woozy Mail",
+            body: "You're all set. You can close this tab and return to Woozy Mail.",
+            ok: true
+        ))
+        finish(with: .success(parsed.callback))
+    }
+
+    private func sendResponse(_ clientFD: Int32, status: String, html: String) {
         let body = Data(html.utf8)
         let header = [
             "HTTP/1.1 \(status)",
@@ -189,9 +255,21 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
         ].joined(separator: "\r\n")
         var payload = Data(header.utf8)
         payload.append(body)
-        connection.send(content: payload, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+        payload.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var sent = 0
+            while sent < payload.count {
+                let n = Darwin.send(clientFD, base.advanced(by: sent), payload.count - sent, 0)
+                if n <= 0 { break }
+                sent += n
+            }
+        }
+    }
+
+    private static func errnoMessage(_ call: String) -> String {
+        let code = Darwin.errno
+        let msg = String(cString: Darwin.strerror(code))
+        return "\(call) failed (errno \(code): \(msg))"
     }
 
     /// Parses the first line of an HTTP GET request (`GET /callback?code=...&state=... HTTP/1.1`).
@@ -245,18 +323,5 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
         </body>
         </html>
         """
-    }
-}
-
-private final class LockedOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var done = false
-    func run(_ body: () -> Void) {
-        let shouldRun = lock.withLock {
-            guard !done else { return false }
-            done = true
-            return true
-        }
-        if shouldRun { body() }
     }
 }

@@ -71,6 +71,27 @@ private final class MockCallback: GoogleCallbackSession, @unchecked Sendable {
         #expect(favicon.path == "/favicon.ico")
     }
 
+    @Test func liveLoopbackServerBindsAndReceivesRealHTTPGoogleCallback() async throws {
+        let server = try await GoogleLoopbackServer.start()
+        defer { server.cancel() }
+        #expect(server.port > 0)
+        #expect(server.redirectURI == "http://127.0.0.1:\(server.port)/callback")
+
+        let waitTask = Task { try await server.waitForCallback(expectedState: "state-live-1") }
+        // Send a favicon request first to verify it's ignored cleanly without breaking the wait.
+        let (_, favResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(server.port)/favicon.ico")!)
+        #expect((favResp as? HTTPURLResponse)?.statusCode == 404)
+
+        let callbackURL = URL(string: "\(server.redirectURI)?code=AUTH-LIVE-99&state=state-live-1")!
+        let (data, resp) = try await URLSession.shared.data(from: callbackURL)
+        #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+        #expect(String(decoding: data, as: UTF8.self).contains("Connected to Woozy Mail"))
+
+        let callback = try await waitTask.value
+        #expect(callback.code == "AUTH-LIVE-99")
+        #expect(callback.state == "state-live-1")
+    }
+
     @Test func signInExchangesPKCECodeStoresRefreshTokenAndRefreshes() async throws {
         let store = InMemoryGoogleTokenStore()
         let http = MockGoogleHTTP { req in
