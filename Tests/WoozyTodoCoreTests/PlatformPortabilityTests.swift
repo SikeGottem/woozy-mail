@@ -8,13 +8,13 @@ final class PlatformPortabilityTests: XCTestCase {
         let home = TodoPlatformPaths.homeDirectory()
         XCTAssertFalse(home.isEmpty)
         XCTAssertEqual(TodoPlatformPaths.expandTilde("~", homeDirectory: "/tmp/woozy-user"), "/tmp/woozy-user")
-        XCTAssertEqual(TodoPlatformPaths.expandTilde("~/notes/today.md", homeDirectory: "/tmp/woozy-user"), "/tmp/woozy-user/notes/today.md")
+        XCTAssertEqual(TodoPlatformPaths.expandTilde("~/notes/today.md", homeDirectory: "/tmp/woozy-user").replacingOccurrences(of: "\\", with: "/"), "/tmp/woozy-user/notes/today.md")
         XCTAssertEqual(TodoPlatformPaths.expandTilde("/var/data/file.db", homeDirectory: "/tmp/woozy-user"), "/var/data/file.db")
     }
 
     func testJoiningAndSamePath() {
         let joined = TodoPlatformPaths.joining("/tmp/woozy-home", ".openclaw", "workspace", "woozy.db")
-        XCTAssertEqual(joined, "/tmp/woozy-home/.openclaw/workspace/woozy.db")
+        XCTAssertEqual(joined.replacingOccurrences(of: "\\", with: "/"), "/tmp/woozy-home/.openclaw/workspace/woozy.db")
         XCTAssertTrue(TodoPlatformPaths.samePath("/tmp/woozy-a/../woozy-b/db.sqlite", "/tmp/woozy-b/db.sqlite"))
         XCTAssertFalse(TodoPlatformPaths.samePath("/tmp/woozy-a/db.sqlite", "/tmp/woozy-b/db.sqlite"))
     }
@@ -46,6 +46,6 @@ final class PlatformPortabilityTests: XCTestCase {
         XCTAssertFalse(EngineCommands.defaultPython().isEmpty)
         #endif
         let custom = EngineCommands.defaultWoozyctl(environment: ["WOOZY_TODO_ENGINE": "/tmp/custom-engine"])
-        XCTAssertEqual(custom, "/tmp/custom-engine/woozyctl")
+        XCTAssertEqual(custom.replacingOccurrences(of: "\\", with: "/"), "/tmp/custom-engine/woozyctl")
     }
 }

@@ -1165,10 +1165,15 @@ final class OpenAICompatibleLocalModel: LocalModel, CustomStringConvertible, Cus
             return n.intValue
         }
         #else
-        if value is Bool { return nil }
-        if let n = value as? Int { return n }
-        if let n = value as? Int64 { return Int(exactly: n) }
-        if let n = value as? Double, n.rounded() == n, let exact = Int(exactly: n) { return exact }
+        if type(of: value) == Bool.self { return nil }
+        if type(of: value) == Int.self, let n = value as? Int { return n }
+        if type(of: value) == Int64.self, let n = value as? Int64 { return Int(exactly: n) }
+        if type(of: value) == Double.self, let n = value as? Double, n.rounded() == n, let exact = Int(exactly: n) { return exact }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode != "B" && typeCode != "c" { return number.intValue }
+            return nil
+        }
         #endif
         if let s = value as? String { return Int(s.trimmingCharacters(in: .whitespaces)) }
         return nil

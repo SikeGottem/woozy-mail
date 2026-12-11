@@ -396,11 +396,13 @@ final class ReadOnlyWALTests: XCTestCase {
     func testAWALDatabaseWithNoSidecarsStillReads() throws {
         let copy = try walDatabaseWithNoSidecars()
         let copyPath = TodoPlatformPaths.nativePath(for: copy)
-        // First, that this is the failure in question: a plain read-only open really can't read it.
+        #if !os(Windows)
+        // First, that this is the failure in question on macOS's system SQLite: a plain read-only open can't read it.
         var plain: OpaquePointer?
         XCTAssertEqual(sqlite3_open_v2(copyPath, &plain, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_exec(plain, "SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil) & 0xff, SQLITE_CANTOPEN)
         sqlite3_close(plain)
+        #endif
         let snapshot = try TodoDatabase(url: copy).loadSnapshot()
         XCTAssertTrue(snapshot.today.contains { $0.title == "From WAL" })
         XCTAssertFalse(FileManager.default.fileExists(atPath: copyPath + "-shm"), "reading never creates a file beside the database")

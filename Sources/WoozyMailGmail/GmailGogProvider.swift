@@ -310,25 +310,19 @@ public struct GmailGogProvider: MailProvider {
     }
 
     /// Publishes a quarantined temp file to its final cache path atomically, falling back cleanly when hard links aren't
-    /// supported (e.g., FAT32/exFAT/SMB on Windows) or when antivirus briefly locks a newly created file.
+    /// supported or when Windows antivirus briefly locks a newly created file.
     private static func publishAttachment(from temp: URL, to file: URL) async throws {
         let filePath = nativePath(for: file)
-        do {
-            try FileManager.default.linkItem(at: temp, to: file)
-            return
-        } catch CocoaError.fileWriteFileExists {
-            if FileManager.default.fileExists(atPath: filePath) { return }
-            throw MailError("Couldn't save the file safely.")
-        } catch {
-            if FileManager.default.fileExists(atPath: filePath) { return }
-        }
         #if os(Windows)
+        // Skip linkItem on Windows: swift-corelibs-foundation's linkItem behavior diverges from POSIX link(2),
+        // whereas moveItem preserves the NTFS :Zone.Identifier ADS atomically on the same volume.
+        if FileManager.default.fileExists(atPath: filePath) { return }
         let retryDelaysMs: [UInt64] = [10, 25, 50]
         var lastError: Error?
         for attempt in 0...retryDelaysMs.count {
             do {
                 try FileManager.default.moveItem(at: temp, to: file)
-                return
+                if FileManager.default.fileExists(atPath: filePath) { return }
             } catch {
                 if FileManager.default.fileExists(atPath: filePath) { return }
                 lastError = error
@@ -339,6 +333,15 @@ public struct GmailGogProvider: MailProvider {
         }
         throw MailError("Couldn't save the file safely: \(lastError?.localizedDescription ?? "unknown error")")
         #else
+        do {
+            try FileManager.default.linkItem(at: temp, to: file)
+            return
+        } catch CocoaError.fileWriteFileExists {
+            if FileManager.default.fileExists(atPath: filePath) { return }
+            throw MailError("Couldn't save the file safely.")
+        } catch {
+            if FileManager.default.fileExists(atPath: filePath) { return }
+        }
         do {
             try FileManager.default.moveItem(at: temp, to: file)
         } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: filePath) {

@@ -301,10 +301,10 @@ public struct TodoDatabase: Sendable {
         #if canImport(CoreFoundation) && !os(Windows)
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.int64Value }
         #else
-        if value is Bool { return nil }
-        if let v = value as? Int64 { return v }
-        if let v = value as? Int { return Int64(v) }
-        if let v = value as? Double, v.isFinite { return Int64(v) }
+        if type(of: value) == Bool.self { return nil }
+        if type(of: value) == Int64.self, let v = value as? Int64 { return v }
+        if type(of: value) == Int.self, let v = value as? Int { return Int64(v) }
+        if type(of: value) == Double.self, let v = value as? Double, v.isFinite { return Int64(v) }
         if let number = value as? NSNumber {
             let typeCode = String(cString: number.objCType)
             if typeCode != "B" && typeCode != "c" { return number.int64Value }

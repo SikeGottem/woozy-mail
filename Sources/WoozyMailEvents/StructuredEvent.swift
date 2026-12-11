@@ -62,16 +62,72 @@ enum StructuredEvent {
     }
 
     #if !canImport(Darwin)
-    /// Strips trailing commas before `}` or `]` outside quoted strings so common lenient JSON-LD blocks parse without JSON5.
+    /// Converts common JSON5 constructs (block/line comments, single-quoted strings, and trailing commas before `}` or `]`)
+    /// into strict RFC 8259 JSON for `swift-corelibs-foundation`.
     private static func stripTrailingCommas(_ input: String) -> String {
+        // Step 1: strip // and /* */ comments and convert single-quoted strings to double-quoted strings.
         let chars = Array(input)
-        var out: [Character] = []
-        out.reserveCapacity(chars.count)
-        var inString = false
-        var escaped = false
+        var normalized: [Character] = []
+        normalized.reserveCapacity(chars.count)
         var i = 0
         while i < chars.count {
             let c = chars[i]
+            if c == "\"" {
+                normalized.append(c)
+                i += 1
+                var escaped = false
+                while i < chars.count {
+                    let s = chars[i]
+                    normalized.append(s)
+                    i += 1
+                    if escaped { escaped = false }
+                    else if s == "\\" { escaped = true }
+                    else if s == "\"" { break }
+                }
+            } else if c == "'" {
+                normalized.append("\"")
+                i += 1
+                var escaped = false
+                while i < chars.count {
+                    let s = chars[i]
+                    i += 1
+                    if escaped {
+                        if s == "'" { normalized.append("'") }
+                        else { normalized.append("\\"); normalized.append(s) }
+                        escaped = false
+                    } else if s == "\\" {
+                        escaped = true
+                    } else if s == "'" {
+                        normalized.append("\"")
+                        break
+                    } else if s == "\"" {
+                        normalized.append("\\")
+                        normalized.append("\"")
+                    } else {
+                        normalized.append(s)
+                    }
+                }
+            } else if c == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+                i += 2
+                while i + 1 < chars.count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
+                i = min(chars.count, i + 2)
+                normalized.append(" ")
+            } else if c == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+                i += 2
+                while i < chars.count && chars[i] != "\n" && chars[i] != "\r" { i += 1 }
+            } else {
+                normalized.append(c)
+                i += 1
+            }
+        }
+        // Step 2: strip trailing commas before `}` or `]` outside double-quoted strings.
+        var out: [Character] = []
+        out.reserveCapacity(normalized.count)
+        var inString = false
+        var escaped = false
+        i = 0
+        while i < normalized.count {
+            let c = normalized[i]
             if inString {
                 out.append(c)
                 if escaped {
@@ -87,8 +143,8 @@ enum StructuredEvent {
                     out.append(c)
                 } else if c == "," {
                     var j = i + 1
-                    while j < chars.count && chars[j].isWhitespace { j += 1 }
-                    if j < chars.count && (chars[j] == "}" || chars[j] == "]") {
+                    while j < normalized.count && normalized[j].isWhitespace { j += 1 }
+                    if j < normalized.count && (normalized[j] == "}" || normalized[j] == "]") {
                         // Drop trailing comma.
                     } else {
                         out.append(c)

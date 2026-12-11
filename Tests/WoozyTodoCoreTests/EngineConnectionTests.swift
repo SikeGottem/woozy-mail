@@ -111,9 +111,9 @@ final class PlanPathTests: XCTestCase {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/WoozyTodo")
         var users: [String] = []
-        for name in try FileManager.default.contentsOfDirectory(atPath: sources.path) where name.hasSuffix(".swift") {
+        for name in try FileManager.default.contentsOfDirectory(atPath: TodoPlatformPaths.nativePath(for: sources)) where name.hasSuffix(".swift") {
             let text = try String(contentsOf: sources.appendingPathComponent(name), encoding: .utf8)
-            let code = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            let code = text.split(whereSeparator: \.isNewline).filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
             if code.contains("SamplePlan") { users.append(name) }
         }
         XCTAssertEqual(users, ["Snapshot.swift"])
@@ -123,15 +123,25 @@ final class PlanPathTests: XCTestCase {
 }
 
 final class StartPlanTests: XCTestCase {
-    private func json(url: String = "claude://code/new?prompt=Hi", script: String = "/home/briefs/task-1.command", ok: Bool = true) -> Data {
-        try! JSONSerialization.data(withJSONObject: ["ok": ok, "url": url, "terminal_script": script, "brief_path": "/home/briefs/task-1.md", "title": "T", "folder": "/a"])
+    #if os(Windows)
+    private static let sampleScript = #"C:\home\briefs\task-1.command"#
+    private static let sampleBrief = #"C:\home\briefs\task-1.md"#
+    private static let sampleFolder = #"C:\a"#
+    #else
+    private static let sampleScript = "/home/briefs/task-1.command"
+    private static let sampleBrief = "/home/briefs/task-1.md"
+    private static let sampleFolder = "/a"
+    #endif
+
+    private func json(url: String = "claude://code/new?prompt=Hi", script: String = StartPlanTests.sampleScript, ok: Bool = true) -> Data {
+        try! JSONSerialization.data(withJSONObject: ["ok": ok, "url": url, "terminal_script": script, "brief_path": Self.sampleBrief, "title": "T", "folder": Self.sampleFolder])
     }
 
     func testAcceptsAWellFormedBrief() {
         let plan = StartPlan.decode(json())
         XCTAssertEqual(plan?.url.absoluteString, "claude://code/new?prompt=Hi")
-        XCTAssertEqual(plan?.folder, "/a")
-        XCTAssertEqual(plan?.terminalScript.path, "/home/briefs/task-1.command")
+        XCTAssertEqual(plan?.folder, Self.sampleFolder)
+        XCTAssertEqual(plan.map { TodoPlatformPaths.nativePath(for: $0.terminalScript) }, Self.sampleScript)
     }
 
     func testRefusesAnythingElse() {
@@ -243,7 +253,11 @@ final class EngineCommandsTests: XCTestCase {
     }
 
     func testStartBriefAsksForTheRightTargetAndChecksTheAnswer() async throws {
+        #if os(Windows)
+        let good = #"{"ok":true,"url":"claude://code/new?prompt=x","terminal_script":"C:\\h\\briefs\\task-5.command","brief_path":"C:\\h\\briefs\\task-5.md","title":"T","folder":null}"#
+        #else
         let good = #"{"ok":true,"url":"claude://code/new?prompt=x","terminal_script":"/h/briefs/task-5.command","brief_path":"/h/briefs/task-5.md","title":"T","folder":null}"#
+        #endif
         let engine = try commands(output: good)
         let outcome = await engine.startBrief(StartTarget(kind: .task, id: 5))
         XCTAssertEqual(try loggedArguments(), ["start-brief", "task", "5", "--json"])

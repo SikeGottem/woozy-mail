@@ -158,13 +158,14 @@ extension WoozyTodoBridge: ProjectSource {
     // MARK: - Parsing
 
     static func int(_ value: Any?) -> Int? {
+        guard let value else { return nil }
         #if canImport(CoreFoundation) && !os(Windows)
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.intValue }
         #else
-        if value is Bool { return nil }
-        if let int = value as? Int { return int }
-        if let int64 = value as? Int64 { return Int(int64) }
-        if let double = value as? Double, double.isFinite { return Int(double) }
+        if type(of: value) == Bool.self { return nil }
+        if type(of: value) == Int.self, let int = value as? Int { return int }
+        if type(of: value) == Int64.self, let int64 = value as? Int64 { return Int(int64) }
+        if type(of: value) == Double.self, let double = value as? Double, double.isFinite { return Int(double) }
         if let number = value as? NSNumber {
             let typeCode = String(cString: number.objCType)
             if typeCode != "B" && typeCode != "c" { return number.intValue }

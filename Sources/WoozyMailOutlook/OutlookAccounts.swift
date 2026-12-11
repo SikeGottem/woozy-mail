@@ -152,14 +152,18 @@ public enum OutlookAccounts {
     }
 
     private static func jsonInt(_ value: Any?) -> Int? {
+        guard let value else { return nil }
         #if canImport(CoreFoundation) && !os(Windows)
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.intValue }
         return nil
         #else
-        if value is Bool { return nil }
-        if let i = value as? Int { return i }
-        if let d = value as? Double, d.isFinite { return Int(d) }
-        if let number = value as? NSNumber { return number.intValue }
+        if type(of: value) == Bool.self { return nil }
+        if type(of: value) == Int.self, let i = value as? Int { return i }
+        if type(of: value) == Double.self, let d = value as? Double, d.isFinite { return Int(d) }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode != "B" && typeCode != "c" { return number.intValue }
+        }
         return nil
         #endif
     }

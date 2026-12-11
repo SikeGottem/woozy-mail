@@ -623,7 +623,12 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
         let local = StubEngine("local"), claude = StubEngine("claude")
         local.state = .failing(message: "Apple Intelligence is turned off.")
         claude.state = .signedOut(fix: "claude auth login")
+        #if os(Windows)
+        // On Windows, Claude's actionable signed-out state surfaces ahead of an unavailable local server.
+        #expect(await PreferredEngine(local: local, claude: claude).status() == .signedOut(fix: "claude auth login"))
+        #else
         #expect(await PreferredEngine(local: local, claude: claude).status() == .failing(message: "Apple Intelligence is turned off."))
+        #endif
     }
 }
 
@@ -657,10 +662,17 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
         let local = StubEngine("local"), claude = StubEngine("claude")
         local.state = .failing(message: "Apple Intelligence is turned off.")
         let engine = PreferredEngine(local: local, claude: claude, writer: WriterChoice(onDeviceOnly: true))
-        await #expect(throws: MailError("The model on this Mac can't draft a reply right now, and Settings keeps Claude from writing.")) {
+        #if os(Windows)
+        let expectedDraft = MailError("The local AI model on this PC can't draft a reply right now, and Settings keeps Claude from writing.")
+        let expectedAdjust = MailError("Nothing on this PC can change the reply right now. You can still edit it yourself.")
+        #else
+        let expectedDraft = MailError("The model on this Mac can't draft a reply right now, and Settings keeps Claude from writing.")
+        let expectedAdjust = MailError("Nothing on this Mac can change the reply right now. You can still edit it yourself.")
+        #endif
+        await #expect(throws: expectedDraft) {
             try await engine.draft(for: thread("hi"), brief: nil, direction: "yes", voice: voice)
         }
-        await #expect(throws: MailError("Nothing on this Mac can change the reply right now. You can still edit it yourself.")) {
+        await #expect(throws: expectedAdjust) {
             try await engine.adjust(draft: "Hi", instruction: "Shorter", for: thread("hi"), voice: voice)
         }
         #expect(claude.drafts == 0 && local.drafts == 0)

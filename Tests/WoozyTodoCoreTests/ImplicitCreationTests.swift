@@ -15,7 +15,8 @@ final class ImplicitCreationTests: XCTestCase {
 
     func testNeverOnceTheEngineHasRunHere() {
         // His Mac: the engine has written state.json, so a missing database is another tool putting it back.
-        XCTAssertFalse(may([:], existing: ["\(home)/.woozy-todo/state.json"]))
+        let statePath = TodoPlatformPaths.joining(home, ".woozy-todo", "state.json")
+        XCTAssertFalse(may([:], existing: [statePath]))
     }
 
     func testNeverWithAnExplicitDatabase() {
@@ -25,7 +26,9 @@ final class ImplicitCreationTests: XCTestCase {
     }
 
     func testTheHomeOverrideIsWhereItLooks() {
-        XCTAssertFalse(may(["WOOZY_TODO_HOME": "/tmp/h"], existing: ["/tmp/h/state.json"]))
-        XCTAssertTrue(may(["WOOZY_TODO_HOME": "/tmp/h"], existing: ["\(home)/.woozy-todo/state.json"]))
+        let overrideState = TodoPlatformPaths.joining("/tmp/h", "state.json")
+        let defaultState = TodoPlatformPaths.joining(home, ".woozy-todo", "state.json")
+        XCTAssertFalse(may(["WOOZY_TODO_HOME": "/tmp/h"], existing: [overrideState]))
+        XCTAssertTrue(may(["WOOZY_TODO_HOME": "/tmp/h"], existing: [defaultState]))
     }
 }

@@ -203,12 +203,14 @@ struct EventPageReaderTests {
                     return
                 }
                 let (response, chunks) = h(request)
+                #if canImport(Darwin)
                 if (300...399).contains(response.statusCode),
                    let loc = response.value(forHTTPHeaderField: "Location"),
                    let target = URL(string: loc, relativeTo: request.url) {
                     client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
                     return
                 }
+                #endif
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 for chunk in chunks {
                     client?.urlProtocol(self, didLoad: chunk)

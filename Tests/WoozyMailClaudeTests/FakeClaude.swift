@@ -128,7 +128,14 @@ enum Fixture {
     static let today = ISO8601DateFormatter().date(from: "2026-11-25T23:00:00Z")!
     /// A path that exists and is executable; the fake runner never actually runs it.
     #if os(Windows)
-    static let claudePath = ProcessInfo.processInfo.arguments[0]
+    static let claudePath: String = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-fake-claude.exe")
+        let path = url.nativeFilePath
+        if !FileManager.default.fileExists(atPath: path) {
+            FileManager.default.createFile(atPath: path, contents: Data())
+        }
+        return path
+    }()
     #else
     static let claudePath = "/usr/bin/true"
     #endif
