@@ -205,7 +205,7 @@ export function FTUEVoiceAIStep({
       setGeminiWaiting(false);
       setGeminiAuthUrl(null);
       if (showCancelledStatus) {
-        setAiStatus({ ok: false, text: 'Stopped. Nothing was added.' });
+        setAiStatus({ ok: false, text: 'Google sign-in cancelled. Nothing was added.' });
       }
       if (sid) {
         void rpcGeminiOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
