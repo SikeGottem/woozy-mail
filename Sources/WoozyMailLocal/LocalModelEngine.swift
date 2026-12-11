@@ -1112,11 +1112,40 @@ extension LocalModelEngine {
     }
 
     static func sentences(in text: String) -> [String] {
+        #if canImport(Darwin)
         var found: [String] = []
         text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .localized]) { piece, _, _, _ in
             if let piece = piece?.trimmingCharacters(in: .whitespacesAndNewlines), !piece.isEmpty { found.append(piece) }
         }
         return found
+        #else
+        var found: [String] = []
+        var current = ""
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\n" || ch == "\r" {
+                let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { found.append(trimmed) }
+                current = ""
+            } else {
+                current.append(ch)
+                if ch == "." || ch == "!" || ch == "?" {
+                    let nextIsBoundary = (i + 1 >= chars.count) || chars[i + 1].isWhitespace || chars[i + 1] == "\"" || chars[i + 1] == "'" || chars[i + 1] == ")"
+                    if nextIsBoundary {
+                        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { found.append(trimmed) }
+                        current = ""
+                    }
+                }
+            }
+            i += 1
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { found.append(tail) }
+        return found
+        #endif
     }
 
     private static func longestRun(note: [String], in sentence: String) -> Int {

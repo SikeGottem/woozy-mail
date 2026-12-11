@@ -30,7 +30,12 @@ enum StructuredEvent {
         guard !text.isEmpty else { return nil }
         let data = Data(text.utf8)
         if let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) { return value }
+        #if canImport(Darwin)
         if let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed, .json5Allowed]) { return value }
+        #else
+        if let cleaned = stripTrailingCommas(text).data(using: .utf8),
+           let value = try? JSONSerialization.jsonObject(with: cleaned, options: [.fragmentsAllowed]) { return value }
+        #endif
         var flattened = data
         var changed = false
         flattened.withUnsafeMutableBytes { rawBuffer in
@@ -44,8 +49,59 @@ enum StructuredEvent {
             }
         }
         guard changed else { return nil }
+        #if canImport(Darwin)
         return try? JSONSerialization.jsonObject(with: flattened, options: [.fragmentsAllowed, .json5Allowed])
+        #else
+        if let value = try? JSONSerialization.jsonObject(with: flattened, options: [.fragmentsAllowed]) { return value }
+        if let flatText = String(data: flattened, encoding: .utf8),
+           let cleaned = stripTrailingCommas(flatText).data(using: .utf8) {
+            return try? JSONSerialization.jsonObject(with: cleaned, options: [.fragmentsAllowed])
+        }
+        return nil
+        #endif
     }
+
+    #if !canImport(Darwin)
+    /// Strips trailing commas before `}` or `]` outside quoted strings so common lenient JSON-LD blocks parse without JSON5.
+    private static func stripTrailingCommas(_ input: String) -> String {
+        let chars = Array(input)
+        var out: [Character] = []
+        out.reserveCapacity(chars.count)
+        var inString = false
+        var escaped = false
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if inString {
+                out.append(c)
+                if escaped {
+                    escaped = false
+                } else if c == "\\" {
+                    escaped = true
+                } else if c == "\"" {
+                    inString = false
+                }
+            } else {
+                if c == "\"" {
+                    inString = true
+                    out.append(c)
+                } else if c == "," {
+                    var j = i + 1
+                    while j < chars.count && chars[j].isWhitespace { j += 1 }
+                    if j < chars.count && (chars[j] == "}" || chars[j] == "]") {
+                        // Drop trailing comma.
+                    } else {
+                        out.append(c)
+                    }
+                } else {
+                    out.append(c)
+                }
+            }
+            i += 1
+        }
+        return String(out)
+    }
+    #endif
 
     /// Breadth first, so a top-level event (or one in `@graph`) is found before one nested inside another item, and the
     /// first of several is the one the page lists first.

@@ -182,7 +182,7 @@ final class SecureConnection: @unchecked Sendable {
 
     // Owned exclusively by `ioQueue` (and `deinit` once no `ioQueue` work remains).
     private var sock: SOCKET = kInvalidSocket
-    private var socketEvent: WSAEVENT? = nil
+    private var socketEvent: WOOZY_WSAEVENT? = nil
     private var credHandle = CredHandle()
     private var hasCred = false
     private var ctxtHandle = CtxtHandle()
@@ -627,7 +627,7 @@ final class SecureConnection: @unchecked Sendable {
         }
     }
 
-    private func waitForSocketEvent(socket: SOCKET, event: WSAEVENT, until opDeadline: Date, resetEvent: Bool = true) throws {
+    private func waitForSocketEvent(socket: SOCKET, event: WOOZY_WSAEVENT, until opDeadline: Date, resetEvent: Bool = true) throws {
         guard !closed else { throw CancellationError() }
         let remainingSec = opDeadline.timeIntervalSinceNow
         guard remainingSec > 0 else {
@@ -635,15 +635,16 @@ final class SecureConnection: @unchecked Sendable {
         }
         let waitMs = DWORD(max(1, min(Int((remainingSec * 1_000.0).rounded(.up)), Int(Int32.max))))
         let cancel: HANDLE? = stateLock.withLock { cancelEvent }
-        var handles: [WSAEVENT?] = cancel != nil ? [event, cancel] : [event]
+        var handles: [WOOZY_WSAEVENT?] = cancel != nil ? [event, cancel] : [event]
         let result: DWORD = handles.withUnsafeBufferPointer { buf in
             WSAWaitForMultipleEvents(DWORD(buf.count), buf.baseAddress, false, waitMs, false)
         }
-        if result == DWORD(WSA_WAIT_EVENT_0) {
+        let waitEvent0 = woozy_wsa_wait_event_0()
+        if result == waitEvent0 {
             if resetEvent { _ = WSAResetEvent(event) }
             return
         }
-        if cancel != nil && result == DWORD(WSA_WAIT_EVENT_0 + 1) {
+        if cancel != nil && result == waitEvent0 + 1 {
             throw CancellationError()
         }
         if result == DWORD(WSA_WAIT_TIMEOUT) {
@@ -762,59 +763,7 @@ final class SecureConnection: @unchecked Sendable {
     private func acquireCredentials() throws {
         if hasCred { return }
         var expiry = TimeStamp()
-        var pkg = kSchannelPackageName
-
-        // Prefer SCH_CREDENTIALS (v5) disabling everything older than TLS 1.2 so both TLS 1.2 and TLS 1.3 work.
-        var tlsParams = TLS_PARAMETERS()
-        tlsParams.grbitDisabledProtocols = kSPProtSSL2Client | kSPProtSSL3Client | kSPProtTLS10Client | kSPProtTLS11Client
-        var status: SECURITY_STATUS = withUnsafeMutablePointer(to: &tlsParams) { paramsPtr in
-            var schCred = SCH_CREDENTIALS()
-            schCred.dwVersion = DWORD(SCH_CREDENTIALS_VERSION)
-            schCred.dwFlags = DWORD(SCH_CRED_NO_DEFAULT_CREDS) |
-                              DWORD(SCH_CRED_MANUAL_CRED_VALIDATION) |
-                              DWORD(SCH_USE_STRONG_CRYPTO)
-            schCred.cTlsParameters = 1
-            schCred.pTlsParameters = paramsPtr
-            return pkg.withUnsafeMutableBufferPointer { pkgPtr in
-                AcquireCredentialsHandleW(
-                    nil,
-                    pkgPtr.baseAddress,
-                    DWORD(SECPKG_CRED_OUTBOUND),
-                    nil,
-                    &schCred,
-                    nil,
-                    nil,
-                    &credHandle,
-                    &expiry
-                )
-            }
-        }
-
-        // Fallback to legacy SCHANNEL_CRED (v4) on older Windows 10 builds.
-        if status == kSecEInvalidToken || status == kSecEUnsupportedFunction {
-            for protocols in [kSPProtTLS12Client | kSPProtTLS13Client, kSPProtTLS12Client] {
-                var legacy = SCHANNEL_CRED()
-                legacy.dwVersion = DWORD(SCHANNEL_CRED_VERSION)
-                legacy.grbitEnabledProtocols = protocols
-                legacy.dwFlags = DWORD(SCH_CRED_NO_DEFAULT_CREDS) |
-                                 DWORD(SCH_CRED_MANUAL_CRED_VALIDATION) |
-                                 DWORD(SCH_USE_STRONG_CRYPTO)
-                status = pkg.withUnsafeMutableBufferPointer { pkgPtr in
-                    AcquireCredentialsHandleW(
-                        nil,
-                        pkgPtr.baseAddress,
-                        DWORD(SECPKG_CRED_OUTBOUND),
-                        nil,
-                        &legacy,
-                        nil,
-                        nil,
-                        &credHandle,
-                        &expiry
-                    )
-                }
-                if status == kSecEOK { break }
-            }
-        }
+        let status = woozy_acquire_schannel_tls12_client_creds(&credHandle, &expiry)
 
         guard status == kSecEOK else {
             teardownHandlesLocked()

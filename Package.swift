@@ -39,6 +39,15 @@ var packageTargets: [Target] = [
         publicHeadersPath: "include",
         cSettings: [
             .define("SECURITY_WIN32", to: "1", .when(platforms: [.windows])),
+            .define("_WIN32_WINNT", to: "0x0A00", .when(platforms: [.windows])),
+            .define("NTDDI_VERSION", to: "0x0A00000C", .when(platforms: [.windows])),
+            .define("SCHANNEL_USE_BLACKLISTS", to: "1", .when(platforms: [.windows])),
+        ],
+        linkerSettings: [
+            .linkedLibrary("Secur32", .when(platforms: [.windows])),
+            .linkedLibrary("Ws2_32", .when(platforms: [.windows])),
+            .linkedLibrary("Advapi32", .when(platforms: [.windows])),
+            .linkedLibrary("Crypt32", .when(platforms: [.windows])),
         ]
     ),
     // Shared zero-dependency geometry shims so WoozyMailCore and WoozyTodoCore share one CG* identity when CoreGraphics is unavailable.
