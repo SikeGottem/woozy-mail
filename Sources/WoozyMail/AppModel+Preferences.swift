@@ -20,7 +20,9 @@ extension AppModel {
         case .showsCalendar, .showsTasks: leaveSwitchedOffPlace()
         case .undoSendSeconds: if followsUndoSend { sendHold = .seconds(preferences.undoSendSeconds) }
         case .refreshSeconds: setsRefreshInterval?(preferences.refreshSeconds)
-        case .draftWriter: setsDraftWriter?(preferences.draftWriter)
+        case .draftWriter:
+            setsDraftWriter?(preferences.draftWriter)
+            Task { await self.refreshAIStatusNow() }
         default: break
         }
     }

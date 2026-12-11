@@ -382,28 +382,28 @@ const AI_PRESET_CATALOG: readonly AIConnectionPreset[] = [
   {
     id: 'jev',
     kind: 'jev',
-    name: 'Jev (System 1 Sorter)',
-    tagline: 'Ultra-fast inbox triage & promo folding on local or hosted Jev',
-    costBadge: 'Free / Local',
-    privacyBadge: 'Local-first',
-    symbolName: 'bolt.horizontal.circle',
+    name: 'Jev (TypeSafe AI)',
+    tagline: 'System 1 sorter · $0.042/1M · calibrated',
+    costBadge: '$0.04/1M',
+    privacyBadge: 'Sorter only',
+    symbolName: 'slider.horizontal.3',
     supportsWriting: false,
-    requiresApiKey: false,
-    authMode: 'none',
+    requiresApiKey: true,
+    authMode: 'apiKey',
     recommendedRole: 'scanner',
-    isLocal: true,
-    defaultBaseUrl: 'http://127.0.0.1:8787/v1',
-    defaultScannerModel: 'jev-triage-v1',
-    defaultWriterModel: '',
-    suggestedModels: [{ id: 'jev-triage-v1', label: 'Jev Triage v1', hint: 'Sub-50ms triage' }],
+    isLocal: false,
+    defaultBaseUrl: 'https://api.typesafe.ai/v1/systemone',
+    defaultScannerModel: 'jev-latest',
+    defaultWriterModel: 'jev-latest',
+    suggestedModels: [{ id: 'jev-latest', label: 'Jev Latest', hint: '$0.04/1M · calibrated' }],
   },
   {
     id: 'groq',
     kind: 'groq',
-    name: 'Groq',
-    tagline: 'Instant Llama & Qwen inference with generous free tier',
+    name: 'Groq (Fast Free)',
+    tagline: 'Free tier · ~150ms Jev-like speed',
     costBadge: 'Free tier',
-    privacyBadge: 'Cloud HTTPS',
+    privacyBadge: 'Your API key',
     symbolName: 'hare',
     supportsWriting: true,
     requiresApiKey: true,
@@ -414,60 +414,62 @@ const AI_PRESET_CATALOG: readonly AIConnectionPreset[] = [
     defaultScannerModel: 'llama-3.1-8b-instant',
     defaultWriterModel: 'llama-3.3-70b-versatile',
     suggestedModels: [
-      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant', hint: 'Ultra-fast scanner' },
-      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile', hint: 'Strong writer' },
+      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B', hint: 'Free · ~150ms' },
+      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B', hint: 'Free · sharp writer' },
+      { id: 'qwen/qwen3-32b', label: 'Qwen 3 32B', hint: 'Balanced' },
     ],
   },
   {
     id: 'gemini',
     kind: 'gemini',
     name: 'Google Gemini',
-    tagline: 'One-click Google Sign-In or Gemini API key',
-    costBadge: 'Free / Pro',
-    privacyBadge: 'Google OAuth / HTTPS',
+    tagline: 'Continue with Google · 1M context · fast scanner',
+    costBadge: 'Google login',
+    privacyBadge: 'Your API key',
     symbolName: 'sparkles',
     supportsWriting: true,
     requiresApiKey: true,
-    authMode: 'googleOAuth',
-    recommendedRole: 'writer',
+    authMode: 'googleOAuthOrApiKey',
+    recommendedRole: 'both',
     isLocal: false,
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     defaultScannerModel: 'gemini-2.5-flash-lite',
-    defaultWriterModel: 'gemini-2.5-pro',
+    defaultWriterModel: 'gemini-2.5-flash',
     suggestedModels: [
-      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', hint: 'Fast & low-cost' },
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', hint: 'Balanced' },
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', hint: 'Best writing quality' },
+      { id: 'gemini-2.5-flash-lite', label: '2.5 Flash-Lite', hint: 'Free tier scanner' },
+      { id: 'gemini-2.5-flash', label: '2.5 Flash', hint: 'Fast + sharp' },
+      { id: 'gemini-2.5-pro', label: '2.5 Pro', hint: 'Deep reasoning' },
     ],
   },
   {
     id: 'openAI',
     kind: 'openAI',
     name: 'OpenAI',
-    tagline: 'GPT-4.1 & GPT-4o models via your OpenAI API key',
-    costBadge: 'Pay-as-you-go',
-    privacyBadge: 'Cloud HTTPS',
-    symbolName: 'cpu',
+    tagline: 'Fast nano/mini scanning & crisp replies',
+    costBadge: 'API key',
+    privacyBadge: 'Your API key',
+    symbolName: 'bolt.circle',
     supportsWriting: true,
     requiresApiKey: true,
     authMode: 'apiKey',
     recommendedRole: 'writer',
     isLocal: false,
     defaultBaseUrl: 'https://api.openai.com/v1',
-    defaultScannerModel: 'gpt-4.1-mini',
-    defaultWriterModel: 'gpt-4.1',
+    defaultScannerModel: 'gpt-4.1-nano',
+    defaultWriterModel: 'gpt-4.1-mini',
     suggestedModels: [
-      { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini', hint: 'Fast scanner' },
-      { id: 'gpt-4.1', label: 'GPT-4.1', hint: 'Polished replies' },
+      { id: 'gpt-4.1-nano', label: 'GPT-4.1 nano', hint: 'Cheapest scanner' },
+      { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini', hint: 'Balanced' },
+      { id: 'gpt-4.1', label: 'GPT-4.1', hint: 'Top writing' },
     ],
   },
   {
     id: 'anthropic',
     kind: 'anthropic',
-    name: 'Anthropic Claude',
-    tagline: 'Claude Haiku & Sonnet directly via Anthropic API',
-    costBadge: 'Pay-as-you-go',
-    privacyBadge: 'Cloud HTTPS',
+    name: 'Anthropic API',
+    tagline: 'Direct Claude API · fast Haiku & Sonnet',
+    costBadge: 'API key',
+    privacyBadge: 'Your API key',
     symbolName: 'wand.and.stars',
     supportsWriting: true,
     requiresApiKey: true,
@@ -476,19 +478,19 @@ const AI_PRESET_CATALOG: readonly AIConnectionPreset[] = [
     isLocal: false,
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     defaultScannerModel: 'claude-haiku-4-5',
-    defaultWriterModel: 'claude-sonnet-4-5',
+    defaultWriterModel: 'claude-sonnet-4-6',
     suggestedModels: [
-      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', hint: 'Fast scanner' },
-      { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5', hint: 'Natural voice' },
+      { id: 'claude-haiku-4-5', label: 'Haiku 4.5', hint: 'Fast scanner' },
+      { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', hint: 'Best writing' },
     ],
   },
   {
     id: 'openRouter',
     kind: 'openRouter',
     name: 'OpenRouter',
-    tagline: 'One API key across Claude, GPT, Gemini, and open models',
-    costBadge: 'Flexible',
-    privacyBadge: 'Cloud HTTPS',
+    tagline: 'One key for 100+ free & top models',
+    costBadge: 'Free + paid',
+    privacyBadge: 'Your API key',
     symbolName: 'arrow.triangle.branch',
     supportsWriting: true,
     requiresApiKey: true,
@@ -496,20 +498,21 @@ const AI_PRESET_CATALOG: readonly AIConnectionPreset[] = [
     recommendedRole: 'both',
     isLocal: false,
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
-    defaultScannerModel: 'google/gemini-2.5-flash',
-    defaultWriterModel: 'anthropic/claude-sonnet-4.5',
+    defaultScannerModel: 'google/gemini-2.5-flash-lite',
+    defaultWriterModel: 'anthropic/claude-sonnet-4.6',
     suggestedModels: [
-      { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash', hint: 'Fast triage' },
-      { id: 'anthropic/claude-sonnet-4.5', label: 'Claude Sonnet 4.5', hint: 'Top writing' },
+      { id: 'google/gemini-2.5-flash-lite', label: 'Gemini Flash-Lite', hint: 'Cheapest' },
+      { id: 'openai/gpt-4.1-mini', label: 'GPT-4.1 mini', hint: 'Balanced' },
+      { id: 'anthropic/claude-sonnet-4.6', label: 'Claude Sonnet', hint: 'Best writing' },
     ],
   },
   {
     id: 'ollama',
     kind: 'ollama',
     name: 'Ollama (Local)',
-    tagline: '100% private local models on your PC via Ollama',
-    costBadge: 'Free / Offline',
-    privacyBadge: 'On-device',
+    tagline: '100% private local models · $0 forever',
+    costBadge: '$0 Local',
+    privacyBadge: 'Localhost',
     symbolName: 'desktopcomputer',
     supportsWriting: true,
     requiresApiKey: false,
@@ -517,21 +520,22 @@ const AI_PRESET_CATALOG: readonly AIConnectionPreset[] = [
     recommendedRole: 'both',
     isLocal: true,
     defaultBaseUrl: 'http://127.0.0.1:11434/v1',
-    defaultScannerModel: 'qwen2.5:3b',
-    defaultWriterModel: 'qwen2.5:7b',
+    defaultScannerModel: 'qwen3:4b',
+    defaultWriterModel: 'qwen3:8b',
     suggestedModels: [
-      { id: 'qwen2.5:3b', label: 'Qwen 2.5 3B', hint: 'Light scanner' },
-      { id: 'qwen2.5:7b', label: 'Qwen 2.5 7B', hint: 'Local writer' },
+      { id: 'qwen3:4b', label: 'Qwen 3 4B', hint: '$0 local fast' },
+      { id: 'gemma3:4b', label: 'Gemma 3 4B', hint: '$0 local light' },
+      { id: 'llama3.2', label: 'Llama 3.2', hint: '$0 classic' },
     ],
   },
   {
     id: 'lm-studio',
-    kind: 'lmStudio',
+    kind: 'customOpenAI',
     name: 'LM Studio (Local)',
     tagline: 'Run GGUF models locally via LM Studio OpenAI server',
-    costBadge: 'Free / Offline',
-    privacyBadge: 'On-device',
-    symbolName: 'server.rack',
+    costBadge: '$0 Local',
+    privacyBadge: 'Localhost',
+    symbolName: 'desktopcomputer',
     supportsWriting: true,
     requiresApiKey: false,
     authMode: 'none',
@@ -545,20 +549,24 @@ const AI_PRESET_CATALOG: readonly AIConnectionPreset[] = [
   {
     id: 'customOpenAI',
     kind: 'customOpenAI',
-    name: 'Custom OpenAI-Compatible',
-    tagline: 'Connect any HTTPS or localhost OpenAI-compatible server',
+    name: 'Custom / Proxy',
+    tagline: 'Antigravity proxy, LM Studio, LiteLLM',
     costBadge: 'Custom',
-    privacyBadge: 'HTTPS / Loopback',
-    symbolName: 'slider.horizontal.3',
+    privacyBadge: 'Your endpoint',
+    symbolName: 'network',
     supportsWriting: true,
     requiresApiKey: false,
     authMode: 'apiKey',
     recommendedRole: 'both',
     isLocal: false,
-    defaultBaseUrl: 'https://api.example.com/v1',
-    defaultScannerModel: 'gpt-4o-mini',
-    defaultWriterModel: 'gpt-4o',
-    suggestedModels: [],
+    defaultBaseUrl: 'http://127.0.0.1:8080/v1',
+    defaultScannerModel: 'gemini-2.5-flash-lite',
+    defaultWriterModel: 'gemini-2.5-flash',
+    suggestedModels: [
+      { id: 'gemini-2.5-flash-lite', label: 'Flash-Lite', hint: 'Fast scanner' },
+      { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini', hint: 'Balanced' },
+      { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', hint: 'Top writing' },
+    ],
   },
 ];
 
@@ -2152,6 +2160,9 @@ export class DemoBridgeAdapter {
     draft: string;
     subject: string;
     body: string;
+    writerUsed: string;
+    modelUsed: string | null;
+    toneApplied: string;
   } {
     const rawTo = Array.isArray(params.to)
       ? params.to.map(String).filter(Boolean).join(', ')
@@ -2174,11 +2185,32 @@ export class DemoBridgeAdapter {
       direction.charAt(0).toUpperCase() +
       direction.slice(1) +
       (/[.?!]$/.test(direction) ? '' : '.');
-    const draft = `Hi ${first},\n\n${sentence}\n\n${this.voiceProfile.casualSignOff}`;
+    const toneApplied = typeof params.tone === 'string' && params.tone.trim()
+      ? params.tone.trim()
+      : 'warm-concise';
+    const override = params.writerOverride as { kind?: string; connectionId?: string; provider?: string; model?: string } | undefined;
+    let writerUsed = 'Google Gemini';
+    let modelUsed: string | null = 'gemini-2.5-flash';
+    if (override?.kind === 'connection' && override.connectionId) {
+      const conn = this.aiConnections.get(override.connectionId);
+      writerUsed = conn?.name ?? override.connectionId;
+      modelUsed = override.model ?? conn?.writerModel ?? null;
+    } else if (override?.kind === 'subscription' && override.provider) {
+      writerUsed = override.provider;
+      modelUsed = override.model ?? null;
+    }
+    const signOff = toneApplied === 'formal-polished'
+      ? this.voiceProfile.formalSignOff
+      : this.voiceProfile.casualSignOff;
+    const greeting = toneApplied === 'formal-polished' ? `Dear ${first},` : `Hi ${first},`;
+    const draft = `${greeting}\n\n${sentence}\n\n${signOff}`;
     return {
       draft,
       subject,
       body: draft,
+      writerUsed,
+      modelUsed,
+      toneApplied,
     };
   }
 
@@ -3337,7 +3369,28 @@ export class DemoBridgeAdapter {
 
   private handleAIConnectionsTest(params: Record<string, unknown>): AIConnectionTestResult {
     const id = String(params.id ?? '').trim();
-    const conn = this.aiConnections.get(id);
+    let conn = this.aiConnections.get(id);
+    if (!conn && id.toLowerCase() === 'lm-studio') {
+      conn = {
+        id: 'lm-studio',
+        kind: 'customOpenAI',
+        name: 'LM Studio (Local)',
+        tagline: 'Run GGUF models locally via LM Studio OpenAI server',
+        costBadge: '$0 Local',
+        privacyBadge: 'Localhost',
+        symbolName: 'desktopcomputer',
+        supportsWriting: true,
+        requiresApiKey: false,
+        isLocalLoopbackDefault: true,
+        baseUrl: 'http://127.0.0.1:1234/v1',
+        defaultBaseUrl: 'http://127.0.0.1:1234/v1',
+        scannerModel: 'local-model',
+        writerModel: 'local-model',
+        enabled: false,
+        hasApiKey: false,
+        suggestedModels: [{ id: 'local-model', label: 'Active LM Studio model', hint: 'Local server' }],
+      };
+    }
     if (!conn) {
       throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `AI connection '${id}' not found.`, {
         errorType: 'NOT_FOUND',
@@ -3354,6 +3407,7 @@ export class DemoBridgeAdapter {
     const rawKey = typeof params.apiKey === 'string' ? params.apiKey.trim() : '';
     const rawBase = typeof params.baseUrl === 'string' ? params.baseUrl.toLowerCase() : conn.baseUrl.toLowerCase();
     const shouldFail = rawKey === 'invalid' || rawBase.includes('fail');
+    const shouldRecordHealth = params.recordHealth !== false;
     const nowIso = new Date().toISOString();
 
     if (shouldFail) {
@@ -3364,16 +3418,19 @@ export class DemoBridgeAdapter {
         message: errorMsg,
         updatedAt: nowIso,
       };
-      this.aiHealthStates.set(id, health);
-      this.aiActiveAlert = {
-        providerName: conn.name,
-        detail: errorMsg,
-        fellBackToOnDevice: true,
-        summary: `${conn.name} failed authentication — fell back to on-device triage.`,
-        timestamp: nowIso,
-      };
-      this.emitAIHealthChanged();
-      this.emitStatusChanged();
+      if (shouldRecordHealth) {
+        this.aiHealthStates.set(id, health);
+        this.aiActiveAlert = {
+          id,
+          providerName: conn.name,
+          detail: errorMsg,
+          fellBackToOnDevice: true,
+          summary: `${conn.name} failed authentication — fell back to on-device triage.`,
+          timestamp: nowIso,
+        };
+        this.emitAIHealthChanged();
+        this.emitStatusChanged();
+      }
       return { ok: false, id, model, latencyMs: null, reply: null, error: errorMsg, health };
     }
 
@@ -3394,12 +3451,14 @@ export class DemoBridgeAdapter {
       message: null,
       updatedAt: nowIso,
     };
-    this.aiHealthStates.set(id, health);
-    if (this.aiActiveAlert?.providerName === conn.name) {
-      this.aiActiveAlert = null;
+    if (shouldRecordHealth) {
+      this.aiHealthStates.set(id, health);
+      if (this.aiActiveAlert?.id === id || this.aiActiveAlert?.providerName === conn.name) {
+        this.aiActiveAlert = null;
+      }
+      this.emitAIHealthChanged();
+      this.emitStatusChanged();
     }
-    this.emitAIHealthChanged();
-    this.emitStatusChanged();
     return { ok: true, id, model, latencyMs, reply: 'OK.', error: null, health };
   }
 
@@ -3429,7 +3488,7 @@ export class DemoBridgeAdapter {
       seq: this.nextSeq(),
       sessionId,
       purpose: 'gemini',
-      stage: 'waitingBrowser',
+      stage: 'openingBrowser',
       authUrl,
       email: null,
       error: null,
@@ -3454,7 +3513,7 @@ export class DemoBridgeAdapter {
     if (!requestedId) {
       return {
         sessionId: null,
-        status: this.geminiOAuthEmail ? 'completed' : 'idle',
+        status: this.geminiOAuthEmail ? 'connected' : 'idle',
         authUrl: null,
         email: this.geminiOAuthEmail,
         signedIn: this.geminiOAuthEmail !== null,
@@ -5457,7 +5516,7 @@ export class DemoBridgeAdapter {
   private seedAiAndScenario(now: Date): void {
     const nowIso = now.toISOString();
     for (const preset of AI_PRESET_CATALOG) {
-      if (preset.kind === 'lmStudio') continue;
+      if (preset.id === 'lm-studio') continue;
       const kind = preset.kind as AIProviderKind;
       const enabled = kind === 'groq' || kind === 'gemini';
       this.aiConnections.set(kind, {

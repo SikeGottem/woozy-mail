@@ -532,6 +532,7 @@ extension BridgeServer {
     static func serializeHealthAlert(_ alert: AIHealthAlert?) -> AnyCodable {
         guard let alert else { return .null }
         return .object([
+            "id": .optString(alert.connectionID),
             "providerName": .string(alert.providerName),
             "detail": .string(BridgeScrub.message(alert.detail)),
             "fellBackToOnDevice": .bool(alert.fellBackToOnDevice),
@@ -704,9 +705,9 @@ extension BridgeServer {
             enabled: enabled
         )
 
-        // SECURITY INVARIANT: Only HTTPS endpoints (or loopback HTTP) are ever allowed.
+        // SECURITY INVARIANT: Only HTTPS endpoints (or loopback HTTP) without credentials, query, fragment, or wildcard hosts are allowed.
         guard AIConnection.validatedBaseURL(updated.effectiveBaseURL) != nil else {
-            throw BridgeRPCError.safetyViolation("AI endpoints must use HTTPS (plaintext HTTP is only permitted for localhost/127.0.0.1/::1).")
+            throw BridgeRPCError.safetyViolation("AI endpoints must use HTTPS (or http://localhost/127.0.0.1/::1) without embedded credentials, query strings, fragments, or wildcard bind addresses.")
         }
 
         // Store or clear API key ONLY in OS vault (macOS Keychain / Windows Credential Manager).
@@ -730,6 +731,11 @@ extension BridgeServer {
         }
 
         let saved = try aiConfig.save(cfg)
+        // Clear broken health state when disabling or updating a broken connection, while preserving a freshly verified
+        // healthy latency badge (e.g. immediately following Save & Test).
+        if !updated.enabled || aiHealth.state(for: id)?.isBroken == true {
+            aiHealth.clear(id: id)
+        }
         try? settings.syncFromAIRouting(
             scanner: Self.roleString(saved.scanner),
             writer: Self.roleString(saved.writer),
@@ -740,7 +746,7 @@ extension BridgeServer {
         let geminiEmail = await currentGeminiOAuthEmail()
         let savedConn = saved.connection(id: id) ?? updated
         emitAIConfigChanged()
-        emitStatusChanged()
+        await refreshLiveEngineStatusAndEmit()
         return .object([
             "saved": .bool(true),
             "connection": serializeConnection(savedConn, in: saved, healthStates: aiHealth.allStates, geminiEmail: geminiEmail),
@@ -751,7 +757,8 @@ extension BridgeServer {
     func handleAIConnectionsDelete(_ params: [String: AnyCodable]) async throws -> AnyCodable {
         let id = try RPCParams.requiredString("id", in: params).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { throw BridgeRPCError.invalidParams("Connection 'id' cannot be empty.") }
-        let clearKey = params["clearApiKey"]?.boolValue ?? true
+        let isBuiltInSlot = AIProviderKind(rawValue: id) != nil
+        let clearKey = !isBuiltInSlot || (params["clearApiKey"]?.boolValue ?? true)
 
         var cfg = aiConfig.current
         guard cfg.connections.contains(where: { $0.id == id }) else {
@@ -759,13 +766,12 @@ extension BridgeServer {
         }
 
         if clearKey {
-            try? aiKeys.removeAPIKey(for: id)
+            try aiKeys.removeAPIKey(for: id)
         }
         aiHealth.clear(id: id)
         if cfg.scanner == .connection(id) { cfg.scanner = .automatic }
         if cfg.writer == .connection(id) { cfg.writer = .automatic }
 
-        let isBuiltInSlot = AIProviderKind(rawValue: id) != nil
         if isBuiltInSlot, let kind = AIProviderKind(rawValue: id) {
             if let idx = cfg.connections.firstIndex(where: { $0.id == id }) {
                 cfg.connections[idx] = AIConnection(kind: kind, enabled: false)
@@ -780,7 +786,7 @@ extension BridgeServer {
             writer: Self.roleString(saved.writer)
         )
         emitAIConfigChanged()
-        emitStatusChanged()
+        await refreshLiveEngineStatusAndEmit()
         return .object([
             "deleted": .bool(true),
             "id": .string(id),
@@ -793,8 +799,9 @@ extension BridgeServer {
         let id = try RPCParams.requiredString("id", in: params).trimmingCharacters(in: .whitespacesAndNewlines)
         let useWriterModel = params["useWriterModel"]?.boolValue ?? false
 
+        let savedExisting = aiConfig.current.connection(id: id)
         let baseConn: AIConnection
-        if let existing = aiConfig.current.connection(id: id) {
+        if let existing = savedExisting {
             baseConn = existing
         } else if let kindStr = params["kind"]?.stringValue, let kind = AIProviderKind(rawValue: kindStr) {
             baseConn = AIConnection(id: id, kind: kind, enabled: true)
@@ -810,18 +817,22 @@ extension BridgeServer {
         if let sm = params["scannerModel"]?.stringValue, !sm.isEmpty { testConn.scannerModel = sm }
         if let wm = params["writerModel"]?.stringValue, !wm.isEmpty { testConn.writerModel = wm }
         guard AIConnection.validatedBaseURL(testConn.effectiveBaseURL) != nil else {
-            throw BridgeRPCError.safetyViolation("AI endpoints must use HTTPS (plaintext HTTP is only permitted for localhost/127.0.0.1/::1).")
+            throw BridgeRPCError.safetyViolation("AI endpoints must use HTTPS (or http://localhost/127.0.0.1/::1) without embedded credentials, query strings, fragments, or wildcard bind addresses.")
         }
 
         let activeModel = useWriterModel ? testConn.writerModel : testConn.scannerModel
         let overrideKey = params["apiKey"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Speculative tests of disabled/unsaved drafts shouldn't pollute global health banners unless explicitly requested.
+        let shouldRecordHealth = params["recordHealth"]?.boolValue ?? (savedExisting?.enabled == true)
 
         if config.isDemo {
             // Allow deterministic failure simulation for E2E health alert testing.
             if overrideKey == "invalid" || testConn.effectiveBaseURL.lowercased().contains("fail") {
                 let errText = "Authentication failed (HTTP 401): invalid API key."
-                aiHealth.recordFailure(id: testConn.id, providerName: testConn.name, message: errText, fellBackToOnDevice: true)
-                emitAIHealthChanged()
+                if shouldRecordHealth {
+                    aiHealth.recordFailure(id: testConn.id, providerName: testConn.name, message: errText, fellBackToOnDevice: true)
+                    emitAIHealthChanged()
+                }
                 return .object([
                     "ok": .bool(false),
                     "id": .string(testConn.id),
@@ -843,8 +854,10 @@ extension BridgeServer {
             case .customOpenAI: 110
             }
             let reply = testConn.kind == .jev ? "System 1 ready (Action)" : "OK"
-            aiHealth.recordSuccess(id: testConn.id, providerName: testConn.name, latencyMs: latencyMs)
-            emitAIHealthChanged()
+            if shouldRecordHealth {
+                aiHealth.recordSuccess(id: testConn.id, providerName: testConn.name, latencyMs: latencyMs)
+                emitAIHealthChanged()
+            }
             return .object([
                 "ok": .bool(true),
                 "id": .string(testConn.id),
@@ -865,12 +878,24 @@ extension BridgeServer {
                 if let overrideKey, !overrideKey.isEmpty { return overrideKey }
                 return try? keyStore.apiKey(for: testConnID)
             },
-            geminiOAuth: resolvedTestConn.kind == .gemini ? self.geminiOAuthSession() : nil
+            geminiOAuth: resolvedTestConn.kind == .gemini ? self.geminiOAuthSession() : nil,
+            health: aiHealth
         )
         do {
-            let outcome = try await engine.testConnection(useWriterModel: useWriterModel)
-            aiHealth.recordSuccess(id: testConn.id, providerName: testConn.name, latencyMs: outcome.latencyMs)
-            emitAIHealthChanged()
+            // Pass recordHealth: false to avoid double-recording; Bridge records once cleanly if appropriate.
+            let outcome = try await engine.testConnection(useWriterModel: useWriterModel, recordHealth: false)
+            // Also verify writerModel when distinct from scannerModel so typos/tier restrictions are caught before saving.
+            let verifyWriter = params["verifyWriterModel"]?.boolValue ?? true
+            if !useWriterModel,
+               verifyWriter,
+               resolvedTestConn.kind.supportsWriting,
+               resolvedTestConn.writerModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                   != resolvedTestConn.scannerModel.trimmingCharacters(in: .whitespacesAndNewlines) {
+                _ = try await engine.testConnection(useWriterModel: true, recordHealth: false)
+            }
+            if shouldRecordHealth {
+                aiHealth.recordSuccess(id: testConn.id, providerName: testConn.name, latencyMs: outcome.latencyMs)
+            }
             return .object([
                 "ok": .bool(true),
                 "id": .string(testConn.id),
@@ -882,8 +907,9 @@ extension BridgeServer {
             ])
         } catch {
             let clean = BridgeScrub.message(error.localizedDescription)
-            aiHealth.recordFailure(id: testConn.id, providerName: testConn.name, message: clean, fellBackToOnDevice: false)
-            emitAIHealthChanged()
+            if shouldRecordHealth {
+                aiHealth.recordFailure(id: testConn.id, providerName: testConn.name, message: clean, fellBackToOnDevice: false)
+            }
             return .object([
                 "ok": .bool(false),
                 "id": .string(testConn.id),
@@ -1074,8 +1100,25 @@ extension BridgeServer {
         }
         cachedGeminiOAuthEmail.current = nil
         aiHealth.clear(id: AIProviderKind.gemini.rawValue)
+        aiHealth.clear(id: "cli:gemini")
+        // Disable the Gemini connection if no fallback API key is stored so routing doesn't stay pointed at an unauthenticated provider.
+        let hasKey = !((try? aiKeys.apiKey(for: AIProviderKind.gemini.rawValue)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !hasKey {
+            var cfg = aiConfig.current
+            if let idx = cfg.connections.firstIndex(where: { $0.kind == .gemini }) {
+                cfg.connections[idx].enabled = false
+                if cfg.scanner == .connection(cfg.connections[idx].id) { cfg.scanner = .automatic }
+                if cfg.writer == .connection(cfg.connections[idx].id) { cfg.writer = .automatic }
+                if let saved = try? aiConfig.save(cfg) {
+                    try? settings.syncFromAIRouting(
+                        scanner: Self.roleString(saved.scanner),
+                        writer: Self.roleString(saved.writer)
+                    )
+                }
+            }
+        }
         emitAIConfigChanged()
-        emitStatusChanged()
+        await refreshLiveEngineStatusAndEmit()
         return .object(["signedOut": .bool(true), "email": .null])
     }
 
@@ -1177,7 +1220,7 @@ extension BridgeServer {
             await mailService?.rebriefInbox()
         }
         emitAIConfigChanged()
-        emitStatusChanged()
+        await refreshLiveEngineStatusAndEmit()
         return buildAIRoutingPayload()
     }
 
@@ -1236,6 +1279,8 @@ extension BridgeServer {
     func handleAIHealthDismiss(_ params: [String: AnyCodable]) -> AnyCodable {
         if let id = params["id"]?.stringValue, !id.isEmpty {
             aiHealth.clear(id: id)
+        } else if let activeID = aiHealth.activeAlert?.connectionID, !activeID.isEmpty {
+            aiHealth.clear(id: activeID)
         }
         aiHealth.dismissAlert()
         emitAIHealthChanged()
@@ -1307,11 +1352,17 @@ extension BridgeServer {
             ])
         }
 
+        // Reset live CLI status caches so a fresh Refresh / login probe immediately clears any stale 1-15 min lockout.
+        await claudeCLIEngine?.resetStatusCache()
+        await codexCLIEngine?.resetStatusCache()
+        await geminiCLIEngine?.resetStatusCache()
+
         async let claudeProbe = AISubscriptionAuth.probe(.claude)
         async let codexProbe = AISubscriptionAuth.probe(.codex)
         async let geminiCLIProbe = AISubscriptionAuth.probe(.gemini)
         let geminiEmail = await currentGeminiOAuthEmail()
         let (claudeStatus, codexStatus, geminiCLIStatus) = await (claudeProbe, codexProbe, geminiCLIProbe)
+        await refreshLiveEngineStatusAndEmit()
 
         func serializeSub(_ provider: AISubscriptionProvider, status: AISubscriptionStatus, authMode: String, writerKey: String) -> AnyCodable {
             let statusStr: String
@@ -1370,7 +1421,8 @@ extension BridgeServer {
             throw BridgeRPCError.invalidParams("Subscription 'provider' must be \"claude\", \"codex\", or \"gemini\".")
         }
         let selectAsWriter = params["selectAsWriter"]?.boolValue ?? true
-        if selectAsWriter {
+        let execPathForSelection = provider == .gemini ? "oauth" : provider.executablePath
+        if selectAsWriter && (config.isDemo || execPathForSelection != nil) {
             let writerKey: String = switch provider {
             case .claude: "claudeWhenAvailable"
             case .codex: "codexWhenAvailable"
@@ -1378,6 +1430,8 @@ extension BridgeServer {
             }
             try? settings.syncFromAIRouting(draftWriter: writerKey)
             writerChoice.provider = settings.draftWriterProvider()
+            emitAIConfigChanged()
+            await refreshLiveEngineStatusAndEmit()
         }
 
         // Gemini prefers one-click "Continue with Google" OAuth directly in the browser (no CLI install needed).
@@ -1530,7 +1584,7 @@ extension BridgeServer {
         let includeVoice = params["includeVoiceSamples"]?.boolValue ?? settings.sentMailVoiceMatching()
         let sampleCount = min(max(params["voiceSampleCount"]?.intValue ?? settings.voiceSampleCount(), 0), 5)
 
-        guard let service = mailService else {
+        guard mailService != nil else {
             throw BridgeRPCError.storeUnavailable("Mail service is still starting.")
         }
         guard let row = await findRow(threadKey: threadKey) else {
@@ -1557,37 +1611,9 @@ extension BridgeServer {
             ])
         }
 
-        // Live mode: if no custom override/tone/sample-count override was passed, delegate to LiveMailService (which enriches DraftContext from SQLite).
-        let needsCustomInvocation = overrideObj != nil
-            || (toneParam != nil && !toneParam!.isEmpty)
-            || params.keys.contains("includeCrossThreadContext")
-            || params.keys.contains("includeVoiceSamples")
-            || params.keys.contains("voiceSampleCount")
-
+        // Live mode: always route through LiveMailService.draftWithOptions when available so SQLite-backed
+        // cross-thread history and sent-mail voice samples work even when tone/override/context flags are passed.
         let (writerLabel, modelLabel) = resolveWriterSummary(override: overrideObj)
-        if !needsCustomInvocation {
-            do {
-                let text = try await service.draft(threadKey: threadKey, direction: direction, facts: facts)
-                return .object([
-                    "threadKey": .string(threadKey),
-                    "draft": .string(text),
-                    "answering": .optString(answering),
-                    "writerUsed": .string(writerLabel),
-                    "modelUsed": .optString(modelLabel),
-                    "toneApplied": .string(effectiveToneID),
-                    "crossThreadCount": .int(includeHistory ? 1 : 0),
-                    "voiceSamplesUsed": .int(includeVoice ? sampleCount : 0),
-                ])
-            } catch {
-                if latestMailSnapshot.engine != .ready {
-                    throw BridgeRPCError.engineUnavailable(error.localizedDescription, status: latestMailSnapshot.engine)
-                }
-                throw error
-            }
-        }
-
-        // Custom tone, writer/model override, or explicit context toggles: invoke resolved BriefEngine directly.
-        let engine = try resolveEngineForOverride(overrideObj)
         var voice = settings.getProfile().profile
         if let toneParam, !toneParam.isEmpty {
             if let starter = BridgeToneStarter.find(toneParam) {
@@ -1596,6 +1622,42 @@ extension BridgeServer {
                 voice.style = toneParam
             }
         }
+        let customEngine: (any BriefEngine)? = overrideObj != nil ? try resolveEngineForOverride(overrideObj) : nil
+
+        if let live = liveMailService {
+            do {
+                let outcome = try await live.draftWithOptions(
+                    threadKey: threadKey,
+                    direction: direction,
+                    facts: facts,
+                    voiceOverride: voice,
+                    engineOverride: customEngine,
+                    includeHistory: includeHistory,
+                    voiceSampleLimit: includeVoice ? sampleCount : 0
+                )
+                return .object([
+                    "threadKey": .string(threadKey),
+                    "draft": .string(outcome.text),
+                    "answering": .optString(answering),
+                    "writerUsed": .string(writerLabel),
+                    "modelUsed": .optString(modelLabel),
+                    "toneApplied": .string(effectiveToneID),
+                    "crossThreadCount": .int(outcome.crossThreadCount),
+                    "voiceSamplesUsed": .int(outcome.voiceSamplesUsed),
+                ])
+            } catch {
+                if overrideObj == nil, let routingEngine {
+                    let liveStatus = await routingEngine.status()
+                    if liveStatus != .ready {
+                        throw BridgeRPCError.engineUnavailable(error.localizedDescription, status: liveStatus)
+                    }
+                }
+                throw error
+            }
+        }
+
+        // Fallback when liveMailService isn't attached (e.g. unit-test stub MailService).
+        let engine = try resolveEngineForOverride(overrideObj)
         var context = DraftContext(facts: facts)
         if let senderEmail = row.thread.lastIncoming?.from.email {
             let habits = DraftContext.habits(with: senderEmail, in: [row.thread])
@@ -1615,8 +1677,7 @@ extension BridgeServer {
             }
         }
         if includeVoice && sampleCount > 0 {
-            let samples = collectLiveSentSamples(limit: sampleCount)
-            context.voiceSamples = samples
+            context.voiceSamples = collectLiveSentSamples(limit: sampleCount)
         }
 
         do {
@@ -1886,7 +1947,7 @@ extension BridgeServer {
         )
     }
 
-    private func resolveWriterSummary(override: [String: AnyCodable]?) -> (writer: String, model: String?) {
+    func resolveWriterSummary(override: [String: AnyCodable]?) -> (writer: String, model: String?) {
         let cfg = aiConfig.current
         if let override {
             let kind = override["kind"]?.stringValue ?? "automatic"
@@ -1904,7 +1965,7 @@ extension BridgeServer {
         return (settings.draftWriterKey(), nil)
     }
 
-    private func resolveEngineForOverride(_ override: [String: AnyCodable]?) throws -> any BriefEngine {
+    func resolveEngineForOverride(_ override: [String: AnyCodable]?) throws -> any BriefEngine {
         guard let override else {
             if let routingEngine { return routingEngine }
             throw BridgeRPCError.engineUnavailable("No AI engine is initialized.", status: latestMailSnapshot.engine)
@@ -1932,24 +1993,29 @@ extension BridgeServer {
             return HTTPBriefEngine(
                 connection: resolvedConn,
                 apiKey: { try? store.apiKey(for: connID) },
-                geminiOAuth: resolvedConn.kind == .gemini ? geminiOAuthSession() : nil
+                geminiOAuth: resolvedConn.kind == .gemini ? geminiOAuthSession() : nil,
+                health: aiHealth
             )
         case "subscription":
             let provider = override["provider"]?.stringValue?.lowercased() ?? "claude"
             switch provider {
             case "claude":
-                return ClaudeCLIEngine(findClaudePath: { ClaudeCLIEngine.defaultClaudePath(environment: self.config.environment) })
+                return claudeCLIEngine ?? ClaudeCLIEngine(findClaudePath: { ClaudeCLIEngine.defaultClaudePath(environment: self.config.environment) })
             case "codex":
-                return CodexCLIEngine()
+                return codexCLIEngine ?? CodexCLIEngine()
             case "gemini":
+                let gemConn = aiConfig.current.connection(id: AIProviderKind.gemini.rawValue)
+                    .map { var c = $0; c.enabled = true; return c }
+                    ?? AIConnection(kind: .gemini, enabled: true)
                 let oauth = HTTPBriefEngine(
-                    connection: AIConnection(kind: .gemini, enabled: true),
+                    connection: gemConn,
                     apiKey: { try? self.aiKeys.apiKey(for: AIProviderKind.gemini.rawValue) },
-                    geminiOAuth: geminiOAuthSession()
+                    geminiOAuth: geminiOAuthSession(),
+                    health: aiHealth
                 )
-                return BridgeHybridGeminiEngine(oauth: oauth, cli: GeminiCLIEngine())
+                return BridgeHybridGeminiEngine(oauth: oauth, cli: geminiCLIEngine ?? GeminiCLIEngine())
             case "ondeviceonly", "on-device", "local":
-                return LocalModelEngine(environment: config.environment, homeDir: config.homeDir)
+                return makeLocalEngine(environment: config.environment, homeDir: config.homeDir)
             default:
                 throw BridgeRPCError.invalidParams("Unknown subscription provider '\(provider)'.")
             }
@@ -2031,13 +2097,179 @@ extension BridgeServer {
         await reloadLiveAccounts(renewing: [email.lowercased()])
     }
 
+    func refreshLiveEngineStatusAndEmit() async {
+        routingEngine?.resetCircuits()
+        if let routingEngine {
+            let liveStatus = await routingEngine.status()
+            latestMailSnapshot.engine = liveStatus
+        }
+        if let liveMailService {
+            await liveMailService.refreshEngineStatus()
+        }
+        emitStatusChanged()
+        emitAIHealthChanged()
+    }
+
     func applyCompletedGeminiOAuth(email: String, enableConnection: Bool) async {
         cachedGeminiOAuthEmail.current = email
+        aiHealth.clear(id: AIProviderKind.gemini.rawValue)
+        aiHealth.clear(id: "cli:gemini")
+        await geminiCLIEngine?.resetStatusCache()
         if enableConnection {
             enableGeminiConnectionInConfig()
         }
         emitAIConfigChanged()
-        emitStatusChanged()
+        await refreshLiveEngineStatusAndEmit()
+    }
+}
+
+/// Thread-safe weak box for passing `BridgeServer` into `@Sendable` callbacks without creating a retain cycle.
+final class WeakBridgeServerRef: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var ref: BridgeServer?
+
+    init(_ server: BridgeServer) {
+        self.ref = server
+    }
+
+    func get() -> BridgeServer? {
+        lock.lock()
+        defer { lock.unlock() }
+        return ref
+    }
+}
+
+/// On Windows/non-Apple platforms, allows `onDeviceOnly` / "Direct / Local" mode to use enabled local servers
+/// (Ollama or loopback LM Studio / custom OpenAI) configured in `ai-connections.json` before falling back to `local-ai.json`.
+/// Caches `HTTPBriefEngine` instances per `AIConnection` to preserve circuit breakers, `CallGate`, and LM Studio format caches.
+final class BridgeLocalConnectionFallbackEngine: BriefEngine, @unchecked Sendable {
+    private let configStore: AIConfigStore
+    private let keyStore: AIKeyStore
+    private let health: AIConnectionHealth
+    private let fallbackLocal: BriefEngine
+    private let lock = NSLock()
+    private var cachedEngines: [AIConnection: HTTPBriefEngine] = [:]
+
+    init(
+        configStore: AIConfigStore,
+        keyStore: AIKeyStore,
+        health: AIConnectionHealth,
+        fallbackLocal: BriefEngine
+    ) {
+        self.configStore = configStore
+        self.keyStore = keyStore
+        self.health = health
+        self.fallbackLocal = fallbackLocal
+    }
+
+    private func preferredLocalHTTP() -> HTTPBriefEngine? {
+        let enabled = configStore.current.enabledConnections()
+        let localConn = enabled.first { conn in
+            if conn.kind == .ollama { return true }
+            if conn.kind == .customOpenAI,
+               let url = AIConnection.validatedBaseURL(conn.effectiveBaseURL),
+               let host = url.host,
+               AIConnection.isLoopbackHost(host) {
+                return true
+            }
+            return false
+        }
+        guard let localConn else { return nil }
+        return lock.withLock {
+            if let existing = cachedEngines[localConn] { return existing }
+            if cachedEngines.count >= 8 { cachedEngines.removeAll() }
+            let store = keyStore
+            let id = localConn.id
+            let created = HTTPBriefEngine(
+                connection: localConn,
+                apiKey: { try? store.apiKey(for: id) },
+                health: health
+            )
+            cachedEngines[localConn] = created
+            return created
+        }
+    }
+
+    private func runWithFallback<T>(
+        _ runLocal: (HTTPBriefEngine) async throws -> T,
+        fallback: () async throws -> T
+    ) async throws -> T {
+        if let localHTTP = preferredLocalHTTP(), await localHTTP.status() == .ready {
+            do {
+                let value = try await runLocal(localHTTP)
+                health.recordSuccess(id: localHTTP.connection.id, providerName: localHTTP.connection.name)
+                return value
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw error }
+                health.recordFailure(
+                    id: localHTTP.connection.id,
+                    providerName: localHTTP.connection.name,
+                    message: error.localizedDescription,
+                    fellBackToOnDevice: false
+                )
+                if await fallbackLocal.status() == .ready {
+                    return try await fallback()
+                }
+                throw error
+            }
+        }
+        return try await fallback()
+    }
+
+    func status() async -> EngineStatus {
+        if let localHTTP = preferredLocalHTTP() {
+            let localStatus = await localHTTP.status()
+            if localStatus == .ready { return .ready }
+            let fb = await fallbackLocal.status()
+            return fb == .ready ? .ready : localStatus
+        }
+        return await fallbackLocal.status()
+    }
+
+    func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try await runWithFallback(
+            { try await $0.brief(for: thread, account: account, today: today) },
+            fallback: { try await fallbackLocal.brief(for: thread, account: account, today: today) }
+        )
+    }
+
+    func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile) async throws -> String {
+        try await draft(for: thread, brief: brief, direction: direction, voice: voice, context: .none)
+    }
+
+    func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
+        try await runWithFallback(
+            { try await $0.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context) },
+            fallback: { try await fallbackLocal.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context) }
+        )
+    }
+
+    func adjust(draft: String, instruction: String, for thread: MailThread, voice: VoiceProfile) async throws -> String {
+        try await runWithFallback(
+            { try await $0.adjust(draft: draft, instruction: instruction, for: thread, voice: voice) },
+            fallback: { try await fallbackLocal.adjust(draft: draft, instruction: instruction, for: thread, voice: voice) }
+        )
+    }
+
+    func compose(to name: String, subject: String, direction: String, known: Bool, voice: VoiceProfile) async throws -> String {
+        try await runWithFallback(
+            { try await $0.compose(to: name, subject: subject, direction: direction, known: known, voice: voice) },
+            fallback: { try await fallbackLocal.compose(to: name, subject: subject, direction: direction, known: known, voice: voice) }
+        )
+    }
+
+    func event(in page: EventPage, today: Date) async throws -> BriefEvent? {
+        try await runWithFallback(
+            { try await $0.event(in: page, today: today) },
+            fallback: { try await fallbackLocal.event(in: page, today: today) }
+        )
+    }
+
+    func event(for thread: MailThread, account: MailAccount, today: Date) async throws -> BriefEvent? {
+        try await runWithFallback(
+            { try await $0.event(for: thread, account: account, today: today) },
+            fallback: { try await fallbackLocal.event(for: thread, account: account, today: today) }
+        )
     }
 }
 

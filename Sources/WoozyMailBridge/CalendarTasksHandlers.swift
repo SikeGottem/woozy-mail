@@ -1353,6 +1353,13 @@ extension BridgeServer {
             throw BridgeRPCError.invalidParams("Unknown settings tab '\(rawTab)'.")
         }
         let outcome = try settings.resetTab(tab)
+        if tab.rawValue.lowercased() == "ai" || tab.rawValue.lowercased() == "writing" {
+            var cfg = aiConfig.current
+            cfg.smartAutoSort = settings.smartAutoSort()
+            cfg.includeCrossThreadContext = settings.includeCrossThreadContext()
+            _ = try? aiConfig.save(cfg)
+            emitAIConfigChanged()
+        }
         await applySettingsSideEffects(changedKeys: outcome.changedKeys)
         return outcome.settings
     }

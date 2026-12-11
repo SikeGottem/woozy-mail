@@ -650,12 +650,15 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
         #expect(try await engine.draft(for: thread("hi"), brief: nil, direction: "yes", voice: voice) == "claude", "and again after it")
     }
 
-    @Test func readingIsUnchanged() async throws {
+    @Test func onDeviceOnlyNeverSendsEmailToCloudForBriefs() async {
         let local = StubEngine("local"), claude = StubEngine("claude")
         local.state = .failing(message: "off")
         let engine = PreferredEngine(local: local, claude: claude, writer: WriterChoice(onDeviceOnly: true))
-        #expect(try await engine.brief(for: thread("hi"), account: account, today: today).ask == "claude", "briefs still fall to Claude")
-        #expect(await engine.status() == .ready)
+        await #expect(throws: MailError("off")) {
+            _ = try await engine.brief(for: thread("hi"), account: account, today: today)
+        }
+        #expect(claude.briefs == 0, "onDeviceOnly must never send email text to Claude CLI")
+        #expect(await engine.status() == .failing(message: "off"))
     }
 
     @Test func withTheMacsModelNotReadyNothingWritesAndItSaysSo() async {

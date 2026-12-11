@@ -679,30 +679,38 @@ final class OpenAICompatibleLocalModel: LocalModel, CustomStringConvertible, Cus
     /// Async coalesced probe against `GET /v1/models` (sends zero email data; fails fast on loopback ECONNREFUSED).
     func probeAvailability() async -> LocalAvailability {
         let currentNow = now()
-        let existingOrFresh: (fresh: LocalAvailability?, task: Task<LocalAvailability, Never>) = lock.withLock {
+        enum ProbeAction {
+            case cached(LocalAvailability)
+            case awaitTask(Task<LocalAvailability, Never>)
+        }
+        let action: ProbeAction = lock.withLock {
             if let cached = cache.availability {
                 let ttl = cached.value == .ready ? Self.readyCacheTTL : Self.offCacheTTL
                 if currentNow.timeIntervalSince(cached.at) < ttl {
-                    return (cached.value, Task { cached.value })
+                    return .cached(cached.value)
                 }
             }
             if let existing = cache.inFlightProbe {
-                return (nil, existing)
+                return .awaitTask(existing)
             }
             let created = Task<LocalAvailability, Never> { [self] in
                 await self.performModelsProbe()
             }
             cache.inFlightProbe = created
-            return (nil, created)
+            return .awaitTask(created)
         }
-        if let fresh = existingOrFresh.fresh { return fresh }
-        let result = await existingOrFresh.task.value
-        lock.withLock {
-            if cache.inFlightProbe == existingOrFresh.task {
-                cache.inFlightProbe = nil
+        switch action {
+        case .cached(let fresh):
+            return fresh
+        case .awaitTask(let task):
+            let result = await task.value
+            lock.withLock {
+                if cache.inFlightProbe == task {
+                    cache.inFlightProbe = nil
+                }
             }
+            return result
         }
-        return result
     }
 
     private func performModelsProbe() async -> LocalAvailability {
@@ -912,22 +920,44 @@ final class OpenAICompatibleLocalModel: LocalModel, CustomStringConvertible, Cus
                 },
                 timeout: timeout
             )
-        } catch let downgrade as SchemaDowngradeNeeded {
-            _ = downgrade
+        } catch is SchemaDowngradeNeeded {
             lock.withLock { cache.supportsJSONSchema = false }
+            do {
+                return try await sendChatCompletion(
+                    model: model,
+                    system: system,
+                    user: user,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    responseFormat: ["type": "json_object"],
+                    timeout: timeout
+                )
+            } catch is JSONObjectDowngradeNeeded {
+                return try await sendChatCompletion(
+                    model: model,
+                    system: system,
+                    user: user,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    responseFormat: nil,
+                    timeout: timeout
+                )
+            }
+        } catch is JSONObjectDowngradeNeeded {
             return try await sendChatCompletion(
                 model: model,
                 system: system,
                 user: user,
                 temperature: temperature,
                 maxTokens: maxTokens,
-                responseFormat: ["type": "json_object"],
+                responseFormat: nil,
                 timeout: timeout
             )
         }
     }
 
     private struct SchemaDowngradeNeeded: Error {}
+    private struct JSONObjectDowngradeNeeded: Error {}
 
     private func sendChatCompletion(
         model: String,
@@ -975,6 +1005,12 @@ final class OpenAICompatibleLocalModel: LocalModel, CustomStringConvertible, Cus
                 stampAvailability(.off(UnavailableLocalModel.defaultReason))
                 throw LocalModelError.terminal(UnavailableLocalModel.defaultReason, infrastructure: true)
             }
+            if [.secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected].contains(urlError.code) {
+                let message = "The local AI server's TLS certificate isn't trusted."
+                stampAvailability(.off(message))
+                throw LocalModelError.terminal(message, infrastructure: true)
+            }
             Log.failure("local-ai", "request failed", urlError)
             throw LocalModelError.transient("The local AI server couldn't read this one.")
         } catch {
@@ -987,9 +1023,16 @@ final class OpenAICompatibleLocalModel: LocalModel, CustomStringConvertible, Cus
             let errorDetail = Self.extractErrorMessage(from: response.body)
             let lowerDetail = errorDetail.lowercased()
             if (response.statusCode == 400 || response.statusCode == 422),
-               let responseFormat, (responseFormat["type"] as? String) == "json_schema",
-               (lowerDetail.contains("response_format") || lowerDetail.contains("json_schema")) {
-                throw SchemaDowngradeNeeded()
+               let responseFormat {
+                let formatType = responseFormat["type"] as? String
+                if formatType == "json_schema"
+                    && (lowerDetail.contains("response_format") || lowerDetail.contains("json_schema") || lowerDetail.contains("schema")) {
+                    throw SchemaDowngradeNeeded()
+                }
+                if formatType == "json_object"
+                    && (lowerDetail.contains("response_format") || lowerDetail.contains("json_object") || lowerDetail.contains("json_schema")) {
+                    throw JSONObjectDowngradeNeeded()
+                }
             }
             if (response.statusCode == 400 || response.statusCode == 413),
                Self.isContextLengthError(lowerDetail) {
@@ -1002,6 +1045,7 @@ final class OpenAICompatibleLocalModel: LocalModel, CustomStringConvertible, Cus
             }
             if response.statusCode == 404 {
                 let message = "The local AI model '\(model)' isn't installed in your local server."
+                lock.withLock { cache.resolvedModel = nil }
                 stampAvailability(.off(message))
                 throw LocalModelError.terminal(message, infrastructure: true)
             }
@@ -1053,11 +1097,9 @@ final class OpenAICompatibleLocalModel: LocalModel, CustomStringConvertible, Cus
         return content
     }
 
-    /// Removes leading `<think>...</think>` reasoning blocks emitted by local reasoning models (e.g. Qwen3, DeepSeek-R1).
+    /// Removes closed and unclosed `<think>...</think>` reasoning blocks emitted by local reasoning models (e.g. Qwen3, DeepSeek-R1).
     static func stripThinkingBlocks(_ text: String) -> String {
-        let range = NSRange(text.startIndex..., in: text)
-        return thinkBlockPattern.stringByReplacingMatches(in: text, range: range, withTemplate: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        JSONObjectExtractor.stripThinking(text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func parseSummaryFields(from rawContent: String) throws -> SummaryFields {

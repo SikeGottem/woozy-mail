@@ -716,7 +716,7 @@ export function InboxPane({
             void navigator.clipboard.writeText(engineStatus.fix);
             pushToast({ text: `Copied "${engineStatus.fix}"`, tone: 'done' });
           } else {
-            openSettings('writing');
+            openSettings('ai');
           }
         },
       };
@@ -725,14 +725,14 @@ export function InboxPane({
       return {
         text: 'No AI provider connected yet. Plain mail works as usual.',
         actionTitle: 'Fix AI',
-        onAction: () => openSettings('writing'),
+        onAction: () => openSettings('ai'),
       };
     }
     if (engineStatus.state === 'failing') {
       return {
         text: engineStatus.message || 'AI briefs are unavailable right now.',
         actionTitle: 'Fix AI',
-        onAction: () => openSettings('writing'),
+        onAction: () => openSettings('ai'),
       };
     }
     return null;

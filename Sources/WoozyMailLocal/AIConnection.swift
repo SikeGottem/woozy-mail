@@ -40,7 +40,7 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
         case .groq: "Free tier · ~150ms Jev-like speed"
         case .jev: "System 1 sorter · $0.042/1M · calibrated"
         case .openAI: "Fast nano/mini scanning & crisp replies"
-        case .anthropic: "Direct Claude API · works on Windows"
+        case .anthropic: "Direct Claude API · fast Haiku & Sonnet"
         case .openRouter: "One key for 100+ free & top models"
         case .ollama: "100% private local models · $0 forever"
         case .customOpenAI: "Antigravity proxy, LM Studio, LiteLLM"
@@ -224,12 +224,23 @@ public struct AIConnection: Codable, Hashable, Identifiable, Sendable {
         return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
     }
 
-    /// Validates that remote endpoints use HTTPS (plaintext HTTP is only permitted for loopback localhost/127.0.0.1/::1).
+    /// Validates that remote endpoints use HTTPS (plaintext HTTP is only permitted for loopback localhost/127.0.0.1/::1),
+    /// and rejects embedded credentials (`user:pass@`), query strings (`?api_key=...`), fragments, and wildcard bind hosts.
     public static func validatedBaseURL(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        guard !trimmed.isEmpty,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(), !host.isEmpty else { return nil }
+        guard components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil else {
+            return nil
+        }
+        let cleanHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if cleanHost == "0.0.0.0" || cleanHost == "::" { return nil }
+        guard let url = components.url else { return nil }
         if scheme == "https" { return url }
         if scheme == "http", isLoopbackHost(host) { return url }
         return nil

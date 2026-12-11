@@ -178,7 +178,7 @@ export function SettingsModal({
         rpcAIHealthGet(bridge),
       ]);
       setAiReadyCount(list.connections.filter((c) => c.enabled).length);
-      setAiBrokenCount(health.brokenCount + (health.activeAlert ? 1 : 0));
+      setAiBrokenCount(Math.max(health.brokenCount, health.activeAlert ? 1 : 0));
     } catch {
       // Keep prior badge state
     }

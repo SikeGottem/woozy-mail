@@ -940,13 +940,9 @@ export async function callV14ComposeDraft(
       requestId ? { requestId } : undefined
     );
     const rawDraft = res.draft ?? res.body ?? '';
-    const tonedDraft =
-      params.tone && params.tone !== 'warm-concise' && !res.writerUsed
-        ? applyLocalToneFallback(rawDraft, params.tone)
-        : rawDraft;
     return {
-      draft: tonedDraft,
-      body: tonedDraft,
+      draft: rawDraft,
+      body: rawDraft,
       subject: res.subject ?? params.subject ?? '',
       writerUsed: res.writerUsed ?? params.writerOverride?.label ?? 'AI writer',
       modelUsed: res.modelUsed ?? params.writerOverride?.model ?? null,

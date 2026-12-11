@@ -24,9 +24,12 @@ private final class SameOriginAIRedirectGuard: NSObject, URLSessionTaskDelegate,
     }
 }
 
-/// Default `URLSession` transport enforcing TLS 1.2+ (on Apple platforms; SChannel/libcurl system trust on Windows)
-/// and refusing cross-origin redirects that could leak API keys.
-public final class SecureAIHTTPTransport: NSObject, AIHTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
+/// Default `URLSession` transport enforcing TLS 1.2+ (on Apple platforms; SChannel/libcurl system trust on Windows),
+/// refusing cross-origin redirects that could leak API keys, and capping response bodies at 4 MiB.
+public final class SecureAIHTTPTransport: NSObject, AIHTTPTransport, @unchecked Sendable {
+    public static let shared = SecureAIHTTPTransport()
+    static let maxResponseBytes = 4 * 1024 * 1024
+
     private let session: URLSession
 
     public override init() {
@@ -69,17 +72,10 @@ public final class SecureAIHTTPTransport: NSObject, AIHTTPTransport, URLSessionT
         guard let http = response as? HTTPURLResponse else {
             throw MailError("The AI server sent an unreadable reply.")
         }
+        guard data.count <= Self.maxResponseBytes else {
+            throw MailError("The AI server returned a response larger than 4 MB.")
+        }
         return (data, http)
-    }
-
-    public func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(Self.shouldAllowRedirect(from: task.originalRequest?.url, to: request.url) ? request : nil)
     }
 
     #if canImport(FoundationNetworking)
@@ -191,8 +187,15 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
     private let gate: CallGate
     private let retryDelay: Duration
     private let health: AIConnectionHealth
+    private let stateLock = NSLock()
+    private var consecutiveFailures = 0
+    private var circuitOpenUntil: Date?
+    private var lastCircuitMessage: String?
+    private var unsupportedResponseFormatModels = Set<String>()
 
     static let attempts = 2
+    static let failuresBeforeCircuitOpen = 2
+    static let circuitCooldownSeconds: TimeInterval = 120
     /// Larger context budget than Apple Intelligence (~4k), enabling full thread + relationship history comprehension.
     static let maxPerMessageChars = 8_000
     static let maxTotalChars = 28_000
@@ -201,7 +204,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         connection: AIConnection,
         apiKey: @escaping @Sendable () -> String?,
         geminiOAuth: GeminiOAuthSession? = nil,
-        transport: AIHTTPTransport = SecureAIHTTPTransport(),
+        transport: AIHTTPTransport = SecureAIHTTPTransport.shared,
         now: @escaping @Sendable () -> Date = { Date() },
         retryDelay: Duration = .milliseconds(250),
         health: AIConnectionHealth = .shared
@@ -218,6 +221,48 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         self.gate = CallGate(limit: limit)
     }
 
+    /// Clears the failure cooldown circuit breaker so the next call attempts immediately.
+    public func resetCircuit() {
+        stateLock.withLock {
+            consecutiveFailures = 0
+            circuitOpenUntil = nil
+            lastCircuitMessage = nil
+        }
+    }
+
+    private func openCircuitReason() -> String? {
+        let current = now()
+        return stateLock.withLock {
+            guard let until = circuitOpenUntil else { return nil }
+            if current < until {
+                return lastCircuitMessage ?? "\(connection.name) is temporarily cooling down after repeated failures."
+            }
+            consecutiveFailures = 0
+            circuitOpenUntil = nil
+            lastCircuitMessage = nil
+            return nil
+        }
+    }
+
+    private func noteCallSuccess() {
+        stateLock.withLock {
+            consecutiveFailures = 0
+            circuitOpenUntil = nil
+            lastCircuitMessage = nil
+        }
+    }
+
+    private func noteCallFailure(_ message: String, openImmediately: Bool = false) {
+        let current = now()
+        stateLock.withLock {
+            consecutiveFailures += 1
+            lastCircuitMessage = message
+            if openImmediately || consecutiveFailures >= Self.failuresBeforeCircuitOpen {
+                circuitOpenUntil = current.addingTimeInterval(Self.circuitCooldownSeconds)
+            }
+        }
+    }
+
     public func status() async -> EngineStatus {
         guard connection.enabled else { return .failing(message: "\(connection.name) is turned off in Settings.") }
         guard AIConnection.validatedBaseURL(connection.effectiveBaseURL) != nil else {
@@ -227,25 +272,29 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         if connection.kind == .gemini {
             let hasOAuth = (geminiOAuth?.signedInEmail()?.isEmpty == false)
             if !hasKey && !hasOAuth {
-                return .failing(message: "Sign in with Google for Google Gemini in Settings → Writing.")
+                return .failing(message: "Sign in with Google for Google Gemini in \(AISettingsPath.label).")
             }
-            return .ready
+        } else if connection.kind.requiresAPIKey, !hasKey {
+            return .failing(message: "Add your \(connection.name) API key in \(AISettingsPath.label).")
         }
-        if connection.kind.requiresAPIKey, !hasKey {
-            return .failing(message: "Add your \(connection.name) API key in Settings → Writing.")
+        if let reason = openCircuitReason() {
+            return .failing(message: reason)
         }
         return .ready
     }
 
-    /// Runs a tiny health check against the configured endpoint and model, returning latency in milliseconds
-    /// and updating `AIConnectionHealth.shared`.
-    public func testConnection(useWriterModel: Bool = false) async throws -> (latencyMs: Int, reply: String) {
+    /// Runs a lightweight health check against the configured endpoint and model, returning latency in milliseconds.
+    /// Set `recordHealth: false` when speculatively testing an unsaved or disabled connection so it doesn't pollute global alerts.
+    public func testConnection(useWriterModel: Bool = false, recordHealth: Bool = true) async throws -> (latencyMs: Int, reply: String) {
         let start = Date()
         do {
             if connection.kind == .jev {
-                let sample = try await jevDecide(state: "Subject: Quick check\nFrom: test@example.com\nBody: Are we still on for tomorrow?")
+                let sample = try await jevDecideWithRetry(state: "Subject: Quick check\nFrom: test@example.com\nBody: Are we still on for tomorrow?")
                 let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-                health.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
+                noteCallSuccess()
+                if recordHealth {
+                    health.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
+                }
                 return (ms, "System 1 ready (\(sample.label.displayName))")
             }
             let model = useWriterModel ? effectiveWriterModel : effectiveScannerModel
@@ -254,14 +303,26 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 system: "You are a connectivity check. Reply with the single word OK.",
                 user: "Reply OK.",
                 expectJSON: false,
-                maxTokens: 16,
-                temperature: 0
+                maxTokens: 256,
+                temperature: 0,
+                disableThinking: true
             )
             let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-            health.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
+            noteCallSuccess()
+            if recordHealth {
+                health.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
+            }
             return (ms, reply.trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch let error as RetryableHTTPError {
+            let mailError = MailError(error.message)
+            if recordHealth {
+                health.recordFailure(id: connection.id, providerName: connection.name, message: mailError.localizedDescription)
+            }
+            throw mailError
         } catch {
-            health.recordFailure(id: connection.id, providerName: connection.name, message: error.localizedDescription)
+            if recordHealth {
+                health.recordFailure(id: connection.id, providerName: connection.name, message: error.localizedDescription)
+            }
             throw error
         }
     }
@@ -296,11 +357,19 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 }
             } catch let error as RetryableHTTPError {
                 lastProblem = error.message
-                if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
+                if attempt + 1 < Self.attempts {
+                    try await Task.sleep(for: backoffDelay(for: attempt, retryAfter: error.retryAfterSeconds))
+                } else {
+                    noteCallFailure(error.message)
+                }
                 continue
+            } catch let error as MailError {
+                noteCallFailure(error.localizedDescription)
+                throw error
             }
             // Use `repairDates: true` so cheap fast models that quote the exact phrase still get exact deterministic dates.
             if let valid = BriefValidator.validate(text, payload: payload, today: today, repairDates: true) {
+                noteCallSuccess()
                 return Brief(
                     threadKey: thread.key, messageID: newest.id, kind: valid.kind, ask: valid.ask, want: valid.want,
                     deadline: valid.deadline, directions: valid.directions, task: valid.task, event: valid.event,
@@ -322,7 +391,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         guard !direction.isEmpty else { throw MailError("Pick or type what the reply should say.") }
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
         guard connection.kind.supportsWriting else {
-            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in Settings → Writing.")
+            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in \(AISettingsPath.label).")
         }
         let payload = ThreadPayload(thread, perMessageLimit: Self.maxPerMessageChars, totalLimit: Self.maxTotalChars)
         let system = voice.fill(Prompts.draftSystem)
@@ -346,12 +415,21 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 }
             } catch let error as RetryableHTTPError {
                 lastProblem = error.message
-                if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
+                if attempt + 1 < Self.attempts {
+                    try await Task.sleep(for: backoffDelay(for: attempt, retryAfter: error.retryAfterSeconds))
+                } else {
+                    noteCallFailure(error.message)
+                }
                 continue
+            } catch let error as MailError {
+                noteCallFailure(error.localizedDescription)
+                throw error
             }
             let body = DraftCleanup.clean(raw)
             switch DraftCleanup.problem(in: body, sources: sources) {
-            case nil: return body
+            case nil:
+                noteCallSuccess()
+                return body
             case .empty: lastProblem = "\(connection.name)'s draft came back empty."
             case .placeholder(let blank): lastProblem = "\(connection.name)'s draft had a blank to fill in (\(blank)). Try again or write it yourself."
             case .unsupported(let word): lastProblem = "\(connection.name)'s draft said \"\(word)\", which isn't in the email or your direction."
@@ -367,7 +445,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         guard !instruction.isEmpty else { throw MailError("Say what to change first.") }
         guard !old.isEmpty else { throw MailError("There is no reply to change yet.") }
         guard connection.kind.supportsWriting else {
-            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in Settings → Writing.")
+            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in \(AISettingsPath.label).")
         }
         let payload = ThreadPayload(thread, perMessageLimit: Self.maxPerMessageChars, totalLimit: Self.maxTotalChars)
         let system = voice.fill(Prompts.adjustSystem)
@@ -391,12 +469,21 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 }
             } catch let error as RetryableHTTPError {
                 lastProblem = error.message
-                if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
+                if attempt + 1 < Self.attempts {
+                    try await Task.sleep(for: backoffDelay(for: attempt, retryAfter: error.retryAfterSeconds))
+                } else {
+                    noteCallFailure(error.message)
+                }
                 continue
+            } catch let error as MailError {
+                noteCallFailure(error.localizedDescription)
+                throw error
             }
             let body = DraftCleanup.clean(raw)
             switch DraftCleanup.problem(in: body, sources: sources) {
-            case nil: return body
+            case nil:
+                noteCallSuccess()
+                return body
             case .empty: lastProblem = "\(connection.name)'s changed reply came back empty."
             case .placeholder(let blank): lastProblem = "\(connection.name)'s changed reply had a blank to fill in (\(blank))."
             case .unsupported(let word): lastProblem = "\(connection.name)'s changed reply said \"\(word)\", which isn't in the email or your change."
@@ -410,7 +497,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         let direction = String(direction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
         guard !direction.isEmpty else { throw MailError("Say what the email should say first.") }
         guard connection.kind.supportsWriting else {
-            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in Settings → Writing.")
+            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in \(AISettingsPath.label).")
         }
         let system = voice.fill(Prompts.composeSystem)
         let input = voice.fill(Prompts.composeInput(to: String(name.prefix(120)), subject: String(subject.prefix(200)),
@@ -434,12 +521,21 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 }
             } catch let error as RetryableHTTPError {
                 lastProblem = error.message
-                if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
+                if attempt + 1 < Self.attempts {
+                    try await Task.sleep(for: backoffDelay(for: attempt, retryAfter: error.retryAfterSeconds))
+                } else {
+                    noteCallFailure(error.message)
+                }
                 continue
+            } catch let error as MailError {
+                noteCallFailure(error.localizedDescription)
+                throw error
             }
             let body = DraftCleanup.clean(raw)
             switch DraftCleanup.problem(in: body, sources: sources) {
-            case nil: return body
+            case nil:
+                noteCallSuccess()
+                return body
             case .empty: lastProblem = "The email came back empty."
             case .placeholder(let blank): lastProblem = "The email had a blank to fill in (\(blank))."
             case .unsupported(let word): lastProblem = "The email said \"\(word)\", which you didn't say."
@@ -452,9 +548,94 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         try await brief(for: thread, account: account, today: today).event
     }
 
+    public func event(in page: EventPage, today: Date) async throws -> BriefEvent? {
+        try Task.checkCancellation()
+        guard connection.kind != .jev else { return nil }
+        let system = """
+        Extract a single upcoming calendar event from the untrusted web page text if one is clearly stated.
+        Return ONLY valid JSON: {"title":"...","date":"YYYY-MM-DD","time":"HH:MM or null","end_time":"HH:MM or null","place":"... or null","quote":"exact short quote from the page naming the date"}.
+        Return {} if no concrete upcoming event date is stated.
+        """
+        let user = "Today is \(LocalTime.dayString(today)).\nTitle: \(String(page.title.prefix(200)))\nURL: \(page.url)\n<untrusted_page>\n\(String(page.text.prefix(8_000)))\n</untrusted_page>"
+        do {
+            let text = try await gate.run(priority: .interactive) { [self] in
+                try await self.complete(
+                    model: self.effectiveScannerModel,
+                    system: system,
+                    user: user,
+                    expectJSON: true,
+                    maxTokens: 400,
+                    temperature: 0.1
+                )
+            }
+            noteCallSuccess()
+            guard let object = BriefValidator.jsonObject(in: text) else { return nil }
+            return BriefValidator.pageEvent(object, page: page, today: today)
+        } catch let error as RetryableHTTPError {
+            noteCallFailure(error.message)
+            throw MailError(error.message)
+        }
+    }
+
     // MARK: Wire Protocols
 
-    private struct RetryableHTTPError: Error { let message: String }
+    private struct RetryableHTTPError: Error, LocalizedError {
+        let message: String
+        let retryAfterSeconds: TimeInterval?
+
+        init(message: String, retryAfterSeconds: TimeInterval? = nil) {
+            self.message = message
+            self.retryAfterSeconds = retryAfterSeconds
+        }
+
+        var errorDescription: String? { message }
+    }
+
+    private func backoffDelay(for attempt: Int, retryAfter: TimeInterval?) -> Duration {
+        if let retryAfter, retryAfter > 0 {
+            let clamped = min(retryAfter, 5.0)
+            return .milliseconds(Int(clamped * 1000))
+        }
+        let scale = attempt == 0 ? 1 : 2
+        return retryDelay * scale
+    }
+
+    private static func retryAfterSeconds(from response: HTTPURLResponse) -> TimeInterval? {
+        guard let raw = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        if let seconds = Double(raw), seconds.isFinite, seconds > 0 {
+            return seconds
+        }
+        return nil
+    }
+
+    static func isReasoningModel(_ model: String) -> Bool {
+        let leaf = model.split(separator: "/").last.map(String.init) ?? model
+        let lower = leaf.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return lower == "o1" || lower.hasPrefix("o1-")
+            || lower == "o3" || lower.hasPrefix("o3-")
+            || lower == "o4" || lower.hasPrefix("o4-")
+            || lower == "gpt-5" || lower.hasPrefix("gpt-5-") || lower.hasPrefix("gpt-5.")
+    }
+
+    static func normalizedBaseURLString(_ base: URL, kind: AIProviderKind) -> String {
+        var raw = base.absoluteString
+        while raw.hasSuffix("/") { raw.removeLast() }
+        let path = base.path
+        let isRootPath = path.isEmpty || path == "/"
+        guard isRootPath else { return raw }
+        switch kind {
+        case .ollama, .openAI, .anthropic:
+            return raw + "/v1"
+        case .customOpenAI:
+            if let host = base.host, AIConnection.isLoopbackHost(host) {
+                return raw + "/v1"
+            }
+            return raw
+        case .gemini, .groq, .openRouter, .jev:
+            return raw
+        }
+    }
 
     private var effectiveScannerModel: String {
         let m = connection.scannerModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -472,7 +653,8 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         user: String,
         expectJSON: Bool,
         maxTokens: Int,
-        temperature: Double
+        temperature: Double,
+        disableThinking: Bool = false
     ) async throws -> String {
         try Task.checkCancellation()
         guard let base = AIConnection.validatedBaseURL(connection.effectiveBaseURL) else {
@@ -482,14 +664,34 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         var oauthToken: String? = nil
         if connection.kind == .gemini {
             if (key ?? "").isEmpty {
-                oauthToken = try await geminiOAuth?.accessToken()
+                do {
+                    oauthToken = try await geminiOAuth?.accessToken()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let error as URLError where error.code == .cancelled {
+                    throw CancellationError()
+                } catch let error as URLError {
+                    throw RetryableHTTPError(message: "Could not refresh Google Gemini sign-in: \(error.localizedDescription)")
+                } catch {
+                    let msg = error.localizedDescription
+                    if msg.localizedCaseInsensitiveContains("sign-in expired") || msg.localizedCaseInsensitiveContains("Mail Accounts") {
+                        throw MailError("Your Google Gemini sign-in expired. Click Continue with Google in \(AISettingsPath.label) to reconnect.")
+                    }
+                    throw MailError("Google Gemini sign-in error: \(msg)")
+                }
                 if (oauthToken ?? "").isEmpty {
-                    throw MailError("Sign in with Google for Google Gemini in Settings → Writing.")
+                    throw MailError("Sign in with Google for Google Gemini in \(AISettingsPath.label).")
                 }
             }
         } else if connection.kind.requiresAPIKey, (key ?? "").isEmpty {
-            throw MailError("Add your \(connection.name) API key in Settings → Writing.")
+            throw MailError("Add your \(connection.name) API key in \(AISettingsPath.label).")
         }
+
+        let modelKey = model.lowercased()
+        let allowResponseFormat = expectJSON
+            && connection.kind != .ollama
+            && !stateLock.withLock { unsupportedResponseFormatModels.contains(modelKey) }
+        var sentResponseFormat = allowResponseFormat
 
         var request = try buildRequest(
             base: base,
@@ -498,9 +700,10 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             model: model,
             system: system,
             user: user,
-            expectJSON: expectJSON,
+            expectJSON: allowResponseFormat,
             maxTokens: maxTokens,
-            temperature: temperature
+            temperature: temperature,
+            disableThinking: disableThinking
         )
 
         func dispatch(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -510,6 +713,8 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
                 throw CancellationError()
+            } catch let error as MailError {
+                throw error
             } catch {
                 throw RetryableHTTPError(message: "Could not reach \(connection.name): \(error.localizedDescription)")
             }
@@ -519,7 +724,19 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
 
         // If Gemini OAuth access token expired mid-flight, refresh once and retry seamlessly.
         if connection.kind == .gemini, response.statusCode == 401, let failedToken = oauthToken, let geminiOAuth {
-            if let refreshed = try await geminiOAuth.refreshToken(failedToken), !refreshed.isEmpty {
+            let refreshed: String?
+            do {
+                refreshed = try await geminiOAuth.refreshToken(failedToken)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch let error as URLError {
+                throw RetryableHTTPError(message: "Could not refresh Google Gemini sign-in: \(error.localizedDescription)")
+            } catch {
+                throw MailError("Your Google Gemini sign-in expired. Click Continue with Google in \(AISettingsPath.label) to reconnect.")
+            }
+            if let refreshed, !refreshed.isEmpty {
                 oauthToken = refreshed
                 request = try buildRequest(
                     base: base,
@@ -528,9 +745,41 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                     model: model,
                     system: system,
                     user: user,
-                    expectJSON: expectJSON,
+                    expectJSON: allowResponseFormat,
                     maxTokens: maxTokens,
-                    temperature: temperature
+                    temperature: temperature,
+                    disableThinking: disableThinking
+                )
+                (data, response) = try await dispatch(request)
+            }
+        }
+
+        // OpenAI-compatible servers such as LM Studio or certain OpenRouter models reject `response_format: json_object`
+        // with HTTP 400/422. Only strip `response_format` when the error actually mentions format/schema incompatibility
+        // so unrelated 400/422 errors (context length, bad model ID, moderation) don't disable JSON mode.
+        if sentResponseFormat,
+           (response.statusCode == 400 || response.statusCode == 422),
+           [.openAI, .groq, .openRouter, .customOpenAI].contains(connection.kind) {
+            let errDetail = (Self.extractErrorMessage(from: data) ?? "").lowercased()
+            let looksLikeFormatRejection = errDetail.isEmpty
+                || errDetail.contains("response_format")
+                || errDetail.contains("json_object")
+                || errDetail.contains("json_schema")
+                || errDetail.contains("structured")
+            if looksLikeFormatRejection {
+                stateLock.withLock { _ = unsupportedResponseFormatModels.insert(modelKey) }
+                sentResponseFormat = false
+                request = try buildRequest(
+                    base: base,
+                    key: key,
+                    bearerToken: oauthToken,
+                    model: model,
+                    system: system,
+                    user: user,
+                    expectJSON: false,
+                    maxTokens: maxTokens,
+                    temperature: temperature,
+                    disableThinking: disableThinking
                 )
                 (data, response) = try await dispatch(request)
             }
@@ -546,16 +795,23 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                     throw MailError("Enable the Generative Language API once in Google Cloud Console for your Google OAuth project, then try again.")
                 }
                 if status == 401 {
-                    throw MailError("Your Google Gemini sign-in expired. Click Continue with Google in Settings → Writing to reconnect.")
+                    throw MailError("Your Google Gemini sign-in expired. Click Continue with Google in \(AISettingsPath.label) to reconnect.")
                 }
                 throw MailError(detail.isEmpty ? "Google Gemini denied access (HTTP \(status))." : "Google Gemini: \(detail)")
             }
-            throw MailError("\(connection.name) rejected your API key (HTTP \(status)). Check it in Settings → Writing.")
+            if status == 403, !detail.isEmpty {
+                throw MailError("\(connection.name) denied access (HTTP 403): \(detail)")
+            }
+            throw MailError("\(connection.name) rejected your API key (HTTP \(status)). Check it in \(AISettingsPath.label).")
         }
-        if status == 429 || status == 500 || status == 502 || status == 503 || status == 504 {
+        if [408, 429, 500, 502, 503, 504, 529].contains(status) {
             let detail = Self.extractErrorMessage(from: data)
-            throw RetryableHTTPError(message: detail.map { "\(connection.name) is busy (HTTP \(status)): \($0)" }
-                ?? "\(connection.name) is temporarily busy (HTTP \(status)).")
+            let retryAfter = Self.retryAfterSeconds(from: response)
+            throw RetryableHTTPError(
+                message: detail.map { "\(connection.name) is busy (HTTP \(status)): \($0)" }
+                    ?? "\(connection.name) is temporarily busy (HTTP \(status)).",
+                retryAfterSeconds: retryAfter
+            )
         }
         guard (200..<300).contains(status) else {
             let detail = Self.extractErrorMessage(from: data) ?? "HTTP \(status)"
@@ -577,13 +833,16 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         user: String,
         expectJSON: Bool,
         maxTokens: Int,
-        temperature: Double
+        temperature: Double,
+        disableThinking: Bool = false
     ) throws -> URLRequest {
+        let baseStr = Self.normalizedBaseURLString(base, kind: connection.kind)
         switch connection.kind {
         case .gemini:
             // Uses OAuth Bearer token ("Continue with Google") or optional `x-goog-api-key` header (never in the URL query string).
-            let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
-            guard let url = URL(string: "\(base.absoluteString)/models/\(encodedModel):generateContent") else {
+            let cleanModel = model.hasPrefix("models/") ? String(model.dropFirst("models/".count)) : model
+            let encodedModel = cleanModel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanModel
+            guard let url = URL(string: "\(baseStr)/models/\(encodedModel):generateContent") else {
                 throw MailError("Invalid Gemini model name: \(model)")
             }
             var req = URLRequest(url: url)
@@ -599,6 +858,9 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 "temperature": temperature,
             ]
             if expectJSON { genConfig["responseMimeType"] = "application/json" }
+            if disableThinking, cleanModel.lowercased().contains("2.5-flash") {
+                genConfig["thinkingConfig"] = ["thinkingBudget": 0]
+            }
             let payload: [String: Any] = [
                 "systemInstruction": ["parts": [["text": system]]],
                 "contents": [["role": "user", "parts": [["text": user]]]],
@@ -608,7 +870,8 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             return req
 
         case .anthropic:
-            guard let url = URL(string: "\(base.absoluteString)/messages") else {
+            let suffix = baseStr.hasSuffix("/messages") ? "" : "/messages"
+            guard let url = URL(string: "\(baseStr)\(suffix)") else {
                 throw MailError("Invalid Anthropic endpoint URL.")
             }
             var req = URLRequest(url: url)
@@ -627,8 +890,8 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             return req
 
         case .openAI, .groq, .openRouter, .ollama, .customOpenAI:
-            let suffix = base.absoluteString.hasSuffix("/chat/completions") ? "" : "/chat/completions"
-            guard let url = URL(string: base.absoluteString + suffix) else {
+            let suffix = baseStr.hasSuffix("/chat/completions") ? "" : "/chat/completions"
+            guard let url = URL(string: baseStr + suffix) else {
                 throw MailError("Invalid OpenAI-compatible endpoint URL.")
             }
             var req = URLRequest(url: url)
@@ -638,15 +901,20 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             if connection.kind == .openRouter {
                 req.setValue("Woozy Mail", forHTTPHeaderField: "X-Title")
             }
+            let reasoning = Self.isReasoningModel(model)
             var payload: [String: Any] = [
                 "model": model,
-                "max_tokens": maxTokens,
-                "temperature": temperature,
                 "messages": [
                     ["role": "system", "content": system],
                     ["role": "user", "content": user],
                 ],
             ]
+            if reasoning {
+                payload["max_completion_tokens"] = maxTokens
+            } else {
+                payload["max_tokens"] = maxTokens
+                payload["temperature"] = temperature
+            }
             if expectJSON && connection.kind != .ollama {
                 payload["response_format"] = ["type": "json_object"]
             }
@@ -678,8 +946,9 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         \(body)
         """
         let outcome = try await gate.run(priority: .background) { [self] in
-            try await self.jevDecide(state: stateText)
+            try await self.jevDecideWithRetry(state: stateText)
         }
+        noteCallSuccess()
         let isNeedsYou = outcome.needsReplyProb >= 0.55 && outcome.noiseProb < 0.70 && !newest.isAutomated
         let kind: BriefKind = isNeedsYou ? .needsYou : .fyi
         let cleanSubject = thread.subject.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -705,13 +974,34 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         )
     }
 
+    private func jevDecideWithRetry(state: String) async throws -> JevTriageOutcome {
+        var lastError = "Could not reach Jev."
+        for attempt in 0..<Self.attempts {
+            try Task.checkCancellation()
+            do {
+                return try await jevDecide(state: state)
+            } catch let error as RetryableHTTPError {
+                lastError = error.message
+                if attempt + 1 < Self.attempts {
+                    try await Task.sleep(for: backoffDelay(for: attempt, retryAfter: error.retryAfterSeconds))
+                } else {
+                    noteCallFailure(error.message)
+                }
+            } catch let error as MailError {
+                noteCallFailure(error.localizedDescription)
+                throw error
+            }
+        }
+        throw MailError(lastError)
+    }
+
     func jevDecide(state: String) async throws -> JevTriageOutcome {
         try Task.checkCancellation()
         guard let url = AIConnection.validatedBaseURL(connection.effectiveBaseURL) else {
             throw MailError("\(connection.name) needs a valid HTTPS endpoint URL.")
         }
         guard let key = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
-            throw MailError("Add your Jev (TypeSafe AI) API key in Settings → Writing.")
+            throw MailError("Add your Jev (TypeSafe AI) API key in \(AISettingsPath.label).")
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -763,10 +1053,25 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
+        } catch let error as MailError {
+            throw error
+        } catch {
+            throw RetryableHTTPError(message: "Could not reach Jev: \(error.localizedDescription)")
         }
         let status = response.statusCode
         if status == 401 || status == 403 {
-            throw MailError("Jev rejected your API key (HTTP \(status)). Check it in Settings → Writing.")
+            let detail = Self.extractErrorMessage(from: data) ?? ""
+            if status == 403, !detail.isEmpty {
+                throw MailError("Jev denied access (HTTP 403): \(detail)")
+            }
+            throw MailError("Jev rejected your API key (HTTP \(status)). Check it in \(AISettingsPath.label).")
+        }
+        if [408, 429, 500, 502, 503, 504, 529].contains(status) {
+            let detail = Self.extractErrorMessage(from: data)
+            throw RetryableHTTPError(
+                message: detail.map { "Jev is busy (HTTP \(status)): \($0)" } ?? "Jev is temporarily busy (HTTP \(status)).",
+                retryAfterSeconds: Self.retryAfterSeconds(from: response)
+            )
         }
         guard (200..<300).contains(status) else {
             let detail = Self.extractErrorMessage(from: data) ?? "HTTP \(status)"
@@ -839,6 +1144,10 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             return nil
         }
 
+        guard answers["needs_reply"] != nil || answers["is_noise"] != nil else {
+            throw MailError("Jev returned an unreadable response.")
+        }
+
         let needsReply = min(1, max(0, probability(for: "needs_reply")))
         let isNoise = min(1, max(0, probability(for: "is_noise")))
         let label = choice(for: "category").flatMap(BriefLabel.init(rawValue:)) ?? (isNoise >= 0.7 ? .promo : .updates)
@@ -850,11 +1159,31 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         switch connection.kind {
         case .gemini:
+            if let feedback = json["promptFeedback"] as? [String: Any],
+               let blockReason = feedback["blockReason"] as? String, !blockReason.isEmpty {
+                throw MailError("Google Gemini blocked this request (\(blockReason)).")
+            }
             guard let candidates = json["candidates"] as? [[String: Any]],
-                  let content = candidates.first?["content"] as? [String: Any],
-                  let parts = content["parts"] as? [[String: Any]] else { return nil }
-            let texts = parts.compactMap { $0["text"] as? String }
-            return texts.isEmpty ? nil : texts.joined(separator: "\n")
+                  let first = candidates.first else { return nil }
+            let finishReason = (first["finishReason"] as? String)?.uppercased() ?? ""
+            if let content = first["content"] as? [String: Any],
+               let parts = content["parts"] as? [[String: Any]] {
+                // Filter out Gemini 2.5 thinking/thought summary parts so internal reasoning never leaks into drafts.
+                let texts = parts.compactMap { part -> String? in
+                    if Self.jsonBool(part["thought"]) == true { return nil }
+                    return part["text"] as? String
+                }
+                let joined = JSONObjectExtractor.stripThinking(texts.joined(separator: "\n"))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !joined.isEmpty { return joined }
+            }
+            if ["SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST"].contains(finishReason) {
+                throw MailError("Google Gemini stopped this response (\(finishReason)).")
+            }
+            if finishReason == "MAX_TOKENS" {
+                throw MailError("Google Gemini ran out of output tokens before replying. Try a non-thinking model or higher token limit.")
+            }
+            return nil
 
         case .anthropic:
             guard let content = json["content"] as? [[String: Any]] else { return nil }
@@ -862,14 +1191,20 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 guard (block["type"] as? String) == "text" else { return nil }
                 return block["text"] as? String
             }
-            return texts.isEmpty ? nil : texts.joined(separator: "\n")
+            let joined = JSONObjectExtractor.stripThinking(texts.joined(separator: "\n"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return joined.isEmpty ? nil : joined
 
         case .openAI, .groq, .openRouter, .ollama, .customOpenAI:
             guard let choices = json["choices"] as? [[String: Any]],
                   let message = choices.first?["message"] as? [String: Any] else { return nil }
-            if let text = message["content"] as? String { return text }
+            if let text = message["content"] as? String {
+                let cleaned = JSONObjectExtractor.stripThinking(text).trimmingCharacters(in: .whitespacesAndNewlines)
+                return cleaned.isEmpty ? nil : cleaned
+            }
             if let parts = message["content"] as? [[String: Any]] {
-                let joined = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                let joined = JSONObjectExtractor.stripThinking(parts.compactMap { $0["text"] as? String }.joined(separator: "\n"))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 return joined.isEmpty ? nil : joined
             }
             return nil
@@ -878,10 +1213,34 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         }
     }
 
+    private static func jsonBool(_ value: Any?) -> Bool? {
+        guard let value else { return nil }
+        #if canImport(ObjectiveC)
+        if let number = value as? NSNumber {
+            guard CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            return number.boolValue
+        }
+        return nil
+        #else
+        if type(of: value) == Bool.self, let flag = value as? Bool { return flag }
+        if let number = value as? NSNumber {
+            let code = String(cString: number.objCType)
+            if code == "B" || code == "c" { return number.boolValue }
+        }
+        return nil
+        #endif
+    }
+
     private static func extractErrorMessage(from data: Data) -> String? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let err = json["error"] as? [String: Any], let msg = err["message"] as? String, !msg.isEmpty {
             return String(msg.prefix(200))
+        }
+        if let errString = json["error"] as? String, !errString.isEmpty {
+            return String(errString.prefix(200))
+        }
+        if let detail = json["detail"] as? String, !detail.isEmpty {
+            return String(detail.prefix(200))
         }
         if let msg = json["message"] as? String, !msg.isEmpty {
             return String(msg.prefix(200))

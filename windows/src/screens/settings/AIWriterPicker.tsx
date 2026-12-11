@@ -145,9 +145,7 @@ export function AIWriterPicker({
   const handleSelectDraftWriter = async (next: V14DraftWriterChoice): Promise<void> => {
     try {
       await rpcAIRoutingSet(bridge, { draftWriter: next });
-      if (next === 'claudeWhenAvailable' || next === 'onDeviceOnly') {
-        void updatePreferences({ draftWriter: next });
-      }
+      void updatePreferences({ draftWriter: next });
       await refresh();
       onChanged?.();
     } catch (err) {

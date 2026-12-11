@@ -422,10 +422,10 @@ describe('HomeScreen', () => {
     // Zero macOS command symbols anywhere in Home
     expect(container.textContent).not.toContain('⌘');
 
-    // Fix AI opens Settings -> Writing
+    // Fix AI opens Settings -> AI Connections
     fireEvent.click(screen.getByRole('button', { name: 'Fix AI' }));
     expect(screen.getByTestId('settings-open').textContent).toBe('true');
-    expect(screen.getByTestId('settings-tab').textContent).toBe('writing');
+    expect(screen.getByTestId('settings-tab').textContent).toBe('ai');
 
     // Dismiss hides alert banner
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));

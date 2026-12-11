@@ -17,6 +17,7 @@ import {
   FTUE_STEP_DESCRIPTORS,
   readV14Preferences,
   rpcAIConnectionsList,
+  rpcAISubscriptionsDetect,
   rpcFTUEComplete,
   rpcFTUEGet,
   rpcFTUEUpdate,
@@ -165,10 +166,19 @@ export function FTUEModal({
   // Refresh AI summary label for Step 6 readiness card
   const refreshAiSummary = useCallback(async () => {
     try {
-      const list = await rpcAIConnectionsList(bridge);
+      const [list, subs] = await Promise.all([
+        rpcAIConnectionsList(bridge),
+        rpcAISubscriptionsDetect(bridge).catch(() => null),
+      ]);
       const enabled = list.connections.filter((c) => c.enabled);
-      if (enabled.length === 0) {
+      const connectedSubs = (subs?.subscriptions ?? []).filter((s) => s.status === 'connected');
+      if (enabled.length === 0 && connectedSubs.length === 0) {
         setAiSummaryLabel('Plain mail (configure anytime)');
+        return;
+      }
+      if (enabled.length === 0 && connectedSubs.length > 0) {
+        const selected = connectedSubs.find((s) => s.selected) ?? connectedSubs[0];
+        setAiSummaryLabel(`Subscription: ${selected.displayName}${selected.detail ? ` (${selected.detail})` : ''}`);
         return;
       }
       const scanConn =

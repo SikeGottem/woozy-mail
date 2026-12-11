@@ -814,15 +814,33 @@ export class BridgeClient {
       subject?: string;
       direction?: string;
       instruction?: string;
-    }): Promise<{ draft: string; subject: string; body: string }> => {
+      tone?: string;
+      writerOverride?: Record<string, unknown>;
+    }): Promise<{
+      draft: string;
+      subject: string;
+      body: string;
+      writerUsed?: string;
+      modelUsed?: string | null;
+      toneApplied?: string;
+    }> => {
       const toList = normalizeAddressList(params.to);
       const direction = (params.direction ?? params.instruction ?? '').trim();
-      const res = await this.rpc<{ draft?: string; subject?: string; body?: string }>(
+      const res = await this.rpc<{
+        draft?: string;
+        subject?: string;
+        body?: string;
+        writerUsed?: string;
+        modelUsed?: string | null;
+        toneApplied?: string;
+      }>(
         'mail.composeDraft',
         {
           to: toList,
           ...(params.subject !== undefined ? { subject: params.subject } : {}),
           direction,
+          ...(params.tone ? { tone: params.tone } : {}),
+          ...(params.writerOverride ? { writerOverride: params.writerOverride } : {}),
         }
       );
       const draft = res.draft ?? res.body ?? '';
@@ -830,6 +848,9 @@ export class BridgeClient {
         draft,
         body: res.body ?? draft,
         subject: res.subject ?? params.subject ?? '',
+        ...(res.writerUsed !== undefined ? { writerUsed: res.writerUsed } : {}),
+        ...(res.modelUsed !== undefined ? { modelUsed: res.modelUsed } : {}),
+        ...(res.toneApplied !== undefined ? { toneApplied: res.toneApplied } : {}),
       };
     },
     sendReply: (params: {
