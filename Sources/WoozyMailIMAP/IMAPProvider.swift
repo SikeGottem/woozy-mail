@@ -412,6 +412,9 @@ public struct IMAPProvider: MailProvider {
         guard let ref = AttachmentRef(token: attachmentID) else { throw MailError("Couldn't find that file.") }
         let folder = files.appendingPathComponent(AttachmentNames.safe(String(ref.location.uid)) + "-" + Self.shortHash(attachmentID), isDirectory: true)
         let file = folder.appendingPathComponent(AttachmentNames.safe(name))
+        guard file.standardizedFileURL.deletingLastPathComponent() == folder.standardizedFileURL else {
+            throw MailError("Couldn't save the file safely.")
+        }
         if FileManager.default.fileExists(atPath: file.path) { return file }
         let data: Data = try await mapped("get the file") {
             try await session.perform(userInitiated: true) { client in
@@ -441,13 +444,22 @@ public struct IMAPProvider: MailProvider {
                 return MIME.decodeTransfer(bytes, encoding: ref.encoding)
             }
         }
+        let temp = folder.appendingPathComponent(".\(UUID().uuidString).part")
+        defer { try? FileManager.default.removeItem(at: temp) }
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try data.write(to: file, options: .atomic)
-            // Marked as downloaded, so opening it goes through Gatekeeper like any file from the internet.
-            try Quarantine.mark(file)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard FileManager.default.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+                throw MailError("Couldn't save the file safely.")
+            }
+            // Marked as downloaded before moving into the cache, so no un-quarantined file ever lands at `file`.
+            try Quarantine.mark(temp)
+            do {
+                try FileManager.default.linkItem(at: temp, to: file)
+            } catch CocoaError.fileWriteFileExists {
+                if FileManager.default.fileExists(atPath: file.path) { return file }
+                throw MailError("Couldn't save the file safely.")
+            }
         } catch {
-            try? FileManager.default.removeItem(at: file)
             throw MailError("Couldn't save the file: \(error.localizedDescription)")
         }
         return file

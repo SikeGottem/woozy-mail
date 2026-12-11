@@ -44,6 +44,11 @@ import WoozyMailCore
         let off = BodyHTML.withoutWebPictures(page)
         message.body = .page(off, showQuotes: false)
         #expect(PrintPage.document(subject: "s", messages: [message]).contains("img-src data:;"))
+        // An untrusted email body mentioning "img-src https: data:" must never re-enable remote images when blocked.
+        let spoofed = BodyHTML.withoutWebPictures(BodyHTML.document(for: "<p>img-src https: data:</p>"))
+        message.body = .page(spoofed, showQuotes: false)
+        #expect(PrintPage.document(subject: "s", messages: [message]).contains("img-src data:;"))
+        #expect(PrintPage.document(subject: "s", messages: [message], allowWebPictures: false).contains("img-src data:;"))
     }
 
     @Test func aPdfNameIsSafe() {

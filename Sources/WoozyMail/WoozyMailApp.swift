@@ -168,6 +168,8 @@ struct WoozyMailApp: App {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
                 MailAccountsCommand()
+                Divider()
+                Button("Restart First-Time Setup…") { model.restartFTUE() }
             }
             CommandGroup(replacing: .newItem) {
                 // Command-N makes whatever the side on show makes; Command-Shift-N the other one.
@@ -301,6 +303,8 @@ struct WoozyMailApp: App {
             }
             CommandGroup(replacing: .help) {
                 Button("Keyboard Shortcuts") { if !model.keysOpen { model.toggleKeys() } }
+                Divider()
+                Button("Restart First-Time Setup…") { model.restartFTUE() }
             }
         }
         // Every account: list, rename, colour, remove, and add Gmail, Outlook or IMAP. Its own small window; what changes here reaches

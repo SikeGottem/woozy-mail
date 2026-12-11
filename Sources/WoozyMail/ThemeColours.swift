@@ -127,6 +127,11 @@ extension MailInk {
             ink.surface = panel.color
             ink.raised = Self.mix(panel, text, dark ? 0.08 : 0).color
             ink.card = Self.mix(panel, text, 0.06).color
+            // Custom panel colours must render as solid panels; leaving a glass theme's translucent sheet over
+            // the original ground makes dark custom panels show white text over light frosted glass (~1.1:1).
+            ink.sheet.glass = nil
+        } else if dark != self.isDark {
+            ink.sheet.glass = nil
         }
         if let pickedGround {
             if var flood = flood {

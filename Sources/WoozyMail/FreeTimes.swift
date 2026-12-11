@@ -73,9 +73,8 @@ enum FreeTimes {
 
         case .thisWeek:
             let startOfWeek = weekStart.firstDay(of: today)
-            let spanDays = includeWeekends ? 7 : 5
             var out: [Date] = []
-            for offset in 0..<spanDays {
+            for offset in 0..<7 {
                 if let candidate = calendar.date(byAdding: .day, value: offset, to: startOfWeek), candidate >= today {
                     if includeWeekends || !isWeekend(candidate) {
                         out.append(candidate)

@@ -110,20 +110,30 @@ public enum AttachmentCheck {
 public enum AttachmentNames {
     static let limit = 120
 
-    /// A file name the sender chose, made safe to write: no folders, no hidden-file dot at the front, no control characters, and
-    /// at most 120 characters with the extension kept. Never empty.
+    /// A file name the sender chose, made safe to write: no folders, no hidden-file dot at the front, no control or
+    /// bidirectional format characters, and at most 120 characters with the extension kept. Never empty, "." or "..".
     public static func safe(_ name: String) -> String {
         let last = name.split(whereSeparator: { "/\\:".contains($0) }).last.map(String.init) ?? ""
-        var cleaned = String(last.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.map(Character.init))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
-        cleaned = cleaned.trimmingCharacters(in: .whitespaces)
-        if cleaned.isEmpty { return "attachment" }
+        var cleaned = String(last.unicodeScalars.filter { scalar in
+            !CharacterSet.controlCharacters.contains(scalar) && scalar.properties.generalCategory != .format
+        }.map(Character.init))
+        // Strip leading dots and surrounding whitespace in a single loop so inputs like ". .." can never collapse to "..".
+        while true {
+            let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix(".") {
+                cleaned = String(trimmed.dropFirst())
+            } else {
+                cleaned = trimmed
+                break
+            }
+        }
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." { return "attachment" }
         guard cleaned.count > limit else { return cleaned }
         let ext = (cleaned as NSString).pathExtension
         let keep = ext.isEmpty || ext.count > 10 ? "" : "." + ext
         let stem = ext.isEmpty || ext.count > 10 ? cleaned : (cleaned as NSString).deletingPathExtension
-        return String(stem.prefix(limit - keep.count)) + keep
+        let result = String(stem.prefix(limit - keep.count)).trimmingCharacters(in: .whitespacesAndNewlines) + keep
+        return result.isEmpty || result == "." || result == ".." ? "attachment" : result
     }
 
     /// "240 KB", "1.2 MB", "900 bytes".

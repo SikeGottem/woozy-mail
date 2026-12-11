@@ -20,6 +20,12 @@ struct WaitingReplyCard: View {
                     Spacer(minLength: Space.s)
                     Text("Not sent").type(.small, .semibold).foregroundStyle(ink.secondary).fixedSize()
                 }
+                if waiting.canSendFromCard {
+                    Text("To \(model.replyWords(row).sendTo)")
+                        .type(.small)
+                        .foregroundStyle(ink.secondary)
+                        .lineLimit(1)
+                }
                 Text(waiting.text).type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .padding(.top, Space.xs)

@@ -713,36 +713,39 @@ struct InboxRowView: View {
         // The marks give way to star and archive under the pointer, so their words are the row's own tooltip.
         .help(stateWords(now: now, scheduled: scheduled).joined(separator: ". "))
         // The hover buttons sit over the row, not inside its button: Wake now level with the second line's first words, star
-        // and archive centred on the first line where the time was.
+        // and archive centred on the first line where the time was. Under inverted selection, flip overlay ink so buttons stay legible.
         .overlay(alignment: .topTrailing) {
-            if wakes {
-                TextButton(title: Verb.wakeNow, tone: .accent, help: "Back in your inbox now") { Task { await model.wakeNow(row.id) } }
-                    // The second line starts 12 + 21 + 2 down; a 28 control centred on its first line of 18.
-                    .padding(.top, Space.m + 21 + Space.hair - (Height.compact - 18) / 2)
-                    .padding(.trailing, Space.m)
-            } else if hovering {
-                    // Star on every row. Archive where archiving applies; on mail already out of the inbox, Move to inbox. A
-                    // Sent-only thread has neither.
-                    HStack(spacing: 0) {
-                        if state.offersHandled {
-                            IconButton(icon: "text.badge.checkmark", label: Verb.markHandled, help: Verb.help(Verb.markHandled, key: "H")) {
-                                model.markHandled(row.id)
+            Group {
+                if wakes {
+                    TextButton(title: Verb.wakeNow, tone: .accent, help: "Back in your inbox now") { Task { await model.wakeNow(row.id) } }
+                        // The second line starts 12 + 21 + 2 down; a 28 control centred on its first line of 18.
+                        .padding(.top, Space.m + 21 + Space.hair - (Height.compact - 18) / 2)
+                        .padding(.trailing, Space.m)
+                } else if hovering {
+                        // Star on every row. Archive where archiving applies; on mail already out of the inbox, Move to inbox. A
+                        // Sent-only thread has neither.
+                        HStack(spacing: 0) {
+                            if state.offersHandled {
+                                IconButton(icon: "text.badge.checkmark", label: Verb.markHandled, help: Verb.help(Verb.markHandled, key: "H")) {
+                                    model.markHandled(row.id)
+                                }
+                            }
+                            IconButton(icon: row.thread.isStarred ? "star.fill" : "star", label: row.thread.isStarred ? Verb.removeStar : Verb.star,
+                                       help: Verb.help(row.thread.isStarred ? Verb.removeStar : Verb.star, key: "S"),
+                                       on: row.thread.isStarred, onColour: open && ink.style.selection == .inverted ? overlayInk.primary : ink.amber) { Task { await model.toggleStar(row.id) } }
+                            if !state.isArchived {
+                                IconButton(icon: "archivebox", label: Verb.archive, help: Verb.help(Verb.archive, key: "E")) { Task { await model.archive(row.id) } }
+                            } else if state.movesToInbox {
+                                IconButton(icon: "tray.and.arrow.down", label: Verb.moveToInbox, help: Verb.moveToInbox) { Task { await model.unarchive(row.id) } }
                             }
                         }
-                        IconButton(icon: row.thread.isStarred ? "star.fill" : "star", label: row.thread.isStarred ? Verb.removeStar : Verb.star,
-                                   help: Verb.help(row.thread.isStarred ? Verb.removeStar : Verb.star, key: "S"),
-                                   on: row.thread.isStarred, onColour: ink.amber) { Task { await model.toggleStar(row.id) } }
-                        if !state.isArchived {
-                            IconButton(icon: "archivebox", label: Verb.archive, help: Verb.help(Verb.archive, key: "E")) { Task { await model.archive(row.id) } }
-                        } else if state.movesToInbox {
-                            IconButton(icon: "tray.and.arrow.down", label: Verb.moveToInbox, help: Verb.moveToInbox) { Task { await model.unarchive(row.id) } }
-                        }
-                    }
-                    // The first line is 21 tall from 12 down; the 28 buttons centred on it.
-                    .padding(.top, Space.m + (21 - Height.compact) / 2)
-                    .padding(.trailing, Space.m - (Height.compact - IconSize.control) / 2)
-                    .transition(Moves.view(reduce: reduceMotion))
+                        // The first line is 21 tall from 12 down; the 28 buttons centred on it.
+                        .padding(.top, Space.m + (21 - Height.compact) / 2)
+                        .padding(.trailing, Space.m - (Height.compact - IconSize.control) / 2)
+                        .transition(Moves.view(reduce: reduceMotion))
+                }
             }
+            .environment(\.ink, overlayInk)
         }
         .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { state.hasSnoozeMenu ? [row.id: $0] : [:] }
         .overlay(alignment: .bottomLeading) {
@@ -750,6 +753,7 @@ struct InboxRowView: View {
                 NoReplyActions(model: model, key: row.id)
                     .padding(.leading, Edge.text - Edge.box)
                     .padding(.bottom, Space.m - Space.xs)
+                    .environment(\.ink, overlayInk)
             }
         }
         .anchorPreference(key: FollowUpAnchorKey.self, value: .bounds) { state.hasFollowUpMenu ? [row.id: $0] : [:] }
@@ -815,8 +819,38 @@ struct InboxRowView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken(now: now, timeText: timeText, snooze: snooze, scheduled: scheduled, dueLabel: dueLabel))
         .accessibilityAddTraits(open ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(named: "Archive") { Task { await model.archive(row.id) } }
-        .accessibilityAction(named: row.thread.isStarred ? "Remove star" : "Star") { Task { await model.toggleStar(row.id) } }
+        .accessibilityActions {
+            if wakes {
+                Button(Verb.wakeNow) { Task { await model.wakeNow(row.id) } }
+            }
+            if style == .noReply {
+                Button("Nudge") { model.nudge(row.id) }
+                Button("Done waiting") { Task { await model.doneWaiting(row.id) } }
+            }
+            if state.offersHandled {
+                Button(Verb.markHandled) { model.markHandled(row.id) }
+            }
+            if !state.isArchived {
+                Button(Verb.archive) { Task { await model.archive(row.id) } }
+            } else if state.movesToInbox {
+                Button(Verb.moveToInbox) { Task { await model.unarchive(row.id) } }
+            }
+            Button(row.thread.isStarred ? Verb.removeStar : Verb.star) { Task { await model.toggleStar(row.id) } }
+        }
+    }
+
+    /// Ink for controls overlaid on this row: matches inverted/openBlock rows so hover and follow-up actions stay readable.
+    private var overlayInk: MailInk {
+        guard state.isOpen, ink.style.selection == .inverted else { return ink }
+        if let block = ink.style.openBlock {
+            var copy = ink
+            copy.primary = block.words
+            copy.secondary = block.words.opacity(block.notes)
+            copy.accentText = block.words
+            copy.hover = block.words.opacity(0.14)
+            return copy
+        }
+        return ink.inverted
     }
 
     /// Who the row is from, or in Sent who it went to.

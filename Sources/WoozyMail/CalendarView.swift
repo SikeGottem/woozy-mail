@@ -1900,6 +1900,7 @@ struct EventFormCard: View {
 
     private func save() {
         commitTimes()
+        guard !timeUnreadable else { return }
         Task { await calendar.save() }
     }
 
@@ -2239,6 +2240,7 @@ struct EventFormCard: View {
             } else {
                 MailButton(title: current.editing == nil ? Verb.add : Verb.save, role: .primary, size: .compact,
                            help: Verb.help(current.editing == nil ? Verb.add : Verb.save, key: "⌘Return")) { save() }
+                    .disabled(timeUnreadable)
                 TextButton(title: current.isDirty ? Verb.discard : Verb.cancel, tone: .quiet, help: Verb.help(Verb.close, key: "Esc")) { calendar.discardForm() }
                     .padding(.leading, Space.xs)
             }

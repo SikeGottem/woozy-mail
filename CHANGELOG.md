@@ -1,6 +1,25 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.11.0
+
+Platform-wide security, durability, theme contrast, accessibility, and Visual Settings & onboarding upgrade.
+
+### Security & Attachment Hardening
+- **Attachment filename & quarantine safety:** Hardened `AttachmentNames.safe` against bidirectional Unicode (RLO) spoofing and multi-dot traversal (`". .."`), verified folder containment across Scheduled Sends, Gmail, and IMAP downloads, and applied `com.apple.quarantine` on `0600` temp files *before* linking IMAP attachments into place.
+- **Print/PDF CSP & process teardown:** Stopped Print / Save as PDF from scanning untrusted email bodies for `"img-src https: data:"` (passing explicit remote-image permission instead), and added timeout, provisional failure, and WebContent termination cleanup so `EmailPrinter` never leaks windows or processes.
+- **Provider & credential hardening:** Enforced TLS 1.2+, same-origin redirect guards, and `https://graph.microsoft.com` validation on Outlook `@odata.nextLink` pagination; hardened Outlook `accounts.json` writes to atomic `0600` in a `0700` directory; validated Gmail `gog` thread/attachment IDs against flag injection; and classified mid-flight Gmail timeouts/resets/5xx as ambiguous (`noAnswer`) to prevent duplicate sends.
+
+### Database & Draft Durability
+- **SQLite rollback & Todo locking:** Invalidated `MailStore` in-memory caches on transaction rollback so rolled-back rows are never skipped on future syncs; wrapped Woozy Todo snapshot/today reads in `BEGIN DEFERRED` with busy-timeout retries; upgraded WAL fingerprinting to nanosecond `stat()` timestamps + inodes; and scoped recurring task rollover deduplication per project while preserving `sort_order`.
+- **Draft preservation:** Backed up unreadable `drafts.json` files instead of deleting them and only marked drafts clean after disk writes succeed.
+
+### Contrast, UX, Calendar, Accessibility & Visual Settings
+- **Theme contrast & accessibility:** Fixed custom panel colours on all 8 frosted-glass themes so text always stays ≥ 4.5:1 readable, fixed invisible buttons on open `Inverted` rows, fixed ruled-to-filled card overrides, added keyboard focus rings and proper `.disabled` states across the Appearance studio, and exposed full conditional VoiceOver actions (`Wake now`, `Nudge`, `Done waiting`, `Mark as handled`, `Move to inbox`, `Archive`, `Star`) on inbox rows.
+- **Compose, Shortcuts & Navigation:** Prevented Command Bar (`⌘K`) from leaking shortcuts to underlying panes or closing Compose, preserved forwarded blocks during AI `write()`, showed explicit recipients on one-click `WaitingReplyCard`, made pinned `NavRail` projects scrollable so Search & Settings never clip, serialized To-Do Bar helper toggles, and deferred Sparkle updater start until after reading update preferences.
+- **Calendar accuracy:** Fixed Share Free Times dropping Friday on Sunday/Saturday week starts, excluded declined meetings from availability/today clashes, kept overnight events in Today, matched `accountEmail` when adopting links, and disabled Save/Add while an event time is unreadable.
+- **Visual Settings & 7-Step Onboarding:** Redesigned Settings tabs with visual cards and launched the guided 7-step FTUE onboarding flow.
+
 ## 0.10.0
 
 100% visual Appearance customization and five new architectural signature themes (20 total).

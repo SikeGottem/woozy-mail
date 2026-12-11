@@ -312,6 +312,7 @@ private struct MoodChip: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .focusRing(radius: ink.radius.control)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .accessibilityLabel("\(mood.name) preset, \(mood.subtitle)")
@@ -397,6 +398,7 @@ private struct CategoryFilterPill: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .focusRing(radius: ink.radius.compact)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .accessibilityLabel("\(title) themes, \(count)")
@@ -528,6 +530,7 @@ private struct AccentSwatchDot: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .focusRing(radius: 12)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .help("\(swatch.name) (\(swatch.hex))")
@@ -578,6 +581,7 @@ struct ThemeColourCard: View {
                         .background(Circle().fill(ink.wash))
                 }
                 .buttonStyle(.plain)
+                .focusRing(radius: 11)
                 .help("Back to \(model.theme.name)'s own \(role.title.lowercased())")
                 .accessibilityLabel("Reset \(role.title.lowercased())")
             }
@@ -739,6 +743,7 @@ private struct ThemeTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusRing(radius: ink.radius.card)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .help(theme.summary)

@@ -128,3 +128,224 @@ private func tempFile() -> URL {
         #expect(SetupState.oneLine("Kind Regards,\nAlex") == "Kind Regards, Alex")
     }
 }
+
+@MainActor
+@Suite struct FTUEAndSettingsTests {
+    private func makeModel(saved: URL, suiteName: String? = nil) -> (AppModel, () -> VoiceProfile?, UserDefaults?) {
+        let defaults = suiteName.flatMap { UserDefaults(suiteName: $0) }
+        if let suiteName { defaults?.removePersistentDomain(forName: suiteName) }
+        let model = AppModel(service: SampleMailService(now: snapshotNow, draftDelay: .zero), clock: { snapshotNow }, defaults: defaults)
+        model.profileURL = saved
+        final class Box { var used: VoiceProfile? }
+        let box = Box()
+        model.useProfile = { box.used = $0 }
+        model.currentProfile = { box.used ?? .sample }
+        return (model, { box.used }, defaults)
+    }
+
+    @Test func ftueSevenStepNavigationTracksProgressAndVisitedSteps() {
+        var state = SetupState(.sample, canCancel: false)
+        #expect(FTUEStep.allCases.count == 7)
+        #expect(state.step == .welcome)
+        #expect(state.visitedSteps == [.welcome])
+        #expect(abs(state.progressFraction - (1.0 / 7.0)) < 0.0001)
+
+        // Stepping back from Step 1 stays on Welcome.
+        state.previousStep()
+        #expect(state.step == .welcome)
+        #expect(state.visitedSteps == [.welcome])
+
+        // Advance sequentially across all 7 steps.
+        let expectedOrder: [FTUEStep] = [.accounts, .voice, .look, .workspace, .focus, .ready]
+        for (idx, expected) in expectedOrder.enumerated() {
+            state.advanceStep()
+            #expect(state.step == expected)
+            #expect(state.visitedSteps.contains(expected))
+            let expectedProgress = Double(idx + 2) / 7.0
+            #expect(abs(state.progressFraction - expectedProgress) < 0.0001)
+        }
+        #expect(state.visitedSteps == Set(FTUEStep.allCases))
+        #expect(abs(state.progressFraction - 1.0) < 0.0001)
+
+        // Advancing past the last step stays on All Set.
+        state.advanceStep()
+        #expect(state.step == .ready)
+
+        // Stepping back moves one step earlier.
+        state.previousStep()
+        #expect(state.step == .focus)
+        #expect(abs(state.progressFraction - (6.0 / 7.0)) < 0.0001)
+
+        // Direct jump updates step and records visited.
+        var fresh = SetupState(.sample, canCancel: true)
+        fresh.jumpToStep(.workspace)
+        #expect(fresh.step == .workspace)
+        #expect(fresh.visitedSteps == [.welcome, .workspace])
+        #expect(abs(fresh.progressFraction - (5.0 / 7.0)) < 0.0001)
+    }
+
+    @Test func restartFTUELaunchesFromStepOnePreFilledAndTransitionsFromSettings() throws {
+        let file = tempFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+
+        var saved = VoiceProfile.suggested(fullName: "Priya Raman")
+        saved.casualSignOff = "Best,\nPriya"
+        saved.formalSignOff = "Warm regards,\nPriya Raman"
+        saved.style = "Direct and crisp."
+        try saved.save(to: file)
+
+        let (model, used, _) = makeModel(saved: file)
+        model.loadProfile(macUserName: "Ignored")
+        #expect(model.setup == nil)
+        #expect(used() == saved)
+
+        // Open Settings on a non-default tab first, then transition directly into FTUE replay.
+        model.openSetup(page: .appearance)
+        #expect(model.setup?.showsThemes == true)
+        #expect(!model.isFTUEOpen)
+
+        model.restartFTUE()
+        let ftue = try #require(model.setup)
+        #expect(model.isFTUEOpen)
+        #expect(ftue.showsThemes == false)
+        #expect(ftue.step == .welcome)
+        #expect(ftue.canCancel == true)
+        #expect(ftue.isRestarted == true)
+        #expect(ftue.visitedSteps == [.welcome])
+        #expect(ftue.fullName == "Priya Raman")
+        #expect(ftue.casual == "Best, Priya")
+        #expect(ftue.formal == "Warm regards, Priya Raman")
+        #expect(ftue.style == "Direct and crisp.")
+
+        // Cancelling a restarted FTUE closes cleanly without altering the saved profile.
+        model.setup?.fullName = "Unsaved Edit"
+        model.cancelSetup()
+        #expect(model.setup == nil)
+        #expect(!model.isFTUEOpen)
+        #expect(VoiceProfile.load(from: file) == saved)
+        #expect(used() == saved)
+    }
+
+    @Test func completeFTUESavesProfileRecordsCompletionAndCloses() throws {
+        let file = tempFile()
+        let suite = "woozy-mail-ftue-test-\(UUID().uuidString)"
+        defer {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+
+        let (model, used, defaults) = makeModel(saved: file, suiteName: suite)
+        model.loadProfile(macUserName: "")
+        #expect(model.isFTUEOpen)
+        #expect(model.setup?.canSave == false)
+
+        // Attempting to complete first-launch FTUE without a name jumps back to Step 3 (Voice) and stays open.
+        model.ftueGo(to: .ready)
+        #expect(model.setup?.step == .ready)
+        model.completeFTUE()
+        #expect(model.isFTUEOpen)
+        #expect(model.setup?.step == .voice)
+        #expect(VoiceProfile.load(from: file) == nil)
+        #expect(defaults?.bool(forKey: "ftue.completed") == false)
+
+        // Filling in name and completing saves profile, records completion flag, and closes FTUE.
+        model.setup?.fullName = "Nadia Okafor"
+        model.setup?.nameChanged()
+        model.applyToneStarter(ToneStarter.all[1])
+        model.ftueGo(to: .ready)
+        model.completeFTUE()
+
+        #expect(model.setup == nil)
+        #expect(!model.isFTUEOpen)
+        #expect(defaults?.bool(forKey: "ftue.completed") == true)
+        let persisted = try #require(VoiceProfile.load(from: file))
+        #expect(persisted.fullName == "Nadia Okafor")
+        #expect(persisted.casualSignOff == "Cheers,\nNadia O")
+        #expect(persisted.style == ToneStarter.all[1].styleText)
+        #expect(used() == persisted)
+    }
+
+    @Test func settingsSearchCatalogMatchesAcrossAllPages() {
+        #expect(SettingsSearchCatalog.search("").isEmpty)
+        #expect(SettingsSearchCatalog.search("   \n  ").isEmpty)
+
+        // Every SettingsPage has at least one indexed entry.
+        let indexedPages = Set(SettingsSearchCatalog.all.map(\.page))
+        for page in SettingsPage.allCases {
+            #expect(indexedPages.contains(page), "SettingsSearchCatalog should include entries for \(page.title)")
+        }
+
+        // Targeted queries match the expected page for every tab.
+        let expectations: [(query: String, page: SettingsPage)] = [
+            ("quiet hours", .general),
+            ("dock badge", .general),
+            ("gmail", .accounts),
+            ("undo send", .mail),
+            ("trackers", .mail),
+            ("snooze", .mail),
+            ("second time zone", .calendar),
+            ("weekends", .calendar),
+            ("kanban", .tasks),
+            ("tree", .tasks),
+            ("sign-off", .writing),
+            ("snippets", .writing),
+            ("accent", .appearance),
+            ("wallpaper", .appearance),
+            ("keybindings", .shortcuts),
+        ]
+        for (query, expectedPage) in expectations {
+            let results = SettingsSearchCatalog.search(query)
+            #expect(!results.isEmpty, "Expected search results for '\(query)'")
+            #expect(results.contains { $0.page == expectedPage }, "Expected '\(query)' to match page \(expectedPage.title)")
+        }
+
+        // Multi-word search requires every token to match.
+        #expect(!SettingsSearchCatalog.search("undo send").isEmpty)
+        #expect(SettingsSearchCatalog.search("undo nonexistenttoken").isEmpty)
+
+        // Title-prefix matches rank ahead of keyword/subtitle-only matches.
+        let quietResults = SettingsSearchCatalog.search("quiet")
+        #expect(quietResults.first?.id == "general-quiet-hours")
+    }
+
+    @Test func setupHealthSummaryComputesReadinessAccurately() async {
+        let file = tempFile()
+        let (model, _, _) = makeModel(saved: file)
+
+        // 1. No accounts loaded and blank voice name -> 2 core areas need attention.
+        model.setup = SetupState(VoiceProfile.suggested(fullName: ""), canCancel: false)
+        let incomplete = SetupHealthSummary.evaluate(model: model)
+        #expect(incomplete.totalCount == 5)
+        #expect(!incomplete.allCoreReady)
+        #expect(incomplete.items.first(where: { $0.id == "accounts" })?.status == .needsAttention)
+        #expect(incomplete.items.first(where: { $0.id == "voice" })?.status == .needsAttention)
+        #expect(incomplete.headline == "2 setup steps need attention")
+
+        // 2. Add voice name -> only accounts needs attention.
+        model.setup?.fullName = "Alex Chen"
+        let oneMissing = SetupHealthSummary.evaluate(model: model)
+        #expect(!oneMissing.allCoreReady)
+        #expect(oneMissing.items.first(where: { $0.id == "voice" })?.status == .ready)
+        #expect(oneMissing.items.first(where: { $0.id == "accounts" })?.status == .needsAttention)
+        #expect(oneMissing.headline == "1 setup step needs attention")
+
+        // 3. Load sample accounts -> all 5 areas ready.
+        await model.loadAccounts()
+        model.setAccent("#C2410C")
+        let allReady = SetupHealthSummary.evaluate(model: model)
+        #expect(allReady.allCoreReady)
+        #expect(allReady.readyCount == allReady.totalCount)
+        #expect(allReady.headline == "Everything is set up")
+        #expect(allReady.items.first(where: { $0.id == "accounts" })?.detail.contains("connected") == true)
+        #expect(allReady.items.first(where: { $0.id == "look" })?.detail.contains("Custom accent") == true)
+
+        // 4. Turning off both undo send and tracker blocking makes Focus optional while core remains ready.
+        model.preferences.undoSendSeconds = 0
+        model.preferences.blockTrackers = false
+        let withOptional = SetupHealthSummary.evaluate(model: model)
+        #expect(withOptional.allCoreReady)
+        #expect(withOptional.readyCount == 4)
+        #expect(withOptional.items.first(where: { $0.id == "focus" })?.status == .optional)
+        #expect(withOptional.headline == "4 of 5 areas ready")
+    }
+}

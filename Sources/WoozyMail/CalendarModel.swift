@@ -1000,7 +1000,9 @@ final class CalendarModel {
         let calendar = LocalTime.calendar
         let start = calendar.startOfDay(for: now)
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start
-        return timedEvents(on: start).filter { $0.end > now && $0.start < end && $0.start >= start }.sorted { $0.start < $1.start }
+        return timedEvents(on: start).filter {
+            $0.end > now && $0.start < end && $0.myResponse?.lowercased() != "declined"
+        }.sorted { $0.start < $1.start }
     }
 
     /// Visible events covering the next 48 hours for UpcomingAlerts, preserving the rolling 48h cache while browsing distant months.
@@ -1333,7 +1335,9 @@ final class CalendarModel {
             if let apart, other.eventID == apart { return true }
             return other.start == start && !title.isEmpty && other.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == title
         }
-        let clashes = visible.filter { !$0.isAllDay && !$0.isFree && $0.start < end && $0.end > start && !isItself($0) }
+        let clashes = visible.filter {
+            !$0.isAllDay && !$0.isFree && $0.myResponse?.lowercased() != "declined" && $0.start < end && $0.end > start && !isItself($0)
+        }
         guard let first = clashes.first else { return "You're free then." }
         let range = "\(clockTime(first.start)) to \(clockTime(first.end))"
         return clashes.count == 1 ? "Clashes with \(first.title), \(range)." : "Clashes with \(first.title), \(range), and \(clashes.count - 1) more."
@@ -1354,8 +1358,10 @@ final class CalendarModel {
             : (link.event.endTime.flatMap { Self.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(statedEventLength))
         let id = "\(link.created.calendarID)/\(link.created.id)"
         guard !events.contains(where: { $0.eventID == link.created.id }) else { return }
-        // "primary" is how the mail side names the main calendar; here it has its real id.
-        let home = calendars.first { $0.isPrimary } ?? calendars.first
+        // "primary" is how the mail side names the main calendar; match the event's account email first.
+        let home = calendars.first {
+            $0.isPrimary && (link.created.accountEmail.isEmpty || $0.accountEmail.lowercased() == link.created.accountEmail.lowercased())
+        } ?? calendars.first { $0.isPrimary } ?? calendars.first
         let event = CalendarEvent(id: home.map { "\($0.id)/\(link.created.id)" } ?? id, eventID: link.created.id, calendarID: home?.id ?? link.created.calendarID,
                                   accountEmail: link.created.accountEmail, title: link.event.title, start: start, end: end, isAllDay: allDay,
                                   location: link.event.place, notes: nil, webURL: link.created.webURL, isRecurring: false, originalStart: nil,

@@ -24,8 +24,21 @@ URL="https://github.com/SikeGottem/woozy-mail/releases/download/$TAG/Woozy-Mail-
 # The signing key lives in the login Keychain under this account (made once with generate_keys --account woozy-mail).
 ACCOUNT="woozy-mail"
 
+# Preflight: ensure BUILD is strictly higher than the previous Scripts/version.sh BUILD, and restore version.sh on error.
+VERSION_FILE="$ROOT/Scripts/version.sh"
+PREV_VERSION_CONTENT="$(cat "$VERSION_FILE")"
+PREV_BUILD="$(grep -E '^BUILD=' "$VERSION_FILE" | head -n1 | cut -d= -f2 || echo 0)"
+if [[ "$PREV_BUILD" =~ ^[0-9]+$ ]] && (( BUILD <= PREV_BUILD )); then
+    echo "error: BUILD ($BUILD) must be strictly higher than previous BUILD ($PREV_BUILD) in Scripts/version.sh" >&2
+    exit 2
+fi
+restore_version() {
+    printf '%s\n' "$PREV_VERSION_CONTENT" > "$VERSION_FILE"
+}
+trap restore_version ERR
+
 # 1. The version, in its one place.
-cat > "$ROOT/Scripts/version.sh" <<EOF
+cat > "$VERSION_FILE" <<EOF
 # The app's version, kept in one place: package-app.sh reads it and release.sh rewrites it. WOOZY_MAIL_VERSION and WOOZY_MAIL_BUILD override it for one build.
 VERSION=$VERSION
 BUILD=$BUILD

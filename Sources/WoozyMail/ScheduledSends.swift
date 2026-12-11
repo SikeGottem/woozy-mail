@@ -157,9 +157,15 @@ struct ScheduledStore: Sendable {
     private func copyFilesSync(_ files: [(name: String, url: URL)], id: String) throws -> [ComposeFile] {
         let manager = FileManager.default
         var copies: [ComposeFile] = []
+        let safeID = AttachmentNames.safe(id)
         for (index, file) in files.enumerated() {
-            let place = filesFolder.appendingPathComponent(id, isDirectory: true).appendingPathComponent("\(index)", isDirectory: true)
-            let copy = place.appendingPathComponent(file.name.isEmpty ? file.url.lastPathComponent : file.name)
+            let place = filesFolder.appendingPathComponent(safeID, isDirectory: true).appendingPathComponent("\(index)", isDirectory: true)
+            let safeName = AttachmentNames.safe(file.name.isEmpty ? file.url.lastPathComponent : file.name)
+            let copy = place.appendingPathComponent(safeName)
+            guard copy.standardizedFileURL.deletingLastPathComponent() == place.standardizedFileURL else {
+                removeFilesSync(id: id)
+                throw MailError("\(file.name) couldn't be kept on this Mac.")
+            }
             do {
                 try manager.createDirectory(at: place, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 if manager.fileExists(atPath: copy.path) { try manager.removeItem(at: copy) }

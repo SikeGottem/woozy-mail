@@ -154,7 +154,7 @@ public struct OutlookGraphProvider: MailProvider {
             for message in page.value where message.isDraft != true {
                 seenConversations.insert(message.conversation)
             }
-            next = page.nextLink.flatMap(URL.init(string:))
+            next = page.nextLink.flatMap(Self.validatedGraphURL)
             pages += 1
         }
         let conversations = Array(GraphParsing.group(inbox).prefix(limit))
@@ -386,7 +386,7 @@ public struct OutlookGraphProvider: MailProvider {
             let page = try await getPage(url)
             all += page.value
             // nextLink comes back already encoded; use it as given.
-            next = page.nextLink.flatMap(URL.init(string:))
+            next = page.nextLink.flatMap(Self.validatedGraphURL)
             pages += 1
         }
         return all
@@ -410,6 +410,16 @@ public struct OutlookGraphProvider: MailProvider {
         }
         guard response.isSuccess else { throw GraphError.from(response) }
         return try GraphParsing.page(response.body)
+    }
+
+    /// Only follows Microsoft Graph `@odata.nextLink` URLs on `https://graph.microsoft.com` with no custom port,
+    /// preventing OAuth Bearer token leakage to third-party or downgraded hosts.
+    static func validatedGraphURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "graph.microsoft.com",
+              url.port == nil else { return nil }
+        return url
     }
 
     func messageURL(_ id: String, _ action: String? = nil) -> URL {

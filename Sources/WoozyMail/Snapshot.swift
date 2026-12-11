@@ -151,15 +151,39 @@ func themedCases(_ cases: [StageCase]) -> [StageCase] {
 /// How tall a Settings still is: the window around the whole page, drawn without its scroll.
 func settingsStillHeight(_ page: SettingsPage) -> CGFloat {
     switch page {
-    case .general: 1080
-    case .calendar: 920
-    case .tasks: 860
-    case .accounts: 1300
-    case .mail: 1760
-    case .writing: 1100
-    case .appearance: 1240
-    case .shortcuts: 2600
+    case .general: 2160
+    case .calendar: 1240
+    case .tasks: 780
+    case .accounts: 1580
+    case .mail: 2020
+    case .writing: 1760
+    case .appearance: 3560
+    case .shortcuts: 4260
     }
+}
+
+/// How tall an FTUE step still is: the window around the full step card, drawn without its scroll.
+func ftueStillHeight(_ step: FTUEStep) -> CGFloat {
+    switch step {
+    case .welcome: 720
+    case .accounts: 680
+    case .voice: 1020
+    case .look: 1600
+    case .workspace: 1020
+    case .focus: 860
+    case .ready: 680
+    }
+}
+
+/// Opens the 7-step FTUE studio on `step`, marking prior steps visited so the step rail reflects realistic progress.
+@MainActor
+func stageFTUE(_ model: AppModel, step: FTUEStep) async {
+    await model.loadAccounts()
+    var state = SetupState(.sample, canCancel: false)
+    for prior in FTUEStep.allCases where prior.rawValue <= step.rawValue {
+        state.jumpToStep(prior)
+    }
+    model.setup = state
 }
 
 /// Settings open on a page, with the sample accounts for the From row and, on Accounts, a Mail Accounts model that reaches
@@ -345,6 +369,15 @@ func stageCases() -> [StageCase] {
         // The first launch: whose mail this is, with the Mac's own name filled in.
         StageCase(name: "setup-first-launch") { model, _ in model.setup = SetupState(.sample, canCancel: false) },
         StageCase(name: "setup-first-launch-dark", dark: true) { model, _ in model.setup = SetupState(.sample, canCancel: true) },
+        // All 7 steps of the First-Time User Experience (FTUE) studio, plus dark Welcome.
+        StageCase(name: "ftue-welcome", height: ftueStillHeight(.welcome)) { model, _ in await stageFTUE(model, step: .welcome) },
+        StageCase(name: "ftue-welcome-dark", dark: true, height: ftueStillHeight(.welcome)) { model, _ in await stageFTUE(model, step: .welcome) },
+        StageCase(name: "ftue-accounts", height: ftueStillHeight(.accounts)) { model, _ in await stageFTUE(model, step: .accounts) },
+        StageCase(name: "ftue-voice", height: ftueStillHeight(.voice)) { model, _ in await stageFTUE(model, step: .voice) },
+        StageCase(name: "ftue-look", height: ftueStillHeight(.look)) { model, _ in await stageFTUE(model, step: .look) },
+        StageCase(name: "ftue-workspace", height: ftueStillHeight(.workspace)) { model, _ in await stageFTUE(model, step: .workspace) },
+        StageCase(name: "ftue-focus", height: ftueStillHeight(.focus)) { model, _ in await stageFTUE(model, step: .focus) },
+        StageCase(name: "ftue-summary", height: ftueStillHeight(.ready)) { model, _ in await stageFTUE(model, step: .ready) },
         // No mail account connected yet: the reading pane says what to do next.
         StageCase(name: "no-account", keepsSnapshot: true) { model, _ in model.apply(LaunchingMailService.markNoAccounts(InboxSnapshot())) },
         StageCase(name: "command-bar", height: 820) { model, _ in model.openCommandBar() },

@@ -26,7 +26,7 @@ struct VisualControlGroup<Content: View>: View {
             }
             content
                 .opacity(enabled ? 1 : 0.48)
-                .allowsHitTesting(enabled)
+                .disabled(!enabled)
         }
     }
 }
@@ -90,6 +90,7 @@ private struct VisualOptionTile<Graphic: View>: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .focusRing(radius: max(ink.radius.card * 0.85, 6))
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .help(help ?? label)

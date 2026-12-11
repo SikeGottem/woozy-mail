@@ -200,6 +200,7 @@ extension AppModel.CommandItem {
         case .treeDirection(let axis): axis.glyph
         case .theme: "paintpalette"
         case .accentColour: "eyedropper"
+        case .restartFTUE: "sparkles"
         case .shareFreeTimes: "calendar.badge.clock"
         case .useSnippet: "text.quote"
         case .applyCalendarSet, .showAllCalendars: "square.stack"

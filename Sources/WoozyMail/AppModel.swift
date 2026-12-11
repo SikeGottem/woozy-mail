@@ -167,6 +167,7 @@ final class AppModel {
         case treeDirection(FlowAxis)
         case theme(String)
         case accentColour
+        case restartFTUE
         case shareFreeTimes(FreeTimes.RangeChoice)
         case useSnippet(String)
         case applyCalendarSet(String)
@@ -2787,9 +2788,9 @@ final class AppModel {
         if mode != .calendar, let quick = quickAddCommandItem {
             if case .searchAll = items.last?.action { items.insert(quick, at: items.count - 1) } else { items.append(quick) }
         }
-        // Theme entries go before the last "Search all mail for…", which always comes last.
-        let themes = themeCommandItems(query: commandQuery)
-        if case .searchAll = items.last?.action { items.insert(contentsOf: themes, at: items.count - 1) } else { items += themes }
+        // Theme & setup entries go before the last "Search all mail for…", which always comes last.
+        let extras = themeCommandItems(query: commandQuery) + ftueCommandItems(query: commandQuery)
+        if case .searchAll = items.last?.action { items.insert(contentsOf: extras, at: items.count - 1) } else { items += extras }
         return items
     }
 
@@ -2888,7 +2889,7 @@ final class AppModel {
         closeCommandBar()
         // Each item acts on its own side, which comes forward first so the change is in sight. Refresh and Keys stay put.
         switch item.action {
-        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .showHome, .theme, .accentColour, .shareFreeTimes, .useSnippet: break
+        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .showHome, .theme, .accentColour, .restartFTUE, .shareFreeTimes, .useSnippet: break
         default:
             if item.action.isCalendar { show(.calendar) } else if item.action.isTasks { show(.tasks) } else if mode != .mail { show(.mail) }
         }
@@ -2932,6 +2933,7 @@ final class AppModel {
         case .showHome: show(.home)
         case .theme(let id): setTheme(id)
         case .accentColour: openSetup(atAccent: true)
+        case .restartFTUE: restartFTUE()
         case .openProject(let id): openProject(id)
         case .treeDirection(let axis):
             projects.screen = .tree
@@ -2966,18 +2968,19 @@ final class AppModel {
         if key == .escape, LinkStatus.shared.pending != nil { LinkStatus.shared.cancel(); return true }
         // The key sheet answers first: Esc or ? closes it.
         if keysOpen, key == .escape || (key == .question && !typing) { keysOpen = false; return true }
-        if key == .question, !typing { toggleKeys(); return true }
-        if key == .commandF { find(); return true }
-        // The command bar answers next, on either side of the window: Up, Down, Return and Esc drive it.
+        // The command bar owns the window while open: no background shortcut (⌘F, ⌘R, ⌘D, Home keys) may leak behind it.
         if commandOpen {
             switch key {
+            case .commandK: closeCommandBar(); return true
             case .up: moveCommand(by: -1); return true
             case .down: moveCommand(by: 1); return true
             case .returnKey: Task { await runSelectedCommand() }; return true
             case .escape: closeCommandBar(); return true
-            default: break
+            default: return !typing
             }
         }
+        if key == .question, !typing { toggleKeys(); return true }
+        if key == .commandF { find(); return true }
         if mode == .calendar { return handleCalendar(key, typing: typing) }
         if mode == .tasks { return handleTasks(key, typing: typing) }
         if mode == .home { return handleHome(key, typing: typing) }
@@ -2997,7 +3000,7 @@ final class AppModel {
             switch key {
             case .escape: compose.close(); return true
             case .commandReturn: Task { if compose.missingAttachment { await compose.sendAnyway() } else { await compose.send() } }; return true
-            case .commandK: compose.close(); toggleCommandBar(); return true
+            case .commandK: toggleCommandBar(); return true
             default: return false
             }
         }

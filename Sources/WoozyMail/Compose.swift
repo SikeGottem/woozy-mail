@@ -318,8 +318,14 @@ final class ComposeModel {
         do {
             let text = try await service.composeDraft(to: Recipients.read(to).valid, subject: subject, direction: direction)
             guard generation == current, isOpen else { return }
-            // With a signature set, it is the one sign-off: the model's name under its closing phrase gives way to it.
-            body = SignatureText.finish(text, signature: accountID.isEmpty ? nil : signature(accountID), profile: profile())
+            let drafted = SignatureText.finish(text, signature: accountID.isEmpty ? nil : signature(accountID), profile: profile())
+            // Preserve any forwarded message block when drafting a cover note for a forward.
+            if let markerRange = body.range(of: ForwardText.marker) {
+                let forwardedBlock = String(body[markerRange.lowerBound...])
+                body = drafted.trimmingCharacters(in: .newlines) + "\n\n" + forwardedBlock
+            } else {
+                body = drafted
+            }
             draftedLine = direction
         } catch {
             guard generation == current else { return }
