@@ -116,7 +116,7 @@ struct WritingSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Flow(spacing: 6, lineSpacing: 6) {
+                Flow(spacing: 5, lineSpacing: 6) {
                     ForEach(ToneStarter.all) { starter in
                         ToneStarterChip(starter: starter, active: isSelected(starter)) {
                             withAnimation(Moves.snappy(reduce: reduceMotion)) {
@@ -313,16 +313,17 @@ private struct ToneStarterChip: View {
         let inverted = active && ink.style.selection == .inverted
 
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: starter.icon)
-                    .icon(IconSize.inline, .semibold)
+                    .icon(11, .semibold)
                     .foregroundStyle(inverted ? ink.paper : (active ? ink.accentGlyph : ink.secondary))
                     .accessibilityHidden(true)
                 Text(starter.title)
                     .type(.small, active ? .semibold : .medium, role: .label)
                     .foregroundStyle(inverted ? ink.paper : (active || hovering ? ink.primary : ink.secondary))
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 7)
             .padding(.vertical, 6)
             .background {
                 let fill: Color = {

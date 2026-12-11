@@ -961,6 +961,7 @@ private struct FTUEVoiceStep: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .fixedSize(horizontal: false, vertical: true)
                 .boxField(multiline: true, minHeight: 84)
+                .fixedSize(horizontal: false, vertical: true)
         } else {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: styleBinding)

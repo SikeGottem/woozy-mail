@@ -1,6 +1,13 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.12.1
+
+Visual polish for Writing settings and the 7-step First-Time Setup tour.
+
+- **Writing settings tone starter chips:** Tightened chip spacing and icon sizing so all four tone starter chips fit cleanly on a single line without wrapping.
+- **FTUE Voice step layout:** Prevented multi-line writing style text from clipping in the Voice step's style box.
+
 ## 0.12.0
 
 Pass 2 platform performance, AI task cancellation, Outlook/IMAP sync parity, Woozy Todo reliability, and link/timezone hardening.
