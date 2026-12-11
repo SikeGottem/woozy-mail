@@ -30,6 +30,10 @@ public struct MailLabel: Codable, Hashable, Identifiable, Sendable {
     public var kind: MailLabelKind
     /// True when this label exists only in Woozy's local SQLite store (e.g. IMAP server without custom keywords).
     public var isLocalOnly: Bool
+    /// Strictly opt-in: when true, AI scanners (e.g. Jev) may auto-apply this label at >=85% confidence.
+    public var autoApply: Bool
+    /// Optional short user-written rule guiding AI label matching (normalized via `MailLabelAI.validateRule`).
+    public var aiRule: String?
 
     /// Globally unique key across accounts: "<accountID>/<id>". Mirrors `MailThread.key`.
     public var key: String { "\(accountID)/\(id)" }
@@ -40,7 +44,9 @@ public struct MailLabel: Codable, Hashable, Identifiable, Sendable {
         name: String,
         colorHex: String? = nil,
         kind: MailLabelKind = .user,
-        isLocalOnly: Bool = false
+        isLocalOnly: Bool = false,
+        autoApply: Bool = false,
+        aiRule: String? = nil
     ) {
         self.id = id
         self.accountID = accountID.lowercased()
@@ -48,6 +54,8 @@ public struct MailLabel: Codable, Hashable, Identifiable, Sendable {
         self.colorHex = Self.normalizedHex(colorHex)
         self.kind = kind
         self.isLocalOnly = isLocalOnly
+        self.autoApply = autoApply
+        self.aiRule = MailLabelAI.validateRule(aiRule)
     }
 
     /// Validates and lowercases "#rrggbb" hex strings; returns nil for malformed input.
@@ -67,6 +75,127 @@ public struct MailLabel: Codable, Hashable, Identifiable, Sendable {
         colorHex = Self.normalizedHex(try c.decodeIfPresent(String.self, forKey: .colorHex))
         kind = try c.decodeIfPresent(MailLabelKind.self, forKey: .kind) ?? .user
         isLocalOnly = try c.decodeIfPresent(Bool.self, forKey: .isLocalOnly) ?? false
+        autoApply = try c.decodeIfPresent(Bool.self, forKey: .autoApply) ?? false
+        aiRule = MailLabelAI.validateRule(try c.decodeIfPresent(String.self, forKey: .aiRule))
+    }
+}
+
+/// One AI-suggested user label for an email thread, with calibrated or estimated confidence in 0...1.
+public struct SuggestedLabel: Codable, Hashable, Sendable {
+    public var labelID: String
+    public var confidence: Double
+    public var autoApplied: Bool
+
+    public init(labelID: String, confidence: Double, autoApplied: Bool = false) {
+        self.labelID = labelID
+        self.confidence = min(1, max(0, confidence.isFinite ? confidence : 0))
+        self.autoApplied = autoApplied
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        labelID = try c.decode(String.self, forKey: .labelID)
+        let rawConf = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 0
+        confidence = min(1, max(0, rawConf.isFinite ? rawConf : 0))
+        autoApplied = try c.decodeIfPresent(Bool.self, forKey: .autoApplied) ?? false
+    }
+}
+
+/// Shared AI label-matching thresholds, rule sanitization, candidate selection, and suggestion safety filtering.
+public enum MailLabelAI {
+    public static let suggestThreshold: Double = 0.55
+    public static let autoApplyThreshold: Double = 0.85
+    public static let maxCandidateLabels: Int = 16
+    public static let maxRuleLength: Int = 240
+
+    /// Normalizes a user-entered AI label rule: trims whitespace, replaces newlines/tabs with spaces,
+    /// strips remaining ASCII control chars (< 0x20 or 0x7F), collapses spaces, caps at 240 chars, and returns nil if empty.
+    public static func validateRule(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var cleaned = String.UnicodeScalarView()
+        cleaned.reserveCapacity(raw.unicodeScalars.count)
+        for scalar in raw.unicodeScalars {
+            if scalar == "\n" || scalar == "\r" || scalar == "\t" {
+                cleaned.append(" ")
+            } else if scalar.value < 0x20 || scalar.value == 0x7F {
+                continue
+            } else {
+                cleaned.append(scalar)
+            }
+        }
+        let collapsed = String(cleaned)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        guard !collapsed.isEmpty else { return nil }
+        let capped = String(collapsed.prefix(maxRuleLength)).trimmingCharacters(in: .whitespaces)
+        return capped.isEmpty ? nil : capped
+    }
+
+    /// Selects up to `maxCandidateLabels` safe user labels to evaluate: filters out system/forbidden labels,
+    /// prioritizes `autoApply == true`, then labels with a non-empty `aiRule`, then alphabetical by name.
+    public static func candidateLabels(from labels: [MailLabel]) -> [MailLabel] {
+        let eligible = labels.filter { label in
+            guard label.kind == .user else { return false }
+            let trimmedID = label.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedName = label.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedID.isEmpty, !trimmedName.isEmpty else { return false }
+            guard !MailLabelSafety.isSystemLabelID(trimmedID),
+                  !MailLabelSafety.isForbiddenSafetyLabel(trimmedID),
+                  !MailLabelSafety.isSystemLabelID(trimmedName),
+                  !MailLabelSafety.isForbiddenSafetyLabel(trimmedName) else {
+                return false
+            }
+            return true
+        }
+        let sorted = eligible.sorted { a, b in
+            if a.autoApply != b.autoApply { return a.autoApply }
+            let aHasRule = validateRule(a.aiRule) != nil
+            let bHasRule = validateRule(b.aiRule) != nil
+            if aHasRule != bHasRule { return aHasRule }
+            let cmp = a.name.localizedCaseInsensitiveCompare(b.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return a.id < b.id
+        }
+        var seen = Set<String>()
+        var unique: [MailLabel] = []
+        for label in sorted {
+            guard seen.insert(label.id).inserted else { continue }
+            unique.append(label)
+            if unique.count == maxCandidateLabels { break }
+        }
+        return unique
+    }
+
+    /// Filters and normalizes AI-produced label suggestions: keeps only IDs in `allowedIDs` that are never
+    /// system/forbidden labels, enforces `confidence >= suggestThreshold`, deduplicates keeping highest confidence,
+    /// sorts descending by confidence then ascending `labelID`, and caps at 3.
+    public static func sanitizeSuggestions(_ raw: [SuggestedLabel], allowedIDs: Set<String>) -> [SuggestedLabel] {
+        var bestByID: [String: SuggestedLabel] = [:]
+        for item in raw {
+            let id = item.labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty,
+                  allowedIDs.contains(id),
+                  !MailLabelSafety.isSystemLabelID(id),
+                  !MailLabelSafety.isForbiddenSafetyLabel(id) else {
+                continue
+            }
+            let conf = item.confidence.isFinite ? min(1, max(0, item.confidence)) : 0
+            guard conf >= suggestThreshold else { continue }
+            let normalized = SuggestedLabel(labelID: id, confidence: conf, autoApplied: item.autoApplied)
+            if let existing = bestByID[id] {
+                if normalized.confidence > existing.confidence
+                    || (normalized.confidence == existing.confidence && normalized.autoApplied && !existing.autoApplied) {
+                    bestByID[id] = normalized
+                }
+            } else {
+                bestByID[id] = normalized
+            }
+        }
+        let sorted = bestByID.values.sorted { a, b in
+            if a.confidence != b.confidence { return a.confidence > b.confidence }
+            return a.labelID < b.labelID
+        }
+        return Array(sorted.prefix(3))
     }
 }
 

@@ -147,10 +147,16 @@ public final class ClaudeCLIEngine: BriefEngine {
     // MARK: Brief
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try await brief(for: thread, account: account, today: today, userLabels: [])
+    }
+
+    public func brief(for thread: MailThread, account: MailAccount, today: Date, userLabels: [MailLabel]) async throws -> Brief {
         try Task.checkCancellation()
         guard let newest = thread.lastIncoming ?? thread.lastMessage else { throw MailError("This thread has no messages.") }
         let payload = ThreadPayload(thread)
-        let input = Prompts.briefInput(payload, account: account, today: today)
+        let candidates = MailLabelAI.candidateLabels(from: userLabels)
+        let allowedLabelIDs = Set(candidates.map(\.id))
+        let input = Prompts.briefInput(payload, account: account, today: today, userLabels: candidates)
 
         var lastProblem = "Claude's brief could not be read."
         var lastCallFailure: String?
@@ -166,11 +172,13 @@ public final class ClaudeCLIEngine: BriefEngine {
                 if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
-            if let valid = BriefValidator.validate(text, payload: payload, today: today) {
+            if let valid = BriefValidator.validate(text, payload: payload, today: today, allowedLabelIDs: allowedLabelIDs) {
                 return Brief(
                     threadKey: thread.key, messageID: newest.id, kind: valid.kind, ask: valid.ask, want: valid.want,
                     deadline: valid.deadline, directions: valid.directions, task: valid.task, event: valid.event,
-                    label: valid.label, importance: valid.importance, generatedAt: now()
+                    label: valid.label, importance: valid.importance,
+                    suggestedLabels: valid.suggestedLabels.isEmpty ? nil : valid.suggestedLabels,
+                    generatedAt: now()
                 )
             }
             lastProblem = "Claude's brief was not in the expected shape."

@@ -332,7 +332,9 @@ struct MailLabelsBridgeTests {
             name: "Clients",
             colorHex: "#4986E7",
             kind: .user,
-            isLocalOnly: true
+            isLocalOnly: true,
+            autoApply: true,
+            aiRule: "  Client proposals\nand updates  "
         )
         let wireLabel = BridgeWire.mailLabel(label)
         #expect(wireLabel["id"]?.stringValue == "Label_42")
@@ -342,6 +344,31 @@ struct MailLabelsBridgeTests {
         #expect(wireLabel["colorHex"]?.stringValue == "#4986e7")
         #expect(wireLabel["kind"]?.stringValue == "user")
         #expect(wireLabel["isLocalOnly"]?.boolValue == true)
+        #expect(wireLabel["autoApply"]?.boolValue == true)
+        #expect(wireLabel["aiRule"]?.stringValue == "Client proposals and updates")
+
+        let brief = Brief(
+            threadKey: "user@example.com/t1",
+            messageID: "m1",
+            kind: .fyi,
+            ask: "Review receipt",
+            want: "Nothing to reply to.",
+            task: SuggestedTask(title: "File receipt"),
+            suggestedLabels: [
+                SuggestedLabel(labelID: "Label_42", confidence: 0.88, autoApplied: true),
+                SuggestedLabel(labelID: "Label_99", confidence: 0.67, autoApplied: false),
+            ],
+            generatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let wireBrief = BridgeWire.brief(brief)
+        let wireSuggestions = try #require(wireBrief["suggestedLabels"]?.arrayValue)
+        #expect(wireSuggestions.count == 2)
+        #expect(wireSuggestions[0]["labelId"]?.stringValue == "Label_42")
+        #expect(wireSuggestions[0]["confidence"]?.doubleValue == 0.88)
+        #expect(wireSuggestions[0]["autoApplied"]?.boolValue == true)
+        #expect(wireSuggestions[1]["labelId"]?.stringValue == "Label_99")
+        #expect(wireSuggestions[1]["confidence"]?.doubleValue == 0.67)
+        #expect(wireSuggestions[1]["autoApplied"]?.boolValue == false)
 
         let msg = MailMessage(
             id: "m1",
@@ -361,5 +388,115 @@ struct MailLabelsBridgeTests {
         )
         let wireThread = BridgeWire.thread(thread)
         #expect(wireThread["labelIds"]?.stringArrayValue == ["Label_42", "Label_99"])
+    }
+
+    @Test func mailLabelsSetAiRuleAndDismissSuggestionRoundTripAndSafetyGuards() async throws {
+        let collector = LabelNotificationCollector()
+        let server = await makeDemoLabelServer(collector: collector)
+
+        // 1. Demo snapshot seeds Receipts with autoApply == true + aiRule, and Nadia with a suggested label
+        let snap = await callRPC(server, id: 20, "mail.snapshot")
+        #expect(snap.error == nil)
+        let labels = try #require(snap.result?["labels"]?.arrayValue)
+        let receipts = try #require(labels.first { $0["id"]?.stringValue == "Label_receipts" })
+        #expect(receipts["autoApply"]?.boolValue == true)
+        #expect(receipts["aiRule"]?.stringValue == "Invoices, receipts, or billing statements")
+
+        let rows = try #require(snap.result?["rows"]?.arrayValue)
+        let nadia = try #require(rows.first { $0["thread"]?["id"]?.stringValue == "nadia" })
+        let nadiaSuggestions = try #require(nadia["brief"]?["suggestedLabels"]?.arrayValue)
+        #expect(nadiaSuggestions.contains(where: { $0["labelId"]?.stringValue == "Label_design" && $0["autoApplied"]?.boolValue == false }))
+
+        // 2. mail.labels.setAiRule updates autoApply and normalizes aiRule, emitting mail.updated(reason: "labels")
+        let setRuleResp = await callRPC(server, id: 21, "mail.labels.setAiRule", [
+            "accountId": .string(DemoMailService.freelance.id),
+            "labelId": "Label_design",
+            "autoApply": .bool(true),
+            "aiRule": "  Signage proofs,\nbrand decks,  and visual assets ",
+        ])
+        #expect(setRuleResp.error == nil)
+        #expect(setRuleResp.result?["label"]?["id"]?.stringValue == "Label_design")
+        #expect(setRuleResp.result?["label"]?["autoApply"]?.boolValue == true)
+        #expect(setRuleResp.result?["label"]?["aiRule"]?.stringValue == "Signage proofs, brand decks, and visual assets")
+
+        // Clearing aiRule and turning autoApply off persists cleanly
+        let clearRuleResp = await callRPC(server, id: 22, "mail.labels.setAiRule", [
+            "accountId": .string(DemoMailService.freelance.id),
+            "labelId": "Label_design",
+            "autoApply": .bool(false),
+            "aiRule": .null,
+        ])
+        #expect(clearRuleResp.error == nil)
+        #expect(clearRuleResp.result?["label"]?["autoApply"]?.boolValue == false)
+        #expect(clearRuleResp.result?["label"]?["aiRule"]?.isNull == true)
+
+        // 3. mail.labels.dismissSuggestion removes the suggestion chip from Nadia's brief and emits mail.updated
+        let nadiaKey = "\(DemoMailService.freelance.id)/nadia"
+        let dismissResp = await callRPC(server, id: 23, "mail.labels.dismissSuggestion", [
+            "threadKey": .string(nadiaKey),
+            "labelId": "Label_design",
+        ])
+        #expect(dismissResp.error == nil)
+        #expect(dismissResp.result?["ok"]?.boolValue == true)
+
+        let snapAfterDismiss = await callRPC(server, id: 24, "mail.snapshot")
+        let nadiaAfter = try #require(snapAfterDismiss.result?["rows"]?.arrayValue?.first { $0["thread"]?["id"]?.stringValue == "nadia" })
+        let remainingSuggestions = try #require(nadiaAfter["brief"]?["suggestedLabels"]?.arrayValue)
+        #expect(remainingSuggestions.isEmpty)
+
+        // 4. Verify mail.updated(reason: "labels") notifications were emitted
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let notes = await collector.all()
+        let labelNotes = notes.filter { $0.method == "mail.updated" && $0.params?["reason"]?.stringValue == "labels" }
+        #expect(labelNotes.count >= 3)
+
+        // 5. Safety & validation guards: forbidden IDs -> -32022 SAFETY_VIOLATION, system IDs -> -32602 INVALID_PARAMS, unknown -> -32001 NOT_FOUND
+        for forbidden in ["TRASH", "trash", "SPAM", "DRAFT", "BIN", "\\Deleted", "Deleted Items"] {
+            let badRule = await callRPC(server, "mail.labels.setAiRule", [
+                "accountId": .string(DemoMailService.freelance.id),
+                "labelId": .string(forbidden),
+                "autoApply": .bool(true),
+                "aiRule": "Anything",
+            ])
+            #expect(badRule.error?.code == RPCErrorCode.safetyViolation)
+            #expect(badRule.error?.data?["errorType"]?.stringValue == "SAFETY_VIOLATION")
+
+            let badDismiss = await callRPC(server, "mail.labels.dismissSuggestion", [
+                "threadKey": .string(nadiaKey),
+                "labelId": .string(forbidden),
+            ])
+            #expect(badDismiss.error?.code == RPCErrorCode.safetyViolation)
+            #expect(badDismiss.error?.data?["errorType"]?.stringValue == "SAFETY_VIOLATION")
+        }
+
+        for sys in ["INBOX", "UNREAD", "STARRED", "CATEGORY_PROMOTIONS"] {
+            let sysRule = await callRPC(server, "mail.labels.setAiRule", [
+                "accountId": .string(DemoMailService.freelance.id),
+                "labelId": .string(sys),
+                "autoApply": .bool(true),
+            ])
+            #expect(sysRule.error?.code == RPCErrorCode.invalidParams)
+
+            let sysDismiss = await callRPC(server, "mail.labels.dismissSuggestion", [
+                "threadKey": .string(nadiaKey),
+                "labelId": .string(sys),
+            ])
+            #expect(sysDismiss.error?.code == RPCErrorCode.invalidParams)
+        }
+
+        let missingLabelRule = await callRPC(server, "mail.labels.setAiRule", [
+            "accountId": .string(DemoMailService.freelance.id),
+            "labelId": "Label_nonexistent",
+            "autoApply": .bool(true),
+        ])
+        #expect(missingLabelRule.error?.code == RPCErrorCode.notFound)
+
+        let missingThreadDismiss = await callRPC(server, "mail.labels.dismissSuggestion", [
+            "threadKey": .string("\(DemoMailService.freelance.id)/missing-thread"),
+            "labelId": "Label_design",
+        ])
+        #expect(missingThreadDismiss.error?.code == RPCErrorCode.notFound)
+
+        await server.shutdown()
     }
 }

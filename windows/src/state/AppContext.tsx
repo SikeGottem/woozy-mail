@@ -97,6 +97,7 @@ import {
   type StepStanding,
   type StepStatus,
   type StickyNote,
+  type SuggestedLabel,
   type SyncStatus,
   type SystemHelloResult,
   type TableScope,
@@ -129,6 +130,11 @@ import {
 } from '../utils/paneMath';
 
 // MARK: - Helper Sub-State Types
+
+export interface ResolvedSuggestedLabel {
+  readonly label: MailLabel;
+  readonly suggestion: SuggestedLabel;
+}
 
 export interface ActiveReplyDraft {
   threadKey: string;
@@ -566,6 +572,15 @@ export interface AppContextValue {
     labelId: string;
     name: string;
     colorHex?: string | null;
+  }) => Promise<MailLabel>;
+  getSuggestedLabelsForRow: (row: InboxRow) => ResolvedSuggestedLabel[];
+  acceptSuggestedLabel: (threadKey: string, label: MailLabel) => Promise<void>;
+  dismissSuggestedLabel: (threadKey: string, label: MailLabel) => Promise<void>;
+  setLabelAIRule: (params: {
+    accountId: string;
+    labelId: string;
+    autoApply: boolean;
+    aiRule?: string | null;
   }) => Promise<MailLabel>;
 
   // Mail Actions
@@ -1067,6 +1082,11 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const [loadingUserLabelKey, setLoadingUserLabelKey] = useState<string | null>(null);
   const [labelPickerThreadKey, setLabelPickerThreadKey] = useState<string | null>(null);
   const [labelPickerAnchorRect, setLabelPickerAnchorRect] = useState<DOMRect | null>(null);
+  const [dismissedLabelSuggestions, setDismissedLabelSuggestions] = useState<Record<string, true>>(
+    {}
+  );
+  const dismissedLabelSuggestionsRef = useRef<Record<string, true>>(dismissedLabelSuggestions);
+  dismissedLabelSuggestionsRef.current = dismissedLabelSuggestions;
 
   // Reply, Compose & Undo-Send Hold
   const [replyDraft, setReplyDraft] = useState<ActiveReplyDraft | null>(null);
@@ -2785,6 +2805,18 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       const wasUnread = Boolean(row.thread.isUnread);
       const addId = hasLabel ? null : label.id;
       const removeId = hasLabel ? label.id : null;
+      const dismissKey = `${threadKey}#${label.id}`;
+      const wasDismissedBefore = Boolean(dismissedLabelSuggestionsRef.current[dismissKey]);
+
+      if (hasLabel) {
+        setDismissedLabelSuggestions((prev) => ({ ...prev, [dismissKey]: true }));
+      } else if (wasDismissedBefore) {
+        setDismissedLabelSuggestions((prev) => {
+          const next = { ...prev };
+          delete next[dismissKey];
+          return next;
+        });
+      }
 
       // Surgical delta helper: mutates ONLY `label.id` against the latest row state so
       // rapid concurrent toggles on other labels (or star/read edits) never clobber each other.
@@ -2894,6 +2926,12 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             [label.key]: Math.max(0, (prev[label.key] ?? 0) - delta),
           }));
         }
+        setDismissedLabelSuggestions((prev) => {
+          const next = { ...prev };
+          if (wasDismissedBefore) next[dismissKey] = true;
+          else delete next[dismissKey];
+          return next;
+        });
         pushToast({
           text: err instanceof Error ? err.message : 'Could not update label.',
           tone: 'failed',
@@ -2940,6 +2978,121 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       setUserLabels((prev) => {
         const without = prev.filter(
           (l) => !(l.accountId === params.accountId && l.id === params.labelId) && l.key !== updated.key
+        );
+        return sortMailLabels([...without, updated]);
+      });
+      return updated;
+    },
+    [client]
+  );
+
+  const getSuggestedLabelsForRow = useCallback(
+    (row: InboxRow): ResolvedSuggestedLabel[] => {
+      const raw = row.brief?.suggestedLabels;
+      if (!raw || raw.length === 0) return [];
+      const applied = new Set(row.thread.labelIds ?? []);
+      const byId = new Map<string, MailLabel>();
+      for (const lbl of userLabels) {
+        if (lbl.accountId === row.account.id && lbl.kind === 'user') {
+          byId.set(lbl.id, lbl);
+        }
+      }
+      const deduped = new Map<string, ResolvedSuggestedLabel>();
+      for (const suggestion of raw) {
+        if (suggestion.autoApplied) continue;
+        if (applied.has(suggestion.labelId)) continue;
+        if (dismissedLabelSuggestions[`${row.id}#${suggestion.labelId}`]) continue;
+        const label = byId.get(suggestion.labelId);
+        if (!label) continue;
+        const existing = deduped.get(label.id);
+        if (!existing || suggestion.confidence > existing.suggestion.confidence) {
+          deduped.set(label.id, { label, suggestion });
+        }
+      }
+      return Array.from(deduped.values()).sort(
+        (a, b) =>
+          b.suggestion.confidence - a.suggestion.confidence ||
+          a.label.name.localeCompare(b.label.name, undefined, { sensitivity: 'base' })
+      );
+    },
+    [userLabels, dismissedLabelSuggestions]
+  );
+
+  const acceptSuggestedLabel = useCallback(
+    async (threadKey: string, label: MailLabel): Promise<void> => {
+      const row = findRowEverywhere(threadKey);
+      if (!row) return;
+      if ((row.thread.labelIds ?? []).includes(label.id)) return;
+      await toggleThreadLabel(threadKey, label);
+    },
+    [findRowEverywhere, toggleThreadLabel]
+  );
+
+  const dismissSuggestedLabel = useCallback(
+    async (threadKey: string, label: MailLabel): Promise<void> => {
+      const dismissKey = `${threadKey}#${label.id}`;
+      const wasDismissedBefore = Boolean(dismissedLabelSuggestionsRef.current[dismissKey]);
+      setDismissedLabelSuggestions((prev) => ({ ...prev, [dismissKey]: true }));
+
+      const stripSuggestion = (r: InboxRow): InboxRow => {
+        if (r.id !== threadKey || !r.brief?.suggestedLabels) return r;
+        const remaining = r.brief.suggestedLabels.filter((s) => s.labelId !== label.id);
+        return {
+          ...r,
+          brief: {
+            ...r.brief,
+            suggestedLabels: remaining,
+          },
+        };
+      };
+
+      try {
+        await client.mail.labelsDismissSuggestion({ threadKey, labelId: label.id });
+        setMailRows((rows) => rows.map(stripSuggestion));
+        setSnoozedRows((rows) => rows.map(stripSuggestion));
+        setArchivedRows((rows) => rows.map(stripSuggestion));
+        setRemoteSearchRows((prev) => (prev ? prev.map(stripSuggestion) : prev));
+        setOpenThreadDetail((d) =>
+          d && d.row.id === threadKey ? { ...d, row: stripSuggestion(d.row) } : d
+        );
+        setUserLabelRows((prev) => {
+          const next: Record<string, InboxRow[]> = {};
+          for (const [k, rows] of Object.entries(prev)) {
+            next[k] = rows.map(stripSuggestion);
+          }
+          return next;
+        });
+      } catch (err) {
+        // Optimistic rollback: restore suggestion chip cleanly
+        if (!wasDismissedBefore) {
+          setDismissedLabelSuggestions((prev) => {
+            const next = { ...prev };
+            delete next[dismissKey];
+            return next;
+          });
+        }
+        pushToast({
+          text: err instanceof Error ? err.message : 'Could not dismiss label suggestion.',
+          tone: 'failed',
+        });
+      }
+    },
+    [client, pushToast]
+  );
+
+  const setLabelAIRule = useCallback(
+    async (params: {
+      accountId: string;
+      labelId: string;
+      autoApply: boolean;
+      aiRule?: string | null;
+    }): Promise<MailLabel> => {
+      const res = await client.mail.labelsSetAiRule(params);
+      const updated = res.label;
+      setUserLabels((prev) => {
+        const without = prev.filter(
+          (l) =>
+            !(l.accountId === params.accountId && l.id === params.labelId) && l.key !== updated.key
         );
         return sortMailLabels([...without, updated]);
       });
@@ -5568,6 +5721,10 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     toggleThreadLabel,
     createUserLabel,
     updateUserLabel,
+    getSuggestedLabelsForRow,
+    acceptSuggestedLabel,
+    dismissSuggestedLabel,
+    setLabelAIRule,
 
     selectThread,
     closeThread,

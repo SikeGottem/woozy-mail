@@ -847,6 +847,8 @@ public actor BridgeServer {
         case "mail.labels.update": return try await handleMailLabelsUpdate(params)
         case "mail.labels.apply": return try await handleMailLabelsApply(params)
         case "mail.labels.threads": return try await handleMailLabelsThreads(params)
+        case "mail.labels.setAiRule": return try await handleMailLabelsSetAiRule(params)
+        case "mail.labels.dismissSuggestion": return try await handleMailLabelsDismissSuggestion(params)
         case "mail.delete", "mail.trash":
             throw BridgeRPCError.safetyViolation("Woozy Mail never deletes email. Use mail.archive instead.")
 

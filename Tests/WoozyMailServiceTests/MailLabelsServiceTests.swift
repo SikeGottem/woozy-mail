@@ -665,4 +665,349 @@ struct MailLabelsServiceTests {
         let newMatches = try store.threadsWithLabelThrowing(accountID: personal.id, labelID: "NewID", limit: 10)
         #expect(newMatches.map(\.id) == ["t1"])
     }
+
+    @Test("replaceRemoteLabels preserves local auto_apply and ai_rule, legacy labels table migrates idempotently, and forgetAccount cleans dismissed suggestions")
+    func replaceRemoteLabelsPreservesAISettingsAndForgetAccountCleansDismissals() throws {
+        let url = tempStore()
+        // Pre-AI `labels` table missing `auto_apply` and `ai_rule` columns.
+        do {
+            let db = try SQLiteConnection(url: url)
+            try db.transaction {
+                try db.execute("""
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE threads (
+                    key TEXT PRIMARY KEY, account_id TEXT NOT NULL, json TEXT NOT NULL,
+                    last_date REAL NOT NULL, in_inbox INTEGER NOT NULL DEFAULT 1, searched INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE labels (
+                    account_id TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    color_hex TEXT,
+                    is_local_only INTEGER NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (account_id, id));
+                """)
+                try db.run(
+                    "INSERT INTO labels (account_id, id, name, color_hex, is_local_only, updated_at) VALUES (?, ?, ?, ?, 0, ?)",
+                    [.text(personal.id), .text("Label_receipts"), .text("Receipts"), .text("#eaa041"), .double(base.timeIntervalSince1970)]
+                )
+            }
+        }
+
+        let store = try MailStore(url: url)
+        let initial = try #require(try store.labelsThrowing(for: personal.id).first(where: { $0.id == "Label_receipts" }))
+        #expect(initial.autoApply == false)
+        #expect(initial.aiRule == nil)
+
+        // Enable opt-in autoApply and set a matching rule locally.
+        let configured = try store.setLabelAIRule(
+            accountID: personal.id,
+            labelID: "Label_receipts",
+            autoApply: true,
+            aiRule: "  Invoices,\nreceipts,\tor billing statements  ",
+            now: base.addingTimeInterval(30)
+        )
+        #expect(configured.autoApply == true)
+        #expect(configured.aiRule == "Invoices, receipts, or billing statements")
+
+        // Remote label sync arrives from Gmail/Outlook (which know nothing about autoApply/aiRule).
+        let remoteReceipts = MailLabel(
+            id: "Label_receipts",
+            accountID: personal.id,
+            name: "Receipts & Bills",
+            colorHex: nil,
+            kind: .user,
+            isLocalOnly: false,
+            autoApply: false,
+            aiRule: nil
+        )
+        try store.replaceRemoteLabels(accountID: personal.id, with: [remoteReceipts], now: base.addingTimeInterval(60))
+
+        let afterSync = try #require(try store.labelsThrowing(for: personal.id).first(where: { $0.id == "Label_receipts" }))
+        #expect(afterSync.name == "Receipts & Bills")
+        #expect(afterSync.colorHex == "#eaa041")
+        #expect(afterSync.autoApply == true, "replaceRemoteLabels must preserve local auto_apply")
+        #expect(afterSync.aiRule == "Invoices, receipts, or billing statements", "replaceRemoteLabels must preserve local ai_rule")
+
+        // Dismissals are scoped by account and cleaned up by forgetAccount for that account only.
+        try store.dismissLabelSuggestion(threadKey: "\(personal.id)/t1", accountID: personal.id, labelID: "Label_receipts", now: base)
+        try store.dismissLabelSuggestion(threadKey: "\(freelance.id)/f1", accountID: freelance.id, labelID: "Label_clients", now: base)
+        #expect(store.dismissedLabelIDs(for: "\(personal.id)/t1") == ["Label_receipts"])
+        #expect(store.dismissedLabelIDs(for: "\(freelance.id)/f1") == ["Label_clients"])
+
+        try store.forgetAccount(personal.id)
+        #expect(store.dismissedLabelIDs(for: "\(personal.id)/t1").isEmpty)
+        #expect(store.dismissedLabelIDs(for: "\(freelance.id)/f1") == ["Label_clients"])
+    }
+
+    @Test("AI label suggestions respect opt-in autoApply and 0.85 threshold: auto-applies only when opted-in >= 0.85")
+    func aiLabelSuggestionsRespectOptInAndConfidenceThresholds() async throws {
+        let clock = TestClock()
+        let receipts = MailLabel(
+            id: "Label_receipts",
+            accountID: personal.id,
+            name: "Receipts",
+            colorHex: "#eaa041",
+            autoApply: true,
+            aiRule: "Invoices and receipts"
+        )
+        let clients = MailLabel(
+            id: "Label_clients",
+            accountID: personal.id,
+            name: "Clients",
+            colorHex: "#4986e7",
+            autoApply: false,
+            aiRule: "Client correspondence"
+        )
+        let travel = MailLabel(
+            id: "Label_travel",
+            accountID: personal.id,
+            name: "Travel",
+            colorHex: "#2da2bb",
+            autoApply: true,
+            aiRule: "Flight bookings"
+        )
+
+        let tAuto = labelledThread("t-auto", body: "Your receipt for $42.", at: 30)
+        let tOptOut = labelledThread("t-optout", body: "Client feedback on deck.", at: 20)
+        let tMedium = labelledThread("t-medium", body: "Maybe travel next month.", at: 10)
+
+        let provider = LabelFakeProvider(personal, inbox: [tAuto, tOptOut, tMedium], labels: [receipts, clients, travel])
+        let engine = LabelSuggestingFakeEngine(clock: clock, suggestionsByThreadID: [
+            // High confidence + autoApply == true -> MUST auto-apply
+            "t-auto": [SuggestedLabel(labelID: "Label_receipts", confidence: 0.92)],
+            // High confidence + autoApply == false -> MUST NOT auto-apply (suggestion only)
+            "t-optout": [SuggestedLabel(labelID: "Label_clients", confidence: 0.95)],
+            // Medium confidence (0.55..0.84) + autoApply == true -> MUST NOT auto-apply (suggestion only)
+            "t-medium": [SuggestedLabel(labelID: "Label_travel", confidence: 0.72)],
+        ])
+
+        let service = LiveMailService(
+            providers: [provider],
+            engine: engine,
+            todo: FakeTodo(),
+            storePath: tempStore(),
+            pollInterval: 30,
+            now: { clock.now }
+        )
+
+        await service.refreshNow()
+        // Wait for initial sync, enable autoApply/aiRule via service API, then rebrief so engine receives configured labels.
+        await service.waitForBriefs()
+        _ = try await service.setLabelAIRule(accountID: personal.id, labelID: "Label_receipts", autoApply: true, aiRule: "Invoices and receipts")
+        _ = try await service.setLabelAIRule(accountID: personal.id, labelID: "Label_clients", autoApply: false, aiRule: "Client correspondence")
+        _ = try await service.setLabelAIRule(accountID: personal.id, labelID: "Label_travel", autoApply: true, aiRule: "Flight bookings")
+
+        // Reset provider inbox without labels if initial pass already auto-applied receipts
+        await service.rebriefInbox()
+        await service.waitForBriefs()
+
+        // Verify engine received the account's user labels
+        let receivedLabelIDs = await engine.receivedLabelIDs(for: tAuto.id)
+        #expect(Set(receivedLabelIDs) == Set(["Label_receipts", "Label_clients", "Label_travel"]))
+
+        let snap = await service.currentSnapshot
+
+        // 1. High-confidence (>=0.85) + autoApply == true -> auto-applied to thread & remote provider!
+        let autoRow = try #require(snap.rows.first(where: { $0.thread.id == "t-auto" }))
+        #expect(autoRow.thread.labelIDs == ["Label_receipts"])
+        #expect(snap.labelCounts[receipts.key] == 1)
+        let modifyCalls = await provider.modifyCalls
+        #expect(modifyCalls.contains(where: { $0.threadID == "t-auto" && $0.add == ["Label_receipts"] && $0.remove.isEmpty }))
+
+        // 2. High-confidence (>=0.85) + autoApply == false -> NOT auto-applied, shown as suggestion only!
+        let optOutRow = try #require(snap.rows.first(where: { $0.thread.id == "t-optout" }))
+        #expect(optOutRow.thread.labelIDs.isEmpty)
+        #expect(optOutRow.brief?.suggestedLabels == [SuggestedLabel(labelID: "Label_clients", confidence: 0.95, autoApplied: false)])
+        #expect(!modifyCalls.contains(where: { $0.threadID == "t-optout" }))
+
+        // 3. Medium-confidence (0.72 < 0.85) + autoApply == true -> NOT auto-applied, shown as suggestion only!
+        let mediumRow = try #require(snap.rows.first(where: { $0.thread.id == "t-medium" }))
+        #expect(mediumRow.thread.labelIDs.isEmpty)
+        #expect(mediumRow.brief?.suggestedLabels == [SuggestedLabel(labelID: "Label_travel", confidence: 0.72, autoApplied: false)])
+        #expect(!modifyCalls.contains(where: { $0.threadID == "t-medium" }))
+    }
+
+    @Test("Dismissing a suggestion or manually removing an auto-applied label permanently prevents re-suggesting or re-applying it")
+    func dismissalAndManualRemovalPreventReapply() async throws {
+        let clock = TestClock()
+        let receipts = MailLabel(id: "Label_receipts", accountID: personal.id, name: "Receipts", colorHex: "#eaa041", autoApply: true)
+        let travel = MailLabel(id: "Label_travel", accountID: personal.id, name: "Travel", colorHex: "#2da2bb", autoApply: false)
+        let t1 = labelledThread("t1", body: "Receipt for flight.", at: 20)
+
+        let provider = LabelFakeProvider(personal, inbox: [t1], labels: [receipts, travel])
+        let engine = LabelSuggestingFakeEngine(clock: clock, suggestionsByThreadID: [
+            "t1": [
+                SuggestedLabel(labelID: "Label_receipts", confidence: 0.93),
+                SuggestedLabel(labelID: "Label_travel", confidence: 0.76),
+            ],
+        ])
+
+        let service = LiveMailService(
+            providers: [provider],
+            engine: engine,
+            todo: FakeTodo(),
+            storePath: tempStore(),
+            pollInterval: 30,
+            now: { clock.now }
+        )
+        await service.refreshNow()
+        await service.waitForBriefs()
+
+        // Receipts was auto-applied; Travel is an unapplied suggestion chip.
+        var row = try #require(await service.currentSnapshot.rows.first(where: { $0.id == t1.key }))
+        #expect(row.thread.labelIDs == ["Label_receipts"])
+        #expect(row.brief?.suggestedLabels?.contains(where: { $0.labelID == "Label_travel" && !$0.autoApplied }) == true)
+
+        // 1. User dismisses the Travel suggestion chip -> disappears immediately from cached brief.
+        try await service.dismissSuggestedLabel(threadKey: t1.key, labelID: "Label_travel")
+        row = try #require(await service.currentSnapshot.rows.first(where: { $0.id == t1.key }))
+        #expect(row.brief?.suggestedLabels?.contains(where: { $0.labelID == "Label_travel" }) != true)
+
+        // 2. User manually removes the auto-applied Receipts label -> records dismissal.
+        _ = try await service.modifyLabels(threadKey: t1.key, add: [], remove: ["Label_receipts"])
+        row = try #require(await service.currentSnapshot.rows.first(where: { $0.id == t1.key }))
+        #expect(row.thread.labelIDs.isEmpty)
+
+        // Even if Travel is later turned on for autoApply with 0.99 confidence, and Receipts stays autoApply at 0.93:
+        _ = try await service.setLabelAIRule(accountID: personal.id, labelID: "Label_travel", autoApply: true, aiRule: nil)
+        await engine.setSuggestions(for: "t1", [
+            SuggestedLabel(labelID: "Label_receipts", confidence: 0.93),
+            SuggestedLabel(labelID: "Label_travel", confidence: 0.99),
+        ])
+
+        let callsBeforeRebrief = await provider.modifyCalls.count
+        await service.rebriefInbox()
+        await service.waitForBriefs()
+
+        // Neither Receipts (manually removed) nor Travel (dismissed) may EVER be re-applied or re-suggested!
+        row = try #require(await service.currentSnapshot.rows.first(where: { $0.id == t1.key }))
+        #expect(row.thread.labelIDs.isEmpty)
+        #expect(row.brief?.suggestedLabels == nil)
+        #expect(await provider.modifyCalls.count == callsBeforeRebrief)
+    }
+
+    @Test("TRASH, SPAM, DRAFT, and system labels are never suggested or auto-applied, and setLabelAIRule refuses forbidden IDs")
+    func adversarialSuggestionsAndForbiddenAIRulesAreBlocked() async throws {
+        let clock = TestClock()
+        let clients = MailLabel(id: "Label_clients", accountID: personal.id, name: "Clients", colorHex: "#4986e7", autoApply: true)
+        let t1 = labelledThread("t1", body: "Please delete this spam draft.", at: 20)
+        let provider = LabelFakeProvider(personal, inbox: [t1], labels: [clients])
+        let engine = LabelSuggestingFakeEngine(clock: clock, suggestionsByThreadID: [
+            "t1": [
+                SuggestedLabel(labelID: "TRASH", confidence: 0.99),
+                SuggestedLabel(labelID: "SPAM", confidence: 0.99),
+                SuggestedLabel(labelID: "DRAFT", confidence: 0.99),
+                SuggestedLabel(labelID: "BIN", confidence: 0.99),
+                SuggestedLabel(labelID: "\\Deleted", confidence: 0.99),
+                SuggestedLabel(labelID: "Deleted Items", confidence: 0.99),
+                SuggestedLabel(labelID: "INBOX", confidence: 0.99),
+                SuggestedLabel(labelID: "CATEGORY_PROMOTIONS", confidence: 0.99),
+                SuggestedLabel(labelID: "Unknown_Label", confidence: 0.99),
+            ],
+        ])
+
+        let service = LiveMailService(
+            providers: [provider],
+            engine: engine,
+            todo: FakeTodo(),
+            storePath: tempStore(),
+            pollInterval: 30,
+            now: { clock.now }
+        )
+        await service.refreshNow()
+        await service.waitForBriefs()
+
+        let row = try #require(await service.currentSnapshot.rows.first(where: { $0.id == t1.key }))
+        #expect(row.thread.labelIDs.isEmpty)
+        #expect(row.brief?.suggestedLabels == nil)
+        #expect(await provider.modifyCalls.isEmpty)
+
+        // setLabelAIRule & dismissSuggestedLabel refuse forbidden IDs with MailLabelSafetyError (-32022)
+        for forbidden in ["TRASH", "trash", "SPAM", "DRAFT", "BIN", "\\Deleted", "Deleted Items"] {
+            await #expect(throws: MailLabelSafetyError.self) {
+                _ = try await service.setLabelAIRule(accountID: personal.id, labelID: forbidden, autoApply: true, aiRule: "Anything")
+            }
+            await #expect(throws: MailLabelSafetyError.self) {
+                try await service.dismissSuggestedLabel(threadKey: t1.key, labelID: forbidden)
+            }
+        }
+        // System labels refused with MailError
+        await #expect(throws: MailError.self) {
+            _ = try await service.setLabelAIRule(accountID: personal.id, labelID: "INBOX", autoApply: true, aiRule: nil)
+        }
+    }
+
+    @Test("Auto-apply rolls back cleanly on provider failure and resets autoApplied flag so suggestion remains clickable")
+    func autoApplyRollsBackCleanlyOnProviderFailure() async throws {
+        let clock = TestClock()
+        let receipts = MailLabel(id: "Label_receipts", accountID: personal.id, name: "Receipts", colorHex: "#eaa041", autoApply: true)
+        let t1 = labelledThread("t1", body: "Your receipt is ready.", at: 20)
+        let provider = LabelFakeProvider(personal, inbox: [t1], labels: [receipts])
+        await provider.setModifyLabelsError(MailError("Provider offline"))
+
+        let engine = LabelSuggestingFakeEngine(clock: clock, suggestionsByThreadID: [
+            "t1": [SuggestedLabel(labelID: "Label_receipts", confidence: 0.94)],
+        ])
+        let service = LiveMailService(
+            providers: [provider],
+            engine: engine,
+            todo: FakeTodo(),
+            storePath: tempStore(),
+            pollInterval: 30,
+            now: { clock.now }
+        )
+        await service.refreshNow()
+        await service.waitForBriefs()
+
+        let row = try #require(await service.currentSnapshot.rows.first(where: { $0.id == t1.key }))
+        #expect(row.thread.labelIDs.isEmpty, "auto-apply must roll back thread labelIDs on provider failure")
+        #expect(row.brief?.suggestedLabels == [SuggestedLabel(labelID: "Label_receipts", confidence: 0.94, autoApplied: false)])
+    }
+}
+
+/// Test BriefEngine that captures `userLabels` passed by `LiveMailService` and returns configurable `suggestedLabels`.
+private actor LabelSuggestingFakeEngine: BriefEngine {
+    private let clock: TestClock
+    private var suggestionsByThreadID: [String: [SuggestedLabel]]
+    private var receivedLabelsByThreadID: [String: [String]] = [:]
+
+    init(clock: TestClock, suggestionsByThreadID: [String: [SuggestedLabel]]) {
+        self.clock = clock
+        self.suggestionsByThreadID = suggestionsByThreadID
+    }
+
+    func setSuggestions(for threadID: String, _ suggestions: [SuggestedLabel]) {
+        suggestionsByThreadID[threadID] = suggestions
+    }
+
+    func receivedLabelIDs(for threadID: String) -> [String] {
+        receivedLabelsByThreadID[threadID] ?? []
+    }
+
+    func status() async -> EngineStatus { .ready }
+
+    func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try await brief(for: thread, account: account, today: today, userLabels: [])
+    }
+
+    func brief(for thread: MailThread, account: MailAccount, today: Date, userLabels: [MailLabel]) async throws -> Brief {
+        receivedLabelsByThreadID[thread.id] = userLabels.map(\.id)
+        let incoming = thread.lastIncoming?.id ?? "none"
+        let suggestions = suggestionsByThreadID[thread.id]
+        return Brief(
+            threadKey: thread.key,
+            messageID: incoming,
+            kind: .fyi,
+            ask: "Summary for \(thread.id)",
+            want: "Details for \(thread.id).",
+            task: SuggestedTask(title: "Review \(thread.id)"),
+            suggestedLabels: suggestions,
+            generatedAt: clock.now
+        )
+    }
+
+    func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile) async throws -> String {
+        direction
+    }
 }

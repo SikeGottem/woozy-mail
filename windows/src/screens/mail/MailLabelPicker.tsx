@@ -39,7 +39,13 @@ export function MailLabelPicker({
   onClose,
 }: MailLabelPickerProps): React.ReactElement | null {
   const ink = useInk();
-  const { userLabels, toggleThreadLabel, createUserLabel } = useApp();
+  const {
+    userLabels,
+    toggleThreadLabel,
+    createUserLabel,
+    getSuggestedLabelsForRow,
+    acceptSuggestedLabel,
+  } = useApp();
 
   const [query, setQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -85,6 +91,11 @@ export function MailLabelPicker({
 
   const trimmedQuery = query.trim();
 
+  const visibleSuggestions = useMemo(() => {
+    if (!row || trimmedQuery.length > 0) return [];
+    return getSuggestedLabelsForRow(row);
+  }, [row, trimmedQuery, getSuggestedLabelsForRow]);
+
   const filteredLabels = useMemo<MailLabel[]>(() => {
     if (!trimmedQuery) return accountLabels;
     const needle = normalizeFold(trimmedQuery);
@@ -98,8 +109,10 @@ export function MailLabelPicker({
   }, [accountLabels, trimmedQuery]);
 
   const showQuickCreateRow = trimmedQuery.length > 0 && !exactMatchExists;
-  // Navigable rows: filteredLabels + either quick create row or "+ New label" footer row
-  const totalNavigableCount = filteredLabels.length + 1;
+  const labelStartIndex = visibleSuggestions.length;
+  const createRowIndex = labelStartIndex + filteredLabels.length;
+  // Navigable rows: suggested rows (when query is empty) + filteredLabels + quick create / "+ New label" footer row
+  const totalNavigableCount = createRowIndex + 1;
 
   useEffect(() => {
     setHighlightedIndex((prev) =>
@@ -184,8 +197,11 @@ export function MailLabelPicker({
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        if (highlightedIndex < filteredLabels.length) {
-          const target = filteredLabels[highlightedIndex];
+        if (highlightedIndex < labelStartIndex) {
+          const suggested = visibleSuggestions[highlightedIndex];
+          if (suggested) void acceptSuggestedLabel(row.id, suggested.label);
+        } else if (highlightedIndex < createRowIndex) {
+          const target = filteredLabels[highlightedIndex - labelStartIndex];
           if (target) void toggleThreadLabel(row.id, target);
         } else {
           openInlineCreate(showQuickCreateRow ? trimmedQuery : '');
@@ -200,7 +216,11 @@ export function MailLabelPicker({
     onClose,
     totalNavigableCount,
     highlightedIndex,
+    labelStartIndex,
+    createRowIndex,
+    visibleSuggestions,
     filteredLabels,
+    acceptSuggestedLabel,
     toggleThreadLabel,
     showQuickCreateRow,
     trimmedQuery,
@@ -330,6 +350,105 @@ export function MailLabelPicker({
               overflowY: 'auto',
             }}
           >
+            {visibleSuggestions.length > 0 && (
+              <div
+                data-testid="label-picker-suggested-section"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  paddingBottom: SPACE.xs,
+                  marginBottom: SPACE.xs,
+                  borderBottom: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: `2px ${SPACE.s}px`,
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    letterSpacing: smallTypo.letterSpacingPx,
+                    textTransform: smallTypo.uppercase ? 'uppercase' : undefined,
+                    color: rgbaToCss(ink.secondary),
+                  }}
+                >
+                  <MailIcon icon="sparkles" size={10} color={rgbaToCss(ink.accentText)} />
+                  <span>Suggested</span>
+                </div>
+
+                {visibleSuggestions.map(({ label, suggestion }, idx) => {
+                  const highlighted = !creating && highlightedIndex === idx;
+                  const swatch = resolveLabelSwatchColor(label.colorHex, ink);
+                  const pct = Math.round(Math.min(1, Math.max(0, suggestion.confidence)) * 100);
+
+                  return (
+                    <button
+                      key={`suggested-${label.key}`}
+                      type="button"
+                      role="menuitem"
+                      data-testid={`label-picker-suggested-${label.id}`}
+                      data-highlighted={highlighted ? 'true' : 'false'}
+                      title={`Suggested by AI (${pct}%) · Click to apply`}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      onClick={() => void acceptSuggestedLabel(row.id, label)}
+                      className="woozy-focusable"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: SPACE.s,
+                        width: '100%',
+                        minHeight: 30,
+                        paddingLeft: SPACE.s,
+                        paddingRight: SPACE.s,
+                        border: 'none',
+                        borderRadius: boxRadius,
+                        backgroundColor: highlighted ? rgbaToCss(ink.hover) : 'transparent',
+                        color: rgbaToCss(ink.primary),
+                        fontFamily: noteTypo.fontFamily,
+                        fontSize: noteTypo.fontSizePx,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <MailIcon icon="sparkles" size={11} color={rgbaToCss(swatch)} />
+                      <Dot color={swatch} size={8} />
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {label.name}
+                      </span>
+                      <span
+                        data-testid={`label-picker-suggested-pct-${label.id}`}
+                        className="woozy-tabular-nums"
+                        style={{
+                          fontFamily: smallTypo.fontFamily,
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          padding: '1px 5px',
+                          borderRadius: ink.style.squareShapes ? 0 : 9999,
+                          backgroundColor: rgbaToCss(ink.wash),
+                          color: rgbaToCss(ink.secondary),
+                          flexShrink: 0,
+                        }}
+                      >
+                        {pct}%
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {filteredLabels.length === 0 && !showQuickCreateRow && (
               <div
                 style={{
@@ -345,8 +464,9 @@ export function MailLabelPicker({
             )}
 
             {filteredLabels.map((label, idx) => {
+              const navIdx = labelStartIndex + idx;
               const checked = appliedSet.has(label.id);
-              const highlighted = !creating && highlightedIndex === idx;
+              const highlighted = !creating && highlightedIndex === navIdx;
               const swatch = resolveLabelSwatchColor(label.colorHex, ink);
 
               return (
@@ -357,7 +477,7 @@ export function MailLabelPicker({
                   aria-checked={checked}
                   data-testid={`label-picker-option-${label.id}`}
                   data-highlighted={highlighted ? 'true' : 'false'}
-                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  onMouseEnter={() => setHighlightedIndex(navIdx)}
                   onClick={() => void toggleThreadLabel(row.id, label)}
                   className="woozy-focusable"
                   style={{
@@ -452,7 +572,7 @@ export function MailLabelPicker({
                 data-testid={
                   showQuickCreateRow ? 'label-picker-create-trigger' : 'label-picker-new-trigger'
                 }
-                onMouseEnter={() => setHighlightedIndex(filteredLabels.length)}
+                onMouseEnter={() => setHighlightedIndex(createRowIndex)}
                 onClick={() => openInlineCreate(showQuickCreateRow ? trimmedQuery : '')}
                 className="woozy-focusable"
                 style={{
@@ -466,7 +586,7 @@ export function MailLabelPicker({
                   border: 'none',
                   borderRadius: boxRadius,
                   backgroundColor:
-                    highlightedIndex === filteredLabels.length
+                    highlightedIndex === createRowIndex
                       ? rgbaToCss(ink.hover)
                       : 'transparent',
                   color: rgbaToCss(ink.accentText),

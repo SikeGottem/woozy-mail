@@ -87,6 +87,8 @@ final class MailStore {
                 name TEXT NOT NULL,
                 color_hex TEXT,
                 is_local_only INTEGER NOT NULL DEFAULT 0,
+                auto_apply INTEGER NOT NULL DEFAULT 0,
+                ai_rule TEXT,
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (account_id, id));
             CREATE INDEX IF NOT EXISTS labels_account_name ON labels (account_id, name COLLATE NOCASE);
@@ -98,6 +100,14 @@ final class MailStore {
                 PRIMARY KEY (thread_key, label_id));
             CREATE INDEX IF NOT EXISTS thread_labels_lookup ON thread_labels (account_id, label_id, thread_key);
             CREATE INDEX IF NOT EXISTS thread_labels_account ON thread_labels (account_id);
+            CREATE TABLE IF NOT EXISTS dismissed_label_suggestions (
+                thread_key TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                label_id TEXT NOT NULL,
+                dismissed_at REAL NOT NULL,
+                PRIMARY KEY (thread_key, label_id));
+            CREATE INDEX IF NOT EXISTS dismissed_label_suggestions_thread ON dismissed_label_suggestions (thread_key);
+            CREATE INDEX IF NOT EXISTS dismissed_label_suggestions_account ON dismissed_label_suggestions (account_id);
             """)
             if ftsEnabled {
                 try db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(content, tokenize = 'unicode61 remove_diacritics 2');")
@@ -107,6 +117,14 @@ final class MailStore {
             let columns = try db.rows("PRAGMA table_info(threads)") { $0.text(1) ?? "" }
             if !columns.contains("searched") {
                 try db.execute("ALTER TABLE threads ADD COLUMN searched INTEGER NOT NULL DEFAULT 0")
+            }
+            // Additive migration for pre-existing `labels` tables created before AI auto-apply & matching rules.
+            let labelColumns = try db.rows("PRAGMA table_info(labels)") { $0.text(1) ?? "" }
+            if !labelColumns.contains("auto_apply") {
+                try db.execute("ALTER TABLE labels ADD COLUMN auto_apply INTEGER NOT NULL DEFAULT 0")
+            }
+            if !labelColumns.contains("ai_rule") {
+                try db.execute("ALTER TABLE labels ADD COLUMN ai_rule TEXT")
             }
             if try metaThrowing("schema_version") == nil {
                 try setMeta("schema_version", String(Self.schemaVersion))
@@ -424,6 +442,10 @@ final class MailStore {
             try db.run("DELETE FROM html_bodies WHERE account_id = ?", [.text(accountID)])
             try db.run("DELETE FROM labels WHERE account_id = ?", [.text(accountID.lowercased())])
             try db.run("DELETE FROM thread_labels WHERE account_id = ?", [.text(accountID.lowercased())])
+            try db.run(
+                "DELETE FROM dismissed_label_suggestions WHERE account_id = ? OR thread_key IN (\(keys))",
+                [.text(accountID.lowercased()), .text(accountID)]
+            )
             try db.run("DELETE FROM threads WHERE account_id = ?", [.text(accountID)])
         }
         storedInboxThreads = storedInboxThreads.filter { $0.value.accountID != accountID }
@@ -1139,7 +1161,7 @@ final class MailStore {
         if let accountID {
             let acct = accountID.lowercased()
             return try db.rows("""
-            SELECT id, account_id, name, color_hex, is_local_only
+            SELECT id, account_id, name, color_hex, is_local_only, auto_apply, ai_rule
             FROM labels
             WHERE account_id = ?
             ORDER BY name COLLATE NOCASE ASC, id ASC
@@ -1150,12 +1172,14 @@ final class MailStore {
                     name: row.text(2) ?? "",
                     colorHex: row.text(3),
                     kind: .user,
-                    isLocalOnly: row.int(4) == 1
+                    isLocalOnly: row.int(4) == 1,
+                    autoApply: row.int(5) == 1,
+                    aiRule: row.text(6)
                 )
             }
         }
         return try db.rows("""
-        SELECT id, account_id, name, color_hex, is_local_only
+        SELECT id, account_id, name, color_hex, is_local_only, auto_apply, ai_rule
         FROM labels
         ORDER BY name COLLATE NOCASE ASC, account_id ASC, id ASC
         """) { row in
@@ -1165,7 +1189,9 @@ final class MailStore {
                 name: row.text(2) ?? "",
                 colorHex: row.text(3),
                 kind: .user,
-                isLocalOnly: row.int(4) == 1
+                isLocalOnly: row.int(4) == 1,
+                autoApply: row.int(5) == 1,
+                aiRule: row.text(6)
             )
         }
     }
@@ -1178,27 +1204,33 @@ final class MailStore {
         let acct = accountID.lowercased()
         let timestamp = now.timeIntervalSince1970
         try db.withinTransaction {
-            let existingPairs = try db.rows(
-                "SELECT id, color_hex FROM labels WHERE account_id = ? AND is_local_only = 0",
+            let existingRows = try db.rows(
+                "SELECT id, color_hex, auto_apply, ai_rule FROM labels WHERE account_id = ? AND is_local_only = 0",
                 [.text(acct)]
-            ) { (id: $0.text(0) ?? "", colorHex: $0.text(1)) }
-            var existingColors: [String: String] = [:]
-            for pair in existingPairs {
-                if let color = pair.colorHex { existingColors[pair.id] = color }
+            ) { (id: $0.text(0) ?? "", colorHex: $0.text(1), autoApply: $0.int(2) == 1, aiRule: $0.text(3)) }
+            var existingMeta: [String: (colorHex: String?, autoApply: Bool, aiRule: String?)] = [:]
+            for row in existingRows where !row.id.isEmpty {
+                existingMeta[row.id] = (row.colorHex, row.autoApply, row.aiRule)
             }
             try db.run("DELETE FROM labels WHERE account_id = ? AND is_local_only = 0", [.text(acct)])
             for label in remote {
                 guard label.kind == .user, !MailLabelSafety.isSystemLabelID(label.id) else { continue }
-                let colorHex = MailLabel.normalizedHex(label.colorHex) ?? existingColors[label.id]
+                let prev = existingMeta[label.id]
+                let colorHex = MailLabel.normalizedHex(label.colorHex) ?? prev?.colorHex
+                let autoApply = prev?.autoApply ?? label.autoApply
+                let aiRule = prev != nil ? prev!.aiRule : MailLabelAI.validateRule(label.aiRule)
                 try db.run("""
-                INSERT INTO labels (account_id, id, name, color_hex, is_local_only, updated_at)
-                VALUES (?, ?, ?, ?, 0, ?)
+                INSERT INTO labels (account_id, id, name, color_hex, is_local_only, auto_apply, ai_rule, updated_at)
+                VALUES (?, ?, ?, ?, 0, ?, ?, ?)
                 ON CONFLICT(account_id, id) DO UPDATE SET
                     name = excluded.name,
                     color_hex = COALESCE(excluded.color_hex, labels.color_hex),
                     is_local_only = 0,
+                    auto_apply = CASE WHEN labels.auto_apply = 1 THEN 1 ELSE excluded.auto_apply END,
+                    ai_rule = COALESCE(labels.ai_rule, excluded.ai_rule),
                     updated_at = excluded.updated_at
-                """, [.text(acct), .text(label.id), .text(label.name), SQLValue(colorHex), .double(timestamp)])
+                """, [.text(acct), .text(label.id), .text(label.name), SQLValue(colorHex),
+                      .int(autoApply ? 1 : 0), SQLValue(aiRule), .double(timestamp)])
             }
         }
     }
@@ -1206,20 +1238,93 @@ final class MailStore {
     func upsertLabel(_ label: MailLabel, now: Date) throws {
         let acct = label.accountID.lowercased()
         let colorHex = MailLabel.normalizedHex(label.colorHex)
+        let aiRule = MailLabelAI.validateRule(label.aiRule)
         try db.run("""
-        INSERT INTO labels (account_id, id, name, color_hex, is_local_only, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO labels (account_id, id, name, color_hex, is_local_only, auto_apply, ai_rule, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(account_id, id) DO UPDATE SET
             name = excluded.name,
             color_hex = excluded.color_hex,
             is_local_only = excluded.is_local_only,
+            auto_apply = excluded.auto_apply,
+            ai_rule = excluded.ai_rule,
             updated_at = excluded.updated_at
-        """, [.text(acct), .text(label.id), .text(label.name), SQLValue(colorHex), .int(label.isLocalOnly ? 1 : 0),
+        """, [.text(acct), .text(label.id), .text(label.name), SQLValue(colorHex),
+              .int(label.isLocalOnly ? 1 : 0), .int(label.autoApply ? 1 : 0), SQLValue(aiRule),
               .double(now.timeIntervalSince1970)])
     }
 
+    func setLabelAIRule(accountID: String, labelID: String, autoApply: Bool, aiRule: String?, now: Date) throws -> MailLabel {
+        let acct = accountID.lowercased()
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRule = MailLabelAI.validateRule(aiRule)
+        return try db.withinTransaction {
+            let existing = try db.rows("""
+            SELECT id, account_id, name, color_hex, is_local_only
+            FROM labels
+            WHERE account_id = ? AND id = ?
+            """, [.text(acct), .text(trimmedID)]) { row in
+                MailLabel(
+                    id: row.text(0) ?? trimmedID,
+                    accountID: row.text(1) ?? acct,
+                    name: row.text(2) ?? "",
+                    colorHex: row.text(3),
+                    kind: .user,
+                    isLocalOnly: row.int(4) == 1,
+                    autoApply: autoApply,
+                    aiRule: cleanRule
+                )
+            }.first
+            guard let updated = existing else {
+                throw MailError("Label '\(trimmedID)' was not found.")
+            }
+            try db.run("""
+            UPDATE labels
+            SET auto_apply = ?, ai_rule = ?, updated_at = ?
+            WHERE account_id = ? AND id = ?
+            """, [.int(autoApply ? 1 : 0), SQLValue(cleanRule), .double(now.timeIntervalSince1970),
+                  .text(acct), .text(trimmedID)])
+            return updated
+        }
+    }
+
+    private static func accountID(fromThreadKey threadKey: String) -> String {
+        guard let slash = threadKey.firstIndex(of: "/") else { return "" }
+        return String(threadKey[..<slash]).lowercased()
+    }
+
+    func dismissLabelSuggestion(threadKey: String, accountID: String? = nil, labelID: String, now: Date) throws {
+        let acct = (accountID ?? Self.accountID(fromThreadKey: threadKey)).lowercased()
+        try db.run("""
+        INSERT INTO dismissed_label_suggestions (thread_key, account_id, label_id, dismissed_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(thread_key, label_id) DO UPDATE SET
+            account_id = excluded.account_id,
+            dismissed_at = excluded.dismissed_at
+        """, [.text(threadKey), .text(acct), .text(labelID), .double(now.timeIntervalSince1970)])
+    }
+
+    func clearDismissedLabelSuggestion(threadKey: String, labelID: String) throws {
+        try db.run(
+            "DELETE FROM dismissed_label_suggestions WHERE thread_key = ? AND label_id = ?",
+            [.text(threadKey), .text(labelID)]
+        )
+    }
+
+    func dismissedLabelIDsThrowing(for threadKey: String) throws -> Set<String> {
+        let ids = try db.rows(
+            "SELECT label_id FROM dismissed_label_suggestions WHERE thread_key = ?",
+            [.text(threadKey)]
+        ) { $0.text(0) ?? "" }
+        return Set(ids.filter { !$0.isEmpty })
+    }
+
+    func dismissedLabelIDs(for threadKey: String) -> Set<String> {
+        read("read dismissedLabelIDs", default: []) { try dismissedLabelIDsThrowing(for: threadKey) }
+    }
+
     /// Upserts `updated` and, when a provider changed the label's `id`, atomically removes `oldID` from `labels` and
-    /// migrates all `thread_labels` and cached `threads.json` references so zero orphaned labels or stale references remain.
+    /// migrates all `thread_labels`, `dismissed_label_suggestions`, and cached `threads.json` references so zero orphaned labels or stale references remain.
     func migrateLabel(accountID: String, oldID: String, to updated: MailLabel, now: Date) throws {
         let acct = accountID.lowercased()
         if oldID == updated.id {
@@ -1256,6 +1361,16 @@ final class MailStore {
                 }
                 try db.run(
                     "DELETE FROM thread_labels WHERE account_id = ? AND label_id = ?",
+                    [.text(acct), .text(oldID)]
+                )
+                try db.run("""
+                INSERT OR IGNORE INTO dismissed_label_suggestions (thread_key, account_id, label_id, dismissed_at)
+                SELECT thread_key, account_id, ?, dismissed_at
+                FROM dismissed_label_suggestions
+                WHERE account_id = ? AND label_id = ?
+                """, [.text(updated.id), .text(acct), .text(oldID)])
+                try db.run(
+                    "DELETE FROM dismissed_label_suggestions WHERE account_id = ? AND label_id = ?",
                     [.text(acct), .text(oldID)]
                 )
             }

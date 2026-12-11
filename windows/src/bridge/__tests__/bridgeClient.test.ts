@@ -1111,4 +1111,150 @@ describe('BridgeClient & Swift RPC Contract Reconciliation', () => {
     demoClient.dispose();
     directDemo.dispose();
   });
+
+  it('enforces -32022 safety guard and dispatches mail.labels.setAiRule & mail.labels.dismissSuggestion across Electron preload and DemoBridgeAdapter', async () => {
+    const rpcSpy = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'system.hello') return MOCK_LIVE_HELLO;
+      if (method === 'mail.labels.setAiRule') {
+        return {
+          label: {
+            id: String(params.labelId),
+            accountId: String(params.accountId),
+            key: `${String(params.accountId)}/${String(params.labelId)}`,
+            name: 'Design',
+            colorHex: '#a479e2',
+            kind: 'user',
+            isLocalOnly: false,
+            autoApply: Boolean(params.autoApply),
+            aiRule: (params.aiRule as string | null) ?? null,
+          },
+        };
+      }
+      if (method === 'mail.labels.dismissSuggestion') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: rpcSpy as WoozyPreloadApi['rpc'],
+    };
+
+    const electronClient = new BridgeClient({ preferredMode: 'electron', preload });
+    await electronClient.connect();
+    rpcSpy.mockClear();
+
+    // Hard safety -32022 guard BEFORE IPC dispatch
+    for (const forbidden of ['TRASH', 'SPAM', 'DRAFT', 'BIN', '\\Deleted', 'Deleted Items']) {
+      await expect(
+        electronClient.mail.labelsSetAiRule({
+          accountId: 'studio@woozy.example',
+          labelId: forbidden,
+          autoApply: true,
+          aiRule: 'Never allowed',
+        })
+      ).rejects.toMatchObject({
+        code: RPC_ERROR_CODE.SAFETY_VIOLATION,
+        errorType: 'SAFETY_VIOLATION',
+      });
+      await expect(
+        electronClient.mail.labelsDismissSuggestion({
+          threadKey: 'studio@woozy.example/nadia',
+          labelId: forbidden,
+        })
+      ).rejects.toMatchObject({
+        code: RPC_ERROR_CODE.SAFETY_VIOLATION,
+        errorType: 'SAFETY_VIOLATION',
+      });
+    }
+    expect(rpcSpy).toHaveBeenCalledTimes(0);
+
+    // Valid Electron preload calls
+    const ruleRes = await electronClient.mail.labelsSetAiRule({
+      accountId: 'studio@woozy.example',
+      labelId: 'Label_design',
+      autoApply: true,
+      aiRule: 'Campaign mocks and visual proofs',
+    });
+    expect(ruleRes.label.autoApply).toBe(true);
+    expect(ruleRes.label.aiRule).toBe('Campaign mocks and visual proofs');
+
+    const dismissRes = await electronClient.mail.labelsDismissSuggestion({
+      threadKey: 'studio@woozy.example/nadia',
+      labelId: 'Label_design',
+    });
+    expect(dismissRes.ok).toBe(true);
+    expect(rpcSpy.mock.calls.map((c) => c[0])).toEqual([
+      'mail.labels.setAiRule',
+      'mail.labels.dismissSuggestion',
+    ]);
+    electronClient.dispose();
+
+    // DemoBridgeAdapter seeded autoApply + suggestedLabels + RPC round-trip
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    const snap = await demoClient.mail.snapshot();
+    const receipts = snap.labels?.find((l) => l.id === 'Label_receipts');
+    expect(receipts?.autoApply).toBe(true);
+    expect(receipts?.aiRule).toBe('Invoices, receipts, or billing statements');
+
+    const nadiaRow = snap.rows.find((r) => r.id === 'studio@woozy.example/nadia');
+    expect(nadiaRow?.brief?.suggestedLabels).toEqual([
+      { labelId: 'Label_design', confidence: 0.78, autoApplied: false },
+    ]);
+
+    const updatedRule = await demoClient.mail.labelsSetAiRule({
+      accountId: 'studio@woozy.example',
+      labelId: 'Label_design',
+      autoApply: true,
+      aiRule: '  Hero\nposts   and  swatches  ',
+    });
+    expect(updatedRule.label.autoApply).toBe(true);
+    expect(updatedRule.label.aiRule).toBe('Hero posts and swatches');
+
+    const listedAfter = await demoClient.mail.labelsList('studio@woozy.example');
+    const designAfter = listedAfter.labels.find((l) => l.id === 'Label_design');
+    expect(designAfter?.autoApply).toBe(true);
+    expect(designAfter?.aiRule).toBe('Hero posts and swatches');
+
+    await demoClient.mail.labelsDismissSuggestion({
+      threadKey: 'studio@woozy.example/nadia',
+      labelId: 'Label_design',
+    });
+    const snapAfterDismiss = await demoClient.mail.snapshot();
+    const nadiaAfter = snapAfterDismiss.rows.find((r) => r.id === 'studio@woozy.example/nadia');
+    expect(nadiaAfter?.brief?.suggestedLabels ?? []).toEqual([]);
+
+    // Direct DemoBridgeAdapter rejects forbidden with -32022 and system labels with -32602
+    const directDemo = new DemoBridgeAdapter();
+    await expect(
+      directDemo.rpc('mail.labels.setAiRule', {
+        accountId: 'studio@woozy.example',
+        labelId: 'TRASH',
+        autoApply: true,
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.SAFETY_VIOLATION });
+    await expect(
+      directDemo.rpc('mail.labels.setAiRule', {
+        accountId: 'studio@woozy.example',
+        labelId: 'INBOX',
+        autoApply: true,
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.INVALID_PARAMS });
+    await expect(
+      directDemo.rpc('mail.labels.dismissSuggestion', {
+        threadKey: 'studio@woozy.example/nadia',
+        labelId: 'SPAM',
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.SAFETY_VIOLATION });
+    await expect(
+      directDemo.rpc('mail.labels.dismissSuggestion', {
+        threadKey: 'studio@woozy.example/nadia',
+        labelId: 'INBOX',
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.INVALID_PARAMS });
+
+    demoClient.dispose();
+    directDemo.dispose();
+  });
 });

@@ -612,6 +612,86 @@ extension BridgeServer {
         ])
     }
 
+    func handleMailLabelsSetAiRule(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        let accountId = try RPCParams.requiredString("accountId", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !accountId.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'accountId' cannot be empty.")
+        }
+        let labelId = try RPCParams.requiredString("labelId", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !labelId.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'labelId' cannot be empty.")
+        }
+        if MailLabelSafety.isForbiddenSafetyLabel(labelId) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: labelId
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(labelId) {
+            throw BridgeRPCError.invalidParams("System label '\(labelId)' cannot use AI label rules.")
+        }
+        let autoApply = try RPCParams.requiredBool("autoApply", in: params)
+        let aiRule: String?
+        if let raw = params["aiRule"], !raw.isNull {
+            guard let text = raw.stringValue else {
+                throw BridgeRPCError.invalidParams("Parameter 'aiRule' must be a string or null.")
+            }
+            aiRule = MailLabelAI.validateRule(text)
+        } else {
+            aiRule = nil
+        }
+
+        guard let service = mailService else {
+            throw BridgeRPCError.storeUnavailable("Mail service is still starting.")
+        }
+        let updated = try await service.setLabelAIRule(
+            accountID: accountId,
+            labelID: labelId,
+            autoApply: autoApply,
+            aiRule: aiRule
+        )
+        syncDemoSnapshotIfNeeded()
+        await emitMailUpdatedNow(reason: "labels")
+        return .object([
+            "label": BridgeWire.mailLabel(updated),
+        ])
+    }
+
+    func handleMailLabelsDismissSuggestion(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        let threadKey = try RPCParams.requiredString("threadKey", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !threadKey.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'threadKey' cannot be empty.")
+        }
+        let labelId = try RPCParams.requiredString("labelId", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !labelId.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'labelId' cannot be empty.")
+        }
+        if MailLabelSafety.isForbiddenSafetyLabel(labelId) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: labelId
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(labelId) {
+            throw BridgeRPCError.invalidParams("System label '\(labelId)' cannot be dismissed here.")
+        }
+
+        guard let service = mailService else {
+            throw BridgeRPCError.storeUnavailable("Mail service is still starting.")
+        }
+        try await service.dismissSuggestedLabel(threadKey: threadKey, labelID: labelId)
+        syncDemoSnapshotIfNeeded()
+        await emitMailUpdatedNow(reason: "labels")
+        return .object([
+            "ok": .bool(true),
+        ])
+    }
+
     // MARK: - AI Drafting & Sending (Explicit User Action Only)
 
     func handleMailDraftReply(_ params: [String: AnyCodable]) async throws -> AnyCodable {

@@ -26,6 +26,17 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     return condition()
 }
 
+@MainActor
+private func makeLabelAIModel() -> (AppModel, SampleMailService) {
+    let sample = SampleMailService(now: snapshotNow, draftDelay: .zero)
+    let model = AppModel(service: sample, clock: { snapshotNow })
+    model.openURL = { _ in }
+    model.archiveGrace = .zero
+    model.autoDraft = false
+    model.apply(sample.current)
+    return (model, sample)
+}
+
 private let freelanceAccount = SampleMailService.freelance.id
 private let personalAccount = SampleMailService.personal.id
 private let northfieldAccount = SampleMailService.northfield.id
@@ -344,5 +355,134 @@ private let jonahKey = "\(personalAccount)/jonah"
         await model.toggleLabel(invoices, on: nadiaKey)
         // Design must remain intact while only Invoices rolled back.
         #expect(model.labels(for: try #require(model.row(nadiaKey))).map(\.name) == ["Clients", "Design"])
+    }
+
+    @Test func acceptSuggestedLabelAppliesOptimisticallyWithUndo() async throws {
+        let (model, sample) = makeLabelAIModel()
+
+        // Demo seeds Receipts with autoApply + aiRule and two unapplied suggestions on Nadia and Maren.
+        let receipts = try #require(model.labels(forAccount: personalAccount).first { $0.name == "Receipts" })
+        #expect(receipts.autoApply == true)
+        #expect(receipts.aiRule == "Invoices, receipts, or billing statements")
+
+        let nadiaRow = try #require(model.row(nadiaKey))
+        let nadiaSuggestions = model.suggestedLabels(for: nadiaRow)
+        #expect(nadiaSuggestions.count == 1)
+        let (design, suggestion) = try #require(nadiaSuggestions.first)
+        #expect(design.id == "Label_design")
+        #expect(suggestion.confidence == 0.78)
+        #expect(suggestion.autoApplied == false)
+
+        // 1-click accept applies Design optimistically, clears the suggestion chip, and offers Undo.
+        await model.acceptSuggestedLabel(design, on: nadiaKey)
+        let afterAccept = try #require(model.row(nadiaKey))
+        #expect(model.labels(for: afterAccept).map(\.name) == ["Clients", "Design"])
+        #expect(model.suggestedLabels(for: afterAccept).isEmpty)
+        let addToast = try #require(model.toasts.last { $0.text == "Added \"Design\"" })
+        #expect(addToast.action == Verb.undo)
+
+        // Reconciling with sample's updated snapshot preserves Design and keeps suggestion cleared.
+        model.apply(sample.current)
+        let synced = try #require(model.row(nadiaKey))
+        #expect(model.labels(for: synced).map(\.name) == ["Clients", "Design"])
+        #expect(model.suggestedLabels(for: synced).isEmpty)
+
+        // Running Undo removes Design cleanly.
+        model.runToastAction(addToast.id)
+        #expect(await waitUntil {
+            guard !model.inFlightLabelKeys.contains(nadiaKey), let row = model.row(nadiaKey) else { return false }
+            return model.labels(for: row).map(\.name) == ["Clients"]
+        })
+    }
+
+    @Test func dismissSuggestedLabelPersistsAndRollsBackOnFailure() async throws {
+        let (model, sample) = makeLabelAIModel()
+        let marenRow = try #require(model.row(marenKey))
+        let (invoices, suggestion) = try #require(model.suggestedLabels(for: marenRow).first)
+        #expect(invoices.id == "Label_invoices")
+        #expect(suggestion.confidence == 0.64)
+
+        // Service failure rolls back optimistic dismissal and surfaces an error toast.
+        sample.changeFailure = "Could not persist dismissal"
+        await model.dismissSuggestedLabel(invoices, on: marenKey)
+        #expect(model.suggestedLabels(for: try #require(model.row(marenKey))).map(\.0.id) == ["Label_invoices"])
+        #expect(model.toasts.contains { $0.text.contains("Could not persist dismissal") })
+
+        // Clearing failure persists dismissal immediately and across subsequent snapshots.
+        sample.changeFailure = nil
+        await model.dismissSuggestedLabel(invoices, on: marenKey)
+        #expect(model.suggestedLabels(for: try #require(model.row(marenKey))).isEmpty)
+        model.apply(sample.current)
+        #expect(model.suggestedLabels(for: try #require(model.row(marenKey))).isEmpty)
+    }
+
+    @Test func setLabelAIRuleUpdatesStateNormalizesRuleAndBlocksForbiddenLabels() async throws {
+        let (model, sample) = makeLabelAIModel()
+        let design = try #require(model.labels(forAccount: freelanceAccount).first { $0.name == "Design" })
+        #expect(design.autoApply == false)
+        #expect(design.aiRule == nil)
+
+        // Enabling auto-apply with a noisy rule normalizes whitespace/newlines and updates optimistic + persisted state.
+        let updated = try await model.setLabelAIRule(
+            design,
+            autoApply: true,
+            aiRule: "  Figma   links,\n proofs, or brand visuals  "
+        )
+        #expect(updated.autoApply == true)
+        #expect(updated.aiRule == "Figma links, proofs, or brand visuals")
+        let optimistic = try #require(model.visibleLabels.first { $0.key == design.key })
+        #expect(optimistic.autoApply == true)
+        #expect(optimistic.aiRule == "Figma links, proofs, or brand visuals")
+
+        model.apply(sample.current)
+        let persisted = try #require(model.visibleLabels.first { $0.key == design.key })
+        #expect(persisted.autoApply == true)
+        #expect(persisted.aiRule == "Figma links, proofs, or brand visuals")
+
+        // Turning auto-apply off with a blank rule clears aiRule back to nil.
+        let cleared = try await model.setLabelAIRule(persisted, autoApply: false, aiRule: "   \n\t ")
+        #expect(cleared.autoApply == false)
+        #expect(cleared.aiRule == nil)
+
+        // Safety guards block TRASH/SPAM/DRAFT and system labels unconditionally.
+        let forbidden = MailLabel(id: "TRASH", accountID: freelanceAccount, name: "Trash")
+        await #expect(throws: MailLabelSafetyError.self) {
+            _ = try await model.setLabelAIRule(forbidden, autoApply: true, aiRule: "Delete everything")
+        }
+        let system = MailLabel(id: "INBOX", accountID: freelanceAccount, name: "Inbox")
+        await #expect(throws: MailError.self) {
+            _ = try await model.setLabelAIRule(system, autoApply: true, aiRule: nil)
+        }
+    }
+
+    @Test func suggestionChipSurfaceMeetsWCAGAcrossAll20Themes() throws {
+        for theme in Theme.all {
+            for dark in [false, true] {
+                for ic in [false, true] {
+                    let ink = theme.ink(dark: dark, increaseContrast: ic, installed: { _ in false })
+                    let inksToCheck: [(String, MailInk, Color)] = ink.style.flood != nil
+                        ? [("paper", ink, ink.paper), ("flood", ink.onFlood, ink.onFlood.ground.base)]
+                        : [("paper", ink, ink.paper)]
+                    for (surfaceName, currentInk, baseGround) in inksToCheck {
+                        for swatch in MailLabelPalette.swatches {
+                            let color = MailLabelColor.resolve(swatch.hex, ink: currentInk)
+                            for hovering in [false, true] {
+                                let chip = MailLabelColor.suggestionSurface(swatch: color, ink: currentInk, hovering: hovering)
+                                let ground = chip.fill ?? baseGround
+                                let ratio = Contrast.ratio(
+                                    Contrast.RGBA(chip.foreground),
+                                    on: Contrast.RGBA(ground),
+                                    under: Contrast.RGBA(baseGround)
+                                )
+                                #expect(
+                                    ratio >= 4.5,
+                                    "\(theme.name) (\(dark ? "dark" : "light"), ic=\(ic), \(surfaceName), \(swatch.name), hover=\(hovering)): suggestion chip contrast \(String(format: "%.2f", ratio)):1 < 4.5"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

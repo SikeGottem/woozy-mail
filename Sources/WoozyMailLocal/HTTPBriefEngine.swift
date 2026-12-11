@@ -269,15 +269,21 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
     // MARK: BriefEngine
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try await brief(for: thread, account: account, today: today, userLabels: [])
+    }
+
+    public func brief(for thread: MailThread, account: MailAccount, today: Date, userLabels: [MailLabel]) async throws -> Brief {
         try Task.checkCancellation()
         guard let newest = thread.lastIncoming ?? thread.lastMessage else { throw MailError("This thread has no messages.") }
+        let candidates = MailLabelAI.candidateLabels(from: userLabels)
         if connection.kind == .jev {
-            return try await briefWithJev(thread: thread, newest: newest, today: today)
+            return try await briefWithJev(thread: thread, newest: newest, today: today, userLabels: candidates)
         }
         let payload = ThreadPayload(thread, perMessageLimit: Self.maxPerMessageChars, totalLimit: Self.maxTotalChars)
+        let allowedLabelIDs = Set(candidates.map(\.id))
         let who = VoiceProfile.current
         let system = who.fill(Prompts.briefSystem)
-        let input = who.fill(Prompts.briefInput(payload, account: account, today: today))
+        let input = who.fill(Prompts.briefInput(payload, account: account, today: today, userLabels: candidates))
 
         var lastProblem = "\(connection.name)'s brief could not be read."
         for attempt in 0..<Self.attempts {
@@ -290,7 +296,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                         system: system,
                         user: input,
                         expectJSON: true,
-                        maxTokens: 650,
+                        maxTokens: candidates.isEmpty ? 650 : 750,
                         temperature: 0.1
                     )
                 }
@@ -300,11 +306,13 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 continue
             }
             // Use `repairDates: true` so cheap fast models that quote the exact phrase still get exact deterministic dates.
-            if let valid = BriefValidator.validate(text, payload: payload, today: today, repairDates: true) {
+            if let valid = BriefValidator.validate(text, payload: payload, today: today, repairDates: true, allowedLabelIDs: allowedLabelIDs) {
                 return Brief(
                     threadKey: thread.key, messageID: newest.id, kind: valid.kind, ask: valid.ask, want: valid.want,
                     deadline: valid.deadline, directions: valid.directions, task: valid.task, event: valid.event,
-                    label: valid.label, importance: valid.importance, generatedAt: now()
+                    label: valid.label, importance: valid.importance,
+                    suggestedLabels: valid.suggestedLabels.isEmpty ? nil : valid.suggestedLabels,
+                    generatedAt: now()
                 )
             }
             lastProblem = "\(connection.name)'s brief was not in the expected shape."
@@ -665,9 +673,10 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         var noiseProb: Double
         var label: BriefLabel
         var importance: BriefImportance
+        var suggestedLabels: [SuggestedLabel] = []
     }
 
-    private func briefWithJev(thread: MailThread, newest: MailMessage, today: Date) async throws -> Brief {
+    private func briefWithJev(thread: MailThread, newest: MailMessage, today: Date, userLabels: [MailLabel] = []) async throws -> Brief {
         let sender = newest.from.displayName
         let body = String(BodyText.plain(newest.bodyText).prefix(4_000))
         let stateText = """
@@ -678,7 +687,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         \(body)
         """
         let outcome = try await gate.run(priority: .background) { [self] in
-            try await self.jevDecide(state: stateText)
+            try await self.jevDecide(state: stateText, userLabels: userLabels)
         }
         let isNeedsYou = outcome.needsReplyProb >= 0.55 && outcome.noiseProb < 0.70 && !newest.isAutomated
         let kind: BriefKind = isNeedsYou ? .needsYou : .fyi
@@ -701,11 +710,12 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             importance: outcome.importance,
             noiseConfidence: outcome.noiseProb,
             needsReplyConfidence: outcome.needsReplyProb,
+            suggestedLabels: outcome.suggestedLabels.isEmpty ? nil : outcome.suggestedLabels,
             generatedAt: now()
         )
     }
 
-    func jevDecide(state: String) async throws -> JevTriageOutcome {
+    func jevDecide(state: String, userLabels: [MailLabel] = []) async throws -> JevTriageOutcome {
         try Task.checkCancellation()
         guard let url = AIConnection.validatedBaseURL(connection.effectiveBaseURL) else {
             throw MailError("\(connection.name) needs a valid HTTPS endpoint URL.")
@@ -713,46 +723,58 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         guard let key = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
             throw MailError("Add your Jev (TypeSafe AI) API key in Settings → Writing.")
         }
+        let candidates = MailLabelAI.candidateLabels(from: userLabels)
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        var questions: [String: Any] = [
+            "needs_reply": [
+                "type": "noul",
+                "instructions": "Is a real person waiting for a reply, decision, or concrete action from the recipient?",
+            ],
+            "is_noise": [
+                "type": "noul",
+                "instructions": "Is this promotional marketing, cold sales outreach, a newsletter, or low-value automated noise that can be safely folded away?",
+            ],
+            "category": [
+                "type": "choice",
+                "instructions": "Pick the single best inbox category for this email.",
+                "choices": [
+                    "action": "Direct work or personal request needing a reply or decision",
+                    "finance": "Invoice, bill, receipt, payment, banking, or financial notice",
+                    "meeting": "Calendar invite, scheduling, call, or event coordination",
+                    "travel": "Flight, hotel, train, itinerary, or trip booking",
+                    "shipping": "Package delivery, order confirmation, or shipment tracking",
+                    "updates": "Status report, project update, product changelog, or alert",
+                    "personal": "Friend, family, or casual 1:1 note",
+                    "promo": "Marketing, sales cold outreach, discount, or newsletter",
+                ],
+            ],
+            "importance": [
+                "type": "choice",
+                "instructions": "Rate the real-world urgency and importance of this email.",
+                "choices": [
+                    "high": "Urgent human request, money/client/security impact, or imminent deadline",
+                    "normal": "Regular useful email",
+                    "low": "Cold sales outreach, marketing promo, or low-value automated noise",
+                ],
+            ],
+        ]
+        for (idx, label) in candidates.enumerated() {
+            let hint = MailLabelAI.validateRule(label.aiRule)
+            let instruction = hint.map {
+                "Does this email belong under the user's label \"\(label.name)\"? Rule: \($0)"
+            } ?? "Does this email belong under the user's label \"\(label.name)\"?"
+            questions["user_label_\(idx)"] = [
+                "type": "noul",
+                "instructions": instruction,
+            ]
+        }
         let payload: [String: Any] = [
             "model": effectiveScannerModel,
             "state": state,
-            "questions": [
-                "needs_reply": [
-                    "type": "noul",
-                    "instructions": "Is a real person waiting for a reply, decision, or concrete action from the recipient?",
-                ],
-                "is_noise": [
-                    "type": "noul",
-                    "instructions": "Is this promotional marketing, cold sales outreach, a newsletter, or low-value automated noise that can be safely folded away?",
-                ],
-                "category": [
-                    "type": "choice",
-                    "instructions": "Pick the single best inbox category for this email.",
-                    "choices": [
-                        "action": "Direct work or personal request needing a reply or decision",
-                        "finance": "Invoice, bill, receipt, payment, banking, or financial notice",
-                        "meeting": "Calendar invite, scheduling, call, or event coordination",
-                        "travel": "Flight, hotel, train, itinerary, or trip booking",
-                        "shipping": "Package delivery, order confirmation, or shipment tracking",
-                        "updates": "Status report, project update, product changelog, or alert",
-                        "personal": "Friend, family, or casual 1:1 note",
-                        "promo": "Marketing, sales cold outreach, discount, or newsletter",
-                    ],
-                ],
-                "importance": [
-                    "type": "choice",
-                    "instructions": "Rate the real-world urgency and importance of this email.",
-                    "choices": [
-                        "high": "Urgent human request, money/client/security impact, or imminent deadline",
-                        "normal": "Regular useful email",
-                        "low": "Cold sales outreach, marketing promo, or low-value automated noise",
-                    ],
-                ],
-            ],
+            "questions": questions,
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let data: Data
@@ -772,7 +794,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             let detail = Self.extractErrorMessage(from: data) ?? "HTTP \(status)"
             throw MailError("Jev: \(detail)")
         }
-        return try Self.parseJevResponse(data)
+        return try Self.parseJevResponse(data, candidateLabels: candidates)
     }
 
     /// Extracts a finite floating-point number from JSON without treating JSON booleans as 0/1
@@ -801,7 +823,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         #endif
     }
 
-    static func parseJevResponse(_ data: Data) throws -> JevTriageOutcome {
+    static func parseJevResponse(_ data: Data, candidateLabels: [MailLabel] = []) throws -> JevTriageOutcome {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MailError("Jev returned an unreadable response.")
         }
@@ -809,7 +831,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             ?? (root["results"] as? [String: Any])
             ?? root
 
-        func probability(for key: String) -> Double {
+        func optionalProbability(for key: String) -> Double? {
             if let num = Self.jsonNumber(answers[key]) { return num }
             if let dict = answers[key] as? [String: Any] {
                 if let p = Self.jsonNumber(dict["probability"]) { return p }
@@ -817,7 +839,11 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 if let p = Self.jsonNumber(dict["yes"]) { return p }
                 if let p = Self.jsonNumber(dict["value"]) { return p }
             }
-            return 0.5
+            return nil
+        }
+
+        func probability(for key: String) -> Double {
+            optionalProbability(for: key) ?? 0.5
         }
 
         func choice(for key: String) -> String? {
@@ -843,7 +869,22 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         let isNoise = min(1, max(0, probability(for: "is_noise")))
         let label = choice(for: "category").flatMap(BriefLabel.init(rawValue:)) ?? (isNoise >= 0.7 ? .promo : .updates)
         let importance = choice(for: "importance").flatMap(BriefImportance.init(rawValue:)) ?? (isNoise >= 0.8 ? .low : .normal)
-        return JevTriageOutcome(needsReplyProb: needsReply, noiseProb: isNoise, label: label, importance: importance)
+
+        var rawSuggestions: [SuggestedLabel] = []
+        for (idx, candidate) in candidateLabels.enumerated() {
+            guard let prob = optionalProbability(for: "user_label_\(idx)") else { continue }
+            rawSuggestions.append(SuggestedLabel(labelID: candidate.id, confidence: prob))
+        }
+        let allowedIDs = Set(candidateLabels.map(\.id))
+        let suggested = MailLabelAI.sanitizeSuggestions(rawSuggestions, allowedIDs: allowedIDs)
+
+        return JevTriageOutcome(
+            needsReplyProb: needsReply,
+            noiseProb: isNoise,
+            label: label,
+            importance: importance,
+            suggestedLabels: suggested
+        )
     }
 
     private func parseResponseText(data: Data) throws -> String? {

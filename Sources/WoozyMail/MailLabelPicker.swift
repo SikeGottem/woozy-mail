@@ -21,6 +21,7 @@ struct MailLabelPicker: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var hoveredIndex: Int?
+    @State private var hoveredSuggestionKey: String?
 
     @FocusState private var searchFocused: Bool
     @FocusState private var createNameFocused: Bool
@@ -34,6 +35,11 @@ struct MailLabelPicker: View {
     }
 
     private var filteredLabels: [MailLabel] { model.labelPickerFilteredLabels }
+
+    private var unappliedSuggestions: [(MailLabel, SuggestedLabel)] {
+        guard trimmedQuery.isEmpty, let row else { return [] }
+        return model.suggestedLabels(for: row)
+    }
 
     private var showsCreateQueryRow: Bool { model.labelPickerShowsCreateQueryRow }
 
@@ -132,8 +138,9 @@ struct MailLabelPicker: View {
     @ViewBuilder
     private var labelList: some View {
         let items = filteredLabels
+        let suggestions = unappliedSuggestions
         let applied = appliedIDs
-        if items.isEmpty && !showsCreateQueryRow {
+        if items.isEmpty && suggestions.isEmpty && !showsCreateQueryRow {
             Text(accountLabels.isEmpty ? "No labels yet." : "No matching labels.")
                 .type(.note)
                 .foregroundStyle(ink.secondary)
@@ -142,6 +149,33 @@ struct MailLabelPicker: View {
         } else {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 2) {
+                    if !suggestions.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .icon(9, .medium)
+                                .foregroundStyle(ink.secondary)
+                                .accessibilityHidden(true)
+                            Text("Suggested")
+                                .type(.tiny, .semibold, role: .label)
+                                .foregroundStyle(ink.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.top, 2)
+                        .padding(.bottom, 1)
+
+                        ForEach(suggestions, id: \.0.key) { label, suggestion in
+                            suggestedRow(label: label, suggestion: suggestion)
+                        }
+
+                        if !items.isEmpty || showsCreateQueryRow {
+                            Rectangle()
+                                .fill(ink.rule)
+                                .frame(height: ink.hairline)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                        }
+                    }
+
                     ForEach(Array(items.enumerated()), id: \.element.key) { index, label in
                         let checked = applied.contains(label.id)
                         let active = model.labelPicker.selection == index || hoveredIndex == index
@@ -230,7 +264,85 @@ struct MailLabelPicker: View {
                 .padding(.horizontal, 2)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 210)
+            .frame(maxHeight: suggestions.isEmpty ? 210 : 256)
+        }
+    }
+
+    private func suggestedRow(label: MailLabel, suggestion: SuggestedLabel) -> some View {
+        let pct = Int((suggestion.confidence * 100).rounded())
+        let hovering = hoveredSuggestionKey == label.key
+        let badgeRadius: CGFloat = ink.style.squareShapes ? 0 : 999
+        let badgeShape = RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+        return HStack(spacing: Space.xs) {
+            Button {
+                Task { await model.acceptSuggestedLabel(label, on: threadKey) }
+            } label: {
+                HStack(spacing: Space.s) {
+                    Image(systemName: "plus")
+                        .icon(IconSize.inline, .semibold)
+                        .foregroundStyle(ink.accentText)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    Dot(color: MailLabelColor.resolve(label.colorHex, ink: ink), size: 8)
+                    Text(label.name)
+                        .type(.note, .medium)
+                        .foregroundStyle(ink.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(pct)%")
+                        .type(.tiny, .medium, role: .label)
+                        .monospacedDigit()
+                        .foregroundStyle(ink.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background {
+                            if ink.style.controls != .lined {
+                                badgeShape.fill(ink.wash)
+                            }
+                        }
+                        .overlay {
+                            if ink.style.controls == .lined || ink.increaseContrast {
+                                badgeShape.strokeBorder(ink.rule, lineWidth: Stroke.outline)
+                            }
+                        }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Suggested by AI (\(pct)%) · Click to apply")
+            .accessibilityLabel("Apply suggested label \(label.name), \(pct)% confidence")
+
+            Button {
+                Task { await model.dismissSuggestedLabel(label, on: threadKey) }
+            } label: {
+                Image(systemName: "xmark")
+                    .icon(9, .semibold)
+                    .foregroundStyle(hovering ? ink.primary : ink.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss suggestion")
+            .accessibilityLabel("Dismiss suggestion \(label.name)")
+        }
+        .padding(.horizontal, 8)
+        .frame(minHeight: 30)
+        .background(
+            RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+                .fill(hovering && ink.style.controls != .lined ? ink.wash : .clear)
+        )
+        .overlay {
+            if hovering && ink.style.controls == .lined {
+                RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+                    .strokeBorder(ink.rule, lineWidth: Stroke.outline)
+            }
+        }
+        .onHover { inside in
+            if inside {
+                hoveredSuggestionKey = label.key
+            } else if hoveredSuggestionKey == label.key {
+                hoveredSuggestionKey = nil
+            }
         }
     }
 
@@ -350,6 +462,68 @@ struct MailLabelSwatchGrid: View {
     }
 }
 
+/// Shared opt-in AI auto-apply toggle and optional matching rule input for label create/edit popovers across all 20 themes.
+private struct MailLabelAIRuleFields: View {
+    @Binding var autoApply: Bool
+    @Binding var aiRule: String
+    var onSubmit: () -> Void
+
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+    @FocusState private var ruleFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            Rectangle()
+                .fill(ink.rule)
+                .frame(height: ink.hairline)
+
+            VStack(alignment: .leading, spacing: 3) {
+                SwitchToggle(title: "Auto-apply with AI", on: autoApply) {
+                    autoApply.toggle()
+                }
+                Text("Auto-apply at ≥85% confidence (e.g. Jev); lower confidence shows a 1-click suggestion.")
+                    .type(.tiny)
+                    .foregroundStyle(ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AI matching rule (optional)")
+                    .type(.tiny, .medium, role: .label)
+                    .foregroundStyle(ink.secondary)
+                if isSnapshot {
+                    Text(aiRule.isEmpty ? "e.g. Invoices, receipts, or billing notices" : aiRule)
+                        .type(.note)
+                        .foregroundStyle(aiRule.isEmpty ? ink.secondary : ink.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .well(focused: false)
+                } else {
+                    TextField(
+                        text: $aiRule,
+                        prompt: Text("e.g. Invoices, receipts, or billing notices").foregroundStyle(ink.secondary)
+                    ) {
+                        Text("AI matching rule (optional)")
+                    }
+                    .textFieldStyle(.plain)
+                    .type(.note)
+                    .foregroundStyle(ink.primary)
+                    .focused($ruleFocused)
+                    .onSubmit { onSubmit() }
+                    .well(focused: ruleFocused)
+                    .onChange(of: aiRule) { _, newValue in
+                        if newValue.count > MailLabelAI.maxRuleLength {
+                            aiRule = String(newValue.prefix(MailLabelAI.maxRuleLength))
+                        }
+                    }
+                    .accessibilityLabel("AI matching rule (optional)")
+                }
+            }
+        }
+    }
+}
+
 /// Popover for creating a new label directly from the sidebar `MailLabelsSection` `+` button.
 struct MailLabelCreatePopover: View {
     @Bindable var model: AppModel
@@ -358,6 +532,8 @@ struct MailLabelCreatePopover: View {
 
     @State private var name = ""
     @State private var colorHex: String = MailLabelPalette.swatches[7].hex
+    @State private var autoApply = false
+    @State private var aiRule = ""
     @State private var error: String?
     @State private var saving = false
     @FocusState private var focused: Bool
@@ -381,6 +557,10 @@ struct MailLabelCreatePopover: View {
 
             MailLabelSwatchGrid(selectedHex: $colorHex)
 
+            MailLabelAIRuleFields(autoApply: $autoApply, aiRule: $aiRule) {
+                Task { await save() }
+            }
+
             if let error {
                 Text(error)
                     .type(.tiny)
@@ -398,7 +578,7 @@ struct MailLabelCreatePopover: View {
             }
         }
         .padding(Space.m)
-        .frame(width: 244)
+        .frame(width: 276)
         .background(ink.surface)
         .presentationBackground(ink.surface)
         .environment(\.colorScheme, ink.isDark ? .dark : .light)
@@ -412,7 +592,11 @@ struct MailLabelCreatePopover: View {
             saving = true
             error = nil
             defer { saving = false }
-            _ = try await model.createAndApplyLabel(name: clean, colorHex: colorHex, on: nil)
+            let created = try await model.createAndApplyLabel(name: clean, colorHex: colorHex, on: nil)
+            let cleanRule = MailLabelAI.validateRule(aiRule)
+            if autoApply || cleanRule != nil {
+                _ = try await model.setLabelAIRule(created, autoApply: autoApply, aiRule: cleanRule)
+            }
             isPresented = false
         } catch {
             self.error = error.localizedDescription
@@ -420,7 +604,7 @@ struct MailLabelCreatePopover: View {
     }
 }
 
-/// Popover for renaming or recoloring an existing label from `MailLabelsSection`'s context menu.
+/// Popover for renaming, recoloring, or configuring AI auto-apply rules on an existing label from `MailLabelsSection`'s context menu.
 struct MailLabelEditPopover: View {
     @Bindable var model: AppModel
     var label: MailLabel
@@ -428,6 +612,8 @@ struct MailLabelEditPopover: View {
 
     @State private var name: String
     @State private var colorHex: String
+    @State private var autoApply: Bool
+    @State private var aiRule: String
     @State private var error: String?
     @State private var saving = false
     @FocusState private var focused: Bool
@@ -437,6 +623,8 @@ struct MailLabelEditPopover: View {
         self.label = label
         _name = State(initialValue: label.name)
         _colorHex = State(initialValue: MailLabelPalette.nearestSwatch(for: label.colorHex)?.hex ?? MailLabelPalette.swatches[7].hex)
+        _autoApply = State(initialValue: label.autoApply)
+        _aiRule = State(initialValue: label.aiRule ?? "")
     }
 
     var body: some View {
@@ -458,6 +646,10 @@ struct MailLabelEditPopover: View {
 
             MailLabelSwatchGrid(selectedHex: $colorHex)
 
+            MailLabelAIRuleFields(autoApply: $autoApply, aiRule: $aiRule) {
+                Task { await save() }
+            }
+
             if let error {
                 Text(error)
                     .type(.tiny)
@@ -475,7 +667,7 @@ struct MailLabelEditPopover: View {
             }
         }
         .padding(Space.m)
-        .frame(width: 244)
+        .frame(width: 276)
         .background(ink.surface)
         .presentationBackground(ink.surface)
         .environment(\.colorScheme, ink.isDark ? .dark : .light)
@@ -486,10 +678,20 @@ struct MailLabelEditPopover: View {
         guard !saving else { return }
         do {
             let clean = try MailLabelSafety.validateLabelName(name)
+            let cleanRule = MailLabelAI.validateRule(aiRule)
+            let normalizedHex = MailLabel.normalizedHex(colorHex)
+            let nameOrColorChanged = clean != label.name || normalizedHex != label.colorHex
+            let aiChanged = autoApply != label.autoApply || cleanRule != label.aiRule
             saving = true
             error = nil
             defer { saving = false }
-            try await model.updateLabel(label, name: clean, colorHex: colorHex)
+            var target = label
+            if nameOrColorChanged {
+                target = try await model.updateLabel(label, name: clean, colorHex: colorHex)
+            }
+            if aiChanged {
+                _ = try await model.setLabelAIRule(target, autoApply: autoApply, aiRule: cleanRule)
+            }
             model.labelEditorTarget = nil
         } catch {
             self.error = error.localizedDescription

@@ -214,6 +214,9 @@ export function ReadingPane({
     labelPickerAnchorRect,
     openLabelPicker,
     closeLabelPicker,
+    getSuggestedLabelsForRow,
+    acceptSuggestedLabel,
+    dismissSuggestedLabel,
   } = app;
 
   const is24 = is24HourClock(preferences);
@@ -433,6 +436,10 @@ export function ReadingPane({
   const gutter = paneWidth < 560 ? EDGE.gutterCompact : EDGE.gutter;
   const freshBrief = useMemo(() => (row ? getFreshBrief(row) : null), [row]);
   const staleBrief = useMemo(() => (row ? isBriefStale(row) : false), [row]);
+  const suggestedLabelsForRow = useMemo(
+    () => (row ? getSuggestedLabelsForRow(row) : []),
+    [row, getSuggestedLabelsForRow]
+  );
 
   // Calendar conflict check for brief event
   const briefEventConflict = useMemo(() => {
@@ -1329,8 +1336,13 @@ export function ReadingPane({
             />
           </div>
 
-          {/* User-managed email label pills + `+ Label` trigger */}
-          <MailLabelBar row={row} />
+          {/* User-managed email label pills + AI suggestion chips + `+ Label` trigger */}
+          <MailLabelBar
+            row={row}
+            suggestedLabels={suggestedLabelsForRow}
+            onAcceptSuggestion={(label) => void acceptSuggestedLabel(row.id, label)}
+            onDismissSuggestion={(label) => void dismissSuggestedLabel(row.id, label)}
+          />
 
           {/* Sender / Time / Address / Account line */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs, marginTop: SPACE.s }}>

@@ -58,6 +58,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
     private var nextTaskID = 101
     private var userLabels: [MailLabel] = []
     private var nextLabelNumber = 1
+    private var dismissedSuggestions: Set<String> = []
     private var senderRules: [String: SenderRule] = [:]
     /// Original HTML by "threadKey#messageID", for the sample newsletter.
     private var htmlBodies: [String: String] = [:]
@@ -390,15 +391,90 @@ final class SampleMailService: MailService, @unchecked Sendable {
     @discardableResult
     func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String] {
         try MailLabelSafety.validateMutation(add: add, remove: remove)
-        let added = Set(add).subtracting(remove)
-        let removed = Set(remove)
+        let added = Set(add.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        let removed = Set(remove.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        let effectiveAdded = added.subtracting(removed)
         var result: [String] = []
-        try edit(threadKey) { thread in
-            let next = MailLabelSafety.normalizeUserLabelIDs(Array(Set(thread.labelIDs).union(added).subtracting(removed)))
-            thread.labelIDs = next
-            result = next
+        try lock.withLock {
+            if let failure = _changeFailure { throw MailError(failure) }
+            func mutate(_ thread: inout MailThread) {
+                let next = MailLabelSafety.normalizeUserLabelIDs(Array(Set(thread.labelIDs).union(effectiveAdded).subtracting(removed)))
+                thread.labelIDs = next
+                result = next
+            }
+            if let i = threads.firstIndex(where: { $0.key == threadKey }) { mutate(&threads[i]) }
+            else if let i = archivedThreads.firstIndex(where: { $0.key == threadKey }) { mutate(&archivedThreads[i]) }
+            else if let i = olderThreads.firstIndex(where: { $0.key == threadKey }) { mutate(&olderThreads[i]) }
+            else if let i = sentThreads.firstIndex(where: { $0.key == threadKey }) { mutate(&sentThreads[i]) }
+            else { throw MailError("That email isn't here any more.") }
+
+            for id in removed { dismissedSuggestions.insert("\(threadKey)#\(id)") }
+            for id in effectiveAdded { dismissedSuggestions.remove("\(threadKey)#\(id)") }
+            let touched = effectiveAdded.union(removed)
+            if var brief = briefs[threadKey], let existing = brief.suggestedLabels {
+                let remaining = existing.filter { !touched.contains($0.labelID) }
+                brief.suggestedLabels = remaining.isEmpty ? nil : remaining
+                briefs[threadKey] = brief
+            }
         }
+        publish()
         return result
+    }
+
+    func setLabelAIRule(accountID: String, labelID: String, autoApply: Bool, aiRule: String?) async throws -> MailLabel {
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot use AI label rules.")
+        }
+        let acct = accountID.lowercased()
+        let cleanRule = MailLabelAI.validateRule(aiRule)
+        let updated: MailLabel = try lock.withLock {
+            if let failure = _changeFailure { throw MailError(failure) }
+            guard accounts[acct] != nil else { throw MailError("That account isn't connected.") }
+            guard let index = userLabels.firstIndex(where: { $0.accountID == acct && $0.id == trimmedID }) else {
+                throw MailError("That label no longer exists.")
+            }
+            userLabels[index].autoApply = autoApply
+            userLabels[index].aiRule = cleanRule
+            return userLabels[index]
+        }
+        publish()
+        return updated
+    }
+
+    func dismissSuggestedLabel(threadKey: String, labelID: String) async throws {
+        let trimmedKey = threadKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else { throw MailError("Thread key cannot be empty.") }
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be dismissed here.")
+        }
+        try lock.withLock {
+            if let failure = _changeFailure { throw MailError(failure) }
+            let known = (threads + archivedThreads + olderThreads + sentThreads).contains { $0.key == trimmedKey }
+            guard known else { throw MailError("That email isn't here any more.") }
+            dismissedSuggestions.insert("\(trimmedKey)#\(trimmedID)")
+            if var brief = briefs[trimmedKey], let existing = brief.suggestedLabels {
+                let remaining = existing.filter { $0.labelID != trimmedID }
+                brief.suggestedLabels = remaining.isEmpty ? nil : remaining
+                briefs[trimmedKey] = brief
+            }
+        }
+        publish()
     }
 
     func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] {
@@ -583,7 +659,8 @@ final class SampleMailService: MailService, @unchecked Sendable {
             MailLabel(id: "Label_invoices", accountID: Self.freelance.id, name: "Invoices", colorHex: "#16a766"),
             MailLabel(id: "Label_design", accountID: Self.freelance.id, name: "Design", colorHex: "#a479e2"),
             MailLabel(id: "Label_travel", accountID: Self.personal.id, name: "Travel", colorHex: "#2da2bb"),
-            MailLabel(id: "Label_receipts", accountID: Self.personal.id, name: "Receipts", colorHex: "#eaa041"),
+            MailLabel(id: "Label_receipts", accountID: Self.personal.id, name: "Receipts", colorHex: "#eaa041",
+                      autoApply: true, aiRule: "Invoices, receipts, or billing statements"),
             MailLabel(id: "University", accountID: Self.northfield.id, name: "University", colorHex: "#653e9b"),
         ]
         let calendar = LocalTime.calendar
@@ -620,10 +697,12 @@ final class SampleMailService: MailService, @unchecked Sendable {
         }
 
         func brief(_ thread: MailThread, _ kind: BriefKind, ask: String, want: String, deadline: BriefDeadline? = nil,
-                   directions: [(String, String)], task: SuggestedTask, event: BriefEvent? = nil) {
+                   directions: [(String, String)], task: SuggestedTask, event: BriefEvent? = nil,
+                   suggestedLabels: [SuggestedLabel]? = nil) {
             let read = thread.lastIncoming ?? thread.messages[0]
             briefs[thread.key] = Brief(threadKey: thread.key, messageID: read.id, kind: kind, ask: ask, want: want,
                                        deadline: deadline, directions: directions.map(\.0), task: task, event: event,
+                                       suggestedLabels: suggestedLabels,
                                        generatedAt: read.date.addingTimeInterval(20))
             cannedDrafts[thread.key] = Dictionary(directions.map { ($0.0, $0.1) }, uniquingKeysWith: { first, _ in first })
         }
@@ -642,7 +721,8 @@ final class SampleMailService: MailService, @unchecked Sendable {
                 ("Need until Monday", "Hi Nadia,\n\nI'm flat out with uni this week. Would Monday be okay for the four drafts? I'd rather send them properly finished than rushed.\n\nCheers,\nAlex C"),
                 ("Ask about the cleanser", "Hi Nadia,\n\nHappy to. Before I start, do you have product shots of the new cleanser, or should I shoot it from the sample you sent?\n\nCheers,\nAlex C"),
               ],
-              task: SuggestedTask(title: "Send Nadia the 4 December post drafts", project: "Juniper Skincare", priority: .high))
+              task: SuggestedTask(title: "Send Nadia the 4 December post drafts", project: "Juniper Skincare", priority: .high),
+              suggestedLabels: [SuggestedLabel(labelID: "Label_design", confidence: 0.78, autoApplied: false)])
 
         // An event stated in the email itself, five days out.
         let walkDay = calendar.date(byAdding: .day, value: 5, to: now) ?? now
@@ -664,7 +744,8 @@ final class SampleMailService: MailService, @unchecked Sendable {
                 ("I'll check tonight", "Hi Maren,\n\nThanks for sending this. I'll compare it against the brand colours tonight and get back to you tomorrow morning.\n\nKind Regards,\nAlex"),
               ],
               task: SuggestedTask(title: "Check Fernhill signage proof and reply to Maren", project: "Fernhill", priority: .medium),
-              event: BriefEvent(title: "Fernhill site walk", date: LocalTime.dayString(walkDay), time: "10:30", place: "Marrickville centre", quote: walkQuote))
+              event: BriefEvent(title: "Fernhill site walk", date: LocalTime.dayString(walkDay), time: "10:30", place: "Marrickville centre", quote: walkQuote),
+              suggestedLabels: [SuggestedLabel(labelID: "Label_invoices", confidence: 0.64, autoApplied: false)])
 
         let kofi = add("kofi", Self.personal, name: "Kofi", email: "kofi@tidepool.example", subject: "shop icon, A or B", minutesAgo: 175, body: [
             "yo",

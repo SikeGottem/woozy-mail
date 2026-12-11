@@ -45,6 +45,35 @@ enum MailLabelColor {
         }
         return PillSurface(foreground: fg, fill: fill, border: border, borderWidth: borderWidth)
     }
+
+    /// Computes dashed AI-suggestion chip foreground, fill, and border across all 20 themes (`lined`, `outline`, `increaseContrast`, `FloodPane`).
+    static func suggestionSurface(swatch: Color, ink: MailInk, hovering: Bool = false) -> PillSurface {
+        let fg = ink.primary
+        let fill: Color?
+        if ink.style.controls == .lined {
+            fill = nil
+        } else if hovering {
+            fill = ink.wash
+        } else if ink.increaseContrast {
+            fill = nil
+        } else {
+            fill = swatch.opacity(ink.isDark ? 0.08 : 0.05)
+        }
+
+        let border: Color
+        let borderWidth: CGFloat
+        if let outline = ink.style.outline {
+            border = outline.colour
+            borderWidth = min(outline.width, 1.25)
+        } else if ink.increaseContrast || ink.style.controls == .lined {
+            border = ink.rule
+            borderWidth = Stroke.outline
+        } else {
+            border = swatch.opacity(ink.isDark ? 0.55 : 0.48)
+            borderWidth = max(ink.hairline, 1)
+        }
+        return PillSurface(foreground: fg, fill: fill, border: border, borderWidth: borderWidth)
+    }
 }
 
 /// Compact theme-adaptive pill for a user email label, supporting all 20 themes, inverted rows, and optional hover removal.
@@ -125,7 +154,85 @@ struct MailLabelPill: View {
     }
 }
 
-/// Wrapping label bar rendered beneath the email subject in `EmailView`, with removable pills and a `+ Label` picker trigger.
+/// Dashed sparkle chip for an unapplied AI-suggested user label: 1-click apply + inline `×` dismiss across all 20 themes.
+struct MailLabelSuggestionChip: View {
+    var label: MailLabel
+    var suggestion: SuggestedLabel
+    var onAccept: () -> Void
+    var onDismiss: () -> Void
+
+    @Environment(\.ink) private var ink
+    @State private var hovering = false
+    @FocusState private var dismissFocused: Bool
+
+    private var confidencePercent: Int {
+        Int((suggestion.confidence * 100).rounded())
+    }
+
+    var body: some View {
+        let swatch = MailLabelColor.resolve(label.colorHex, ink: ink)
+        let surface = MailLabelColor.suggestionSurface(swatch: swatch, ink: ink, hovering: hovering)
+        let radius: CGFloat = ink.style.squareShapes ? 0 : 999
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let sparkleColor = (ink.style.controls == .lined || ink.increaseContrast) ? surface.foreground : swatch
+        let pct = confidencePercent
+
+        HStack(spacing: 4) {
+            Button(action: onAccept) {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles")
+                        .icon(9, .medium)
+                        .foregroundStyle(sparkleColor)
+                        .accessibilityHidden(true)
+                    Text("+ \(label.name)")
+                        .type(.tiny, .medium, role: .label)
+                        .foregroundStyle(surface.foreground)
+                        .lineLimit(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Suggested by AI (\(pct)%) · Click to apply")
+            .accessibilityLabel("Apply suggested label \(label.name), \(pct)% confidence")
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .icon(8.5, .semibold)
+                    .foregroundStyle(hovering || dismissFocused ? surface.foreground : ink.secondary)
+                    .frame(width: 14, height: 14)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focused($dismissFocused)
+            .help("Dismiss suggestion")
+            .accessibilityLabel("Dismiss suggestion \(label.name)")
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background {
+            if let fill = surface.fill {
+                shape.fill(fill)
+            }
+        }
+        .overlay {
+            shape.strokeBorder(
+                surface.border,
+                style: StrokeStyle(lineWidth: surface.borderWidth, dash: [3.5, 2.5])
+            )
+        }
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .animation(Moves.hover, value: hovering)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Suggested label: \(label.name), \(pct)% confidence")
+        .accessibilityActions {
+            Button("Apply suggested label \(label.name)", action: onAccept)
+            Button("Dismiss suggestion \(label.name)", action: onDismiss)
+        }
+    }
+}
+
+/// Wrapping label bar rendered beneath the email subject in `EmailView`, with removable pills, AI suggestion chips, and a `+ Label` picker trigger.
 struct MailLabelBar: View {
     @Bindable var model: AppModel
     var row: InboxRow
@@ -134,6 +241,7 @@ struct MailLabelBar: View {
 
     var body: some View {
         let applied = model.labels(for: row)
+        let suggestions = model.suggestedLabels(for: row)
         let radius: CGFloat = ink.style.squareShapes ? 0 : 999
         let addShape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
@@ -145,6 +253,15 @@ struct MailLabelBar: View {
                     removable: true,
                     onTap: { model.selectUserLabel(label.key) },
                     onRemove: { Task { await model.toggleLabel(label, on: row.id) } }
+                )
+            }
+
+            ForEach(suggestions, id: \.0.key) { label, suggestion in
+                MailLabelSuggestionChip(
+                    label: label,
+                    suggestion: suggestion,
+                    onAccept: { Task { await model.acceptSuggestedLabel(label, on: row.id) } },
+                    onDismiss: { Task { await model.dismissSuggestedLabel(label, on: row.id) } }
                 )
             }
 
@@ -336,17 +453,20 @@ private struct SidebarLabelChip: View {
     @State private var hovering = false
 
     private var tooltipText: String {
+        let base: String
         if unreadCount > 0 {
-            return "\(label.name) — \(unreadCount) unread · \(totalCount) total"
+            base = "\(label.name) — \(unreadCount) unread · \(totalCount) total"
+        } else if totalCount > 0 {
+            base = "\(label.name) — \(totalCount) total"
+        } else {
+            base = label.name
         }
-        if totalCount > 0 {
-            return "\(label.name) — \(totalCount) total"
-        }
-        return label.name
+        return label.autoApply ? "\(base) · Auto-applied by AI at high confidence" : base
     }
 
     private var spokenLabel: String {
         var parts = [label.name]
+        if label.autoApply { parts.append("auto-applied by AI") }
         if unreadCount > 0 { parts.append("\(unreadCount) unread") }
         if totalCount > 0 { parts.append("\(totalCount) total") }
         if active { parts.append("selected") }
@@ -366,6 +486,13 @@ private struct SidebarLabelChip: View {
                     .type(.tiny, active ? .semibold : .medium, role: .label)
                     .foregroundStyle(active ? (ink.style.links == .underlinedInk ? ink.primary : ink.accentText) : ink.primary)
                     .lineLimit(1)
+                if label.autoApply {
+                    Image(systemName: "sparkles")
+                        .icon(8.5, .medium)
+                        .foregroundStyle(active ? (ink.style.links == .underlinedInk ? ink.primary : ink.accentText) : ink.secondary)
+                        .help("Auto-applied by AI at high confidence")
+                        .accessibilityHidden(true)
+                }
                 if unreadCount > 0 {
                     // Prominent unread badge when unread > 0.
                     Text("\(unreadCount)")

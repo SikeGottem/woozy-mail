@@ -54,6 +54,7 @@ export function MailLabelsSection({
     setActiveUserLabelKey,
     createUserLabel,
     updateUserLabel,
+    setLabelAIRule,
     pushToast,
   } = useApp();
 
@@ -62,12 +63,16 @@ export function MailLabelsSection({
   const [createName, setCreateName] = useState('');
   const [createColor, setCreateColor] = useState<string>(MAIL_LABEL_SWATCHES[7].hex); // Cobalt
   const [createAccountId, setCreateAccountId] = useState<string>('');
+  const [createAutoApply, setCreateAutoApply] = useState(false);
+  const [createAiRule, setCreateAiRule] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
 
   const [editingLabel, setEditingLabel] = useState<MailLabel | null>(null);
   const [editName, setEditName] = useState('');
   const [editColor, setEditColor] = useState<string>(MAIL_LABEL_SWATCHES[7].hex);
+  const [editAutoApply, setEditAutoApply] = useState(false);
+  const [editAiRule, setEditAiRule] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
@@ -137,6 +142,8 @@ export function MailLabelsSection({
     setCreateName('');
     setCreateColor(MAIL_LABEL_SWATCHES[7].hex);
     setCreateAccountId(accountFilter ?? accounts[0]?.id ?? '');
+    setCreateAutoApply(false);
+    setCreateAiRule('');
     setCreateError(null);
     setCreating(true);
   };
@@ -147,6 +154,8 @@ export function MailLabelsSection({
     setEditingLabel(label);
     setEditName(label.name);
     setEditColor(label.colorHex ?? MAIL_LABEL_SWATCHES[7].hex);
+    setEditAutoApply(Boolean(label.autoApply));
+    setEditAiRule(label.aiRule ?? '');
     setEditError(null);
   };
 
@@ -165,13 +174,25 @@ export function MailLabelsSection({
     setCreateBusy(true);
     setCreateError(null);
     try {
-      const created = await createUserLabel({
+      let created = await createUserLabel({
         accountId: targetAccountId,
         name: createName.trim(),
         colorHex: createColor,
       });
+      const normalizedRule =
+        createAiRule.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim() || null;
+      if (createAutoApply || normalizedRule) {
+        created = await setLabelAIRule({
+          accountId: created.accountId,
+          labelId: created.id,
+          autoApply: createAutoApply,
+          aiRule: normalizedRule,
+        });
+      }
       setCreating(false);
       setCreateName('');
+      setCreateAutoApply(false);
+      setCreateAiRule('');
       pushToast({ text: `Created label “${created.name}”`, tone: 'done' });
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : 'Could not create label.');
@@ -191,12 +212,33 @@ export function MailLabelsSection({
     setEditBusy(true);
     setEditError(null);
     try {
-      const updated = await updateUserLabel({
-        accountId: editingLabel.accountId,
-        labelId: editingLabel.id,
-        name: editName.trim(),
-        colorHex: editColor,
-      });
+      const cleanName = editName.trim();
+      const normalizedRule =
+        editAiRule.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim() || null;
+      const nameOrColorChanged =
+        cleanName !== editingLabel.name ||
+        (editColor || null) !== (editingLabel.colorHex ?? null);
+      const aiChanged =
+        editAutoApply !== Boolean(editingLabel.autoApply) ||
+        normalizedRule !== (editingLabel.aiRule ?? null);
+
+      let updated: MailLabel = editingLabel;
+      if (nameOrColorChanged) {
+        updated = await updateUserLabel({
+          accountId: editingLabel.accountId,
+          labelId: editingLabel.id,
+          name: cleanName,
+          colorHex: editColor,
+        });
+      }
+      if (aiChanged) {
+        updated = await setLabelAIRule({
+          accountId: editingLabel.accountId,
+          labelId: editingLabel.id,
+          autoApply: editAutoApply,
+          aiRule: normalizedRule,
+        });
+      }
       setEditingLabel(null);
       pushToast({ text: `Updated label “${updated.name}”`, tone: 'done' });
     } catch (err) {
@@ -394,6 +436,21 @@ export function MailLabelsSection({
                     >
                       {label.name}
                     </span>
+                    {label.autoApply && (
+                      <span
+                        data-testid={`user-label-autoapply-badge-${label.key}`}
+                        title="Auto-applied by AI at high confidence"
+                        aria-label="Auto-applied by AI at high confidence"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          flexShrink: 0,
+                          color: rgbaToCss(active ? ink.accentText : ink.secondary),
+                        }}
+                      >
+                        <MailIcon icon="sparkles" size={10} color="currentColor" />
+                      </span>
+                    )}
                     {unread > 0 ? (
                       <span
                         data-testid={`user-label-unread-${label.key}`}
@@ -559,6 +616,81 @@ export function MailLabelsSection({
                 })}
               </div>
 
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  paddingTop: SPACE.xs,
+                  borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
+                }}
+              >
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 11.5,
+                    fontWeight: 500,
+                    color: rgbaToCss(ink.primary),
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="create-label-autoapply-toggle"
+                    checked={createAutoApply}
+                    onChange={(e) => setCreateAutoApply(e.target.checked)}
+                    style={{ margin: 0, accentColor: rgbaToCss(ink.accent) }}
+                  />
+                  <span>Auto-apply with AI</span>
+                </label>
+                <div
+                  style={{
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 10.5,
+                    lineHeight: 1.35,
+                    color: rgbaToCss(ink.secondary),
+                  }}
+                >
+                  Auto-apply at ≥85% confidence (e.g. Jev); lower confidence shows a 1-click suggestion.
+                </div>
+                <label
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 11,
+                    fontWeight: 500,
+                    color: rgbaToCss(ink.secondary),
+                  }}
+                >
+                  <span>AI matching rule (optional)</span>
+                  <input
+                    type="text"
+                    data-testid="create-label-airule-input"
+                    aria-label="AI matching rule (optional)"
+                    placeholder="e.g. Invoices, receipts, or billing notices"
+                    maxLength={240}
+                    value={createAiRule}
+                    onChange={(e) => setCreateAiRule(e.target.value)}
+                    style={{
+                      height: 26,
+                      padding: '0 8px',
+                      borderRadius: boxRadius,
+                      border: `1px solid ${rgbaToCss(ink.rule)}`,
+                      backgroundColor: rgbaToCss(ink.paper),
+                      color: rgbaToCss(ink.primary),
+                      fontFamily: smallTypo.fontFamily,
+                      fontSize: 11.5,
+                      outline: 'none',
+                    }}
+                  />
+                </label>
+              </div>
+
               {createError && (
                 <div
                   role="alert"
@@ -683,6 +815,81 @@ export function MailLabelsSection({
                     </button>
                   );
                 })}
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  paddingTop: SPACE.xs,
+                  borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
+                }}
+              >
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 11.5,
+                    fontWeight: 500,
+                    color: rgbaToCss(ink.primary),
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="edit-label-autoapply-toggle"
+                    checked={editAutoApply}
+                    onChange={(e) => setEditAutoApply(e.target.checked)}
+                    style={{ margin: 0, accentColor: rgbaToCss(ink.accent) }}
+                  />
+                  <span>Auto-apply with AI</span>
+                </label>
+                <div
+                  style={{
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 10.5,
+                    lineHeight: 1.35,
+                    color: rgbaToCss(ink.secondary),
+                  }}
+                >
+                  Auto-apply at ≥85% confidence (e.g. Jev); lower confidence shows a 1-click suggestion.
+                </div>
+                <label
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 11,
+                    fontWeight: 500,
+                    color: rgbaToCss(ink.secondary),
+                  }}
+                >
+                  <span>AI matching rule (optional)</span>
+                  <input
+                    type="text"
+                    data-testid="edit-label-airule-input"
+                    aria-label="AI matching rule (optional)"
+                    placeholder="e.g. Invoices, receipts, or billing notices"
+                    maxLength={240}
+                    value={editAiRule}
+                    onChange={(e) => setEditAiRule(e.target.value)}
+                    style={{
+                      height: 26,
+                      padding: '0 8px',
+                      borderRadius: boxRadius,
+                      border: `1px solid ${rgbaToCss(ink.rule)}`,
+                      backgroundColor: rgbaToCss(ink.paper),
+                      color: rgbaToCss(ink.primary),
+                      fontFamily: smallTypo.fontFamily,
+                      fontSize: 11.5,
+                      outline: 'none',
+                    }}
+                  />
+                </label>
               </div>
 
               {editError && (

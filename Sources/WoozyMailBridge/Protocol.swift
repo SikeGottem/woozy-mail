@@ -569,6 +569,8 @@ public enum BridgeWire {
             "colorHex": .optString(l.colorHex),
             "kind": .string(l.kind.rawValue),
             "isLocalOnly": .bool(l.isLocalOnly),
+            "autoApply": .bool(l.autoApply),
+            "aiRule": .optString(l.aiRule),
         ])
     }
 
@@ -634,6 +636,13 @@ public enum BridgeWire {
             "importance": .optString(b.importance?.rawValue),
             "noiseConfidence": b.noiseConfidence.map(AnyCodable.double) ?? .null,
             "needsReplyConfidence": b.needsReplyConfidence.map(AnyCodable.double) ?? .null,
+            "suggestedLabels": .array((b.suggestedLabels ?? []).map {
+                .object([
+                    "labelId": .string($0.labelID),
+                    "confidence": .double($0.confidence),
+                    "autoApplied": .bool($0.autoApplied),
+                ])
+            }),
             "generatedAt": .string(BridgeDates.format(b.generatedAt)),
         ])
     }
