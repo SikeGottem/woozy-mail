@@ -5,6 +5,8 @@ on:
     branches:
       - feat/windows-port
       - main
+    tags:
+      - "windows-v*"
   pull_request:
     branches:
       - feat/windows-port
@@ -16,6 +18,19 @@ on:
         required: false
         default: "false"
         type: boolean
+      publish_release:
+        description: "Publish a GitHub Pre-release with the Windows .exe installer and portable .zip"
+        required: false
+        default: "false"
+        type: boolean
+      release_tag:
+        description: "Tag name when publish_release is true (defaults to windows-v0.10.0-beta.<run_number>)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -357,3 +372,49 @@ jobs:
             windows/resources/bin/WoozyMailBridge.exe
             windows/resources/bin/*.dll
           retention-days: 30
+
+      - name: Publish GitHub Pre-release (Windows installer & portable zip)
+        if: ${{ (startsWith(github.ref, 'refs/tags/windows-v') || inputs.publish_release == true) && inputs.skip_electron != true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            "${{ github.ref_name }}"
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.release_tag }}")) {
+            "${{ inputs.release_tag }}".Trim()
+          } else {
+            "windows-v0.10.0-beta.${{ github.run_number }}"
+          }
+
+          $files = @(Get-ChildItem -Path "windows\release" -File | Where-Object { $_.Extension -in @(".exe", ".zip") })
+          if ($files.Count -eq 0) {
+            throw "No Windows installer (.exe) or portable (.zip) files found in windows\release"
+          }
+
+          $notes = @'
+          Windows 10/11 (x64) preview build of Woozy Mail + floating Woozy To-Do Bar (`feat/windows-port`).
+
+          > **Pre-release note:** Marked as a pre-release so macOS Sparkle auto-updates (`releases/latest/download/appcast.xml`) stay unaffected. Windows SmartScreen may show an unsigned-app warning on first run ("More info" -> "Run anyway").
+
+          ### Install
+          - **Installer (recommended):** Download and run `WoozyMail-Setup-*.exe`
+          - **Portable:** Extract the `.zip` archive and run `Woozy Mail.exe`
+          - **Try without connecting accounts:** Launch with `--demo`
+          '@
+
+          $assetPaths = @($files | ForEach-Object { $_.FullName })
+          $global:LASTEXITCODE = 0
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assetPaths --clobber
+          } else {
+            gh release create $tag @assetPaths `
+              --prerelease `
+              --target "${{ github.sha }}" `
+              --title "Woozy Mail for Windows ($tag)" `
+              --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
