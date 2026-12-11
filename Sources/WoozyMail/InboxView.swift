@@ -48,26 +48,50 @@ struct ListColumn: View {
         .onChange(of: model.searchLeaveTick) { _, _ in searchFocused = false; searchShown = false }
         // Empty and left, the field folds back behind the magnifier.
         .onChange(of: searchFocused) { _, focused in if !focused && model.listQuery.isEmpty { searchShown = false } }
-        // The snooze menu for a row picked with the keys, under that row.
+        // The snooze menu for a row picked with the keys: smart auto-flipping above/below + click-outside dismissal.
         .overlayPreferenceValue(SnoozeAnchorKey.self) { anchors in
             GeometryReader { proxy in
-                if let key = model.snoozeMenuKey, model.openKey != key, let anchor = anchors[key] {
-                    let rect = proxy[anchor]
-                    SnoozeMenu(model: model, key: key)
-                        .offset(x: max(Edge.box, min(rect.minX + 24, proxy.size.width - SnoozeMenu.width - Edge.box)),
-                                y: min(rect.maxY - 4, max(0, proxy.size.height - 330)))
+                let activeKey = (model.snoozeMenuKey != nil && model.openKey != model.snoozeMenuKey) ? model.snoozeMenuKey : nil
+                ZStack(alignment: .topLeading) {
+                    if let key = activeKey, let anchor = anchors[key] {
+                        FloatingMenuHost(
+                            anchor: proxy[anchor],
+                            container: proxy.size,
+                            width: SnoozeMenu.width,
+                            initialHeight: 290,
+                            gap: 2,
+                            margin: Edge.box,
+                            alignLeadingInset: -24,
+                            dismiss: { model.snoozeMenuKey = nil }
+                        ) {
+                            SnoozeMenu(model: model, key: key)
+                        }
+                    }
                 }
+                .animation(Moves.snappy(reduce: reduceMotion), value: activeKey)
             }
         }
-        // The Remind me if no reply menu for a row picked with the keys, under that row.
+        // The Remind me if no reply menu for a row picked with the keys: smart auto-flipping + click-outside dismissal.
         .overlayPreferenceValue(FollowUpAnchorKey.self) { anchors in
             GeometryReader { proxy in
-                if let key = model.followUpMenu.key, model.openKey != key, let anchor = anchors[key] {
-                    let rect = proxy[anchor]
-                    FollowUpMenu(model: model, key: key)
-                        .offset(x: max(Edge.box, min(rect.minX + 24, proxy.size.width - FollowUpMenu.width - Edge.box)),
-                                y: min(rect.maxY - 4, max(0, proxy.size.height - 260)))
+                let activeKey = (model.followUpMenu.key != nil && model.openKey != model.followUpMenu.key) ? model.followUpMenu.key : nil
+                ZStack(alignment: .topLeading) {
+                    if let key = activeKey, let anchor = anchors[key] {
+                        FloatingMenuHost(
+                            anchor: proxy[anchor],
+                            container: proxy.size,
+                            width: FollowUpMenu.width,
+                            initialHeight: 230,
+                            gap: 2,
+                            margin: Edge.box,
+                            alignLeadingInset: -24,
+                            dismiss: { model.closeFollowUpMenu() }
+                        ) {
+                            FollowUpMenu(model: model, key: key)
+                        }
+                    }
                 }
+                .animation(Moves.snappy(reduce: reduceMotion), value: activeKey)
             }
         }
         // The window must not open with the caret in search, or J, K and E would type into it.
@@ -121,7 +145,7 @@ struct ListColumn: View {
                             .transition(.opacity)
                     }
                 }
-                .transition(.opacity)
+                .transition(Moves.view(reduce: reduceMotion))
             }
             // Trouble is said once, here at the top of the column it belongs to; "all is well" sits in Refresh's tooltip.
             let trouble = model.status.filter { $0.tone != .live }
@@ -573,6 +597,7 @@ struct InboxRowView: View {
     var style: Style
     var state: InboxRowState
     @Environment(\.ink) private var ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     private var brief: Brief? { freshBrief(row) }
@@ -715,7 +740,7 @@ struct InboxRowView: View {
                     // The first line is 21 tall from 12 down; the 28 buttons centred on it.
                     .padding(.top, Space.m + (21 - Height.compact) / 2)
                     .padding(.trailing, Space.m - (Height.compact - IconSize.control) / 2)
-                    .transition(.opacity)
+                    .transition(Moves.view(reduce: reduceMotion))
             }
         }
         .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { state.hasSnoozeMenu ? [row.id: $0] : [:] }

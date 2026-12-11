@@ -87,6 +87,7 @@ struct CommandBar: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: measuredHeight > 0 ? min(maxHeight, measuredHeight) : nil)
                 .frame(maxHeight: maxHeight)
+                .animation(Moves.snappy(reduce: reduceMotion), value: min(maxHeight, measuredHeight))
                 .onChange(of: model.commandSelection) { _, index in
                     if items.indices.contains(index) { proxy.scrollTo(items[index].id) }
                 }

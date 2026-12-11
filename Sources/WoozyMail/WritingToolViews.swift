@@ -6,6 +6,7 @@ import WoozyMailCore
 struct CalendarSetsBar: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var saving = false
     @State private var setName = ""
 
@@ -86,8 +87,10 @@ struct CalendarSetsBar: View {
                     TextButton(title: Verb.cancel, tone: .quiet) { saving = false }
                 }
                 .padding(.top, Space.hair)
+                .transition(Moves.view(reduce: reduceMotion))
             }
         }
+        .animation(Moves.snappy(reduce: reduceMotion), value: saving)
     }
 
     private func commitSet() {

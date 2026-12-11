@@ -657,23 +657,35 @@ struct CardLayer: View {
                 }
                 // The form sits beside its ghost on the grid. Month view draws no ghost, so it goes to the sheet's top right.
                 let rect = formRect(proxy) ?? CGRect(x: container.maxX, y: container.minY, width: 0, height: 0)
-                let point = clear(CardPlacement.place(event: rect, container: container, card: formCardSize), of: container)
-                EventFormCard(model: model)
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { formCardSize = $0 }
+                let placed = CardPlacement.layout(event: rect, container: container, card: formCardSize)
+                let point = clear(placed.origin, of: container)
+                EventFormCard(model: model, maxHeight: placed.maxHeight)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                        if abs(newSize.width - formCardSize.width) > 0.5 || abs(newSize.height - formCardSize.height) > 0.5 {
+                            formCardSize = newSize
+                        }
+                    }
                     .offset(x: point.x, y: point.y)
-                    // No fade in or out: it is there on the frame the slot is let go.
-                    .transition(.identity)
+                    .animation(Moves.snappy(reduce: reduceMotion), value: point)
+                    .transition(Moves.popover(reduce: reduceMotion, from: placed.edge))
             } else if let event = calendar.selected {
                 let rect = anchors[event.id].map { proxy[$0] } ?? CGRect(x: container.maxX, y: container.minY, width: 0, height: 0)
-                let point = clear(CardPlacement.place(event: rect, container: container, card: cardSize), of: container)
-                let onRight = point.x >= rect.maxX
-                EventCard(model: model, event: event)
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { cardSize = $0 }
+                let placed = CardPlacement.layout(event: rect, container: container, card: cardSize)
+                let point = clear(placed.origin, of: container)
+                EventCard(model: model, event: event, maxHeight: placed.maxHeight)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                        if abs(newSize.width - cardSize.width) > 0.5 || abs(newSize.height - cardSize.height) > 0.5 {
+                            cardSize = newSize
+                        }
+                    }
                     .offset(x: point.x, y: point.y)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: onRight ? -4 : 4)))
+                    .animation(Moves.snappy(reduce: reduceMotion), value: point)
+                    .transition(Moves.popover(reduce: reduceMotion, from: placed.edge))
                     .id(event.id)
             }
         }
+        .animation(Moves.snappy(reduce: reduceMotion), value: calendar.formOpen)
+        .animation(Moves.snappy(reduce: reduceMotion), value: calendar.selected?.id)
     }
 
     /// An all-day event sits in the header row, so a card placed under or beside it is nudged down below that row.
@@ -1570,29 +1582,12 @@ struct EventAnchorKey: PreferenceKey {
 /// neither side (Day view, the middle of three days) it goes under the event, centred on it, else above it. Always kept 12
 /// points inside the container, so an event scrolled out of sight leaves its card at the edge rather than hanging off it.
 enum CardPlacement {
+    static func layout(event: CGRect, container: CGRect, card: CGSize, gap: CGFloat = 8) -> PopoverPlacement.Result {
+        PopoverPlacement.beside(target: event, container: container, size: card, gap: gap, margin: 12)
+    }
+
     static func place(event: CGRect, container: CGRect, card: CGSize, gap: CGFloat = 8) -> CGPoint {
-        let margin: CGFloat = 12
-        let minX = container.minX + margin
-        let maxX = container.maxX - margin - card.width
-        let maxY = container.maxY - margin - card.height
-        let right = event.maxX + gap
-        let left = event.minX - gap - card.width
-        var x: CGFloat
-        if right <= maxX {
-            x = right
-        } else if left >= minX {
-            x = left
-        } else {
-            let centred = max(minX, min(event.midX - card.width / 2, maxX))
-            let below = event.maxY + gap
-            if below <= maxY { return CGPoint(x: centred, y: below) }
-            let above = event.minY - gap - card.height
-            if above >= container.minY + margin { return CGPoint(x: centred, y: above) }
-            x = maxX
-        }
-        x = max(minX, min(x, maxX))
-        let y = max(container.minY + margin, min(event.minY, maxY))
-        return CGPoint(x: x, y: y)
+        layout(event: event, container: container, card: card, gap: gap).origin
     }
 }
 
@@ -1699,12 +1694,14 @@ private struct EventLinks: View {
 private struct EventCard: View {
     @Bindable var model: AppModel
     var event: CalendarEvent
+    var maxHeight: CGFloat? = nil
     @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
         let calendar = model.calendar
         let info = calendar.calendar(of: event)
-        VStack(alignment: .leading, spacing: Space.m) {
+        let cardBody = VStack(alignment: .leading, spacing: Space.m) {
             HStack(alignment: .top, spacing: Space.s) {
                 Text(event.title).type(.title, .semibold).foregroundStyle(ink.primary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1756,6 +1753,16 @@ private struct EventCard: View {
                 .padding(.top, Space.l - Space.m)
             }
         }
+        Group {
+            if let maxHeight, !isSnapshot {
+                ScrollView(.vertical) { cardBody }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: maxHeight - Space.xl)
+            } else {
+                cardBody
+            }
+        }
         .floatingCard(width: EventCardFrame.width)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Event details")
@@ -1777,6 +1784,7 @@ private struct EventCard: View {
 /// typed ("3pm", "15:30", "noon") or set by the length switch; the length stays when the start moves.
 struct EventFormCard: View {
     @Bindable var model: AppModel
+    var maxHeight: CGFloat? = nil
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1798,7 +1806,9 @@ struct EventFormCard: View {
 
     var body: some View {
         if let current = calendar.form {
-            VStack(alignment: .leading, spacing: 0) {
+            let details = shownDetails(current)
+            let problem = current.error ?? (timeUnreadable ? "Type a time like 3pm, 15:30 or noon" : nil)
+            let formContent = VStack(alignment: .leading, spacing: 0) {
                 titleField(current)
                 VStack(alignment: .leading, spacing: Space.s) {
                     when(current)
@@ -1811,26 +1821,47 @@ struct EventFormCard: View {
                     .padding(.vertical, Space.l)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s) {
-                    ForEach(shownDetails(current), id: \.self) { detail in detailLine(detail, current) }
+                    ForEach(details, id: \.self) { detail in
+                        detailLine(detail, current)
+                            .transition(Moves.view(reduce: reduceMotion))
+                    }
                     addLine(current)
                     switches(current)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Details")
                 if let event = current.editing { EventLinks(model: model, event: event).padding(.top, Space.m) }
-                if let problem = current.error ?? (timeUnreadable ? "Type a time like 3pm, 15:30 or noon" : nil) {
+                if let problem {
                     Text(problem).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true)
                         .padding(.top, Space.m)
+                        .transition(Moves.view(reduce: reduceMotion))
                 }
                 Group {
                     if let question = current.asking {
                         SeriesAnswers(question: question, answer: { scope in commitTimes(); Task { await calendar.answer(scope) } },
                                       cancel: { calendar.cancelQuestion() })
+                            .transition(Moves.view(reduce: reduceMotion))
                     } else {
                         footer(current)
+                            .transition(.opacity)
                     }
                 }
                 .padding(.top, Space.l)
+            }
+            .animation(Moves.snappy(reduce: reduceMotion), value: details)
+            .animation(Moves.snappy(reduce: reduceMotion), value: current.isAllDay)
+            .animation(Moves.snappy(reduce: reduceMotion), value: current.asking != nil)
+            .animation(Moves.snappy(reduce: reduceMotion), value: problem != nil)
+
+            Group {
+                if let maxHeight, !isSnapshot {
+                    ScrollView(.vertical) { formContent }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxHeight: maxHeight - Space.xl)
+                } else {
+                    formContent
+                }
             }
             .floatingCard(width: EventCardFrame.width)
             .modifier(Shake(travel: shakes))
@@ -1916,10 +1947,48 @@ struct EventFormCard: View {
                 FilledField(label: "Ends", text: $endText, placeholder: "End", focus: $focus, field: .end, digits: true,
                             bad: unreadable(endText))
                     .onSubmit { commitEnd(); save() }
+                if !isSnapshot {
+                    quickTimeMenu(current)
+                }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("When")
+    }
+
+    /// Quiet 1-click time menu beside Ends: nudge by 15 min or jump to any half-hour slot while keeping the event's length.
+    private func quickTimeMenu(_ current: CalendarModel.Form) -> some View {
+        let dayStart = LocalTime.calendar.startOfDay(for: current.start)
+        let currentStart = current.start
+        return Menu {
+            Button("15 min earlier") {
+                calendar.setFormStart(currentStart.addingTimeInterval(-15 * 60))
+            }
+            Button("15 min later") {
+                calendar.setFormStart(currentStart.addingTimeInterval(15 * 60))
+            }
+            Divider()
+            ForEach(Array(stride(from: 7 * 60, through: 21 * 60, by: 30)), id: \.self) { minutes in
+                if let slot = LocalTime.calendar.date(byAdding: .minute, value: minutes, to: dayStart) {
+                    Button {
+                        calendar.setFormStart(slot)
+                    } label: {
+                        if abs(slot.timeIntervalSince(currentStart)) < 60 {
+                            Label(Words.clock(slot), systemImage: "checkmark")
+                        } else {
+                            Text(Words.clock(slot))
+                        }
+                    }
+                }
+            }
+        } label: {
+            IconFace(icon: "clock", size: .compact)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Pick a start time or nudge by 15 minutes")
+        .accessibilityLabel("Pick a time")
     }
 
     /// "to", as a glyph between two wells.
@@ -1939,16 +2008,32 @@ struct EventFormCard: View {
         .help("Pick the day")
         .accessibilityLabel("\(label), \(Words.weekday(date, long: true)) \(Words.dayMonth(date, now: model.now))")
         .popover(isPresented: Binding(get: { picking == field }, set: { if !$0 { picking = nil } }), arrowEdge: .bottom) {
-            Group {
-                if let earliest {
-                    DatePicker(label, selection: Binding(get: { date }, set: { set($0); picking = nil }), in: earliest..., displayedComponents: .date)
-                } else {
-                    DatePicker(label, selection: Binding(get: { date }, set: { set($0); picking = nil }), displayedComponents: .date)
+            let cal = LocalTime.calendar
+            let today = cal.startOfDay(for: model.now)
+            let tomorrow = cal.date(byAdding: .day, value: 1, to: today) ?? today
+            let nextWeek = cal.date(byAdding: .day, value: 7, to: today) ?? today
+            VStack(alignment: .leading, spacing: Space.s) {
+                HStack(spacing: Space.xs) {
+                    ForEach([(label: "Today", day: today), (label: "Tomorrow", day: tomorrow), (label: "+1 week", day: nextWeek)], id: \.label) { jump in
+                        if earliest == nil || jump.day >= earliest! {
+                            Chip(kind: .detail, title: jump.label, on: cal.isDate(date, inSameDayAs: jump.day)) {
+                                set(jump.day)
+                                picking = nil
+                            }
+                        }
+                    }
                 }
+                Group {
+                    if let earliest {
+                        DatePicker(label, selection: Binding(get: { date }, set: { set($0); picking = nil }), in: earliest..., displayedComponents: .date)
+                    } else {
+                        DatePicker(label, selection: Binding(get: { date }, set: { set($0); picking = nil }), displayedComponents: .date)
+                    }
+                }
+                .labelsHidden()
+                .datePickerStyle(.graphical)
+                .environment(\.timeZone, LocalTime.timeZone)
             }
-            .labelsHidden()
-            .datePickerStyle(.graphical)
-            .environment(\.timeZone, LocalTime.timeZone)
             .padding(Space.m)
         }
     }
@@ -2090,6 +2175,7 @@ struct EventFormCard: View {
     private func removeButton(_ detail: Detail, visible: Bool) -> some View {
         IconButton(icon: "xmark", label: "Remove \(label(of: detail).lowercased())", help: "Remove") { remove(detail) }
             .opacity(visible ? 1 : 0)
+            .animation(Moves.hover, value: visible)
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
     }
 
@@ -2114,7 +2200,7 @@ struct EventFormCard: View {
         let shown = Set(shownDetails(current))
         let repeatLeft = current.offersRepeat && !shown.contains(.repeatRule)
         if !shown.contains(.place) || !shown.contains(.notes) || repeatLeft || !shown.contains(.alert) {
-            HStack(spacing: Space.s) {
+            Flow(spacing: Space.s, lineSpacing: Space.xs) {
                 if !shown.contains(.place) {
                     Chip(kind: .detail, title: "Place", icon: "mappin") { add(.place, focusing: .place) }
                 }
@@ -2136,14 +2222,13 @@ struct EventFormCard: View {
                     }
                 }
             }
-            .fixedSize()
         }
     }
 
     /// The details that are only on or off, as switches on their own line: Meet link and Show as free for a new event; All day
     /// and Show as free for an opened one, which keeps its call as it is.
     private func switches(_ current: CalendarModel.Form) -> some View {
-        HStack(spacing: Space.xl) {
+        Flow(spacing: Space.xl, lineSpacing: Space.xs) {
             if current.editing != nil {
                 SwitchToggle(title: "All day", on: current.isAllDay) { calendar.setFormAllDay(!current.isAllDay) }
             }
@@ -2156,7 +2241,6 @@ struct EventFormCard: View {
                 if calendar.form != nil { calendar.form?.showAsFree.toggle() }
             }
         }
-        .fixedSize()
     }
 
     private func add(_ detail: Detail, focusing field: Field) {

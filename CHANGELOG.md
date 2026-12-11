@@ -1,6 +1,23 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.8.1
+
+A motion design, menu, and layout polish release across the whole app.
+
+### Motion & Menus Everywhere
+- **Smart auto-flipping menus.** Snooze, Send later, and Remind me if no reply menus now measure their real height, flip cleanly above the button when near the bottom of the window, stay inside the window edges, and dismiss when you click outside.
+- **Directional spring choreography.** Popovers, event cards, project step cards, the command bar (⌘K), keyboard shortcuts sheet, and toast banners now open from their anchor direction with crisp spring physics — while respecting Reduce Motion everywhere.
+- **Unified mouse & keyboard menu focus.** Moving the pointer over Snooze, Send later, and Follow-up choices smoothly highlights rows in sync with arrow-key selection.
+
+### Calendar Event Creation & Layout
+- **Faster time & day picking.** Creating or editing an event now includes a quick clock menu beside the time wells (15 min earlier/later and 30-minute jump slots that preserve duration) plus one-click *Today*, *Tomorrow*, and *+1 week* chips inside the date picker.
+- **No more clipped event cards or forms.** Calendar event popovers and forms now cap to the visible window height with adaptive scrolling so Save, Cancel, and Delete stay reachable even on compact screens, and smoothly glide into place if the window resizes or the slot moves.
+- **Fluid form transitions and wrapping.** Adding or removing Place, Notes, Repeat, or Alert rows, flipping All day, and answering repeating-event prompts now animate smoothly, and detail chips and toggles wrap cleanly instead of clipping at larger text sizes.
+
+### Mail, Tasks & Settings
+- **Smoother inbox, settings & calendar sets.** Inbox hover actions, Settings tab switches (now also dismissible by clicking the backdrop), Calendar Sets inline saving, and the ⌘K command bar list all animate smoothly without jumps.
+
 ## 0.8.0
 
 ### Mail & Calendar

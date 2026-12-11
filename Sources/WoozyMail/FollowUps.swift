@@ -133,6 +133,8 @@ struct FollowUpMenu: View {
     var key: String
     static let width: CGFloat = 290
     @Environment(\.ink) private var ink
+    @State private var hoveredIndex: Int?
+    @State private var hoveringDone = false
 
     var body: some View {
         let current = model.followUp(key)
@@ -145,6 +147,7 @@ struct FollowUpMenu: View {
             .padding(.leading, 10)
             ForEach(Array(FollowingUp.choices.enumerated()), id: \.offset) { index, choice in
                 let due = model.followUpDue(days: choice.days)
+                let on = index == model.followUpMenu.selection || hoveredIndex == index
                 Button { Task { await model.remindIfNoReply(days: choice.days, key) } } label: {
                     HStack(alignment: .firstTextBaseline) {
                         Text("In \(choice.label)").type(.body).foregroundStyle(ink.primary)
@@ -154,10 +157,19 @@ struct FollowUpMenu: View {
                     .padding(.horizontal, 10)
                     .frame(minHeight: Height.regular)
                     .background(RoundedRectangle(cornerRadius: ink.radius.control - 2, style: .continuous)
-                        .fill(index == model.followUpMenu.selection ? ink.wash : .clear))
+                        .fill(on ? ink.wash : .clear))
+                    .animation(Moves.hover, value: on)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(RowPressStyle(radius: ink.radius.control - 2))
+                .onHover { inside in
+                    if inside {
+                        hoveredIndex = index
+                        model.followUpMenu.selection = index
+                    } else if hoveredIndex == index {
+                        hoveredIndex = nil
+                    }
+                }
                 .disabled(!model.canRemind(key))
                 .accessibilityLabel("In \(choice.label), \(SnoozeTimes.words(due, now: model.now))")
             }
@@ -166,9 +178,14 @@ struct FollowUpMenu: View {
                 Button { Task { await model.doneWaiting(key) } } label: {
                     Text("Done waiting").type(.body).foregroundStyle(ink.primary)
                         .padding(.horizontal, 10).frame(minHeight: Height.regular)
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: ink.radius.control - 2, style: .continuous)
+                            .fill(hoveringDone ? ink.wash : .clear))
+                        .animation(Moves.hover, value: hoveringDone)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(RowPressStyle(radius: ink.radius.control - 2))
+                .onHover { hoveringDone = $0 }
                 Text(FollowingUp.isDue(current, now: model.now)
                      ? "\(FollowingUp.words(current, now: model.now))."
                      : "Set for \(SnoozeTimes.words(current.due, now: model.now)).")

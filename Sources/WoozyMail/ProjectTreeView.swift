@@ -617,22 +617,30 @@ private struct OpenStepPopoverOverlay: View {
                                                         scrollX: isSnapshot ? 0 : scrollOffset.x, height: visibleBottom)
                 let origin = FlowGeometry.popoverOrigin(beside: rect, size: size, bounds: bounds,
                                                         bottom: visibleBottom, keepClear: doing, others: others)
+                let stepEdge: PopoverPlacement.Edge = origin.x >= rect.maxX ? .trailing : (origin.x + size.width <= rect.minX ? .leading : (origin.y >= rect.maxY ? .below : .above))
                 ProjectStepCard(model: model, step: step, waitingOn: node.waitingText)
                     .id(id)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                        if abs(newHeight - cardHeight) > 0.5 { cardHeight = newHeight }
+                    }
                     .offset(x: origin.x, y: origin.y)
-                    .transition(Moves.view(reduce: reduceMotion))
+                    .animation(Moves.snappy(reduce: reduceMotion), value: origin)
+                    .transition(Moves.popover(reduce: reduceMotion, from: stepEdge))
                     .zIndex(4)
                 if model.datePickerStepID == id {
                     let target = CGRect(origin: origin, size: size).union(rect)
                     let pick = CGSize(width: StepDateCard.width, height: dateHeight)
                     let at = FlowGeometry.popoverOrigin(beside: target, size: pick, bounds: bounds,
                                                         bottom: visibleBottom, keepClear: doing, others: others)
+                    let dateEdge: PopoverPlacement.Edge = at.x >= target.maxX ? .trailing : (at.x + pick.width <= target.minX ? .leading : (at.y >= target.maxY ? .below : .above))
                     StepDateCard(model: model, step: step)
                         .id(id)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dateHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                            if abs(newHeight - dateHeight) > 0.5 { dateHeight = newHeight }
+                        }
                         .offset(x: at.x, y: at.y)
-                        .transition(Moves.view(reduce: reduceMotion))
+                        .animation(Moves.snappy(reduce: reduceMotion), value: at)
+                        .transition(Moves.popover(reduce: reduceMotion, from: dateEdge))
                         .zIndex(5)
                 }
                 // Where the card is, laid out for real (an offset is not), so the scroll view can bring it into view.

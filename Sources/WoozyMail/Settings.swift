@@ -9,16 +9,17 @@ struct SettingsCard: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let width: CGFloat = 680
     static let height: CGFloat = 720
 
     var body: some View {
         ZStack {
-            // The window behind is still there, and out of reach until Settings closes.
+            // The window behind is still there, and out of reach until Settings closes; clicking outside closes Settings when cancellable.
             ink.sidebar.opacity(0.94).ignoresSafeArea()
                 .contentShape(Rectangle())
-                .onTapGesture {}
+                .onTapGesture { model.cancelSetup() }
             if isSnapshot {
                 card(height: nil)
                     .frame(maxWidth: Self.width)
@@ -51,7 +52,7 @@ struct SettingsCard: View {
                 .padding(.horizontal, Space.xl)
                 .padding(.top, Space.s)
             Rectangle().fill(ink.rule).frame(height: ink.hairline).accessibilityHidden(true)
-            if let height {
+            if height != nil {
                 ScrollViewReader { reader in
                     ScrollView(.vertical) {
                         content
@@ -84,6 +85,8 @@ struct SettingsCard: View {
             .padding(.bottom, Space.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
             .id(Self.top)
+            .transition(.opacity)
+            .animation(Moves.snappy(reduce: reduceMotion), value: page)
     }
 
     /// From the command bar's Accent colour…: that row in view.

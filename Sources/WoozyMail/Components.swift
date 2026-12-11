@@ -1207,10 +1207,37 @@ struct Flow: Layout {
     }
 }
 
-/// Small, motion-aware transitions: a quick fade with a 4 pt lift, or a fade alone under Reduce Motion.
+/// Small, motion-aware transitions: critically damped springs, directional popovers, and clean Reduce Motion fallbacks.
 enum Moves {
     static func view(reduce: Bool) -> AnyTransition {
         reduce ? .opacity : .opacity.combined(with: .offset(y: 4))
+    }
+
+    /// Directional floating menu/card entrance originating from the anchor edge it sits beside.
+    static func popover(reduce: Bool, from edge: PopoverPlacement.Edge) -> AnyTransition {
+        guard !reduce else { return .opacity }
+        let dx: CGFloat
+        let dy: CGFloat
+        let anchor: UnitPoint
+        switch edge {
+        case .below: dx = 0; dy = -5; anchor = .top
+        case .above: dx = 0; dy = 5; anchor = .bottom
+        case .trailing: dx = -5; dy = 0; anchor = .leading
+        case .leading: dx = 5; dy = 0; anchor = .trailing
+        }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: anchor)).combined(with: .offset(x: dx, y: dy)),
+            removal: .opacity.combined(with: .scale(scale: 0.98, anchor: anchor))
+        )
+    }
+
+    /// Modal card entrance (Command bar, Settings, Key sheet).
+    static func modal(reduce: Bool, anchor: UnitPoint = .center) -> AnyTransition {
+        guard !reduce else { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: anchor)).combined(with: .offset(y: 6)),
+            removal: .opacity.combined(with: .scale(scale: 0.985, anchor: anchor))
+        )
     }
 
     /// Woozy Todo's Classic spring: critically damped, no bounce.
@@ -1218,7 +1245,12 @@ enum Moves {
         reduce ? .easeOut(duration: 0.12) : .spring(response: response, dampingFraction: 1)
     }
 
-    static let press: Animation = .easeOut(duration: 0.08)
+    /// Snappy micro-interaction spring for form row reveals, menu expansions, and popover repositions.
+    static func snappy(reduce: Bool) -> Animation {
+        reduce ? .easeOut(duration: 0.10) : .spring(response: 0.21, dampingFraction: 0.94)
+    }
+
+    static let press: Animation = .spring(response: 0.14, dampingFraction: 0.86)
 
     /// Hover fills, focus rings and colour.
     static let hover: Animation = .easeOut(duration: 0.12)
@@ -1255,7 +1287,10 @@ struct SnoozeMenu: View {
     static let width: CGFloat = 290
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var picked: Date?
+    @State private var hoveredIndex: Int?
+    @State private var hoveringPick = false
 
     var body: some View {
         let options = model.snoozeOptions
@@ -1268,6 +1303,7 @@ struct SnoozeMenu: View {
             .padding(.top, -Space.xl)
             .padding(.leading, 10)
             ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                let highlighted = (index == model.snoozeSelection && !model.snoozePicking) || hoveredIndex == index
                 Button { Task { await model.snooze(until: option.date, key) } } label: {
                     HStack(alignment: .firstTextBaseline) {
                         Text(option.label).type(.body).foregroundStyle(ink.primary)
@@ -1277,22 +1313,38 @@ struct SnoozeMenu: View {
                     .padding(.horizontal, 10)
                     .frame(minHeight: Height.regular)
                     .background(RoundedRectangle(cornerRadius: ink.radius.control - 2, style: .continuous)
-                        .fill(index == model.snoozeSelection && !model.snoozePicking ? ink.wash : .clear))
+                        .fill(highlighted ? ink.wash : .clear))
+                    .animation(Moves.hover, value: highlighted)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(RowPressStyle(radius: ink.radius.control - 2))
+                .onHover { inside in
+                    if inside {
+                        hoveredIndex = index
+                        model.snoozeSelection = index
+                    } else if hoveredIndex == index {
+                        hoveredIndex = nil
+                    }
+                }
                 .accessibilityLabel("\(option.label), \(SnoozeTimes.words(option.date, now: model.now))")
             }
             Rectangle().fill(ink.rule).frame(height: ink.hairline).padding(.vertical, 6).padding(.horizontal, 10)
             if model.snoozePicking {
                 picker
+                    .transition(Moves.view(reduce: reduceMotion))
             } else {
                 Button { model.snoozePicking = true } label: {
                     Text("Pick a time…").type(.body).foregroundStyle(ink.primary)
                         .padding(.horizontal, 10).frame(minHeight: Height.regular)
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: ink.radius.control - 2, style: .continuous)
+                            .fill(hoveringPick ? ink.wash : .clear))
+                        .animation(Moves.hover, value: hoveringPick)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(RowPressStyle(radius: ink.radius.control - 2))
+                .onHover { hoveringPick = $0 }
+                .transition(.opacity)
             }
             Text("Hidden here until then. Gmail still shows it.")
                 .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1303,6 +1355,7 @@ struct SnoozeMenu: View {
         .padding(.horizontal, 6)
         .frame(width: Self.width, alignment: .leading)
         .elevation(.floating, radius: ink.radius.box)
+        .animation(Moves.snappy(reduce: reduceMotion), value: model.snoozePicking)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Snooze until")
     }

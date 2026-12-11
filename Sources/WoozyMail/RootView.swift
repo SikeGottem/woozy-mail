@@ -317,15 +317,15 @@ private struct RootBody: View {
         ZStack {
             if model.commandOpen {
                 CommandBar(model: model)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                    .transition(Moves.modal(reduce: reduceMotion, anchor: .top))
             }
             if model.keysOpen {
                 KeySheet(model: model)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+                    .transition(Moves.modal(reduce: reduceMotion))
             }
         }
-        .animation(Moves.spring(reduce: reduceMotion), value: model.commandOpen)
-        .animation(Moves.spring(reduce: reduceMotion), value: model.keysOpen)
+        .animation(Moves.snappy(reduce: reduceMotion), value: model.commandOpen)
+        .animation(Moves.snappy(reduce: reduceMotion), value: model.keysOpen)
     }
 
     /// The toasts, isolated in a child view so showing/dismissing a toast never invalidates `RootBody`.
@@ -345,7 +345,10 @@ struct ToastOverlayView: View {
             ForEach(model.shownToasts.reversed()) { toast in
                 ToastView(text: toast.text, action: toast.action, extra: toast.extra, countdown: toast.countdown ? toast.duration : nil,
                           runExtra: { model.runToastExtra(toast.id) }) { model.runToastAction(toast.id) }
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 10)),
+                        removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)).combined(with: .offset(y: 6))
+                    ))
                     .allowsHitTesting(toast.action != nil)
             }
         }

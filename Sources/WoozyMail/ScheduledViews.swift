@@ -28,19 +28,26 @@ extension View {
 
 private struct SendLaterOverlay: ViewModifier {
     @Bindable var model: AppModel
-    @State private var height: CGFloat = 260
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content.overlayPreferenceValue(SendLaterAnchorKey.self) { anchor in
             GeometryReader { proxy in
-                if let target = model.scheduled.menu, model.sendLaterStillOn(target), let anchor {
-                    let rect = proxy[anchor]
-                    let below = rect.maxY + Space.s + height <= proxy.size.height - Space.m
-                    let y = below ? rect.maxY + Space.s : max(Space.m, rect.minY - Space.s - height)
-                    SendLaterMenu(model: model)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-                        .offset(x: max(Space.m, min(rect.minX - Space.m, proxy.size.width - SendLaterMenu.width - Space.m)), y: y)
+                let isOpen = model.scheduled.menu.map { model.sendLaterStillOn($0) } ?? false
+                ZStack(alignment: .topLeading) {
+                    if isOpen, let anchor {
+                        FloatingMenuHost(
+                            anchor: proxy[anchor],
+                            container: proxy.size,
+                            width: SendLaterMenu.width,
+                            initialHeight: 250,
+                            dismiss: { model.closeSendLater() }
+                        ) {
+                            SendLaterMenu(model: model)
+                        }
+                    }
                 }
+                .animation(Moves.snappy(reduce: reduceMotion), value: isOpen)
             }
         }
     }
@@ -53,6 +60,8 @@ struct SendLaterMenu: View {
     static let width: CGFloat = 320
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveredIndex: Int?
 
     private var book: ScheduledBook { model.scheduled }
 
@@ -67,18 +76,40 @@ struct SendLaterMenu: View {
             .padding(.leading, 10)
             if case .mentionsFile(let date) = book.problem {
                 mentionsFile(date)
+                    .transition(Moves.view(reduce: reduceMotion))
             } else {
                 ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                    line(option.label, detail: SendLaterTimes.exact(option.date, now: model.now), on: index == book.selection && !book.picking) {
+                    let on = (index == book.selection && !book.picking) || hoveredIndex == index
+                    line(option.label, detail: SendLaterTimes.exact(option.date, now: model.now), on: on) {
                         Task { await model.sendLater(at: option.date) }
+                    }
+                    .onHover { inside in
+                        if inside {
+                            hoveredIndex = index
+                            model.scheduled.selection = index
+                        } else if hoveredIndex == index {
+                            hoveredIndex = nil
+                        }
                     }
                     .accessibilityLabel("\(option.label), \(SnoozeTimes.words(option.date, now: model.now))")
                 }
                 Rectangle().fill(ink.rule).frame(height: ink.hairline).padding(.vertical, 6).padding(.horizontal, 10)
                 if book.picking {
                     picker
+                        .transition(Moves.view(reduce: reduceMotion))
                 } else {
-                    line("Pick a time…", detail: nil, on: book.selection >= options.count) { model.scheduled.picking = true }
+                    let pickIndex = options.count
+                    let on = book.selection >= pickIndex || hoveredIndex == pickIndex
+                    line("Pick a time…", detail: nil, on: on) { model.scheduled.picking = true }
+                        .onHover { inside in
+                            if inside {
+                                hoveredIndex = pickIndex
+                                model.scheduled.selection = pickIndex
+                            } else if hoveredIndex == pickIndex {
+                                hoveredIndex = nil
+                            }
+                        }
+                        .transition(.opacity)
                 }
                 Text("It waits on this Mac and goes at that time while Woozy Mail is open, or as soon as it next opens.")
                     .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
@@ -89,6 +120,8 @@ struct SendLaterMenu: View {
         .padding(.horizontal, 6)
         .frame(width: Self.width, alignment: .leading)
         .elevation(.floating, radius: ink.radius.box)
+        .animation(Moves.snappy(reduce: reduceMotion), value: book.picking)
+        .animation(Moves.snappy(reduce: reduceMotion), value: book.problem)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Send later")
     }
@@ -103,6 +136,7 @@ struct SendLaterMenu: View {
             .padding(.horizontal, 10)
             .frame(minHeight: Height.regular)
             .background(RoundedRectangle(cornerRadius: ink.radius.control - 2, style: .continuous).fill(on ? ink.wash : .clear))
+            .animation(Moves.hover, value: on)
             .contentShape(Rectangle())
         }
         .buttonStyle(RowPressStyle(radius: ink.radius.control - 2))

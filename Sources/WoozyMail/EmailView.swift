@@ -57,24 +57,45 @@ struct ReadingPane: View {
         .overlay(alignment: .bottomLeading) { LinkStatusLine() }
         .overlay { LinkWarningCard() }
         .onChange(of: model.openRow?.id) { _, _ in LinkStatus.shared.reset() }
-        // The snooze menu for the open email, under the toolbar's Snooze button.
+        // The snooze menu for the open email, under the toolbar's Snooze button (flips above if needed, click outside to dismiss).
         .overlayPreferenceValue(SnoozeAnchorKey.self) { anchors in
             GeometryReader { proxy in
-                if let key = model.snoozeMenuKey, key == model.openKey {
-                    let rect = anchors["toolbar"].map { proxy[$0] } ?? CGRect(x: proxy.size.width - SnoozeMenu.width - Edge.gutter, y: Space.m, width: 0, height: Height.regular)
-                    SnoozeMenu(model: model, key: key)
-                        .offset(x: max(Space.m, min(rect.minX - Space.m, proxy.size.width - SnoozeMenu.width - Space.m)), y: rect.maxY + Space.s)
+                let activeKey = (model.snoozeMenuKey != nil && model.snoozeMenuKey == model.openKey) ? model.snoozeMenuKey : nil
+                ZStack(alignment: .topLeading) {
+                    if let key = activeKey {
+                        let rect = anchors["toolbar"].map { proxy[$0] } ?? CGRect(x: proxy.size.width - SnoozeMenu.width - Edge.gutter, y: Space.m, width: 0, height: Height.regular)
+                        FloatingMenuHost(
+                            anchor: rect,
+                            container: proxy.size,
+                            width: SnoozeMenu.width,
+                            initialHeight: 290,
+                            dismiss: { model.snoozeMenuKey = nil }
+                        ) {
+                            SnoozeMenu(model: model, key: key)
+                        }
+                    }
                 }
+                .animation(Moves.snappy(reduce: reduceMotion), value: activeKey)
             }
         }
         // The Remind me if no reply menu for the open email, under the toolbar's Remind me button.
         .overlayPreferenceValue(FollowUpAnchorKey.self) { anchors in
             GeometryReader { proxy in
-                if let key = model.followUpMenu.key, key == model.openKey, let anchor = anchors["toolbar"] {
-                    let rect = proxy[anchor]
-                    FollowUpMenu(model: model, key: key)
-                        .offset(x: max(Space.m, min(rect.minX - Space.m, proxy.size.width - FollowUpMenu.width - Space.m)), y: rect.maxY + Space.s)
+                let activeKey = (model.followUpMenu.key != nil && model.followUpMenu.key == model.openKey) ? model.followUpMenu.key : nil
+                ZStack(alignment: .topLeading) {
+                    if let key = activeKey, let anchor = anchors["toolbar"] {
+                        FloatingMenuHost(
+                            anchor: proxy[anchor],
+                            container: proxy.size,
+                            width: FollowUpMenu.width,
+                            initialHeight: 230,
+                            dismiss: { model.closeFollowUpMenu() }
+                        ) {
+                            FollowUpMenu(model: model, key: key)
+                        }
+                    }
                 }
+                .animation(Moves.snappy(reduce: reduceMotion), value: activeKey)
             }
         }
         // Send later's menu, by the clock beside Send in the reply or the new email.
