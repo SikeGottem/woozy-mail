@@ -177,17 +177,17 @@ final class EngineCommandsTests: XCTestCase {
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
     /// Stands in for woozyctl, recording its arguments and printing a fixed answer.
-    private func commands(output: String, exit code: Int = 0, sleep: Double = 0) throws -> EngineCommands {
+    private func commands(output: String, exit code: Int = 0, sleep: Double = 0, timeoutSeconds: TimeInterval = 5) throws -> EngineCommands {
         let script = dir.appendingPathComponent("woozyctl")
         let body = """
         import json, sys, time
-        open(\(String(reflecting: argsLog.path)), "w").write(json.dumps(sys.argv[1:]))
+        open(\(String(reflecting: TodoPlatformPaths.nativePath(for: argsLog))), "w").write(json.dumps(sys.argv[1:]))
         time.sleep(\(sleep))
         print(\(String(reflecting: output)))
         sys.exit(\(code))
         """
-        try body.write(to: script, atomically: true, encoding: .utf8)
-        return EngineCommands(woozyctl: script.path, timeoutSeconds: 1)
+        try Data(body.utf8).write(to: script)
+        return EngineCommands(woozyctl: TodoPlatformPaths.nativePath(for: script), timeoutSeconds: timeoutSeconds)
     }
 
     private func loggedArguments() throws -> [String] {
@@ -217,7 +217,7 @@ final class EngineCommandsTests: XCTestCase {
     }
 
     func testAHungEngineFailsVisibly() async throws {
-        let engine = try commands(output: "{}", sleep: 5)
+        let engine = try commands(output: "{}", sleep: 5, timeoutSeconds: 1)
         let outcome = await engine.resolveConfirmation(id: "cfm_1", approve: true)
         guard case .failure(let message) = outcome else { return XCTFail("expected failure") }
         XCTAssertTrue(message.contains("too long"), message)
