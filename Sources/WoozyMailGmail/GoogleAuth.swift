@@ -49,6 +49,12 @@ public actor GoogleAuth {
         "https://www.googleapis.com/auth/calendar",
         "https://www.googleapis.com/auth/userinfo.email",
     ]
+    /// Scopes for Google Gemini API via "Continue with Google" (no static API key needed).
+    public static let geminiScopes = [
+        "https://www.googleapis.com/auth/cloud-platform",
+        "https://www.googleapis.com/auth/userinfo.email",
+    ]
+    public static let geminiKeychainService = "com.woozy.mail.google-gemini"
     public static let authorizationEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
     public static let tokenEndpoint = "https://oauth2.googleapis.com/token"
     public static let revokeEndpoint = "https://oauth2.googleapis.com/revoke"
@@ -61,6 +67,7 @@ public actor GoogleAuth {
     public typealias CallbackFactory = @Sendable () async throws -> any GoogleCallbackSession
 
     private let resolveClient: ClientResolver
+    private let requestedScopes: [String]
     private let http: GoogleHTTPSending
     private let store: GoogleTokenStore
     private let callbackFactory: CallbackFactory
@@ -72,23 +79,36 @@ public actor GoogleAuth {
     private var signOutGeneration: [String: Int] = [:]
     private var revokedRefreshToken: [String: String] = [:]
 
-    /// Shared live instance keyed to the default `$WOOZY_MAIL_HOME` so Mail, Calendar and Settings share cached access tokens.
+    /// Shared live instance for Gmail & Google Calendar keyed to `$WOOZY_MAIL_HOME`.
     public static func live(home: URL) -> GoogleAuth {
         GoogleAuth(
             resolveClient: { GoogleOAuthConfig.resolve(home: home) },
+            scopes: Self.scopes,
             http: GoogleURLSessionHTTP(),
             store: KeychainGoogleTokenStore()
         )
     }
 
+    /// Shared live instance for Google Gemini AI ("Continue with Google" in Settings → Writing).
+    public static func geminiLive(home: URL) -> GoogleAuth {
+        GoogleAuth(
+            resolveClient: { GoogleOAuthConfig.resolve(home: home) },
+            scopes: Self.geminiScopes,
+            http: GoogleURLSessionHTTP(),
+            store: KeychainGoogleTokenStore(service: Self.geminiKeychainService)
+        )
+    }
+
     public init(
         client: GoogleOAuthClient,
+        scopes: [String] = GoogleAuth.scopes,
         http: GoogleHTTPSending = GoogleURLSessionHTTP(),
         store: GoogleTokenStore = KeychainGoogleTokenStore(),
         callbackFactory: @escaping CallbackFactory = { try await GoogleLoopbackServer.start() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.resolveClient = { client }
+        self.requestedScopes = scopes
         self.http = http
         self.store = store
         self.callbackFactory = callbackFactory
@@ -97,12 +117,14 @@ public actor GoogleAuth {
 
     public init(
         resolveClient: @escaping ClientResolver,
+        scopes: [String] = GoogleAuth.scopes,
         http: GoogleHTTPSending = GoogleURLSessionHTTP(),
         store: GoogleTokenStore = KeychainGoogleTokenStore(),
         callbackFactory: @escaping CallbackFactory = { try await GoogleLoopbackServer.start() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.resolveClient = resolveClient
+        self.requestedScopes = scopes
         self.http = http
         self.store = store
         self.callbackFactory = callbackFactory
@@ -135,6 +157,7 @@ public actor GoogleAuth {
             redirectURI: session.redirectURI,
             state: state,
             codeChallenge: challenge,
+            scopes: requestedScopes,
             loginHint: loginHint
         )
         progress(.openingBrowser(authURL))
@@ -298,6 +321,27 @@ public actor GoogleAuth {
         store.signedInEmails()
     }
 
+    /// The first signed-in Google email in this store (used by single-account services like Google Gemini AI).
+    public func primarySignedInEmail() -> String? {
+        store.signedInEmails().first
+    }
+
+    /// Convenience access token lookup for single-account services like Google Gemini AI.
+    public func primaryAccessToken(failedToken: String? = nil) async throws -> String? {
+        guard let email = store.signedInEmails().first else { return nil }
+        if let failedToken {
+            return try await accessToken(for: email, failedToken: failedToken)
+        }
+        return try await accessToken(for: email)
+    }
+
+    /// Signs out every account stored in this GoogleAuth instance (used when switching or signing out of Google Gemini).
+    public func signOutAll() async throws {
+        for email in store.signedInEmails() {
+            try await signOut(email)
+        }
+    }
+
     /// Removes the account's tokens from memory and the Keychain, and best-effort revokes the refresh token at Google.
     public func signOut(_ email: String) async throws {
         let key = email.lowercased()
@@ -343,6 +387,7 @@ public actor GoogleAuth {
         redirectURI: String,
         state: String,
         codeChallenge: String,
+        scopes: [String] = GoogleAuth.scopes,
         loginHint: String? = nil
     ) -> URL {
         var params: [(String, String)] = [

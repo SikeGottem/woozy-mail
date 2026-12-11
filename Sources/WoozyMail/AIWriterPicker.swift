@@ -5,6 +5,7 @@ import AppKit
 import SwiftUI
 import WoozyMailClaude
 import WoozyMailCore
+import WoozyMailGmail
 
 struct AIWriterPicker: View {
     @Bindable var model: AppModel
@@ -16,6 +17,7 @@ struct AIWriterPicker: View {
     @State private var probing = false
     @State private var launching: AISubscriptionProvider?
     @State private var copiedInstall: AISubscriptionProvider?
+    @State private var geminiOAuthTask: Task<Void, Never>?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
@@ -92,6 +94,10 @@ struct AIWriterPicker: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !isSnapshot else { return }
             Task { await probeAll() }
+        }
+        .onDisappear {
+            geminiOAuthTask?.cancel()
+            geminiOAuthTask = nil
         }
     }
 
@@ -217,33 +223,44 @@ struct AIWriterPicker: View {
             }
         case .signedOut:
             TextButton(
-                title: launching == provider ? "Opening…" : "Sign in",
+                title: launching == provider ? "Waiting…" : (provider == .gemini ? "Continue with Google" : "Sign in"),
                 tone: .accent,
                 size: .compact,
-                help: "Connect your \(provider.subscriptionLabel) subscription (\(provider.signInCommand))"
+                help: provider == .gemini ? "Sign in with Google directly in your browser" : "Connect your \(provider.subscriptionLabel) subscription (\(provider.signInCommand))"
             ) {
                 signIn(provider)
             }
         case .notInstalled:
-            HStack(spacing: Space.s) {
+            if provider == .gemini {
                 TextButton(
-                    title: copiedInstall == provider ? "Copied" : "Copy install",
-                    tone: .quiet,
-                    size: .compact,
-                    help: "Copy: \(provider.installCommand)"
-                ) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(provider.installCommand, forType: .string)
-                    copiedInstall = provider
-                    model.showToast("Copied install command for \(provider.displayName).")
-                }
-                TextButton(
-                    title: "Set up",
+                    title: launching == provider ? "Waiting…" : "Continue with Google",
                     tone: .accent,
                     size: .compact,
-                    help: "Open setup steps for \(provider.displayName) CLI"
+                    help: "Sign in with Google directly in your browser — no CLI install needed"
                 ) {
                     signIn(provider)
+                }
+            } else {
+                HStack(spacing: Space.s) {
+                    TextButton(
+                        title: copiedInstall == provider ? "Copied" : "Copy install",
+                        tone: .quiet,
+                        size: .compact,
+                        help: "Copy: \(provider.installCommand)"
+                    ) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(provider.installCommand, forType: .string)
+                        copiedInstall = provider
+                        model.showToast("Copied install command for \(provider.displayName).")
+                    }
+                    TextButton(
+                        title: "Set up",
+                        tone: .accent,
+                        size: .compact,
+                        help: "Open setup steps for \(provider.displayName) CLI"
+                    ) {
+                        signIn(provider)
+                    }
                 }
             }
         case nil:
@@ -264,9 +281,17 @@ struct AIWriterPicker: View {
         defer { probing = false }
         async let claude = AISubscriptionAuth.probe(.claude)
         async let codex = AISubscriptionAuth.probe(.codex)
-        async let gemini = AISubscriptionAuth.probe(.gemini)
-        let (c, x, g) = await (claude, codex, gemini)
-        statuses = [.claude: c, .codex: x, .gemini: g]
+        async let nativeGeminiEmail = model.googleGeminiAuth.primarySignedInEmail()
+        async let cliGemini = AISubscriptionAuth.probe(.gemini)
+        let (c, x, gEmail, gCLI) = await (claude, codex, nativeGeminiEmail, cliGemini)
+        let geminiStatus: AISubscriptionStatus = if let gEmail, !gEmail.isEmpty {
+            .connected(detail: gEmail)
+        } else if gCLI.isConnected {
+            gCLI
+        } else {
+            .signedOut
+        }
+        statuses = [.claude: c, .codex: x, .gemini: geminiStatus]
     }
 
     private func signIn(_ provider: AISubscriptionProvider) {
@@ -275,7 +300,10 @@ struct AIWriterPicker: View {
         switch provider {
         case .claude: model.preferences.draftWriter = .claudeWhenAvailable
         case .codex: model.preferences.draftWriter = .codexWhenAvailable
-        case .gemini: model.preferences.draftWriter = .geminiWhenAvailable
+        case .gemini:
+            model.preferences.draftWriter = .geminiWhenAvailable
+            signInGeminiWithGoogle()
+            return
         }
         do {
             let script = try AISubscriptionAuth.makeSignInScript(for: provider)
@@ -287,6 +315,40 @@ struct AIWriterPicker: View {
         Task {
             try? await Task.sleep(for: .seconds(1))
             launching = nil
+        }
+    }
+
+    private func signInGeminiWithGoogle() {
+        let auth = model.googleGeminiAuth
+        geminiOAuthTask?.cancel()
+        geminiOAuthTask = Task {
+            do {
+                let email = try await auth.signIn { progress in
+                    Task { @MainActor in
+                        if case .openingBrowser(let url) = progress,
+                           url.scheme == "https", url.host == "accounts.google.com" {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+                await MainActor.run {
+                    launching = nil
+                    geminiOAuthTask = nil
+                    statuses[.gemini] = .connected(detail: email)
+                    model.showToast("Connected Google Gemini (\(email)).")
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    launching = nil
+                    geminiOAuthTask = nil
+                }
+            } catch {
+                await MainActor.run {
+                    launching = nil
+                    geminiOAuthTask = nil
+                    model.showToast("Couldn't connect Google Gemini: \(error.localizedDescription)")
+                }
+            }
         }
     }
 }

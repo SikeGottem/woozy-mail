@@ -1,6 +1,13 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.14.1
+
+One-click **Continue with Google** sign-in for Google Gemini AI — no API key pasting or CLI/Terminal setup needed.
+
+- **Seamless Google Gemini login in Settings → Writing:** Replaced the upfront "Paste API key" prompt on the **Google Gemini** card with a 1-click **Continue with Google** browser OAuth button (PKCE + Keychain token storage + automatic 401 refresh). An optional collapsed disclosure still lets power users paste a Google AI Studio API key if preferred.
+- **Unified Gemini subscription & writer picker:** Clicking **Continue with Google** on the Gemini row in **Settings → Writing** or First-Time Setup now signs in directly via browser OAuth with zero Terminal popups or CLI install required, and powers both scanning and reply drafting via direct HTTPS.
+
 ## 0.14.0
 
 Rock-solid AI connection visibility (zero silent fallbacks), native Jev System 1 auto-sorting + free user-reliant alternatives (Groq Free, Gemini Free, Ollama Local), real sent-mail voice matching for smarter replies, and native Google OAuth + Gmail/Calendar REST API support.

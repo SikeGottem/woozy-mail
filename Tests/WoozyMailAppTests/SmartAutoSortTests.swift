@@ -68,5 +68,10 @@ import WoozyMailCore
         let uncertainRow = InboxRow(thread: thread, account: account, brief: uncertainBrief)
         let grouped = groupRows([uncertainRow], smartAutoSort: true)
         #expect(grouped.bulk.isEmpty && grouped.fyi.count == 1, "low-confidence noise (< 0.80) stays visible instead of being buried")
+
+        // Even if a small model mis-tags a low-importance promo as needsYou, Smart Auto-Sort folds it into bulk unless starred.
+        let mislabeledPromo = row(id: "aliexpress-promo", kind: .needsYou, label: .promo, importance: .low)
+        let folded = groupRows([mislabeledPromo], smartAutoSort: true)
+        #expect(folded.need.isEmpty && folded.bulk.map(\.thread.id) == ["aliexpress-promo"])
     }
 }

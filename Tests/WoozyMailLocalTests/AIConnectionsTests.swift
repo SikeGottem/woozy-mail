@@ -228,4 +228,31 @@ private final class StubFallbackEngine: BriefEngine, @unchecked Sendable {
         #expect(health.state(for: "groq")?.isBroken == true)
         #expect(health.activeAlert?.providerName == "Groq (Fast Free)")
     }
+
+    @Test func geminiWorksWithGoogleOAuthBearerTokenAndRefreshesOn401() async throws {
+        let transport = StubAITransport { req in
+            let auth = req.value(forHTTPHeaderField: "Authorization") ?? ""
+            #expect(req.value(forHTTPHeaderField: "x-goog-api-key") == nil, "OAuth requests must not mix API key header")
+            if auth == "Bearer stale-token" {
+                return (401, #"{"error":{"message":"Invalid Credentials"}}"#)
+            }
+            #expect(auth == "Bearer fresh-token")
+            return (200, #"{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}"#)
+        }
+        let oauth = GeminiOAuthSession(
+            signedInEmail: { "ethan@gmail.com" },
+            accessToken: { "stale-token" },
+            refreshToken: { failed in
+                #expect(failed == "stale-token")
+                return "fresh-token"
+            }
+        )
+        let conn = AIConnection(kind: .gemini, enabled: true)
+        let engine = HTTPBriefEngine(connection: conn, apiKey: { nil }, geminiOAuth: oauth, transport: transport, now: { self.today })
+
+        #expect(await engine.status() == .ready, "Gemini OAuth sign-in must be ready without an API key")
+        let result = try await engine.testConnection()
+        #expect(result.reply == "OK")
+        #expect(transport.requests.count == 2)
+    }
 }

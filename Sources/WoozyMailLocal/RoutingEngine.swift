@@ -8,6 +8,7 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
     private let fallback: BriefEngine
     public let configStore: AIConfigStore
     public let keyStore: AIKeyStore
+    private let geminiOAuth: GeminiOAuthSession?
     private let transport: AIHTTPTransport
     private let health: AIConnectionHealth
     private let now: @Sendable () -> Date
@@ -18,6 +19,7 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
         fallback: BriefEngine,
         configStore: AIConfigStore,
         keyStore: AIKeyStore,
+        geminiOAuth: GeminiOAuthSession? = nil,
         transport: AIHTTPTransport = SecureAIHTTPTransport(),
         health: AIConnectionHealth = .shared,
         now: @escaping @Sendable () -> Date = { Date() }
@@ -25,6 +27,7 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
         self.fallback = fallback
         self.configStore = configStore
         self.keyStore = keyStore
+        self.geminiOAuth = geminiOAuth
         self.transport = transport
         self.health = health
         self.now = now
@@ -38,6 +41,7 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
             let created = HTTPBriefEngine(
                 connection: connection,
                 apiKey: { try? store.apiKey(for: id) },
+                geminiOAuth: connection.kind == .gemini ? self.geminiOAuth : nil,
                 transport: self.transport,
                 now: self.now
             )

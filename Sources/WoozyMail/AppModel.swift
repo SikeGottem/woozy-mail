@@ -5,6 +5,7 @@ import Network
 import Observation
 import WoozyMailCalendar
 import WoozyMailCore
+import WoozyMailGmail
 import WoozyMailLocal
 
 @MainActor
@@ -675,6 +676,8 @@ final class AppModel {
     /// Direct HTTP / local AI connections & Keychain keys shared live with Settings and RoutingEngine.
     @ObservationIgnored let aiConfig: AIConfigStore
     @ObservationIgnored let aiKeys: AIKeyStore
+    @ObservationIgnored let googleGeminiAuth: GoogleAuth
+    @ObservationIgnored let geminiOAuth: GeminiOAuthSession
     /// Bumped whenever Settings edits AI routing or Smart Auto-Sort so inbox grouping refreshes immediately.
     var aiConfigRevision = 0 { didSet { allGroupsVersion += 1; groupsVersion += 1 } }
     /// Live warning surfaced when a chosen AI provider fails or falls back to the tiny on-device model.
@@ -903,6 +906,9 @@ final class AppModel {
         let launching = service as? LaunchingMailService
         self.aiConfig = launching?.aiConfig ?? AIConfigStore()
         self.aiKeys = launching?.aiKeys ?? InMemoryAIKeyStore()
+        let fallbackGeminiAuth = GoogleAuth(resolveClient: { nil }, scopes: GoogleAuth.geminiScopes, http: RefusingGoogleHTTP(), store: InMemoryGoogleTokenStore())
+        self.googleGeminiAuth = launching?.googleGeminiAuth ?? fallbackGeminiAuth
+        self.geminiOAuth = launching?.geminiOAuth ?? MailAccounts.geminiOAuthSession(auth: fallbackGeminiAuth, tokenStore: InMemoryGoogleTokenStore())
         self.aiHealthAlert = AIConnectionHealth.shared.activeAlert
         self.handledStore = handled
         self.handledMarks = handled?.load() ?? [:]

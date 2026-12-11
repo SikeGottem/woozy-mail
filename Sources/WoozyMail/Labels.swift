@@ -321,7 +321,14 @@ func groupRows(_ rows: [InboxRow], smartAutoSort: Bool = true) -> InboxGroups {
         let brief = freshBrief(row)
         switch brief?.kind {
         // Marked as handled by hand: still in the inbox, now just for reading, until someone writes again.
-        case .needsYou: if row.isHandled { groups.fyi.append(row) } else { groups.need.append(row) }
+        case .needsYou:
+            if smartAutoSort, !row.thread.isStarred, brief?.label == .promo, brief?.importance == .low {
+                groups.bulk.append(row)
+            } else if row.isHandled {
+                groups.fyi.append(row)
+            } else {
+                groups.need.append(row)
+            }
         case .fyi:
             // Smart Auto-Sort: fold low-importance promos/cold outreach that slipped past bulk headers
             // into "Everything else", unless starred. When calibrated noiseConfidence is provided (e.g. Jev),

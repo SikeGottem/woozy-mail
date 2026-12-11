@@ -44,10 +44,28 @@ public final class SecureAIHTTPTransport: NSObject, AIHTTPTransport, URLSessionT
     }
 }
 
-/// One direct-API or local-HTTP `BriefEngine` backed by an `AIConnection` and an optional API key.
+/// Async OAuth Bearer token provider for Google Gemini so users can sign in with "Continue with Google" instead of pasting an API key.
+public struct GeminiOAuthSession: Sendable {
+    public var signedInEmail: @Sendable () -> String?
+    public var accessToken: @Sendable () async throws -> String?
+    public var refreshToken: @Sendable (_ failedToken: String) async throws -> String?
+
+    public init(
+        signedInEmail: @escaping @Sendable () -> String?,
+        accessToken: @escaping @Sendable () async throws -> String?,
+        refreshToken: @escaping @Sendable (_ failedToken: String) async throws -> String?
+    ) {
+        self.signedInEmail = signedInEmail
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+    }
+}
+
+/// One direct-API or local-HTTP `BriefEngine` backed by an `AIConnection` and an optional API key (or Google OAuth session for Gemini).
 public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
     public let connection: AIConnection
     private let apiKeyProvider: @Sendable () -> String?
+    private let geminiOAuth: GeminiOAuthSession?
     private let transport: AIHTTPTransport
     private let now: @Sendable () -> Date
     private let gate: CallGate
@@ -61,12 +79,14 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
     public init(
         connection: AIConnection,
         apiKey: @escaping @Sendable () -> String?,
+        geminiOAuth: GeminiOAuthSession? = nil,
         transport: AIHTTPTransport = SecureAIHTTPTransport(),
         now: @escaping @Sendable () -> Date = { Date() },
         retryDelay: Duration = .milliseconds(250)
     ) {
         self.connection = connection
         self.apiKeyProvider = apiKey
+        self.geminiOAuth = geminiOAuth
         self.transport = transport
         self.now = now
         self.retryDelay = retryDelay
@@ -80,7 +100,15 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         guard AIConnection.validatedBaseURL(connection.effectiveBaseURL) != nil else {
             return .failing(message: "\(connection.name) needs a valid HTTPS (or localhost) endpoint URL.")
         }
-        if connection.kind.requiresAPIKey, (apiKeyProvider() ?? "").isEmpty {
+        let hasKey = !(apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        if connection.kind == .gemini {
+            let hasOAuth = (geminiOAuth?.signedInEmail()?.isEmpty == false)
+            if !hasKey && !hasOAuth {
+                return .failing(message: "Sign in with Google for Google Gemini in Settings → Writing.")
+            }
+            return .ready
+        }
+        if connection.kind.requiresAPIKey, !hasKey {
             return .failing(message: "Add your \(connection.name) API key in Settings → Writing.")
         }
         return .ready
@@ -322,13 +350,22 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             throw MailError("\(connection.name) has an invalid endpoint URL (remote endpoints must use HTTPS).")
         }
         let key = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if connection.kind.requiresAPIKey, (key ?? "").isEmpty {
+        var oauthToken: String? = nil
+        if connection.kind == .gemini {
+            if (key ?? "").isEmpty {
+                oauthToken = try await geminiOAuth?.accessToken()
+                if (oauthToken ?? "").isEmpty {
+                    throw MailError("Sign in with Google for Google Gemini in Settings → Writing.")
+                }
+            }
+        } else if connection.kind.requiresAPIKey, (key ?? "").isEmpty {
             throw MailError("Add your \(connection.name) API key in Settings → Writing.")
         }
 
-        let request = try buildRequest(
+        var request = try buildRequest(
             base: base,
             key: key,
+            bearerToken: oauthToken,
             model: model,
             system: system,
             user: user,
@@ -337,20 +374,53 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             temperature: temperature
         )
 
-        let data: Data
-        let response: HTTPURLResponse
-        do {
-            (data, response) = try await transport.send(request)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
-        } catch {
-            throw RetryableHTTPError(message: "Could not reach \(connection.name): \(error.localizedDescription)")
+        func dispatch(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            do {
+                return try await transport.send(req)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch {
+                throw RetryableHTTPError(message: "Could not reach \(connection.name): \(error.localizedDescription)")
+            }
+        }
+
+        var (data, response) = try await dispatch(request)
+
+        // If Gemini OAuth access token expired mid-flight, refresh once and retry seamlessly.
+        if connection.kind == .gemini, response.statusCode == 401, let failedToken = oauthToken, let geminiOAuth {
+            if let refreshed = try await geminiOAuth.refreshToken(failedToken), !refreshed.isEmpty {
+                oauthToken = refreshed
+                request = try buildRequest(
+                    base: base,
+                    key: nil,
+                    bearerToken: refreshed,
+                    model: model,
+                    system: system,
+                    user: user,
+                    expectJSON: expectJSON,
+                    maxTokens: maxTokens,
+                    temperature: temperature
+                )
+                (data, response) = try await dispatch(request)
+            }
         }
 
         let status = response.statusCode
         if status == 401 || status == 403 {
+            let detail = Self.extractErrorMessage(from: data) ?? ""
+            if connection.kind == .gemini && oauthToken != nil {
+                if detail.localizedCaseInsensitiveContains("has not been used in project")
+                    || detail.localizedCaseInsensitiveContains("is disabled")
+                    || detail.localizedCaseInsensitiveContains("SERVICE_DISABLED") {
+                    throw MailError("Enable the Generative Language API once in Google Cloud Console for your Google OAuth project, then try again.")
+                }
+                if status == 401 {
+                    throw MailError("Your Google Gemini sign-in expired. Click Continue with Google in Settings → Writing to reconnect.")
+                }
+                throw MailError(detail.isEmpty ? "Google Gemini denied access (HTTP \(status))." : "Google Gemini: \(detail)")
+            }
             throw MailError("\(connection.name) rejected your API key (HTTP \(status)). Check it in Settings → Writing.")
         }
         if status == 429 || status == 500 || status == 502 || status == 503 || status == 504 {
@@ -372,6 +442,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
     func buildRequest(
         base: URL,
         key: String?,
+        bearerToken: String? = nil,
         model: String,
         system: String,
         user: String,
@@ -381,7 +452,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
     ) throws -> URLRequest {
         switch connection.kind {
         case .gemini:
-            // API key is sent strictly via `x-goog-api-key` header (never in the URL query string).
+            // Uses OAuth Bearer token ("Continue with Google") or optional `x-goog-api-key` header (never in the URL query string).
             let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
             guard let url = URL(string: "\(base.absoluteString)/models/\(encodedModel):generateContent") else {
                 throw MailError("Invalid Gemini model name: \(model)")
@@ -389,7 +460,11 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            if let key, !key.isEmpty { req.setValue(key, forHTTPHeaderField: "x-goog-api-key") }
+            if let bearerToken, !bearerToken.isEmpty {
+                req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+            } else if let key, !key.isEmpty {
+                req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            }
             var genConfig: [String: Any] = [
                 "maxOutputTokens": maxTokens,
                 "temperature": temperature,

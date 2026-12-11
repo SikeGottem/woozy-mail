@@ -131,13 +131,15 @@ package enum BriefValidator {
 
         let label = (object["label"] as? String).flatMap { BriefLabel(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
         let importance = (object["importance"] as? String).flatMap { BriefImportance(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+        // Deterministic guardrail: a low-importance promotional email never requires a human reply.
+        let effectiveKind: BriefKind = (label == .promo && importance == .low) ? .fyi : kind
 
         return ValidatedBrief(
-            kind: kind,
+            kind: effectiveKind,
             ask: ask,
             want: want,
             deadline: deadline(object["deadline"], payload: payload, today: today, repair: repairDates),
-            directions: kind == .fyi ? [] : directions(object["directions"]),
+            directions: effectiveKind == .fyi ? [] : directions(object["directions"]),
             task: task,
             event: event(object["event"], payload: payload, today: today, repair: repairDates),
             label: label,

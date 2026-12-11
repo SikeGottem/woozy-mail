@@ -33,7 +33,7 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
 
     public var tagline: String {
         switch self {
-        case .gemini: "Free tier · 1M context · great scanner"
+        case .gemini: "Continue with Google · 1M context · fast scanner"
         case .groq: "Free tier · ~150ms Jev-like speed"
         case .jev: "System 1 sorter · $0.042/1M · calibrated"
         case .openAI: "Fast nano/mini scanning & crisp replies"
@@ -46,7 +46,8 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
 
     public var costBadge: String {
         switch self {
-        case .gemini, .groq: "Free tier"
+        case .gemini: "Google login"
+        case .groq: "Free tier"
         case .ollama: "$0 Local"
         case .jev: "$0.04/1M"
         case .openRouter: "Free + paid"

@@ -1,6 +1,8 @@
 // Visual Settings card for connecting direct/local AI models (Gemini, OpenAI, Anthropic API, OpenRouter, Ollama, Custom/Antigravity proxy), splitting fast scanning vs reply writing, and toggling Smart Auto-Sort and Cross-Thread Context.
+import AppKit
 import SwiftUI
 import WoozyMailCore
+import WoozyMailGmail
 import WoozyMailLocal
 
 struct SettingsAIConnectionsCard: View {
@@ -18,6 +20,11 @@ struct SettingsAIConnectionsCard: View {
     @State private var saveError: String?
     @State private var rescanning: Bool = false
     @State private var healthStates: [String: AIProviderHealthState] = [:]
+    @State private var geminiGoogleEmail: String? = nil
+    @State private var geminiSigningIn: Bool = false
+    @State private var geminiSignInPage: URL? = nil
+    @State private var geminiSignInTask: Task<Void, Never>? = nil
+    @State private var showGeminiAPIKeyFallback: Bool = false
 
     private enum TestOutcome: Equatable {
         case ok(latencyMs: Int, model: String)
@@ -61,6 +68,12 @@ struct SettingsAIConnectionsCard: View {
         .onAppear {
             loadConfig()
             healthStates = AIConnectionHealth.shared.allStates
+            refreshGeminiOAuthStatus()
+        }
+        .onDisappear {
+            geminiSignInTask?.cancel()
+            geminiSignInTask = nil
+            geminiSigningIn = false
         }
         .onReceive(NotificationCenter.default.publisher(for: AIConnectionHealth.didChangeNotification)) { _ in
             healthStates = AIConnectionHealth.shared.allStates
@@ -372,7 +385,11 @@ struct SettingsAIConnectionsCard: View {
             if conn.kind == .ollama || conn.kind == .customOpenAI || conn.kind == .openRouter || conn.kind == .jev || !conn.baseURL.isEmpty {
                 endpointSection(at: index, conn: conn)
             }
-            apiKeySection(conn: conn)
+            if conn.kind == .gemini {
+                geminiGoogleSignInSection(at: index, conn: conn)
+            } else {
+                apiKeySection(conn: conn)
+            }
             editorActionsSection(at: index, conn: conn)
             editorStatusSection
         }
@@ -469,6 +486,76 @@ struct SettingsAIConnectionsCard: View {
             ))
             .textFieldStyle(.roundedBorder)
             .font(.system(size: 12, design: .monospaced))
+        }
+    }
+
+    private func geminiGoogleSignInSection(at index: Int, conn: AIConnection) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(spacing: Space.s) {
+                Text("Google account")
+                    .type(.small, .semibold, role: .label)
+                    .foregroundStyle(ink.secondary)
+                if let email = geminiGoogleEmail {
+                    SettingsBadgePill("Signed in · \(email)", icon: "checkmark.circle.fill", tone: .green)
+                }
+            }
+
+            if geminiSigningIn {
+                HStack(spacing: Space.s) {
+                    MailButton(title: "Waiting for Google…", role: .primary, size: .compact, busy: true) {}
+                        .disabled(true)
+                    if let page = geminiSignInPage {
+                        TextButton(title: "Reopen browser", tone: .accent, leaves: true, size: .compact) {
+                            NSWorkspace.shared.open(page)
+                        }
+                    }
+                    TextButton(title: "Cancel", tone: .quiet, size: .compact) {
+                        geminiSignInTask?.cancel()
+                        geminiSignInTask = nil
+                        geminiSigningIn = false
+                        geminiSignInPage = nil
+                    }
+                }
+                Text("Finish signing in to Google in your browser, then come back here.")
+                    .type(.tiny)
+                    .foregroundStyle(ink.secondary)
+            } else if geminiGoogleEmail != nil {
+                HStack(spacing: Space.s) {
+                    TextButton(title: "Switch Google account", tone: .accent, size: .compact) {
+                        signInWithGoogleForGemini(at: index)
+                    }
+                    .disabled(isSnapshot)
+                    TextButton(title: "Sign out", tone: .quiet, size: .compact) {
+                        signOutOfGoogleGemini()
+                    }
+                    .disabled(isSnapshot)
+                }
+            } else {
+                HStack(spacing: Space.s) {
+                    MailButton(
+                        title: "Continue with Google",
+                        icon: "g.circle.fill",
+                        role: .primary,
+                        size: .compact,
+                        help: "Sign in with your Google account to use Gemini — no API key needed"
+                    ) {
+                        signInWithGoogleForGemini(at: index)
+                    }
+                    .disabled(isSnapshot)
+                }
+                Text("Sign in with Google directly in your browser — no API key needed.")
+                    .type(.tiny)
+                    .foregroundStyle(ink.secondary)
+            }
+
+            DisclosureGroup(isExpanded: $showGeminiAPIKeyFallback) {
+                apiKeySection(conn: conn)
+                    .padding(.top, Space.xs)
+            } label: {
+                Text(hasStoredKey ? "API key saved in Keychain (optional override)" : "Or use a Google AI Studio API key instead (optional)")
+                    .type(.tiny, .medium)
+                    .foregroundStyle(ink.secondary)
+            }
         }
     }
 
@@ -636,9 +723,10 @@ struct SettingsAIConnectionsCard: View {
 
         let conn = config.connections[index]
         let keyStore = model.aiKeys
+        let geminiOAuth = conn.kind == .gemini ? model.geminiOAuth : nil
         testing = true
         Task {
-            let engine = HTTPBriefEngine(connection: conn, apiKey: { try? keyStore.apiKey(for: conn.id) })
+            let engine = HTTPBriefEngine(connection: conn, apiKey: { try? keyStore.apiKey(for: conn.id) }, geminiOAuth: geminiOAuth)
             do {
                 let outcome = try await engine.testConnection(useWriterModel: false)
                 await MainActor.run {
@@ -650,6 +738,71 @@ struct SettingsAIConnectionsCard: View {
                     testing = false
                     testResult = .failed(error.localizedDescription)
                 }
+            }
+        }
+    }
+
+    private func refreshGeminiOAuthStatus() {
+        Task {
+            let email = await model.googleGeminiAuth.primarySignedInEmail()
+            await MainActor.run {
+                geminiGoogleEmail = email
+            }
+        }
+    }
+
+    private func signInWithGoogleForGemini(at index: Int) {
+        saveError = nil
+        testResult = nil
+        geminiSigningIn = true
+        geminiSignInPage = nil
+        let auth = model.googleGeminiAuth
+        geminiSignInTask?.cancel()
+        geminiSignInTask = Task {
+            do {
+                let email = try await auth.signIn { progress in
+                    Task { @MainActor in
+                        if case .openingBrowser(let url) = progress {
+                            geminiSignInPage = url
+                            if url.scheme == "https", url.host == "accounts.google.com" {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
+                }
+                await MainActor.run {
+                    geminiGoogleEmail = email
+                    geminiSigningIn = false
+                    geminiSignInPage = nil
+                    geminiSignInTask = nil
+                    config.connections[index].enabled = true
+                    persistConfig()
+                    saveAndTest(at: index)
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    geminiSigningIn = false
+                    geminiSignInPage = nil
+                    geminiSignInTask = nil
+                }
+            } catch {
+                await MainActor.run {
+                    geminiSigningIn = false
+                    geminiSignInPage = nil
+                    geminiSignInTask = nil
+                    testResult = .failed(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func signOutOfGoogleGemini() {
+        let auth = model.googleGeminiAuth
+        Task {
+            try? await auth.signOutAll()
+            await MainActor.run {
+                geminiGoogleEmail = nil
+                testResult = nil
             }
         }
     }
