@@ -22,7 +22,8 @@ final class SMTPClient: @unchecked Sendable {
     /// Connects, secures and signs in. Anything that fails here is before a message was handed over.
     static func connect(_ settings: ServerSettings, password: Secret, timeout: TimeInterval = 60, trust: TrustPolicy = .system) async throws -> SMTPClient {
         guard settings.isUsable else { throw MailError("The SMTP server settings are incomplete.") }
-        let connection = SecureConnection(host: settings.host, port: settings.port, security: settings.security, timeout: timeout, trust: trust)
+        let connection = SecureConnection(host: settings.host, port: settings.port, security: settings.security, timeout: timeout, trust: trust,
+                                          resourceTimeout: max(timeout * 20, 600))
         let client = SMTPClient(settings: settings, connection: connection)
         do {
             try await client.open()
@@ -139,13 +140,46 @@ final class SMTPClient: @unchecked Sendable {
 
     // MARK: Wire
 
-    /// Lines starting with "." get another "."; bare CR or LF become CRLF.
+    /// Lines starting with "." get another "."; bare CR or LF become CRLF; trailing empty lines are dropped.
     static func dotStuffed(_ message: Data) -> Data {
-        let text = String(decoding: message, as: UTF8.self)
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
-        var body = lines.map { $0.hasPrefix(".") ? "." + $0 : $0 }
-        while body.last == "" { body.removeLast() }
-        return Data(body.joined(separator: "\r\n").utf8)
+        message.withUnsafeBytes { raw -> Data in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return Data() }
+            var end = raw.count
+            while end > 0 && (base[end - 1] == 13 || base[end - 1] == 10) {
+                end -= 1
+            }
+            guard end > 0 else { return Data() }
+            var out = Data()
+            out.reserveCapacity(end + (end / 64) + 16)
+            let dot = UInt8(ascii: ".")
+            let crlf: [UInt8] = [13, 10]
+            var i = 0
+            var lineStart = true
+            while i < end {
+                if lineStart && base[i] == dot {
+                    out.append(dot)
+                }
+                let runStart = i
+                while i < end && base[i] != 13 && base[i] != 10 {
+                    i += 1
+                }
+                if i > runStart {
+                    out.append(base + runStart, count: i - runStart)
+                }
+                if i < end {
+                    out.append(contentsOf: crlf)
+                    if base[i] == 13 && i + 1 < end && base[i + 1] == 10 {
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                    lineStart = true
+                } else {
+                    lineStart = false
+                }
+            }
+            return out
+        }
     }
 
     static func isPlainAddress(_ address: String) -> Bool {

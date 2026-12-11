@@ -32,11 +32,15 @@ public struct PreferredEngine: BriefEngine {
     }
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try Task.checkCancellation()
         guard await local.status() == .ready else { return try await claude.brief(for: thread, account: account, today: today) }
         do {
             return try await local.brief(for: thread, account: account, today: today)
         } catch {
-            // The small model gave up on this one (too long, another language, declined). Claude reads it if it can.
+            if error is CancellationError || Task.isCancelled { throw error }
+            // If the local engine itself tripped unhealthy (e.g. repeated timeouts or missing assets), don't cascade every
+            // inbox thread onto Claude. Only fall back for per-email limitations while local remains healthy.
+            guard await local.status() == .ready else { throw error }
             guard await claude.status() == .ready else { throw error }
             return try await claude.brief(for: thread, account: account, today: today)
         }
@@ -47,6 +51,7 @@ public struct PreferredEngine: BriefEngine {
     }
 
     public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
+        try Task.checkCancellation()
         if await claudeWrites() {
             do {
                 return try await claude.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
@@ -63,6 +68,7 @@ public struct PreferredEngine: BriefEngine {
     }
 
     public func adjust(draft: String, instruction: String, for thread: MailThread, voice: VoiceProfile) async throws -> String {
+        try Task.checkCancellation()
         if await claudeWrites() {
             do {
                 return try await claude.adjust(draft: draft, instruction: instruction, for: thread, voice: voice)
@@ -77,6 +83,7 @@ public struct PreferredEngine: BriefEngine {
     }
 
     public func compose(to name: String, subject: String, direction: String, known: Bool, voice: VoiceProfile) async throws -> String {
+        try Task.checkCancellation()
         if await claudeWrites() {
             do {
                 return try await claude.compose(to: name, subject: subject, direction: direction, known: known, voice: voice)

@@ -107,8 +107,10 @@ struct URLSessionPageFetcher: PageFetching {
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
     var timeout: TimeInterval
+    var protocolClasses: [AnyClass]? = nil
 
     func fetch(_ url: URL, byteLimit: Int) async throws -> PageResponse {
+        try Task.checkCancellation()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
@@ -126,7 +128,8 @@ struct URLSessionPageFetcher: PageFetching {
             "Accept": "text/html,application/xhtml+xml;q=0.9",
             "Accept-Language": "en",
         ]
-        let delegate = LockedDownDelegate()
+        if let protocolClasses { configuration.protocolClasses = protocolClasses }
+        let delegate = BoundedPageDelegate(byteLimit: max(0, byteLimit))
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         // The session holds its delegate until it is invalidated, so it is always invalidated here.
         defer { session.invalidateAndCancel() }
@@ -136,41 +139,166 @@ struct URLSessionPageFetcher: PageFetching {
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
 
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw MailError("The page could not be reached.") }
-        var headers: [String: String] = [:]
-        for (key, value) in http.allHeaderFields {
-            if let key = key as? String, let value = value as? String { headers[key.lowercased()] = value }
+        let task = session.dataTask(with: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.start(task: task, continuation: continuation)
+            }
+        } onCancel: {
+            delegate.cancel()
         }
-        // A redirect, an error or anything that is not a web page is answered from its headers alone; its body is never read.
-        guard (200...299).contains(http.statusCode), PageContentType.isWebPage(headers["content-type"]) else {
-            bytes.task.cancel()
-            return PageResponse(status: http.statusCode, headers: headers, url: http.url)
-        }
-        // Counted after decompression, so a small compressed body cannot swell past the limit.
-        var body = Data()
-        body.reserveCapacity(min(byteLimit, 256 * 1024))
-        for try await byte in bytes {
-            body.append(byte)
-            if body.count >= byteLimit { break }
-        }
-        bytes.task.cancel()
-        return PageResponse(status: http.statusCode, headers: headers, body: body, url: http.url)
     }
 }
 
-/// Refuses to follow redirects and answers no login prompt. Only the server's TLS certificate check is left to the system.
-private final class LockedDownDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest) async -> URLRequest? {
-        nil
+/// Accumulates response body chunks up to `byteLimit`, refuses redirects and login prompts, and cancels the task as soon
+/// as headers reject the response or the byte cap is reached. Only the server's TLS certificate check is left to the system.
+private final class BoundedPageDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let byteLimit: Int
+    private var continuation: CheckedContinuation<PageResponse, Error>?
+    private var task: URLSessionDataTask?
+    private var response: HTTPURLResponse?
+    private var headers: [String: String] = [:]
+    private var body = Data()
+    private var finished = false
+    private var early: Result<PageResponse, Error>?
+
+    init(byteLimit: Int) {
+        self.byteLimit = byteLimit
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge) async
-        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            return (.performDefaultHandling, nil)
+    func start(task: URLSessionDataTask, continuation: CheckedContinuation<PageResponse, Error>) {
+        let immediate: Result<PageResponse, Error>? = lock.withLock {
+            if let early { return early }
+            if Task.isCancelled {
+                finished = true
+                return .failure(CancellationError())
+            }
+            self.task = task
+            self.continuation = continuation
+            return nil
         }
-        return (.cancelAuthenticationChallenge, nil)
+        if let immediate {
+            task.cancel()
+            continuation.resume(with: immediate)
+        } else {
+            task.resume()
+        }
+    }
+
+    func cancel() {
+        let (waiting, active): (CheckedContinuation<PageResponse, Error>?, URLSessionDataTask?) = lock.withLock {
+            guard !finished else { return (nil, nil) }
+            finished = true
+            let w = continuation
+            let t = task
+            continuation = nil
+            task = nil
+            if w == nil { early = .failure(CancellationError()) }
+            return (w, t)
+        }
+        active?.cancel()
+        waiting?.resume(throwing: CancellationError())
+    }
+
+    private func finish(_ result: Result<PageResponse, Error>, cancelTask: Bool = false) {
+        let (waiting, active): (CheckedContinuation<PageResponse, Error>?, URLSessionDataTask?) = lock.withLock {
+            guard !finished else { return (nil, nil) }
+            finished = true
+            let w = continuation
+            let t = cancelTask ? task : nil
+            continuation = nil
+            task = nil
+            if w == nil { early = result }
+            return (w, t)
+        }
+        active?.cancel()
+        waiting?.resume(with: result)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        // Never follow redirects automatically: return the 3xx headers immediately without reading its body.
+        let lowerHeaders = Self.lowercaseHeaders(from: response)
+        finish(.success(PageResponse(status: response.statusCode, headers: lowerHeaders, url: response.url)), cancelTask: true)
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            completionHandler(.performDefaultHandling, nil)
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse else {
+            finish(.failure(MailError("The page could not be reached.")))
+            completionHandler(.cancel)
+            return
+        }
+        let lowerHeaders = Self.lowercaseHeaders(from: http)
+        // A redirect, an error or anything that is not a web page is answered from its headers alone; its body is never read.
+        guard (200...299).contains(http.statusCode), PageContentType.isWebPage(lowerHeaders["content-type"]) else {
+            finish(.success(PageResponse(status: http.statusCode, headers: lowerHeaders, url: http.url)))
+            completionHandler(.cancel)
+            return
+        }
+        guard byteLimit > 0 else {
+            finish(.success(PageResponse(status: http.statusCode, headers: lowerHeaders, body: Data(), url: http.url)))
+            completionHandler(.cancel)
+            return
+        }
+        let alreadyDone = lock.withLock { () -> Bool in
+            if finished { return true }
+            self.response = http
+            self.headers = lowerHeaders
+            self.body.reserveCapacity(min(byteLimit, 256 * 1024))
+            return false
+        }
+        completionHandler(alreadyDone ? .cancel : .allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        // Counted after decompression, so a small compressed body cannot swell past the limit.
+        let reachedLimit: PageResponse? = lock.withLock {
+            guard !finished, let http = response else { return nil }
+            let remaining = byteLimit - body.count
+            if remaining > 0 {
+                if data.count <= remaining {
+                    body.append(data)
+                } else {
+                    body.append(data.prefix(remaining))
+                }
+            }
+            if body.count >= byteLimit {
+                return PageResponse(status: http.statusCode, headers: headers, body: body, url: http.url)
+            }
+            return nil
+        }
+        if let reachedLimit {
+            finish(.success(reachedLimit), cancelTask: true)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let outcome: Result<PageResponse, Error>? = lock.withLock {
+            guard !finished else { return nil }
+            if let error { return .failure(error) }
+            guard let http = response else { return .failure(MailError("The page could not be reached.")) }
+            return .success(PageResponse(status: http.statusCode, headers: headers, body: body, url: http.url))
+        }
+        if let outcome { finish(outcome) }
+    }
+
+    private static func lowercaseHeaders(from response: HTTPURLResponse) -> [String: String] {
+        var lowerHeaders: [String: String] = [:]
+        for (key, value) in response.allHeaderFields {
+            if let key = key as? String, let value = value as? String { lowerHeaders[key.lowercased()] = value }
+        }
+        return lowerHeaders
     }
 }

@@ -42,6 +42,7 @@ final class IMAPClient: @unchecked Sendable {
     private(set) var capabilities: Set<String> = []
     private var tag = 0
     private var selected: (name: String, readOnly: Bool, info: MailboxInfo)?
+    var selectedMailbox: String? { selected?.name }
     /// True when the server's greeting said the session is already signed in (PREAUTH over TLS).
     private var preauthenticated = false
 
@@ -95,7 +96,10 @@ final class IMAPClient: @unchecked Sendable {
     private func open() async throws {
         var budget = Self.plainLimits.bytes
         var discard = 0
-        guard let greeting = try await connection.within(connection.timeout, { try await readResponse(budget: &budget, discard: &discard) }) else {
+        var budgetExceeded = false
+        guard let greeting = try await connection.within(connection.timeout, {
+            try await readResponse(budget: &budget, discard: &discard, budgetExceeded: &budgetExceeded)
+        }), !budgetExceeded else {
             connection.close()
             throw TooMuch()
         }
@@ -146,9 +150,15 @@ final class IMAPClient: @unchecked Sendable {
         }
         guard result.status == "OK" else {
             // The server's words are not repeated: some echo what they were sent.
-            throw MailError("\(settings.host) didn't accept the username or app password. Check them, and that IMAP is turned on for the account.")
+            throw MailError("\(settings.host) \(Self.authFailureReason)")
         }
         capabilities = Self.capabilities(in: try await command([.text("CAPABILITY")]))
+    }
+
+    static let authFailureReason = "didn't accept the username or app password. Check them, and that IMAP is turned on for the account."
+
+    static func isAuthFailure(_ error: Error) -> Bool {
+        (error as? MailError)?.message.contains(authFailureReason) == true
     }
 
     private func authenticateWithContinuation(_ token: String) async throws -> CommandResult {
@@ -156,11 +166,15 @@ final class IMAPClient: @unchecked Sendable {
         let label = "W\(tag)"
         var budget = limits.bytes
         var discard = 0
+        var budgetExceeded = false
         var sent = false
         return try await connection.within(commandDeadline) {
         try await connection.write(Data("\(label) AUTHENTICATE PLAIN\r\n".utf8))
         while true {
-            guard let response = try await readResponse(budget: &budget, discard: &discard) else { connection.close(); throw TooMuch() }
+            guard let response = try await readResponse(budget: &budget, discard: &discard, budgetExceeded: &budgetExceeded), !budgetExceeded else {
+                connection.close()
+                throw TooMuch()
+            }
             if response.first == UInt8(ascii: "+") {
                 // The token goes once. A second "+" is a server asking for more than PLAIN needs: cancel the exchange.
                 try await connection.write(Data((sent ? "*" : token).utf8) + Data("\r\n".utf8))
@@ -205,7 +219,7 @@ final class IMAPClient: @unchecked Sendable {
         var discard = Self.discardCap
         // An answer too big or nested too deep is read past and dropped, so the connection stays in step, and the command
         // then fails with that reason: the caller can ask again for less (one message at a time).
-        var tooMuch = false, tooDeep = false
+        var tooMuch = false, tooDeep = false, budgetExceeded = false
         func keep(_ response: Data?, into untagged: inout [UntaggedResponse]) {
             guard let response else { tooMuch = true; return }
             guard untagged.count < limits.untagged else { tooMuch = true; return }
@@ -228,13 +242,19 @@ final class IMAPClient: @unchecked Sendable {
                 if !nonSync {
                     // Wait for the go-ahead; anything else first is either news or a refusal.
                     while true {
-                        guard let response = try await readResponse(budget: &budget, discard: &discard) else { tooMuch = true; continue }
+                        let read = try await readResponse(budget: &budget, discard: &discard, budgetExceeded: &budgetExceeded)
+                        if budgetExceeded { tooMuch = true }
+                        guard let response = read else { tooMuch = true; continue }
                         if response.first == UInt8(ascii: "+") { break }
                         if response.first == UInt8(ascii: "*") { keep(response, into: &untagged); continue }
                         let result = Self.tagged(response, label: label, untagged: untagged)
                         if let result {
                             if throwing { throw IMAPRefusal(command: Self.verb(pieces), status: result.status, text: Self.short(result.text)) }
                             return result
+                        }
+                        if budgetExceeded {
+                            guard response.count <= discard else { connection.close(); throw TooMuch() }
+                            discard -= response.count
                         }
                     }
                 }
@@ -244,7 +264,8 @@ final class IMAPClient: @unchecked Sendable {
         pending.append(Data("\r\n".utf8))
         try await connection.write(pending, beforeTLS: beforeTLS)
         while true {
-            let read = try await readResponse(budget: &budget, discard: &discard)
+            let read = try await readResponse(budget: &budget, discard: &discard, budgetExceeded: &budgetExceeded)
+            if budgetExceeded { tooMuch = true }
             guard let response = read else { keep(nil, into: &untagged); continue }
             if response.first == UInt8(ascii: "*") { keep(response, into: &untagged); continue }
             if response.first == UInt8(ascii: "+") { continue }
@@ -259,6 +280,10 @@ final class IMAPClient: @unchecked Sendable {
                 }
                 return result
             }
+            if budgetExceeded {
+                guard response.count <= discard else { connection.close(); throw TooMuch() }
+                discard -= response.count
+            }
         }
     }
 
@@ -267,28 +292,33 @@ final class IMAPClient: @unchecked Sendable {
     /// The most one exchange may read past and drop to stay in step with the server, before it gives up on the connection.
     static let discardCap = 256_000_000
 
-    /// Nil when, over TLS, the answer was bigger than `budget`: its bytes were read past (up to `discard` in all) and dropped,
-    /// so the next answer starts where it should. Before TLS, or past `discard`, the connection is closed instead.
-    private func readResponse(budget: inout Int, discard: inout Int) async throws -> Data? {
+    /// Nil when, over TLS, an untagged answer pushed past `budget`: its bytes were read past (up to `discard` in all) and
+    /// dropped, so the next answer starts where it should. Tagged completion lines are NEVER swallowed once `budget < 0` so
+    /// `exchange` exits immediately on the tagged response and throws `TooMuch` without stalling. Before TLS, or past `discard`,
+    /// the connection is closed instead.
+    private func readResponse(budget: inout Int, discard: inout Int, budgetExceeded: inout Bool) async throws -> Data? {
         let limits = self.limits
         let secure = connection.isSecure
         var dropped = false
         // Over TLS an overlong line is read past rather than ending the connection; before TLS it ends it.
         func line() async throws -> Data {
             guard secure else { return try await connection.readLine(maxLength: limits.line) }
-            let (text, truncated) = try await connection.readLine(maxLength: limits.line, skipLimit: max(0, discard))
-            if truncated { dropped = true; discard -= limits.line }
+            let (text, truncated, skipped) = try await connection.readLine(maxLength: limits.line, skipLimit: max(0, discard))
+            if truncated { dropped = true; discard -= skipped }
             return text
         }
         var whole = try await line()
+        let isUntagged = whole.first == UInt8(ascii: "*")
+        let isContinuation = whole.first == UInt8(ascii: "+")
         budget -= whole.count
         while let n = Self.trailingLiteral(whole) {
             guard n >= 0 else { connection.close(); throw TooMuch() }
-            if dropped || n > budget {
+            if dropped || budgetExceeded || n > budget {
                 guard secure, n <= discard else { connection.close(); throw TooMuch() }
                 discard -= n
                 try await connection.skip(count: n)
                 dropped = true
+                budgetExceeded = true
                 whole = try await line()
                 continue
             }
@@ -299,9 +329,22 @@ final class IMAPClient: @unchecked Sendable {
             whole.append(rest)
             budget -= n + rest.count
         }
-        if dropped { return nil }
-        guard budget >= 0 else {
+        if dropped {
+            budgetExceeded = true
+            return nil
+        }
+        // Tagged completion lines (and continuations) are returned even after budget < 0 so exchange always terminates cleanly.
+        if !isUntagged && !isContinuation {
+            return whole
+        }
+        if isContinuation {
+            return whole
+        }
+        if budget < 0 || budgetExceeded {
             guard secure else { connection.close(); throw TooMuch() }
+            budgetExceeded = true
+            guard whole.count <= discard else { connection.close(); throw TooMuch() }
+            discard -= whole.count
             return nil
         }
         return whole
@@ -319,7 +362,7 @@ final class IMAPClient: @unchecked Sendable {
     private static func untagged(_ response: Data) throws -> UntaggedResponse {
         let body = response.dropFirst(2)
         let lineEnd = body.firstIndex(of: 13) ?? body.endIndex
-        return UntaggedResponse(values: try IMAPWire.parse(Data(body)), line: String(decoding: body[body.startIndex..<lineEnd], as: UTF8.self))
+        return UntaggedResponse(values: try IMAPWire.parse(body), line: String(decoding: body[body.startIndex..<lineEnd], as: UTF8.self))
     }
 
     private static func tagged(_ response: Data, label: String, untagged: [UntaggedResponse]) -> CommandResult? {

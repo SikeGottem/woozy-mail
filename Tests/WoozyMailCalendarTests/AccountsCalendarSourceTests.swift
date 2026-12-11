@@ -85,4 +85,79 @@ struct AccountsCalendarSourceTests {
         let allBroken = AccountsCalendarSource(accounts: ["a@example.com"]) { FakeAccountCalendar(account: $0, book: book, fails: true) }
         await #expect(throws: MailError.self) { try await allBroken.calendars() }
     }
+
+    @Test func perAccountSourcesAreCachedAcrossReadsAndScopes() async throws {
+        let created = Book()
+        let book = Book()
+        let source = AccountsCalendarSource(accounts: ["a@example.com", "b@example.com", "A@example.com"]) { account in
+            created.add(account)
+            return FakeAccountCalendar(account: account, book: book)
+        }
+        #expect(created.all == ["a@example.com", "b@example.com"])
+
+        let event = CalendarEvent(
+            id: "a@example.com/e1", eventID: "e1", calendarID: "a@example.com", accountEmail: "A@EXAMPLE.COM",
+            title: "Standup", start: from, end: from.addingTimeInterval(3600), isAllDay: false, isRecurring: true,
+            originalStart: "2026-12-01T10:00:00+11:00", seriesID: "s1"
+        )
+        for _ in 0..<20 {
+            _ = source.scopes(for: event)
+        }
+        let calendars = try await source.calendars()
+        _ = try await source.events(in: calendars, from: from, to: from.addingTimeInterval(86_400))
+        _ = try await source.create(EventDraft(title: "Sync", start: from, end: from.addingTimeInterval(3600)), in: calendars[0])
+
+        #expect(created.all == ["a@example.com", "b@example.com"], "make is only called once per unique account during init")
+    }
+
+    @Test func concurrencyIsBoundedAcrossAccountsAndCalendars() async throws {
+        final class Tracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var inFlight = 0
+            private var _peak = 0
+            private var _total = 0
+
+            func enter() {
+                lock.withLock {
+                    inFlight += 1
+                    _total += 1
+                    if inFlight > _peak { _peak = inFlight }
+                }
+            }
+
+            func leave() {
+                lock.withLock { inFlight -= 1 }
+            }
+
+            var peak: Int { lock.withLock { _peak } }
+            var total: Int { lock.withLock { _total } }
+        }
+
+        final class SlowRunner: CommandRunning, @unchecked Sendable {
+            let tracker = Tracker()
+            func run(_ executable: String, _ arguments: [String], stdin: String?, environment: [String: String]?, timeout: TimeInterval) async throws -> ShellResult {
+                tracker.enter()
+                defer { tracker.leave() }
+                try await Task.sleep(for: .milliseconds(25))
+                let calID = arguments.last ?? "cal"
+                let json = #"{"events":[{"id":"e_\#(calID)","summary":"Ev","start":{"dateTime":"2027-01-15T08:00:00Z"},"end":{"dateTime":"2027-01-15T09:00:00Z"}}]}"#
+                return ShellResult(status: 0, stdout: json, stderr: "")
+            }
+        }
+
+        let runner = SlowRunner()
+        let accounts = ["a1@example.com", "a2@example.com", "a3@example.com"]
+        let source = AccountsCalendarSource(accounts: accounts, runner: runner, gogPath: "/fake/gog", maxConcurrentFetches: 4)
+        var calendars: [CalendarInfo] = []
+        for account in accounts {
+            for idx in 1...4 {
+                calendars.append(CalendarInfo(id: "\(account)-cal-\(idx)", accountEmail: account, title: "Cal \(idx)"))
+            }
+        }
+        let events = try await source.events(in: calendars, from: from, to: from.addingTimeInterval(86_400))
+        #expect(runner.tracker.total == 12)
+        #expect(runner.tracker.peak <= 4, "expected at most 4 concurrent gog subprocesses, observed \(runner.tracker.peak)")
+        #expect(runner.tracker.peak >= 2, "expected concurrent execution up to the limit")
+        #expect(events.count == 12)
+    }
 }

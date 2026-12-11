@@ -21,27 +21,46 @@ public final class ClaudeCLIEngine: BriefEngine {
     }
 
     private let runner: CommandRunning
-    private let claudePath: String?
+    private let findClaudePath: @Sendable () -> String?
     private let briefModel: String
     private let draftModel: String
     private let callTimeout: TimeInterval
+    private let retryDelay: Duration
     private let now: @Sendable () -> Date
     private let gate = CallGate(limit: 2)
     private let state = EngineState()
 
     public init(
         runner: CommandRunning = ProcessRunner(),
-        claudePath: String? = ClaudeCLIEngine.defaultClaudePath(),
+        claudePath: String?,
         briefModel: String = ClaudeCLIEngine.defaultBriefModel,
         draftModel: String = ClaudeCLIEngine.defaultDraftModel,
         callTimeout: TimeInterval = 120,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.runner = runner
-        self.claudePath = claudePath
+        self.findClaudePath = { claudePath }
         self.briefModel = briefModel
         self.draftModel = draftModel
         self.callTimeout = callTimeout
+        self.retryDelay = .milliseconds(150)
+        self.now = now
+    }
+
+    public init(
+        runner: CommandRunning = ProcessRunner(),
+        findClaudePath: @escaping @Sendable () -> String? = { ClaudeCLIEngine.defaultClaudePath() },
+        briefModel: String = ClaudeCLIEngine.defaultBriefModel,
+        draftModel: String = ClaudeCLIEngine.defaultDraftModel,
+        callTimeout: TimeInterval = 120,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.runner = runner
+        self.findClaudePath = findClaudePath
+        self.briefModel = briefModel
+        self.draftModel = draftModel
+        self.callTimeout = callTimeout
+        self.retryDelay = .milliseconds(150)
         self.now = now
     }
 
@@ -49,14 +68,12 @@ public final class ClaudeCLIEngine: BriefEngine {
 
     public func status() async -> EngineStatus {
         guard let path = installedPath() else { return .missing }
-        if let cached = await state.cachedStatus(now: now()) { return cached }
-        let probe = await probe(path)
-        return await state.decide(probe: probe, now: now())
+        return await state.resolveStatus(now: now) { [self] in await self.probe(path) }
     }
 
     private func installedPath() -> String? {
-        guard let claudePath, FileManager.default.isExecutableFile(atPath: claudePath) else { return nil }
-        return claudePath
+        guard let path = findClaudePath(), FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        return path
     }
 
     /// `claude auth status --json`: reads the local login, costs no tokens.
@@ -73,17 +90,23 @@ public final class ClaudeCLIEngine: BriefEngine {
     // MARK: Brief
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try Task.checkCancellation()
         guard let newest = thread.lastIncoming ?? thread.lastMessage else { throw MailError("This thread has no messages.") }
         let payload = ThreadPayload(thread)
         let input = Prompts.briefInput(payload, account: account, today: today)
 
         var lastProblem = "Claude's brief could not be read."
-        for _ in 0..<Self.attempts {
+        var lastCallFailure: String?
+        for attempt in 0..<Self.attempts {
+            try Task.checkCancellation()
             let text: String
             do {
-                text = try await call(model: briefModel, system: Prompts.briefSystem, input: input)
+                text = try await call(model: briefModel, system: Prompts.briefSystem, input: input, priority: .background)
+                lastCallFailure = nil
             } catch let error as RetryableCallError {
                 lastProblem = error.message
+                lastCallFailure = error.message
+                if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
             if let valid = BriefValidator.validate(text, payload: payload, today: today) {
@@ -93,6 +116,9 @@ public final class ClaudeCLIEngine: BriefEngine {
                 )
             }
             lastProblem = "Claude's brief was not in the expected shape."
+        }
+        if let lastCallFailure {
+            await state.recordFailure(lastCallFailure, now: now())
         }
         throw MailError(lastProblem)
     }
@@ -104,6 +130,7 @@ public final class ClaudeCLIEngine: BriefEngine {
     }
 
     public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
+        try Task.checkCancellation()
         let direction = String(direction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
         guard !direction.isEmpty else { throw MailError("Pick or type what the reply should say.") }
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
@@ -112,12 +139,17 @@ public final class ClaudeCLIEngine: BriefEngine {
         let sources = ([payload.haystack, direction] + context.facts).joined(separator: "\n")
 
         var lastProblem = "Claude's draft could not be read."
-        for _ in 0..<Self.attempts {
+        var lastCallFailure: String?
+        for attempt in 0..<Self.attempts {
+            try Task.checkCancellation()
             let raw: String
             do {
-                raw = try await call(model: draftModel, system: Prompts.draftSystem, input: input)
+                raw = try await call(model: draftModel, system: Prompts.draftSystem, input: input, priority: .interactive)
+                lastCallFailure = nil
             } catch let error as RetryableCallError {
                 lastProblem = error.message
+                lastCallFailure = error.message
+                if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
             let body = DraftCleanup.clean(raw)
@@ -132,12 +164,16 @@ public final class ClaudeCLIEngine: BriefEngine {
                 lastProblem = "Claude's draft said \"\(word)\", which isn't in the email or your direction. Try again or write it yourself."
             }
         }
+        if let lastCallFailure {
+            await state.recordFailure(lastCallFailure, now: now())
+        }
         throw MailError(lastProblem)
     }
 
     // MARK: Adjust
 
     public func adjust(draft: String, instruction: String, for thread: MailThread, voice: VoiceProfile) async throws -> String {
+        try Task.checkCancellation()
         let instruction = String(instruction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
         let old = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { throw MailError("Say what to change first.") }
@@ -147,12 +183,17 @@ public final class ClaudeCLIEngine: BriefEngine {
         let sources = [payload.haystack, old, instruction].joined(separator: "\n")
 
         var lastProblem = "Claude's changed reply could not be read."
-        for _ in 0..<Self.attempts {
+        var lastCallFailure: String?
+        for attempt in 0..<Self.attempts {
+            try Task.checkCancellation()
             let raw: String
             do {
-                raw = try await call(model: draftModel, system: Prompts.adjustSystem, input: input)
+                raw = try await call(model: draftModel, system: Prompts.adjustSystem, input: input, priority: .interactive)
+                lastCallFailure = nil
             } catch let error as RetryableCallError {
                 lastProblem = error.message
+                lastCallFailure = error.message
+                if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
             let body = DraftCleanup.clean(raw)
@@ -163,12 +204,16 @@ public final class ClaudeCLIEngine: BriefEngine {
             case .unsupported(let word): lastProblem = "Claude's changed reply said \"\(word)\", which isn't in the email, the reply or your change. Try again or edit it yourself."
             }
         }
+        if let lastCallFailure {
+            await state.recordFailure(lastCallFailure, now: now())
+        }
         throw MailError(lastProblem)
     }
 
     // MARK: New email
 
     public func compose(to name: String, subject: String, direction: String, known: Bool, voice: VoiceProfile) async throws -> String {
+        try Task.checkCancellation()
         let direction = String(direction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
         guard !direction.isEmpty else { throw MailError("Say what the email should say first.") }
         let subject = String(subject.prefix(200))
@@ -176,12 +221,17 @@ public final class ClaudeCLIEngine: BriefEngine {
         let sources = direction + "\n" + subject
 
         var lastProblem = "Claude's email could not be read."
-        for _ in 0..<Self.attempts {
+        var lastCallFailure: String?
+        for attempt in 0..<Self.attempts {
+            try Task.checkCancellation()
             let raw: String
             do {
-                raw = try await call(model: draftModel, system: Prompts.composeSystem, input: input)
+                raw = try await call(model: draftModel, system: Prompts.composeSystem, input: input, priority: .interactive)
+                lastCallFailure = nil
             } catch let error as RetryableCallError {
                 lastProblem = error.message
+                lastCallFailure = error.message
+                if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
             let body = DraftCleanup.clean(raw)
@@ -192,27 +242,32 @@ public final class ClaudeCLIEngine: BriefEngine {
             case .unsupported(let word): lastProblem = "The email said \"\(word)\", which you didn't say. Try again or write it yourself."
             }
         }
+        if let lastCallFailure {
+            await state.recordFailure(lastCallFailure, now: now())
+        }
         throw MailError(lastProblem)
     }
 
     // MARK: One CLI call
 
-    /// A failure worth one more try. Signed-out and switched-off failures are thrown as `MailError` straight away instead.
+    /// A transient failure worth one more try. Signed-out, switched-off, timed-out and tool-violation failures throw `MailError` immediately.
     private struct RetryableCallError: Error { let message: String }
 
-    private func call(model: String, system: String, input: String) async throws -> String {
+    private func call(model: String, system: String, input: String, priority: CallPriority) async throws -> String {
+        try Task.checkCancellation()
         guard let path = installedPath() else { throw MailError("Claude isn't installed on this Mac.") }
-        await gate.acquire()
-        let outcome: Result<String, ClaudeCallError>
-        do {
+        if let blocked = await state.openCircuitMessage(now: now()) {
+            throw MailError(blocked)
+        }
+
+        let outcome: Result<String, ClaudeCallError> = try await gate.run(priority: priority) { [self] in
+            if let blocked = await self.state.openCircuitMessage(now: self.now()) {
+                throw MailError(blocked)
+            }
             // The prompts are written once with `{me}` where the person whose mail it is goes; their name goes in here.
             let who = VoiceProfile.current
-            outcome = try await runOnce(path: path, model: model, system: who.fill(system), input: who.fill(input))
-        } catch {
-            await gate.release()
-            throw error
+            return try await self.runOnce(path: path, model: model, system: who.fill(system), input: who.fill(input))
         }
-        await gate.release()
 
         switch outcome {
         case .success(let text):
@@ -220,23 +275,25 @@ public final class ClaudeCLIEngine: BriefEngine {
             return text
         case .failure(.signedOut):
             await state.recordSignedOut(now: now())
-            let probe = await probe(path)
-            switch probe {
-            case .signedIn(let fingerprint): await state.recordLoginFingerprint(fingerprint)
-            case .signedOut: await state.recordLoginFingerprint("signed-out")
-            case .unknown: break
-            }
+            await state.startFingerprintRefresh { [self] in await self.probe(path) }
             throw MailError(ClaudeCallError.signedOut("").message)
         case .failure(.disabled):
             await state.recordSwitchedOff(now: now())
             throw MailError(ClaudeCallError.disabled("").message)
-        case .failure(let error):
-            await state.recordFailure(error.message, now: now())
-            throw RetryableCallError(message: error.message)
+        case .failure(.toolViolation(let why)):
+            let message = ClaudeCallError.toolViolation(why).message
+            await state.recordFailure(message, now: now())
+            throw MailError(message)
+        case .failure(.timedOut(let why)):
+            await state.recordFailure(why, now: now())
+            throw MailError(why)
+        case .failure(.failed(let why)):
+            throw RetryableCallError(message: why)
         }
     }
 
     private func runOnce(path: String, model: String, system: String, input: String) async throws -> Result<String, ClaudeCallError> {
+        try Task.checkCancellation()
         let scratch: ScratchDirectory
         do { scratch = try ScratchDirectory.make() } catch let error as ClaudeCallError { return .failure(error) }
         defer { scratch.remove() }
@@ -246,7 +303,12 @@ public final class ClaudeCLIEngine: BriefEngine {
         let result: ShellResult
         do {
             result = try await runner.run(ClaudeCommand.envPath, arguments, stdin: input, environment: nil, timeout: callTimeout)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as CommandTimedOut {
+            return .failure(.timedOut(error.errorDescription ?? "claude took longer than \(error.seconds) seconds."))
         } catch {
+            if Task.isCancelled { throw CancellationError() }
             return .failure(.failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
         }
         do {

@@ -10,7 +10,9 @@ enum ClaudeCallError: Error, Equatable {
     case disabled(String)
     /// The CLI showed a tool, an MCP server or a hook, so its output was thrown away.
     case toolViolation(String)
-    /// Anything else: a crash, a timeout, an API error, no result.
+    /// The CLI exceeded its timeout. Not retried.
+    case timedOut(String)
+    /// Anything else: a crash, an API error, no result.
     case failed(String)
 
     var message: String {
@@ -18,7 +20,7 @@ enum ClaudeCallError: Error, Equatable {
         case .signedOut: return "Claude is signed out. Run claude auth login."
         case .disabled: return "Claude access is switched off for this account."
         case .toolViolation(let why): return "Claude's answer was thrown away: \(why)."
-        case .failed(let why): return why
+        case .timedOut(let why), .failed(let why): return why
         }
     }
 }

@@ -77,3 +77,38 @@ private let plan = """
         #expect((error as? MailError)?.message == "Woozy Todo said: Task #439 has 2 open subtasks: #441 a, #442 b.")
     }
 }
+
+@Test func stateFileReadsAreCachedUntilFileChangesAndTimeParsesBothFormats() async throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-todo-cache-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let file = home.appendingPathComponent("state.json")
+    try Data(plan.utf8).write(to: file, options: .atomic)
+
+    let runner = FakeRunner { _ in ShellResult(status: 0, stdout: "{}", stderr: "") }
+    let bridge = WoozyTodoBridge(runner: runner, environment: ["WOOZY_TODO_HOME": home.path], woozyctlPath: fakeEngine)
+
+    let first = try await bridge.today()
+    let second = try await bridge.today()
+    let third = try await bridge.today()
+    #expect(first == second && second == third)
+    #expect(bridge.stateCache.readCount == 1, "unchanged state.json polls should skip re-reading and re-parsing JSON")
+
+    // Atomic rewrite updates inode/mtime/content and invalidates the cache.
+    let updatedPlan = #"{"schema_version":3,"generated_at":"2026-11-26T14:10:00.500+11:00","lanes":{"today":[{"kind":"task","id":900,"title":"Fresh task","status":"todo"}]}}"#
+    try Data(updatedPlan.utf8).write(to: file, options: .atomic)
+    let refreshed = try await bridge.today()
+    #expect(refreshed.tasks.map(\.id) == [900])
+    #expect(bridge.stateCache.readCount == 2)
+
+    // Removing the file clears cache and reports missing cleanly.
+    try FileManager.default.removeItem(at: file)
+    await #expect(throws: MailError.self) { _ = try await bridge.today() }
+
+    // Cached ISO8601 parsing parity for whole and fractional timestamps.
+    let whole = WoozyTodoBridge.time("2026-11-26T14:05:09+11:00")
+    let fractional = WoozyTodoBridge.time("2026-11-26T14:05:09.250+11:00")
+    #expect(whole == ISO8601DateFormatter().date(from: "2026-11-26T03:05:09Z"))
+    #expect(fractional?.timeIntervalSince(whole!) == 0.25)
+    #expect(WoozyTodoBridge.time("not-a-timestamp") == nil)
+}

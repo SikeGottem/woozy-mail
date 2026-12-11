@@ -67,6 +67,15 @@ import Testing
         #expect(payload.omitted > 0)
         #expect(payload.entries.first?.message.id != "m1")
     }
+
+    @Test func shortMessageStormIsCappedByOverheadAndMaxMessages() {
+        let bodies = (1...60).map { "ok \($0)" }
+        let claudePayload = ThreadPayload(Fixture.thread(bodies))
+        #expect(claudePayload.entries.count <= ThreadPayload.defaultMaxMessages)
+        #expect(claudePayload.omitted >= 35)
+        let smallBudget = ThreadPayload(Fixture.thread(bodies), perMessageLimit: 400, totalLimit: 800, maxMessages: 12)
+        #expect(smallBudget.entries.count <= 5, "per-message overhead caps short messages inside a tight budget")
+    }
 }
 
 @Suite struct InjectionTests {
@@ -107,19 +116,20 @@ import Testing
         #expect(brief.generatedAt == Fixture.today)
     }
 
-    @Test func aRunThatTriesAToolIsDiscardedAndRetriedThenThrown() async {
+    @Test func aRunThatTriesAToolIsDiscardedImmediatelyWithoutRetry() async {
         let fake = FakeClaude([FakeClaude.toolUse(FakeClaude.line(Fixture.briefJSON()))])
         await #expect(throws: MailError.self) {
             try await Fixture.engine(fake).brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
         }
-        #expect(fake.modelCalls.count == 2)
+        #expect(fake.modelCalls.count == 1, "tool violations are never retried")
     }
 
-    @Test func aRunThatReportsToolsIsDiscarded() async throws {
+    @Test func aRunThatReportsToolsIsDiscardedImmediately() async {
         let fake = FakeClaude([FakeClaude.withTools(FakeClaude.line(Fixture.briefJSON())), FakeClaude.reply(json: Fixture.briefJSON())])
-        let brief = try await Fixture.engine(fake).brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
-        #expect(fake.modelCalls.count == 2, "first run had tools, so its answer was thrown away")
-        #expect(brief.kind == .needsYou)
+        await #expect(throws: MailError.self) {
+            try await Fixture.engine(fake).brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
+        }
+        #expect(fake.modelCalls.count == 1, "a misconfigured CLI reporting tools is never re-spawned")
     }
 
     @Test func aFyiHasNoDirections() async throws {

@@ -70,10 +70,17 @@ import Testing
     }
 
     @Test func aSuccessfulCallClearsSignedOut() async throws {
+        let clock = TestClock(Fixture.today)
         let fake = FakeClaude([FakeClaude.authExpired(), FakeClaude.reply(json: Fixture.briefJSON())])
-        let engine = Fixture.engine(fake)
+        let engine = Fixture.engine(fake, clock: clock)
         _ = try? await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
         #expect(await engine.status() == signedOut)
+        // Fast-fails while the signed-out window is active, then a call after cacheLife succeeds and clears signedOut.
+        await #expect(throws: MailError.self) {
+            _ = try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
+        }
+        #expect(fake.modelCalls.count == 1, "fast-failed without spawning claude while signed out")
+        clock.advance(EngineState.cacheLife + 1)
         _ = try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
         #expect(await engine.status() == .ready)
     }
@@ -90,21 +97,34 @@ import Testing
     @Test func repeatedOtherErrorsShowFailing() async {
         let fake = FakeClaude([FakeClaude.apiError()])
         let engine = Fixture.engine(fake)
+        // One failing logical brief (2 attempts) does not trip the circuit on its own.
         await #expect(throws: MailError.self) {
             try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
         }
         #expect(fake.modelCalls.count == 2)
+        #expect(await engine.status() == .ready)
+        // A second consecutive logical failure trips the circuit to failing.
+        await #expect(throws: MailError.self) {
+            try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
+        }
+        #expect(fake.modelCalls.count == 4)
         guard case .failing(let message) = await engine.status() else {
             Issue.record("expected failing")
             return
         }
         #expect(message.contains("529 Overloaded"))
+        // Once open, a third call fast-fails immediately without spawning claude.
+        await #expect(throws: MailError.self) {
+            try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
+        }
+        #expect(fake.modelCalls.count == 4, "circuit breaker rejects immediately without spawning subprocesses")
     }
 
     @Test func failingClearsOnItsOwnSoTheServiceTriesAgain() async {
         let clock = TestClock(Fixture.today)
         let fake = FakeClaude([FakeClaude.apiError()])
         let engine = Fixture.engine(fake, clock: clock)
+        _ = try? await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
         _ = try? await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
         guard case .failing = await engine.status() else {
             Issue.record("expected failing")
@@ -132,11 +152,87 @@ import Testing
             try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
         }
         #expect(runner.modelCalls == 2)
+        await #expect(throws: MailError.self) {
+            try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
+        }
+        #expect(runner.modelCalls == 4)
         guard case .failing(let message) = await engine.status() else {
             Issue.record("expected failing")
             return
         }
         #expect(message.contains("took longer than 120 seconds"))
+    }
+
+    @Test func commandTimedOutIsNeverRetried() async {
+        let runner = TimedOutRunner()
+        let engine = ClaudeCLIEngine(runner: runner, claudePath: Fixture.claudePath, now: { Fixture.today })
+        await #expect(throws: MailError.self) {
+            try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
+        }
+        #expect(runner.modelCalls == 1, "timeouts must not retry and cause 240s hangs")
+    }
+
+    @Test func concurrentProbesAreCoalescedIntoOneSubprocess() async {
+        let runner = SlowProbeRunner()
+        let engine = ClaudeCLIEngine(runner: runner, claudePath: Fixture.claudePath, now: { Fixture.today })
+        let statuses = await withTaskGroup(of: EngineStatus.self) { group in
+            for _ in 0..<5 {
+                group.addTask { await engine.status() }
+            }
+            var out: [EngineStatus] = []
+            for await s in group { out.append(s) }
+            return out
+        }
+        #expect(statuses == Array(repeating: .ready, count: 5))
+        #expect(runner.probeCalls == 1, "all concurrent status checks share one probe")
+    }
+
+    @Test func recordFailureNeverOverwritesSignedOutOrSwitchedOff() async {
+        let state = EngineState()
+        let now = Fixture.today
+        await state.recordSignedOut(now: now)
+        await state.recordFailure("transient 529", now: now)
+        await state.recordFailure("transient 529", now: now)
+        #expect(await state.cachedStatus(now: now) == signedOut)
+
+        let state2 = EngineState()
+        await state2.recordSwitchedOff(now: now)
+        await state2.recordFailure("transient 529", now: now)
+        await state2.recordFailure("transient 529", now: now)
+        #expect(await state2.cachedStatus(now: now) == .failing(message: ClaudeCallError.disabled("").message))
+    }
+
+    @Test func recordSuccessCachesReadyUnconditionally() async throws {
+        let fake = FakeClaude([FakeClaude.reply(json: Fixture.briefJSON())])
+        let engine = Fixture.engine(fake)
+        _ = try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
+        #expect(await engine.status() == .ready)
+        #expect(fake.probeCalls.isEmpty, "successful call populated ready cache so status() skips redundant probe")
+    }
+
+    @Test func pathFinderDiscoversNewlyInstalledClaude() async {
+        let pathBox = PathBox(nil)
+        let fake = FakeClaude([])
+        let engine = ClaudeCLIEngine(runner: fake, findClaudePath: { pathBox.path }, now: { Fixture.today })
+        #expect(await engine.status() == .missing)
+        pathBox.path = Fixture.claudePath
+        #expect(await engine.status() == .ready)
+    }
+
+    @Test func cancellationDoesNotPoisonFailureCount() async {
+        let runner = CancellableRunner()
+        let engine = ClaudeCLIEngine(runner: runner, claudePath: Fixture.claudePath, now: { Fixture.today })
+        for _ in 0..<3 {
+            let task = Task {
+                try await engine.brief(for: Fixture.thread(["hello"]), account: Fixture.account, today: Fixture.today)
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+            task.cancel()
+            await #expect(throws: CancellationError.self) {
+                _ = try await task.value
+            }
+        }
+        #expect(await engine.status() == .ready, "cancellations never count as engine failures")
     }
 
     @Test func switchedOffAccessIsFailingNotSignedOut() async {
@@ -231,4 +327,87 @@ final class ThrowingRunner: CommandRunning, @unchecked Sendable {
         }
         #expect(await engine.status() == .signedOut(fix: "claude auth login"))
     }
+}
+
+private final class TimedOutRunner: CommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var modelCalls: Int { lock.withLock { count } }
+    func run(_ executable: String, _ arguments: [String], stdin: String?, environment: [String: String]?, timeout: TimeInterval) async throws -> ShellResult {
+        if arguments.contains("auth") { return FakeClaude.probe(loggedIn: true) }
+        lock.withLock { count += 1 }
+        throw CommandTimedOut(tool: "claude", seconds: Int(timeout))
+    }
+}
+
+private final class SlowProbeRunner: CommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var probeCalls: Int { lock.withLock { count } }
+    func run(_ executable: String, _ arguments: [String], stdin: String?, environment: [String: String]?, timeout: TimeInterval) async throws -> ShellResult {
+        lock.withLock { count += 1 }
+        try? await Task.sleep(for: .milliseconds(80))
+        return FakeClaude.probe(loggedIn: true)
+    }
+}
+
+private final class CancellableRunner: CommandRunning, @unchecked Sendable {
+    func run(_ executable: String, _ arguments: [String], stdin: String?, environment: [String: String]?, timeout: TimeInterval) async throws -> ShellResult {
+        if arguments.contains("auth") { return FakeClaude.probe(loggedIn: true) }
+        try await Task.sleep(for: .seconds(5))
+        return FakeClaude.reply(json: Fixture.briefJSON())
+    }
+}
+
+private final class PathBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+    init(_ initial: String?) { value = initial }
+    var path: String? {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+@Suite struct CallGateTests {
+    @Test func cancelledWaiterDequeuesImmediately() async throws {
+        let gate = CallGate(limit: 1)
+        try await gate.acquire(priority: .background)
+        let started = PathBox(nil)
+        let waiter = Task {
+            try await gate.run(priority: .background) {
+                started.path = "ran"
+            }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await waiter.value
+        }
+        await gate.release()
+        #expect(started.path == nil, "cancelled waiter never runs its work")
+    }
+
+    @Test func interactiveJumpsAheadOfQueuedBackground() async throws {
+        let gate = CallGate(limit: 1)
+        try await gate.acquire(priority: .background)
+        let order = OrderLog()
+        let bg1 = Task { try await gate.run(priority: .background) { order.append("bg1") } }
+        let bg2 = Task { try await gate.run(priority: .background) { order.append("bg2") } }
+        try await Task.sleep(for: .milliseconds(25))
+        let interactive = Task { try await gate.run(priority: .interactive) { order.append("interactive") } }
+        try await Task.sleep(for: .milliseconds(25))
+        await gate.release()
+        try await bg1.value
+        try await bg2.value
+        try await interactive.value
+        #expect(order.values.first == "interactive", "interactive call jumps ahead of queued background briefs")
+    }
+}
+
+private final class OrderLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func append(_ item: String) { lock.withLock { items.append(item) } }
+    var values: [String] { lock.withLock { items } }
 }

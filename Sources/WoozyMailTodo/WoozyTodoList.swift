@@ -1,6 +1,7 @@
 // Reads Woozy Todo's Today lane from the state file its pill reads, and ticks or adds a task through its engine on a click.
 import Foundation
 import WoozyMailCore
+import WoozyTodoCore
 
 extension WoozyTodoBridge: TaskListSource {
     /// The file the engine rewrites after every change and every poll. WOOZY_TODO_HOME moves it, as it does for the engine.
@@ -16,10 +17,7 @@ extension WoozyTodoBridge: TaskListSource {
     }
 
     public func today() async throws -> TodoDay {
-        guard let data = FileManager.default.contents(atPath: stateFile) else {
-            throw MailError("Woozy Todo's list wasn't found. Open Woozy Todo once so it writes it.")
-        }
-        return try Self.readDay(data)
+        try stateCache.load(path: stateFile, parse: Self.readDay)
     }
 
     /// The Today lane out of the engine's plan: the same rows, in the same order, the pill shows. Deadlines in the lane are
@@ -44,13 +42,18 @@ extension WoozyTodoBridge: TaskListSource {
 
     /// The engine's time stamps: ISO 8601 with an offset, with or without fractions of a second.
     static func time(_ text: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return withFraction.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        if text.contains(".") {
+            return Formatters.iso8601(fractional: true).date(from: text)
+                ?? Formatters.iso8601(fractional: false).date(from: text)
+        }
+        return Formatters.iso8601(fractional: false).date(from: text)
+            ?? Formatters.iso8601(fractional: true).date(from: text)
     }
 
     public func complete(id: Int) async throws -> String? {
-        try await call(Self.tickArguments(id: id), timeout: 60)["change_id"] as? String
+        let changeID = try await call(Self.tickArguments(id: id), timeout: 60)["change_id"] as? String
+        stateCache.invalidate()
+        return changeID
     }
 
     public func add(title: String) async throws -> CreatedTask {
@@ -58,10 +61,14 @@ extension WoozyTodoBridge: TaskListSource {
         guard let row = result["task"] as? [String: Any], let id = (row["id"] as? NSNumber)?.intValue else {
             throw MailError("Woozy Todo saved nothing it could report back. Check its list before trying again.")
         }
+        stateCache.invalidate()
         return CreatedTask(id: id, title: row["title"] as? String ?? title, changeID: result["change_id"] as? String)
     }
 
-    public func undo(changeID: String) async throws { try await undoChange(id: changeID) }
+    public func undo(changeID: String) async throws {
+        try await undoChange(id: changeID)
+        stateCache.invalidate()
+    }
 
     /// The note is the confirmation the engine asks for: who said it was done, and how.
     static func tickArguments(id: Int) -> [String] {

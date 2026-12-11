@@ -154,32 +154,45 @@ struct OutgoingMessage: Sendable {
 
     // MARK: Body
 
+    private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+
     /// Quoted-printable (RFC 2045) of the UTF-8 text with CRLF line ends: "=" and bytes outside printable ASCII are escaped,
     /// spaces at a line end are escaped, and long lines get soft breaks so none passes 76 characters.
     static func quotedPrintable(_ text: String) -> String {
-        let normalised = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        var out: [String] = []
-        for line in normalised.components(separatedBy: "\n") {
-            var encoded: [String] = []
-            let bytes = Array(line.utf8)
-            for (index, byte) in bytes.enumerated() {
-                let last = index == bytes.count - 1
-                if byte == UInt8(ascii: "=") || byte > 126 || (byte < 32 && byte != 9) || (last && (byte == 32 || byte == 9)) {
-                    encoded.append(String(format: "=%02X", byte))
-                } else {
-                    encoded.append(String(Character(Unicode.Scalar(byte))))
-                }
+        let utf8 = Array(text.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(utf8.count + (utf8.count / 16) + 16)
+        var i = 0
+        var lineLen = 0
+        let eq = UInt8(ascii: "=")
+        while i < utf8.count {
+            let b = utf8[i]
+            if b == 13 || b == 10 {
+                out.append(13)
+                out.append(10)
+                lineLen = 0
+                if b == 13 && i + 1 < utf8.count && utf8[i + 1] == 10 { i += 2 } else { i += 1 }
+                continue
             }
-            var current = ""
-            for piece in encoded {
-                if current.count + piece.count > 75 {
-                    out.append(current + "=")
-                    current = ""
-                }
-                current += piece
+            let isLineEnd = (i + 1 == utf8.count) || utf8[i + 1] == 13 || utf8[i + 1] == 10
+            let escape = b == eq || b > 126 || (b < 32 && b != 9) || (isLineEnd && (b == 32 || b == 9))
+            let pieceLen = escape ? 3 : 1
+            if lineLen + pieceLen > 75 {
+                out.append(eq)
+                out.append(13)
+                out.append(10)
+                lineLen = 0
             }
-            out.append(current)
+            if escape {
+                out.append(eq)
+                out.append(Self.hexDigits[Int(b >> 4)])
+                out.append(Self.hexDigits[Int(b & 0x0F)])
+            } else {
+                out.append(b)
+            }
+            lineLen += pieceLen
+            i += 1
         }
-        return out.joined(separator: "\r\n")
+        return String(decoding: out, as: UTF8.self)
     }
 }

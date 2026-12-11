@@ -56,7 +56,7 @@ public struct IMAPProvider: MailProvider {
         self.newBoundary = newBoundary
         self.timeZone = timeZone
         self.searchWindow = searchWindow
-        session = IMAPSession(settings: settings, passwords: passwords, trust: trust, timeout: timeout)
+        session = IMAPSession(settings: settings, passwords: passwords, trust: trust, timeout: timeout, now: now)
     }
 
     private var me: Set<String> { [account.email.lowercased(), settings.imap.username.lowercased(), settings.smtp.username.lowercased()] }
@@ -68,7 +68,7 @@ public struct IMAPProvider: MailProvider {
     public func fetchInbox(limit: Int) async throws -> [MailThread] {
         guard limit > 0 else { return [] }
         return try await mapped("read the inbox") {
-            try await session.perform { client in
+            let (boxes, inbox, sent) = try await session.perform(userInitiated: false) { client -> (Mailboxes, [(StoredMessage, [String])], [(StoredMessage, [String])]) in
                 let boxes = try await session.discoverMailboxes(client)
                 let inbox = try await session.window(client, mailbox: boxes.inbox, count: min(Self.windowCap, max(limit * Self.windowPerThread, 60)))
                 // The server's THREAD answer is deliberately not used: RFC 5256 lets it join unrelated mail by subject, and every
@@ -76,39 +76,86 @@ public struct IMAPProvider: MailProvider {
                 // everywhere keeps what is shown and what is acted on the same.
                 var sent: [(StoredMessage, [String])] = []
                 if let sentBox = boxes.sent { sent = try await session.window(client, mailbox: sentBox, count: Self.sentWindow) }
-                let flags = Dictionary((inbox + sent).map { ($0.0.location, Set($0.1.map { $0.lowercased() })) }, uniquingKeysWith: { a, _ in a })
-                let groups = Threading.group(inbox.map(\.0) + sent.map(\.0), me: me)
-                    .filter { group in group.messages.contains { $0.location.mailbox == boxes.inbox } }
-                let chosen = Array(groups.prefix(limit))
-                var threads: [MailThread] = []
-                var failed: [String] = []
-                var firstError: Error?
-                for group in chosen {
-                    do {
-                        threads.append(try await build(client, id: group.id, messages: group.messages, flags: flags, boxes: boxes))
-                    } catch {
-                        if error is IMAPRefusal || error is MailError, !client.isClosed { failed.append(group.id); firstError = firstError ?? error } else { throw error }
-                    }
-                }
-                session.threadMembers.merge(chosen.map { ($0.id, $0.messages) }, uniquingKeysWith: { _, new in new })
-                if !failed.isEmpty {
-                    if threads.isEmpty, let firstError { throw firstError }
-                    let reason = firstError.map(Self.words) ?? "it did not come back"
-                    throw PartialInboxFetch(threads: threads, failedThreadIDs: failed,
-                                            message: failed.count == 1 ? "Couldn't read 1 email: \(reason)" : "Couldn't read \(failed.count) emails: \(reason)")
-                }
-                return threads
+                return (boxes, inbox, sent)
             }
+
+            // Grouping and body-cache lookup run outside the connection lock so user actions are never starved.
+            let allWindow = inbox + sent
+            let flags = Dictionary(allWindow.map { ($0.0.location, Set($0.1.map { $0.lowercased() })) }, uniquingKeysWith: { a, _ in a })
+            let groups = Threading.group(inbox.map(\.0) + sent.map(\.0), me: me)
+                .filter { group in group.messages.contains { $0.location.mailbox == boxes.inbox } }
+            let chosen = Array(groups.prefix(limit))
+
+            var prepared: [(id: String, unique: [StoredMessage], unreadable: Bool)] = []
+            var needed: [StoredMessage] = []
+            for group in chosen {
+                if group.messages.contains(where: \.unreadable) {
+                    prepared.append((group.id, [], true))
+                } else {
+                    let unique = Self.collapsingCopies(group.messages, sent: boxes.sent, me: me).sorted { $0.date < $1.date }
+                    prepared.append((group.id, unique, false))
+                    needed.append(contentsOf: unique)
+                }
+            }
+
+            let (cachedBodies, missing) = try await session.partitionCachedBodies(needed)
+            var newlyCleaned: [MessageLocation: StoredBody] = [:]
+            var bodyFailures: [MessageLocation: Error] = [:]
+            if !missing.isEmpty {
+                let rawBatch = try await session.perform(userInitiated: false) { client in
+                    try await session.fetchRawBodies(client, for: missing)
+                }
+                bodyFailures = rawBatch.failed
+                // Run HTML/text cleaning outside AsyncLock.
+                for (location, raw) in rawBatch.fetched {
+                    newlyCleaned[location] = IMAPSession.cleanBody(raw)
+                }
+            }
+
+            let allBodies = cachedBodies.merging(newlyCleaned) { _, new in new }
+            var threads: [MailThread] = []
+            var failed: [String] = []
+            var firstError: Error?
+            for item in prepared {
+                if item.unreadable {
+                    failed.append(item.id)
+                    firstError = firstError ?? MailError("One email in this conversation is too big or too complex to read here.")
+                    continue
+                }
+                do {
+                    let built = try assembleThread(id: item.id, unique: item.unique, flags: flags, boxes: boxes,
+                                                   bodies: allBodies, bodyFailures: bodyFailures)
+                    threads.append(built.thread)
+                } catch {
+                    failed.append(item.id)
+                    firstError = firstError ?? error
+                }
+            }
+
+            let activeLocations = Set(allWindow.map(\.0.location))
+            let activeThreadIDs = Set(chosen.map(\.id))
+            await session.commitCaches(bodies: newlyCleaned,
+                                       threadMembers: chosen.map { ($0.id, $0.messages) },
+                                       activeLocations: activeLocations,
+                                       activeThreadIDs: activeThreadIDs)
+
+            if !failed.isEmpty {
+                if threads.isEmpty, let firstError { throw firstError }
+                let reason = firstError.map(Self.words) ?? "it did not come back"
+                throw PartialInboxFetch(threads: threads, failedThreadIDs: failed,
+                                        message: failed.count == 1 ? "Couldn't read 1 email: \(reason)" : "Couldn't read \(failed.count) emails: \(reason)")
+            }
+            return threads
         }
     }
 
     public func fetchThread(id: String) async throws -> MailThread {
         try await mapped("read that email") {
-            try await session.perform { client in
-                let (messages, flags, boxes) = try await resolve(client, threadID: id)
-                guard !messages.isEmpty else { throw MailError("That email isn't in the mailbox any more.") }
-                return try await build(client, id: id, messages: messages, flags: flags, boxes: boxes)
+            let (messages, flags, boxes) = try await session.perform(userInitiated: true) { client in
+                try await resolve(client, threadID: id)
             }
+            guard !messages.isEmpty else { throw MailError("That email isn't in the mailbox any more.") }
+            return try await buildWithSources(id: id, messages: messages, flags: flags, boxes: boxes, userInitiated: true).thread
         }
     }
 
@@ -146,13 +193,8 @@ public struct IMAPProvider: MailProvider {
         let known = Set(ids.map { $0.lowercased() })
         let holding = groups.filter { group in group.messages.contains { ($0.messageID?.lowercased()).map(known.contains) ?? false } }
         let members = groups.first { $0.id == threadID }?.messages ?? (holding.count == 1 ? holding[0].messages : [])
-        if !members.isEmpty { session.threadMembers[threadID] = members }
+        if !members.isEmpty { session.storeThreadMembers(members, for: threadID) }
         return (members, flags, boxes)
-    }
-
-    /// One conversation as the app shows it. Bodies are read here, one message at a time, from the mailbox each is in.
-    private func build(_ client: IMAPClient, id: String, messages: [StoredMessage], flags: [MessageLocation: Set<String>], boxes: Mailboxes) async throws -> MailThread {
-        try await buildWithSources(client, id: id, messages: messages, flags: flags, boxes: boxes).thread
     }
 
     /// The user's own message kept twice: in Sent, and echoed into another mailbox (cc'd to themselves, a list's copy).
@@ -183,22 +225,45 @@ public struct IMAPProvider: MailProvider {
         }
     }
 
-    /// The thread, and for each of its message ids the message it was built from.
-    private func buildWithSources(_ client: IMAPClient, id: String, messages: [StoredMessage], flags: [MessageLocation: Set<String>],
-                                  boxes: Mailboxes) async throws -> (thread: MailThread, sources: [String: StoredMessage]) {
+    /// One conversation as the app shows it, checking cached bodies first, batch-fetching any uncached bodies grouped by
+    /// `(mailbox, uidValidity)`, and running body cleaning outside `AsyncLock`.
+    private func buildWithSources(id: String, messages: [StoredMessage], flags: [MessageLocation: Set<String>],
+                                  boxes: Mailboxes, userInitiated: Bool) async throws -> (thread: MailThread, sources: [String: StoredMessage]) {
         if messages.contains(where: \.unreadable) {
             throw MailError("One email in this conversation is too big or too complex to read here.")
         }
         let unique = Self.collapsingCopies(messages, sent: boxes.sent, me: me).sorted { $0.date < $1.date }
+        let (cachedBodies, missing) = try await session.partitionCachedBodies(unique)
+        var newlyCleaned: [MessageLocation: StoredBody] = [:]
+        var bodyFailures: [MessageLocation: Error] = [:]
+        if !missing.isEmpty {
+            let rawBatch = try await session.perform(userInitiated: userInitiated) { client in
+                try await session.fetchRawBodies(client, for: missing)
+            }
+            bodyFailures = rawBatch.failed
+            for (location, raw) in rawBatch.fetched {
+                newlyCleaned[location] = IMAPSession.cleanBody(raw)
+            }
+            if !newlyCleaned.isEmpty {
+                await session.commitCaches(bodies: newlyCleaned)
+            }
+        }
+        let allBodies = cachedBodies.merging(newlyCleaned) { _, new in new }
+        return try assembleThread(id: id, unique: unique, flags: flags, boxes: boxes, bodies: allBodies, bodyFailures: bodyFailures)
+    }
+
+    /// Pure CPU assembly of a `MailThread` from already-fetched and cleaned bodies.
+    private func assembleThread(id: String, unique: [StoredMessage], flags: [MessageLocation: Set<String>], boxes: Mailboxes,
+                                bodies: [MessageLocation: StoredBody], bodyFailures: [MessageLocation: Error]) throws -> (thread: MailThread, sources: [String: StoredMessage]) {
         let ids = Self.appIDs(unique)
         var sources: [String: StoredMessage] = [:]
         var built: [MailMessage] = []
         var unread = false, starred = false
         for (index, stored) in unique.enumerated() {
-            let info = try await client.open(stored.location.mailbox, readOnly: true)
-            // The mailbox was renumbered since this message was found: its UID may now be another message.
-            guard info.uidValidity == stored.location.uidValidity else { throw MailError("That email changed on the server. Refresh and try again.") }
-            let body = try await session.body(client, for: stored)
+            if let error = bodyFailures[stored.location] { throw error }
+            guard let body = bodies[stored.location] else {
+                throw MailError("That email isn't in the mailbox any more.")
+            }
             sources[ids[index]] = stored
             let from = stored.from ?? MailAddress(email: "unknown")
             let mine = me.contains(from.email.lowercased()) || stored.location.mailbox == boxes.sent
@@ -209,7 +274,7 @@ public struct IMAPProvider: MailProvider {
             built.append(MailMessage(
                 id: ids[index], threadID: id, from: from, to: stored.to, cc: stored.cc,
                 subject: stored.subject, date: stored.date, bodyText: body.text,
-                snippet: String(body.text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).prefix(200)),
+                snippet: String(MIME.collapseWhitespace(body.text).prefix(200)),
                 isFromMe: mine, bodyHTML: body.html,
                 attachments: layout.files.map { part in
                     MailAttachment(id: AttachmentRef(location: stored.location, section: part.section, encoding: part.encoding).token,
@@ -270,9 +335,7 @@ public struct IMAPProvider: MailProvider {
                         if Task.isCancelled { break }
                         do {
                             let thread = try await mapped("read that email") {
-                                try await session.perform { client in
-                                    try await build(client, id: group.id, messages: group.messages, flags: group.flags, boxes: group.boxes)
-                                }
+                                try await buildWithSources(id: group.id, messages: group.messages, flags: group.flags, boxes: group.boxes, userInitiated: true).thread
                             }
                             if !parsed.hasAttachment || thread.hasAttachments { batch.append(thread) }
                         } catch { firstError = firstError ?? error }
@@ -298,20 +361,23 @@ public struct IMAPProvider: MailProvider {
 
     private func searchGroups(_ query: MailQuery, limit: Int) async throws -> [SearchGroup] {
         let keys = IMAPSearch.keys(query, now: now())
-        return try await session.perform { client in
+        return try await session.perform(userInitiated: true) { client in
             let boxes = try await session.discoverMailboxes(client)
             let mailboxes = IMAPSearch.mailboxes(query, boxes)
             var hits: [StoredMessage] = []
+            var seenLocations: Set<MessageLocation> = []
             var flags: [MessageLocation: Set<String>] = [:]
             func load(_ mailbox: String, _ uids: [Int], validity: Int) async throws {
                 guard !uids.isEmpty else { return }
-                let asked = Set(uids)
-                let items = try await client.fetch(IMAPClient.set(uids), items: "UID FLAGS").filter { $0.uid.map(asked.contains) ?? false }
+                let unseen = uids.filter { !seenLocations.contains(MessageLocation(mailbox: mailbox, uidValidity: validity, uid: $0)) }
+                guard !unseen.isEmpty else { return }
+                let asked = Set(unseen)
+                let items = try await client.fetch(IMAPClient.set(unseen), items: "UID FLAGS").filter { $0.uid.map(asked.contains) ?? false }
                 try await session.loadHeaders(client, mailbox: mailbox, uidValidity: validity, uids: items.compactMap(\.uid))
                 for item in items {
                     guard let uid = item.uid else { continue }
                     let location = MessageLocation(mailbox: mailbox, uidValidity: validity, uid: uid)
-                    guard let stored = session.headers[location], !hits.contains(where: { $0.location == location }) else { continue }
+                    guard let stored = session.headers[location], seenLocations.insert(location).inserted else { continue }
                     hits.append(stored)
                     flags[location] = Set(item.flags.map { $0.lowercased() })
                 }
@@ -331,8 +397,9 @@ public struct IMAPProvider: MailProvider {
                 let info = try await client.open(mailbox, readOnly: true)
                 try await load(mailbox, try await session.search(client, mentioning: roots), validity: info.uidValidity)
             }
+            let hitLocations = Set(first.flatMap { $0.messages.map(\.location) })
             let groups = Threading.group(hits, me: me).filter { group in
-                first.contains { hit in hit.messages.contains { m in group.messages.contains { $0.location == m.location } } }
+                group.messages.contains { hitLocations.contains($0.location) }
             }
             return Array(groups.prefix(limit)).map { SearchGroup(id: $0.id, messages: $0.messages, flags: flags, boxes: boxes) }
         }
@@ -347,7 +414,7 @@ public struct IMAPProvider: MailProvider {
         let file = folder.appendingPathComponent(AttachmentNames.safe(name))
         if FileManager.default.fileExists(atPath: file.path) { return file }
         let data: Data = try await mapped("get the file") {
-            try await session.perform { client in
+            try await session.perform(userInitiated: true) { client in
                 let info = try await client.open(ref.location.mailbox, readOnly: true)
                 var location = ref.location
                 if info.uidValidity != location.uidValidity { location.uidValidity = -1 }
@@ -443,7 +510,7 @@ public struct IMAPProvider: MailProvider {
     private func change(_ what: String, threadID: String, retry: Bool = true,
                         _ body: @escaping (IMAPClient, [StoredMessage], [MessageLocation: Set<String>], Mailboxes) async throws -> Void) async throws {
         try await mapped(what) {
-            try await session.perform(retry: retry) { client in
+            try await session.perform(retry: retry, userInitiated: true) { client in
                 let (members, flags, boxes) = try await resolve(client, threadID: threadID)
                 guard !members.isEmpty else { throw MailError("That email isn't in the mailbox any more.") }
                 // The members stay remembered by Message-ID: a thread grouped by subject alone is found again only that way.
@@ -487,7 +554,7 @@ public struct IMAPProvider: MailProvider {
             let uids = group.filter { $0.location.uidValidity == info.uidValidity }.map(\.location.uid)
             guard !uids.isEmpty else { throw MailError("That email changed on the server. Refresh and try again.") }
             try await client.move(uids, to: target, alreadyCopied: alreadyCopied)
-            for message in group { session.headers[message.location] = nil; session.bodies[message.location] = nil }
+            for message in group { session.removeLocation(message.location) }
         }
     }
 
@@ -499,11 +566,11 @@ public struct IMAPProvider: MailProvider {
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SendFailure.notSent("The reply is empty.") }
         let fileData = try readFiles(attachments)
         let (whole, sources): (MailThread, [String: StoredMessage]) = try await mapped("read that email") {
-            try await session.perform { client in
-                let (members, flags, boxes) = try await resolve(client, threadID: threadID)
-                guard !members.isEmpty else { throw MailError("That email isn't in the mailbox any more.") }
-                return try await buildWithSources(client, id: threadID, messages: members, flags: flags, boxes: boxes)
+            let (members, flags, boxes) = try await session.perform(userInitiated: true) { client in
+                try await resolve(client, threadID: threadID)
             }
+            guard !members.isEmpty else { throw MailError("That email isn't in the mailbox any more.") }
+            return try await buildWithSources(id: threadID, messages: members, flags: flags, boxes: boxes, userInitiated: true)
         }
         let thread = try Self.answeredPart(of: whole, answering: answering)
         let people = ReplyRecipients.compute(thread: thread, me: Array(me), replyAll: replyAll)
@@ -570,7 +637,7 @@ public struct IMAPProvider: MailProvider {
     private func deliver(_ message: OutgoingMessage, envelope: [String]) async throws -> String {
         // The wire copy never names Bcc; the user's own copy in Sent does, so they can see who else it went to.
         let bytes = message.bytes()
-        let sentCopy = message.bytes(includingBcc: true)
+        let sentCopy = message.bcc.isEmpty ? bytes : message.bytes(includingBcc: true)
         let stored: String?
         do { stored = try passwords.password(for: settings.email) } catch {
             throw SendFailure.notSent("Couldn't read the password for \(settings.email) from the Keychain.")
@@ -594,7 +661,7 @@ public struct IMAPProvider: MailProvider {
         }
         await smtp.quit()
         do {
-            try await session.perform(retry: false) { client in
+            try await session.perform(retry: false, userInitiated: true) { client in
                 let boxes = try await session.discoverMailboxes(client)
                 guard let sent = boxes.sent else {
                     Log.note("imap \(account.label)", "no Sent mailbox, so no copy was saved")

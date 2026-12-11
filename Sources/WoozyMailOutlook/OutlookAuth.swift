@@ -102,6 +102,10 @@ public actor OutlookAuth {
     private var cache: [String: CachedToken] = [:]
     private var refreshing: [String: Task<String, Error>] = [:]
     private var knownAddresses: [String: Set<String>] = [:]
+    /// Incremented on `signOut` so an in-flight token refresh can never write a rotated token back after sign-out.
+    private var signOutGeneration: [String: Int] = [:]
+    /// Refresh tokens Microsoft already rejected with `invalid_grant`, avoiding 120/hr token-endpoint hammering across polls.
+    private var revokedRefreshToken: [String: String] = [:]
 
     public init(clientID: String, tenant: String = "organizations") {
         self.init(clientID: clientID, tenant: tenant, http: URLSessionHTTP(), store: KeychainTokenStore())
@@ -189,6 +193,7 @@ public actor OutlookAuth {
             key = primary
         }
         try store.setRefreshToken(refresh, for: key)
+        revokedRefreshToken[key] = nil
         cache[key] = CachedToken(value: tokens.access_token, expiresAt: now().addingTimeInterval(TimeInterval(tokens.expires_in ?? 3600)))
         knownAddresses[key] = addresses.union([key])
         return key
@@ -197,21 +202,43 @@ public actor OutlookAuth {
     // MARK: Tokens
 
     /// A Graph access token for the mailbox, refreshed with the stored refresh token when it has under five minutes left.
-    /// `forceRefresh` skips the cache, for when Graph answered 401 with a token that looked valid.
+    /// `forceRefresh` unconditionally skips the cache. For 401 handling across concurrent requests, prefer `accessToken(for:failedToken:)`.
     public func accessToken(for email: String, forceRefresh: Bool = false) async throws -> String {
+        try await resolveToken(for: email, forceRefresh: forceRefresh, failedToken: nil)
+    }
+
+    /// A Graph access token after a 401 on `failedToken`: bypasses the cache only when the cached token still equals
+    /// `failedToken`, so concurrent 401s coalesce onto a single refresh instead of triggering redundant token rotations.
+    public func accessToken(for email: String, failedToken: String) async throws -> String {
+        try await resolveToken(for: email, forceRefresh: false, failedToken: failedToken)
+    }
+
+    private func resolveToken(for email: String, forceRefresh: Bool, failedToken: String?) async throws -> String {
         let key = email.lowercased()
-        if !forceRefresh, let cached = cache[key], cached.expiresAt.timeIntervalSince(now()) > Self.refreshMargin {
+        if !forceRefresh,
+           let cached = cache[key],
+           cached.value != failedToken,
+           cached.expiresAt.timeIntervalSince(now()) > Self.refreshMargin {
             return cached.value
         }
         if let running = refreshing[key] { return try await running.value }
-        let task = Task { try await self.refresh(key) }
+        let generation = signOutGeneration[key, default: 0]
+        let task = Task { try await self.refresh(key, generation: generation) }
         refreshing[key] = task
-        defer { refreshing[key] = nil }
+        defer {
+            if refreshing[key] == task { refreshing[key] = nil }
+        }
         return try await task.value
     }
 
-    private func refresh(_ key: String) async throws -> String {
+    private func refresh(_ key: String, generation: Int) async throws -> String {
+        guard signOutGeneration[key, default: 0] == generation else {
+            throw OutlookAuthError.notSignedIn(email: key)
+        }
         guard let refreshToken = try store.refreshToken(for: key), !refreshToken.isEmpty else {
+            throw OutlookAuthError.notSignedIn(email: key)
+        }
+        if revokedRefreshToken[key] == refreshToken {
             throw OutlookAuthError.notSignedIn(email: key)
         }
         let response = try await http.send(tokenRequest([
@@ -220,7 +247,15 @@ public actor OutlookAuth {
             ("refresh_token", refreshToken),
             ("scope", Self.scopes),
         ]))
-        guard response.isSuccess else { throw Self.error(from: response, email: key) }
+        // Re-check after suspension: if the user signed out while the refresh was in flight, never resurrect the token.
+        guard signOutGeneration[key, default: 0] == generation else {
+            throw OutlookAuthError.notSignedIn(email: key)
+        }
+        guard response.isSuccess else {
+            let err = Self.error(from: response, email: key)
+            if case .notSignedIn = err { revokedRefreshToken[key] = refreshToken }
+            throw err
+        }
         guard let body = try? JSONDecoder().decode(TokenBody.self, from: response.body) else {
             throw OutlookAuthError.microsoft("an unreadable token.")
         }
@@ -228,6 +263,7 @@ public actor OutlookAuth {
         if let rotated = body.refresh_token, !rotated.isEmpty, rotated != refreshToken {
             try store.setRefreshToken(rotated, for: key)
         }
+        revokedRefreshToken[key] = nil
         cache[key] = CachedToken(value: body.access_token, expiresAt: now().addingTimeInterval(TimeInterval(body.expires_in ?? 3600)))
         return body.access_token
     }
@@ -240,8 +276,12 @@ public actor OutlookAuth {
     /// Forgets the mailbox's tokens here and in the Keychain. It does not revoke them at Microsoft.
     public func signOut(_ email: String) throws {
         let key = email.lowercased()
+        signOutGeneration[key, default: 0] += 1
+        refreshing[key]?.cancel()
+        refreshing[key] = nil
         cache[key] = nil
         knownAddresses[key] = nil
+        revokedRefreshToken[key] = nil
         try store.removeRefreshToken(for: key)
     }
 

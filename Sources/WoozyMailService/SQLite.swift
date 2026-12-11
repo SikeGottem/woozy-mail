@@ -27,7 +27,12 @@ struct SQLRow {
 }
 
 final class SQLiteConnection {
+    private static let maxCachedStatements = 64
+
     private var handle: OpaquePointer?
+    private var statementCache: [String: OpaquePointer] = [:]
+    private var cacheOrder: [String] = []
+    private var inTransaction = false
 
     /// Opens (creating when missing) the database at `path`. Pass ":memory:" for a throwaway store.
     init(path: String, busyTimeoutMilliseconds: Int32 = 3000) throws {
@@ -48,14 +53,23 @@ final class SQLiteConnection {
             try execute("PRAGMA busy_timeout=\(busyTimeoutMilliseconds)")
             if path != ":memory:" { try execute("PRAGMA journal_mode=WAL") }
             try execute("PRAGMA synchronous=NORMAL")
+            try execute("PRAGMA temp_store=MEMORY")
+            try execute("PRAGMA cache_size=-8000")
         } catch {
+            finalizeCachedStatements()
             sqlite3_close_v2(handle)
             handle = nil
             throw error
         }
     }
 
-    deinit { sqlite3_close_v2(handle) }
+    deinit {
+        finalizeCachedStatements()
+        if let handle {
+            _ = sqlite3_exec(handle, "PRAGMA optimize", nil, nil, nil)
+            sqlite3_close_v2(handle)
+        }
+    }
 
     var changes: Int { Int(sqlite3_changes(handle)) }
 
@@ -66,14 +80,14 @@ final class SQLiteConnection {
 
     func run(_ sql: String, _ values: [SQLValue] = []) throws {
         let statement = try prepare(sql, values)
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement, for: sql) }
         let code = sqlite3_step(statement)
         guard code == SQLITE_DONE || code == SQLITE_ROW else { throw failure(code) }
     }
 
     func rows<T>(_ sql: String, _ values: [SQLValue] = [], _ map: (SQLRow) -> T) throws -> [T] {
         let statement = try prepare(sql, values)
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement, for: sql) }
         var result: [T] = []
         while true {
             let code = sqlite3_step(statement)
@@ -89,6 +103,8 @@ final class SQLiteConnection {
 
     func transaction<T>(_ body: () throws -> T) throws -> T {
         try execute("BEGIN IMMEDIATE")
+        inTransaction = true
+        defer { inTransaction = false }
         do {
             let value = try body()
             try execute("COMMIT")
@@ -99,12 +115,26 @@ final class SQLiteConnection {
         }
     }
 
+    func withinTransaction<T>(_ body: () throws -> T) throws -> T {
+        if inTransaction { return try body() }
+        return try transaction(body)
+    }
+
     private func prepare(_ sql: String, _ values: [SQLValue]) throws -> OpaquePointer {
-        var raw: OpaquePointer?
-        let code = sqlite3_prepare_v2(handle, sql, -1, &raw, nil)
-        guard code == SQLITE_OK, let statement = raw else {
-            sqlite3_finalize(raw)
-            throw failure(code)
+        let statement: OpaquePointer
+        if let cached = statementCache.removeValue(forKey: sql) {
+            if let idx = cacheOrder.firstIndex(of: sql) { cacheOrder.remove(at: idx) }
+            sqlite3_reset(cached)
+            sqlite3_clear_bindings(cached)
+            statement = cached
+        } else {
+            var raw: OpaquePointer?
+            let code = sqlite3_prepare_v2(handle, sql, -1, &raw, nil)
+            guard code == SQLITE_OK, let compiled = raw else {
+                sqlite3_finalize(raw)
+                throw failure(code)
+            }
+            statement = compiled
         }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for (offset, value) in values.enumerated() {
@@ -122,6 +152,29 @@ final class SQLiteConnection {
             }
         }
         return statement
+    }
+
+    private func release(_ statement: OpaquePointer, for sql: String) {
+        sqlite3_reset(statement)
+        sqlite3_clear_bindings(statement)
+        guard statementCache[sql] == nil else {
+            sqlite3_finalize(statement)
+            return
+        }
+        while statementCache.count >= Self.maxCachedStatements, !cacheOrder.isEmpty {
+            let evictedKey = cacheOrder.removeFirst()
+            if let evicted = statementCache.removeValue(forKey: evictedKey) {
+                sqlite3_finalize(evicted)
+            }
+        }
+        statementCache[sql] = statement
+        cacheOrder.append(sql)
+    }
+
+    private func finalizeCachedStatements() {
+        for statement in statementCache.values { sqlite3_finalize(statement) }
+        statementCache.removeAll()
+        cacheOrder.removeAll()
     }
 
     private func failure(_ code: Int32) -> MailError {

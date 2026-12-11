@@ -2,27 +2,74 @@
 import Foundation
 import WoozyMailCore
 
-/// At most `limit` calls run at once; the rest wait their turn in order.
+/// Priority for queued Claude CLI calls: interactive user actions jump ahead of background inbox briefs.
+enum CallPriority: Sendable {
+    case interactive
+    case background
+}
+
+/// At most `limit` calls run at once; interactive callers jump ahead of background briefs, and cancelled waiters dequeue immediately.
 actor CallGate {
+    private struct Waiter {
+        let id: UInt64
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
     private var available: Int
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var nextID: UInt64 = 0
+    private var interactiveWaiting: [Waiter] = []
+    private var backgroundWaiting: [Waiter] = []
 
     init(limit: Int) { available = max(1, limit) }
 
-    func acquire() async {
+    func acquire(priority: CallPriority = .background) async throws {
+        try Task.checkCancellation()
         if available > 0 {
             available -= 1
             return
         }
-        await withCheckedContinuation { waiting.append($0) }
+        nextID &+= 1
+        let id = nextID
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let waiter = Waiter(id: id, continuation: continuation)
+                switch priority {
+                case .interactive: interactiveWaiting.append(waiter)
+                case .background: backgroundWaiting.append(waiter)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+    }
+
+    private func cancelWaiter(id: UInt64) {
+        if let index = interactiveWaiting.firstIndex(where: { $0.id == id }) {
+            interactiveWaiting.remove(at: index).continuation.resume(throwing: CancellationError())
+        } else if let index = backgroundWaiting.firstIndex(where: { $0.id == id }) {
+            backgroundWaiting.remove(at: index).continuation.resume(throwing: CancellationError())
+        }
     }
 
     func release() {
-        if waiting.isEmpty {
-            available += 1
+        if !interactiveWaiting.isEmpty {
+            interactiveWaiting.removeFirst().continuation.resume()
+        } else if !backgroundWaiting.isEmpty {
+            backgroundWaiting.removeFirst().continuation.resume()
         } else {
-            waiting.removeFirst().resume()
+            available += 1
         }
+    }
+
+    func run<Value: Sendable>(priority: CallPriority = .background, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        try await acquire(priority: priority)
+        defer { release() }
+        try Task.checkCancellation()
+        return try await work()
     }
 }
 
@@ -47,10 +94,41 @@ actor EngineState {
     private var lastFailure: String?
     private var lastFailureAt: Date?
     private var switchedOff = false
+    private var probeSequence: UInt64 = 0
+    private var inFlightProbe: (id: UInt64, task: Task<AuthProbe, Never>)?
+    private var fingerprintTask: Task<Void, Never>?
 
     func cachedStatus(now: Date) -> EngineStatus? {
         guard let cached, now.timeIntervalSince(cached.at) < Self.cacheLife else { return nil }
         return cached.status
+    }
+
+    /// Returns an error message when the circuit is already open (signed out, switched off, or failing), so callers reject fast
+    /// without spawning another subprocess.
+    func openCircuitMessage(now: Date) -> String? {
+        if switchedOff {
+            if let lastFailureAt, now.timeIntervalSince(lastFailureAt) < Self.failingWindow {
+                return lastFailure ?? ClaudeCallError.disabled("").message
+            }
+            switchedOff = false
+            lastFailure = nil
+            lastFailureAt = nil
+        }
+        if let failure = loginFailure, now.timeIntervalSince(failure.at) < Self.cacheLife {
+            return ClaudeCallError.signedOut("").message
+        }
+        if let cached, case .signedOut = cached.status, now.timeIntervalSince(cached.at) < Self.cacheLife {
+            return ClaudeCallError.signedOut("").message
+        }
+        if failuresInARow >= Self.failuresBeforeFailing, let lastFailureAt {
+            if now.timeIntervalSince(lastFailureAt) < Self.failingWindow {
+                return Self.failingMessage(lastFailure ?? "Unknown error.")
+            }
+            failuresInARow = 0
+            lastFailure = nil
+            self.lastFailureAt = nil
+        }
+        return nil
     }
 
     func store(_ status: EngineStatus, now: Date) { cached = (status, now) }
@@ -61,7 +139,7 @@ actor EngineState {
         lastFailureAt = nil
         loginFailure = nil
         switchedOff = false
-        if let cached, cached.status != .ready { self.cached = (.ready, now) }
+        cached = (.ready, now)
     }
 
     func recordSignedOut(now: Date) {
@@ -85,8 +163,70 @@ actor EngineState {
         failuresInARow += 1
         lastFailure = message
         lastFailureAt = now
+        // Never overwrite active signed-out or switched-off status with a generic failing state.
+        if loginFailure != nil || switchedOff { return }
         if failuresInARow >= Self.failuresBeforeFailing {
             cached = (.failing(message: Self.failingMessage(message)), now)
+        }
+    }
+
+    /// Coalesces concurrent `claude auth status` probes and populates `cached` before clearing `inFlightProbe`,
+    /// closing the actor re-entrancy window where a late arrival could start a duplicate probe.
+    func resolveStatus(now: @escaping @Sendable () -> Date, probe work: @escaping @Sendable () async -> AuthProbe) async -> EngineStatus {
+        if let cached = cachedStatus(now: now()) { return cached }
+        await awaitPendingFingerprint()
+        if let cached = cachedStatus(now: now()) { return cached }
+        if let existing = inFlightProbe {
+            let result = await existing.task.value
+            if let cached = cachedStatus(now: now()) { return cached }
+            return decide(probe: result, now: now())
+        }
+        probeSequence &+= 1
+        let id = probeSequence
+        let task = Task { await work() }
+        inFlightProbe = (id, task)
+        let result = await task.value
+        let status = decide(probe: result, now: now())
+        if inFlightProbe?.id == id {
+            inFlightProbe = nil
+        }
+        return status
+    }
+
+    /// Coalesces concurrent `claude auth status` probes so simultaneous callers share one subprocess.
+    func runCoalescedProbe(_ work: @escaping @Sendable () async -> AuthProbe) async -> AuthProbe {
+        if let existing = inFlightProbe {
+            return await existing.task.value
+        }
+        probeSequence &+= 1
+        let id = probeSequence
+        let task = Task { await work() }
+        inFlightProbe = (id, task)
+        let result = await task.value
+        if inFlightProbe?.id == id {
+            inFlightProbe = nil
+        }
+        return result
+    }
+
+    /// Refreshes the signed-out login fingerprint in the background without blocking the failed call or fallback.
+    func startFingerprintRefresh(_ work: @escaping @Sendable () async -> AuthProbe) {
+        guard fingerprintTask == nil else { return }
+        fingerprintTask = Task {
+            let probe = await self.runCoalescedProbe(work)
+            switch probe {
+            case .signedIn(let fingerprint): self.recordLoginFingerprint(fingerprint)
+            case .signedOut: self.recordLoginFingerprint("signed-out")
+            case .unknown: break
+            }
+            self.fingerprintTask = nil
+        }
+    }
+
+    /// Waits for any in-flight background fingerprint capture before deciding after cache expiry.
+    func awaitPendingFingerprint() async {
+        if let task = fingerprintTask {
+            await task.value
         }
     }
 

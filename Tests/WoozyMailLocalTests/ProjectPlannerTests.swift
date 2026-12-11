@@ -241,6 +241,20 @@ private final class FakeModel: ProjectPlanModel, @unchecked Sendable {
         await #expect(throws: MailError.self) { try await LocalProjectPlanner(model: fake).proposeSteps(name: "Shed", goal: "") }
         await #expect(throws: MailError.self) { try await LocalProjectPlanner(model: fake).proposeSteps(name: "  ", goal: "") }
     }
+
+    @Test func planNumberingCapsUnreferencedDoneStepsAndBoundsPrompt() {
+        var steps = (1...20).map { step($0, "Completed milestone \($0) with a long description", .done) }
+        steps.append(step(21, "Open step depending on milestone 2", .todo, after: [2]))
+        steps.append(step(22, "Independent open step", .todo))
+        let project = detail(steps)
+        let numbering = PlanNumbering(project)
+        let doneIncluded = numbering.steps.filter { $0.status == .done }
+        #expect(doneIncluded.count == PlanNumbering.maxDoneSteps)
+        #expect(doneIncluded.contains { $0.id == 2 }, "done step referenced by an open step is kept")
+        #expect(numbering.number(of: 21) != nil && numbering.number(of: 22) != nil)
+        let prompt = ProjectPlanPrompts.order(for: project, numbering: numbering, maxCharacters: 300)
+        #expect(prompt.count <= 300)
+    }
 }
 
 // MARK: Real model, off unless asked for

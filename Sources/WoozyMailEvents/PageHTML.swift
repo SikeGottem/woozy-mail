@@ -43,7 +43,7 @@ enum PageHTML {
         let b = Array(html.utf8)
         let n = b.count
         var text: [UInt8] = []
-        var titleRaw: [UInt8]?
+        var titleRange: Range<Int>?
         var ogTitle: String?
         var blocks: [String] = []
         var inHead = false
@@ -85,7 +85,12 @@ enum PageHTML {
                 i += 1
                 continue
             }
-            guard let tag = readTag(b, nameStart: nameStart) else { break scanning }
+            var nameEnd = nameStart
+            while nameEnd < n, !isSpace(b[nameEnd]), b[nameEnd] != UInt8(ascii: "/"), b[nameEnd] != UInt8(ascii: ">") {
+                nameEnd += 1
+            }
+            let parseAttributes = !closing && (matchesASCII(b, nameStart..<nameEnd, "meta") || matchesASCII(b, nameStart..<nameEnd, "script"))
+            guard let tag = readTag(b, nameStart: nameStart, nameEnd: nameEnd, parseAttributes: parseAttributes) else { break scanning }
             i = tag.end
             let name = tag.name
 
@@ -106,11 +111,11 @@ enum PageHTML {
             if hidden.contains(name), !(tag.selfClosing && (name == "svg" || name == "math")) {
                 // No closing tag means the element runs to the end of the page, so the rest is dropped.
                 guard let close = findClosingTag(b, name: name, from: i) else { break scanning }
-                let inner = Array(b[i..<close.start])
-                if name == "script", isStructuredData(tag.attributes["type"]), blocks.count < blockCount, inner.count <= blockLimit {
-                    blocks.append(String(decoding: inner, as: UTF8.self))
+                if name == "script", isStructuredData(tag.attributes["type"]), blocks.count < blockCount, (close.start - i) <= blockLimit {
+                    blocks.append(String(decoding: b[i..<close.start], as: UTF8.self))
+                } else if name == "title", titleRange == nil {
+                    titleRange = i..<close.start
                 }
-                if name == "title", titleRaw == nil { titleRaw = inner }
                 i = close.end
                 if !inHead { emit(UInt8(ascii: " ")) }
                 continue
@@ -118,7 +123,7 @@ enum PageHTML {
             if !inHead { spacing(for: name, emit) }
         }
 
-        let rawTitle = ogTitle ?? titleRaw.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        let rawTitle = ogTitle ?? titleRange.map { String(decoding: b[$0], as: UTF8.self) } ?? ""
         return ScannedPage(title: oneLine(rawTitle, limit: titleLimit),
                            text: visibleText(String(decoding: text, as: UTF8.self)),
                            structuredData: blocks)
@@ -165,10 +170,13 @@ enum PageHTML {
         return String(text.prefix(limit - 1)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 
+    private static let tagShapeRegex = try! NSRegularExpression(pattern: #"<[/!]?[A-Za-z][^<>]*>"#)
+
     /// Removes `<tag …>`, `</tag>` and `<!…>` shapes, which in decoded text can only have come from escaped markup.
     static func stripTagShapes(_ text: String) -> String {
         guard text.contains("<") else { return text }
-        return text.replacingOccurrences(of: #"<[/!]?[A-Za-z][^<>]*>"#, with: " ", options: .regularExpression)
+        let ns = text as NSString
+        return tagShapeRegex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
     }
 
     private static func spacing(for name: String, _ emit: (UInt8) -> Void) {
@@ -191,12 +199,11 @@ enum PageHTML {
     }
 
     /// Reads a tag the way a browser's tokenizer does: quotes count only around an attribute value. Nil when the page
-    /// ends inside the tag.
-    private static func readTag(_ b: [UInt8], nameStart: Int) -> Tag? {
+    /// ends inside the tag. Skips attribute dictionary/string allocations unless `parseAttributes` is true.
+    private static func readTag(_ b: [UInt8], nameStart: Int, nameEnd: Int, parseAttributes: Bool) -> Tag? {
         let n = b.count
-        var i = nameStart
-        while i < n, !isSpace(b[i]), b[i] != UInt8(ascii: "/"), b[i] != UInt8(ascii: ">") { i += 1 }
-        let name = String(decoding: b[nameStart..<i], as: UTF8.self).lowercased()
+        var i = nameEnd
+        let name = String(decoding: b[nameStart..<nameEnd], as: UTF8.self).lowercased()
         var attributes: [String: String] = [:]
         var selfClosing = false
         while i < n {
@@ -207,9 +214,9 @@ enum PageHTML {
             selfClosing = false
             let keyStart = i
             while i < n, !isSpace(b[i]), b[i] != UInt8(ascii: "/"), b[i] != UInt8(ascii: ">"), b[i] != UInt8(ascii: "=") { i += 1 }
-            let key = String(decoding: b[keyStart..<i], as: UTF8.self).lowercased()
+            let keyEnd = i
             while i < n, isSpace(b[i]) { i += 1 }
-            var value = ""
+            var valueRange: Range<Int>?
             if i < n, b[i] == UInt8(ascii: "=") {
                 i += 1
                 while i < n, isSpace(b[i]) { i += 1 }
@@ -217,18 +224,32 @@ enum PageHTML {
                 if b[i] == UInt8(ascii: "\"") || b[i] == UInt8(ascii: "'") {
                     let quote = b[i]
                     guard let close = find(b, quote, from: i + 1) else { return nil }
-                    value = String(decoding: b[(i + 1)..<close], as: UTF8.self)
+                    if parseAttributes { valueRange = (i + 1)..<close }
                     i = close + 1
                 } else {
                     let valueStart = i
                     while i < n, !isSpace(b[i]), b[i] != UInt8(ascii: ">") { i += 1 }
-                    value = String(decoding: b[valueStart..<i], as: UTF8.self)
+                    if parseAttributes { valueRange = valueStart..<i }
                 }
             }
-            // Values stay as written; whoever uses one decodes it once.
-            if !key.isEmpty, attributes[key] == nil { attributes[key] = value }
+            if parseAttributes, keyEnd > keyStart {
+                let key = String(decoding: b[keyStart..<keyEnd], as: UTF8.self).lowercased()
+                // Values stay as written; whoever uses one decodes it once.
+                if attributes[key] == nil {
+                    attributes[key] = valueRange.map { String(decoding: b[$0], as: UTF8.self) } ?? ""
+                }
+            }
         }
         return nil
+    }
+
+    private static func matchesASCII(_ b: [UInt8], _ range: Range<Int>, _ lowercasedASCII: StaticString) -> Bool {
+        let length = lowercasedASCII.utf8CodeUnitCount
+        guard range.count == length else { return false }
+        return lowercasedASCII.withUTF8Buffer { target in
+            for offset in 0..<length where lower(b[range.lowerBound + offset]) != target[offset] { return false }
+            return true
+        }
     }
 
     /// The first `</name` followed by a space, "/" or ">", as a browser ends a script or style. Returns where it starts and

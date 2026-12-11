@@ -169,6 +169,7 @@ import WoozyMailCore
         let pick = try await store.addStep(projectID: project.id, title: "Pick the servos", after: [], idea: false)
         let order = try await store.addStep(projectID: project.id, title: "Order parts", after: [pick.id], idea: false)
         _ = try await store.addTask(NewTask(title: "Approve the signage proof", threadURL: URL(string: "https://mail.example/thread/1"), senderLine: "Maren"))
+        await store.flushExport()
         world = try TasksFile.decode(Data(contentsOf: file))
         #expect(world.projects[project.id]?.name == "Robot arm")
         #expect(world.items[order.id]?.after == [pick.id] && world.items[order.id]?.projectID == project.id)
@@ -179,6 +180,7 @@ import WoozyMailCore
         try Data(text.replacingOccurrences(of: "Order parts", with: "Order the parts").utf8).write(to: file)
         #expect(try await store.project(id: project.id).steps.map(\.title) == ["Pick the servos", "Order parts"])
         _ = try await store.undo(changeID: try #require(order.changeID))
+        await store.flushExport()
         #expect(try TasksFile.decode(Data(contentsOf: file)).items[order.id] == nil, "Undo writes it again too")
     }
 }

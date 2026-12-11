@@ -35,7 +35,7 @@ enum Text {
 
     private static let tags = regex(#"<[^>\n]{0,200}>"#)
     private static let markup = regex(#"\*\*|__|`+|^#+\s*|^>\s*|^[-*•]\s+"#)
-    private static let spaces = regex(#"\s+"#)
+    static let spaces = regex(#"\s+"#)
 
     /// One plain line: no line breaks, tags, markdown or wrapping quotes.
     static func plainLine(_ value: Any?) -> String {
@@ -143,17 +143,17 @@ package enum BriefValidator {
     package static func event(_ value: Any?, payload: ThreadPayload, today: Date, repair: Bool = false) -> BriefEvent? {
         guard let object = value as? [String: Any] else { return nil }
         let title = Text.clamp(Text.plainLine(object["title"]), words: 12, characters: 80)
-        let haystack = Text.squash(payload.haystack)
+        let squashedHaystack = payload.squashedHaystack
         guard !title.isEmpty,
-              let when = stated(object, haystack: payload.haystack, today: today, repair: repair, timeAnywhere: true, written: { squashed in
-                  (payload.entries.last(where: { Text.squash($0.text).contains(squashed) })?.message
+              let when = stated(object, haystack: payload.haystack, squashedHaystack: squashedHaystack, today: today, repair: repair, timeAnywhere: true, written: { squashed in
+                  (payload.entries.last(where: { $0.squashedText.contains(squashed) })?.message
                       ?? payload.entries.last(where: { !$0.message.isFromMe })?.message
                       ?? payload.entries.last?.message)?.date
               }),
               when.date >= LocalTime.dayString(today) else { return nil }
         let place = Text.clamp(Text.plainLine(object["place"]), words: 12, characters: 80)
         return BriefEvent(title: title, date: when.date, time: when.time, endTime: when.time == nil ? nil : when.end,
-                          place: !place.isEmpty && haystack.contains(Text.squash(place)) ? place : nil, quote: when.quote)
+                          place: !place.isEmpty && squashedHaystack.contains(Text.squash(place)) ? place : nil, quote: when.quote)
     }
 
     /// The event a fetched page states, checked the same way against the page's own words. `today` stands in for when the
@@ -161,12 +161,13 @@ package enum BriefValidator {
     package static func pageEvent(_ object: [String: Any], page: EventPage, today: Date) -> BriefEvent? {
         let title = Text.clamp(Text.plainLine(object["title"]), words: 12, characters: 80)
         let words = page.title + "\n" + page.text
+        let squashedWords = Text.squash(words)
         guard !title.isEmpty,
-              let when = stated(object, haystack: words, today: today, repair: true, timeAnywhere: true, written: { _ in today }),
+              let when = stated(object, haystack: words, squashedHaystack: squashedWords, today: today, repair: true, timeAnywhere: true, written: { _ in today }),
               when.date >= LocalTime.dayString(today) else { return nil }
         let place = Text.clamp(Text.plainLine(object["place"]), words: 12, characters: 80)
         return BriefEvent(title: title, date: when.date, time: when.time, endTime: when.time == nil ? nil : when.end,
-                          place: !place.isEmpty && Text.squash(words).contains(Text.squash(place)) ? place : nil, quote: when.quote, source: page.url)
+                          place: !place.isEmpty && squashedWords.contains(Text.squash(place)) ? place : nil, quote: when.quote, source: page.url)
     }
 
     static func kind(_ value: Any?) -> BriefKind? {
@@ -202,9 +203,9 @@ package enum BriefValidator {
     /// real and sane. The time is kept only when the quote names that same time. Otherwise nil, never a guess.
     /// Stricter than model_step.py, which only asks that the quote contain a digit or a date word.
     static func deadline(_ value: Any?, payload: ThreadPayload, today: Date, repair: Bool = false) -> BriefDeadline? {
-        guard let when = stated(value, haystack: payload.haystack, today: today, repair: repair, timeAnywhere: false, written: { squashed in
+        guard let when = stated(value, haystack: payload.haystack, squashedHaystack: payload.squashedHaystack, today: today, repair: repair, timeAnywhere: false, written: { squashed in
             // The message that holds the quote is when the date was written.
-            (payload.entries.last(where: { Text.squash($0.text).contains(squashed) })?.message
+            (payload.entries.last(where: { $0.squashedText.contains(squashed) })?.message
                 ?? payload.entries.last(where: { !$0.message.isFromMe })?.message
                 ?? payload.entries.last?.message)?.date
         }) else { return nil }
@@ -224,25 +225,27 @@ package enum BriefValidator {
     /// name a day, and the date must be the day those words name, read from `written` (given the squashed quote, it returns
     /// when the words were written). With `repair`, a wrong or missing date or time is replaced by what the quote itself names;
     /// without it the answer is dropped. `timeAnywhere` also accepts a time the haystack states outside the quote.
-    static func stated(_ value: Any?, haystack: String, today: Date, repair: Bool, timeAnywhere: Bool, written: (String) -> Date?) -> Stated? {
+    static func stated(_ value: Any?, haystack: String, squashedHaystack: String? = nil, today: Date, repair: Bool, timeAnywhere: Bool, written: (String) -> Date?) -> Stated? {
         guard let object = value as? [String: Any], let rawQuote = object["quote"] as? String else { return nil }
-        let quote = Text.replace(Text.regex(#"\s+"#), in: rawQuote, with: " ").trimmingCharacters(in: .whitespaces)
+        let quote = Text.replace(Text.spaces, in: rawQuote, with: " ").trimmingCharacters(in: .whitespaces)
         let squashed = Text.squash(quote)
         let said = QuoteDates(quote)
         guard squashed.count >= minQuoteCharacters,
               quote.count <= maxQuoteCharacters,
               Text.words(quote).count <= maxQuoteWords,
               said.namesDay,
-              Text.squash(haystack).contains(squashed) else { return nil }
+              (squashedHaystack ?? Text.squash(haystack)).contains(squashed) else { return nil }
 
         let calendar = LocalTime.calendar
         let writtenOn = written(squashed) ?? today
+        let writtenStart = calendar.startOfDay(for: writtenOn)
+        let earliest = calendar.date(byAdding: .day, value: -1, to: writtenStart)
         guard let latest = calendar.date(byAdding: .day, value: maxDaysAhead, to: calendar.startOfDay(for: today)) else { return nil }
         // "Friday", "tomorrow" and "4 December" must be the date given: a model that misreads, or is talked into a date, is caught.
-        func stands(_ date: Date) -> Bool {
+        func stands(_ date: Date, offset: Int? = nil) -> Bool {
             // A day well before the words were written is a misread.
-            if let earliest = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: writtenOn)), date < earliest { return false }
-            return date <= latest && said.agrees(with: date, written: writtenOn)
+            if let earliest, date < earliest { return false }
+            return date <= latest && said.agrees(with: date, writtenStart: writtenStart, calendar: calendar, offset: offset)
         }
 
         var day: String?
@@ -252,17 +255,20 @@ package enum BriefValidator {
            LocalTime.dayString(date) == given,  // Calendar rolls 2026-02-31 into March; a real day round-trips.
            stands(date) {
             day = given
-        } else if repair {
+        } else if repair, said.canBeSatisfied {
             // The first day from when the words were written that is what they say.
-            let start = calendar.startOfDay(for: writtenOn)
             for offset in 0...maxDaysAhead {
-                guard let candidate = calendar.date(byAdding: .day, value: offset, to: start) else { break }
-                if stands(candidate) { day = LocalTime.dayString(candidate); break }
+                guard let candidate = calendar.date(byAdding: .day, value: offset, to: writtenStart), candidate <= latest else { break }
+                if stands(candidate, offset: offset) {
+                    let parts = calendar.dateComponents([.year, .month, .day], from: candidate)
+                    day = String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+                    break
+                }
             }
         }
         guard let day else { return nil }
 
-        let known = timeAnywhere ? said.times.union(QuoteDates(haystack).times) : said.times
+        let known = timeAnywhere ? said.times.union(QuoteDates.times(in: haystack)) : said.times
         let quoted = said.times.sorted()
         // A time the words don't state ("by Friday" with 17:00) is dropped; the date stands.
         var time = clock(object["time"]).flatMap { known.contains($0) ? $0 : nil }

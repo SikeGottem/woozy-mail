@@ -14,6 +14,8 @@ public struct WoozyTodoBridge: TodoBridge {
     /// Added to every call. Tests point WOOZY_TODO_DB and WOOZY_TODO_HOME at a temp copy here.
     let environment: [String: String]
     let now: @Sendable () -> Date
+    let stateCache: StateFileCache
+    let readLimiter: WoozyTodoConcurrencyLimiter
 
     public init(runner: CommandRunning = ProcessRunner(), environment: [String: String] = [:], woozyctlPath: String? = nil,
                 python: String = "/usr/bin/python3", now: @escaping @Sendable () -> Date = { Date() }) {
@@ -22,6 +24,8 @@ public struct WoozyTodoBridge: TodoBridge {
         self.woozyctl = woozyctlPath ?? Self.defaultWoozyctl()
         self.python = python
         self.now = now
+        self.stateCache = StateFileCache()
+        self.readLimiter = WoozyTodoConcurrencyLimiter(limit: 4)
     }
 
     /// WOOZY_TODO_ENGINE names the engine folder; otherwise the checkout Woozy Todo's own panel and launch agent use.
@@ -137,5 +141,121 @@ public struct WoozyTodoBridge: TodoBridge {
         }
         let line = result.stderr.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
         throw MailError(line.isEmpty ? "Woozy Todo failed with no reason given." : "Woozy Todo failed: \(oneLine(line, limit: 200))")
+    }
+}
+
+/// Caches parsed `state.json` keyed by file path, size, modification time, and inode so unchanged 4-second polls skip file reads and JSON parsing.
+final class StateFileCache: @unchecked Sendable {
+    private struct Entry {
+        let path: String
+        let size: Int64
+        let mtime: TimeInterval
+        let inode: UInt64
+        let day: TodoDay
+    }
+
+    private let lock = NSLock()
+    private var cached: Entry?
+    private var _readCount = 0
+
+    var readCount: Int { lock.withLock { _readCount } }
+
+    func invalidate() {
+        lock.withLock { cached = nil }
+    }
+
+    func load(path: String, parse: (Data) throws -> TodoDay) throws -> TodoDay {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+            lock.withLock { cached = nil }
+            throw MailError("Woozy Todo's list wasn't found. Open Woozy Todo once so it writes it.")
+        }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
+        let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        if let hit: TodoDay = lock.withLock({
+            guard let entry = cached,
+                  entry.path == path,
+                  entry.size == size,
+                  entry.mtime == mtime,
+                  entry.inode == inode else { return nil }
+            return entry.day
+        }) {
+            return hit
+        }
+        guard let data = FileManager.default.contents(atPath: path) else {
+            lock.withLock { cached = nil }
+            throw MailError("Woozy Todo's list wasn't found. Open Woozy Todo once so it writes it.")
+        }
+        let day = try parse(data)
+        lock.withLock {
+            _readCount += 1
+            cached = Entry(path: path, size: size, mtime: mtime, inode: inode, day: day)
+        }
+        return day
+    }
+}
+
+/// Cancellation-aware async concurrency limiter that bounds simultaneous `woozyctl` read subprocesses.
+final class WoozyTodoConcurrencyLimiter: @unchecked Sendable {
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let lock = NSLock()
+    private var available: Int
+    private var waiters: [Waiter] = []
+
+    init(limit: Int) {
+        self.available = max(1, limit)
+    }
+
+    func withPermit<T>(_ operation: () async throws -> T) async throws -> T {
+        try await acquire()
+        defer { release() }
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                var immediate: Result<Void, Error>?
+                lock.withLock {
+                    if Task.isCancelled {
+                        immediate = .failure(CancellationError())
+                    } else if available > 0 {
+                        available -= 1
+                        immediate = .success(())
+                    } else {
+                        waiters.append(Waiter(id: waiterID, continuation: continuation))
+                    }
+                }
+                if let immediate {
+                    continuation.resume(with: immediate)
+                }
+            }
+        } onCancel: {
+            let cancelled: CheckedContinuation<Void, Error>? = lock.withLock {
+                if let index = waiters.firstIndex(where: { $0.id == waiterID }) {
+                    return waiters.remove(at: index).continuation
+                }
+                return nil
+            }
+            cancelled?.resume(throwing: CancellationError())
+        }
+    }
+
+    private func release() {
+        let next: CheckedContinuation<Void, Error>? = lock.withLock {
+            if !waiters.isEmpty {
+                return waiters.removeFirst().continuation
+            }
+            available += 1
+            return nil
+        }
+        next?.resume(returning: ())
     }
 }

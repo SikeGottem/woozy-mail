@@ -31,6 +31,8 @@ struct GraphMessage: Decodable {
     var inferenceClassification: String?
     var webLink: String?
     var parentFolderId: String?
+    var changeKey: String?
+    var lastModifiedDateTime: String?
 
     var conversation: String { conversationId ?? id }
     var date: Date { GraphParsing.date(receivedDateTime) ?? GraphParsing.date(sentDateTime) ?? .distantPast }
@@ -44,24 +46,38 @@ enum GraphParsing {
         "bodyPreview", "body", "uniqueBody", "isRead", "isDraft", "inferenceClassification", "webLink", "parentFolderId",
     ].joined(separator: ",")
 
+    /// Lightweight metadata for the inbox listing pass, enough to group conversations and detect changes without downloading bodies.
+    static let inboxListFields = [
+        "id", "conversationId", "changeKey", "lastModifiedDateTime", "receivedDateTime", "sentDateTime", "isRead", "isDraft",
+    ].joined(separator: ",")
+
     static func page(_ data: Data) throws -> GraphPage<GraphMessage> {
         do { return try JSONDecoder().decode(GraphPage<GraphMessage>.self, from: data) }
         catch { throw MailError("Outlook sent back mail this app cannot read.") }
     }
 
+    private static let dateLock = NSLock()
     private static let plain: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f
     }()
     private static let fractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
     }()
+    private static let fractionalTrimRegex = try! NSRegularExpression(pattern: #"\.(\d{3})\d+"#)
 
     static func date(_ text: String?) -> Date? {
         guard let text, !text.isEmpty else { return nil }
-        if let date = plain.date(from: text) { return date }
-        // Graph sometimes sends seven fractional digits; the formatter wants at most three.
-        let trimmed = text.replacingOccurrences(of: #"\.(\d{3})\d+"#, with: ".$1", options: .regularExpression)
-        return fractional.date(from: trimmed)
+        return dateLock.withLock {
+            if let date = plain.date(from: text) { return date }
+            // Graph sometimes sends seven fractional digits; the formatter wants at most three.
+            let trimmed: String
+            if text.contains(".") {
+                trimmed = fractionalTrimRegex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: ".$1")
+            } else {
+                trimmed = text
+            }
+            return fractional.date(from: trimmed)
+        }
     }
 
     static func address(_ recipient: GraphRecipient?) -> MailAddress? {
@@ -80,12 +96,11 @@ enum GraphParsing {
         return bulkMarkers.contains { local.contains($0) }
     }
 
-    static func message(_ graph: GraphMessage, myAddresses: Set<String>) -> MailMessage {
+    static func message(_ graph: GraphMessage, myAddresses: Set<String>, parsedDate: Date? = nil) -> MailMessage {
         let from = graph.fromAddress ?? MailAddress(name: nil, email: "unknown@unknown")
         let source = [graph.uniqueBody, graph.body].compactMap { $0 }.first { !($0.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let isHTML = source?.contentType?.lowercased() == "html"
-        var text = OutlookBodyCleaner.clean(source?.content ?? "", isHTML: isHTML)
-        var quoted = text.isEmpty ? nil : OutlookBodyCleaner.quoted(source?.content ?? "", isHTML: isHTML)
+        var (text, quoted) = OutlookBodyCleaner.cleanAndQuoted(source?.content ?? "", isHTML: isHTML)
         if text.isEmpty { text = OutlookBodyCleaner.clean(graph.bodyPreview ?? "", isHTML: false); quoted = nil }
         return MailMessage(
             id: graph.id,
@@ -94,7 +109,7 @@ enum GraphParsing {
             to: (graph.toRecipients ?? []).compactMap(address),
             cc: (graph.ccRecipients ?? []).compactMap(address),
             subject: graph.subject ?? "",
-            date: graph.date,
+            date: parsedDate ?? graph.date,
             bodyText: text,
             snippet: (graph.bodyPreview ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             isFromMe: myAddresses.contains(from.email.lowercased()),
@@ -106,11 +121,14 @@ enum GraphParsing {
     /// One thread from all the messages of a conversation. Drafts are left out. Nil when nothing is left.
     static func thread(conversationID: String, messages graphMessages: [GraphMessage], account: MailAccount, myAddresses: Set<String>) -> MailThread? {
         var seen = Set<String>()
-        let kept = graphMessages
+        // Pre-extract parsed dates once before sorting so ISO-8601 parsing is O(N) instead of O(N log N).
+        let dated = graphMessages
             .filter { $0.isDraft != true && seen.insert($0.id).inserted }
+            .map { (message: $0, date: $0.date) }
             .sorted { $0.date < $1.date }
-        guard !kept.isEmpty else { return nil }
-        let messages = kept.map { message($0, myAddresses: myAddresses) }
+        guard !dated.isEmpty else { return nil }
+        let kept = dated.map(\.message)
+        let messages = dated.map { message($0.message, myAddresses: myAddresses, parsedDate: $0.date) }
         let lastIncomingIndex = messages.lastIndex { !$0.isFromMe }
         let lastIncomingGraph = lastIncomingIndex.map { kept[$0] }
 

@@ -23,19 +23,31 @@ final class SecureConnection: @unchecked Sendable {
     let host: String
     let port: Int
     let timeout: TimeInterval
+    private static let crlf = Data([13, 10])
     private let session: URLSession
     private let task: URLSessionStreamTask
     private let checker: TrustChecker
+    private let stateLock = NSLock()
     private var buffer = Data()
-    private var tlsRequested = false
-    private(set) var closed = false
+    private var readOffset = 0
+    private var _tlsRequested = false
+    private var _closed = false
     /// When the current exchange must be over, however slowly the server dribbles bytes. Nil: only the per-read timeout.
     private var deadline: Date?
     /// A longer wait for each read, for an answer a server may take a while to give (SMTP's reply to the final ".").
     private var readWait: TimeInterval?
 
+    var closed: Bool { stateLock.withLock { _closed } }
+    private var tlsRequested: Bool {
+        get { stateLock.withLock { _tlsRequested } }
+        set { stateLock.withLock { _tlsRequested = newValue } }
+    }
+    private var available: Int { buffer.count - readOffset }
+
     /// Opens the TCP connection. With `.tls` the TLS handshake starts before any byte is read or written.
-    init(host: String, port: Int, security: ServerSecurity, timeout: TimeInterval, trust: TrustPolicy) {
+    /// `resourceTimeout` defaults to `0` (disabled) so persistent IMAP connections rely on per-read and per-command deadlines
+    /// rather than URLSession tearing down the stream after 10 minutes; short-lived SMTP connections pass a finite cap.
+    init(host: String, port: Int, security: ServerSecurity, timeout: TimeInterval, trust: TrustPolicy, resourceTimeout: TimeInterval = 0) {
         self.host = host
         self.port = port
         self.timeout = timeout
@@ -43,7 +55,7 @@ final class SecureConnection: @unchecked Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
         configuration.timeoutIntervalForRequest = timeout
-        configuration.timeoutIntervalForResource = max(timeout * 20, 600)
+        configuration.timeoutIntervalForResource = resourceTimeout
         // A session per connection: nothing about one server's TLS is shared with another, and every handshake is judged.
         session = URLSession(configuration: configuration, delegate: checker, delegateQueue: nil)
         task = session.streamTask(withHostName: host, port: port)
@@ -59,7 +71,7 @@ final class SecureConnection: @unchecked Sendable {
     /// Upgrades the connection after the server said yes to STARTTLS. Anything the server sent after that yes and before the
     /// handshake would be plain text a third party could have injected, so it is refused rather than read.
     func upgradeToTLS() throws {
-        guard buffer.isEmpty else {
+        guard available == 0 else {
             close()
             throw MailError("The mail server sent unexpected data before the secure connection started, so Woozy Mail stopped.")
         }
@@ -101,29 +113,51 @@ final class SecureConnection: @unchecked Sendable {
         } while offset < data.count
     }
 
+    private func compactIfNeeded() {
+        if readOffset >= buffer.count {
+            buffer.removeAll(keepingCapacity: buffer.count <= 65_536)
+            readOffset = 0
+        } else if readOffset > 4_096 && readOffset * 2 >= buffer.count {
+            buffer.removeSubrange(buffer.startIndex..<(buffer.startIndex + readOffset))
+            readOffset = 0
+        }
+    }
+
     /// One line without its CRLF.
     func readLine(maxLength: Int = 100_000) async throws -> Data {
+        var scanOffset = 0
         while true {
-            if let range = buffer.firstRange(of: Data([13, 10])) {
-                let line = buffer[buffer.startIndex..<range.lowerBound]
-                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
-                return Data(line)
+            let searchStart = buffer.startIndex + readOffset + scanOffset
+            if searchStart < buffer.endIndex,
+               let range = buffer.range(of: Self.crlf, in: searchStart..<buffer.endIndex) {
+                let lineStart = buffer.startIndex + readOffset
+                let line = Data(buffer[lineStart..<range.lowerBound])
+                readOffset = range.upperBound - buffer.startIndex
+                compactIfNeeded()
+                return line
             }
-            guard buffer.count <= maxLength else {
+            let currentAvailable = available
+            guard currentAvailable <= maxLength else {
                 // The stream can't be followed past a line not read: the connection is done with.
                 close()
                 throw MailError("The mail server sent a line far too long to read.")
             }
+            scanOffset = max(0, currentAvailable - 1)
             try await fill()
         }
     }
 
     /// One line, but when it runs past `maxLength` its start is dropped while reading on to its end (up to `skipLimit`
-    /// bytes in all), so the stream stays in step. `truncated` says so; `line` is then only the line's last part.
-    func readLine(maxLength: Int, skipLimit: Int) async throws -> (line: Data, truncated: Bool) {
+    /// bytes in all), so the stream stays in step. `truncated` says so; `line` is then only the line's last part, and `skipped`
+    /// is how many bytes were dropped.
+    func readLine(maxLength: Int, skipLimit: Int) async throws -> (line: Data, truncated: Bool, skipped: Int) {
         var skipper = OverlongLine()
         while true {
-            if let line = skipper.take(from: &buffer, maxLength: maxLength) { return line }
+            if let got = skipper.take(from: &buffer, offset: &readOffset, maxLength: maxLength) {
+                compactIfNeeded()
+                return (got.line, got.truncated, skipper.skipped)
+            }
+            compactIfNeeded()
             guard skipper.skipped <= skipLimit else {
                 close()
                 throw MailError("The mail server sent a line far too long to read.")
@@ -135,10 +169,13 @@ final class SecureConnection: @unchecked Sendable {
     /// Exactly `count` bytes. A negative count is the server's mistake, refused rather than trusted.
     func read(count: Int) async throws -> Data {
         guard count >= 0 else { throw MailError("The mail server sent something Woozy Mail can't read.") }
-        while buffer.count < count { try await fill() }
-        let out = buffer.prefix(count)
-        buffer.removeFirst(count)
-        return Data(out)
+        if count == 0 { return Data() }
+        while available < count { try await fill() }
+        let start = buffer.startIndex + readOffset
+        let out = Data(buffer[start..<(start + count)])
+        readOffset += count
+        compactIfNeeded()
+        return out
     }
 
     /// Runs one exchange (a command and its whole answer) under an overall deadline, so a server sending a byte at a time,
@@ -156,9 +193,10 @@ final class SecureConnection: @unchecked Sendable {
         guard count >= 0 else { throw MailError("The mail server sent something Woozy Mail can't read.") }
         var left = count
         while left > 0 {
-            if buffer.isEmpty { try await fill() }
-            let take = min(left, buffer.count)
-            buffer.removeFirst(take)
+            if available == 0 { try await fill() }
+            let take = min(left, available)
+            readOffset += take
+            compactIfNeeded()
             left -= take
         }
     }
@@ -172,11 +210,15 @@ final class SecureConnection: @unchecked Sendable {
     }
 
     /// True when bytes the caller has not read yet are waiting.
-    var hasBufferedBytes: Bool { !buffer.isEmpty }
+    var hasBufferedBytes: Bool { available > 0 }
 
     func close() {
-        guard !closed else { return }
-        closed = true
+        let shouldClose = stateLock.withLock {
+            if _closed { return false }
+            _closed = true
+            return true
+        }
+        guard shouldClose else { return }
         task.cancel()
         session.invalidateAndCancel()
     }
@@ -201,6 +243,8 @@ final class SecureConnection: @unchecked Sendable {
                     done(error.map { .failure($0) } ?? .success((data, eof)))
                 }
             }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             if let deadline, deadline.timeIntervalSinceNow <= 0 {
                 close()
@@ -209,36 +253,56 @@ final class SecureConnection: @unchecked Sendable {
             throw mapped(error)
         }
         if let data, !data.isEmpty { buffer.append(data); return }
-        if atEOF {
-            close()
-            if let reason = checker.failure { throw MailError("Couldn't connect securely to \(host): \(reason).") }
-            throw MailError("\(host) closed the connection.", noAnswer: true)
-        }
+        // Either EOF or an empty non-EOF read when at least 1 byte was requested: treat as closed so callers never spin.
+        _ = atEOF
+        close()
+        if let reason = checker.failure { throw MailError("Couldn't connect securely to \(host): \(reason).") }
+        throw MailError("\(host) closed the connection.", noAnswer: true)
     }
 
     private struct Expired: Error {}
 
-    /// Runs one read or write through URLSession's completion handler, resumed exactly once: by the handler, or by a
-    /// watchdog when `seconds` (plus a little) pass first. URLSession's own timeout does not always fire while a TLS handshake
-    /// is stuck, and a cancelled stream task may call back more than once; this covers both. On expiry the task is cancelled.
+    /// Runs one read or write through URLSession's completion handler, resumed exactly once: by the handler, by task
+    /// cancellation, or by a cancellable watchdog when `seconds` (plus a little) pass first. URLSession's own timeout does
+    /// not always fire while a TLS handshake is stuck, and a cancelled stream task may call back more than once; this covers
+    /// all three without leaking timers. On expiry or cancellation the task is cancelled.
     private func bounded<T: Sendable>(_ seconds: TimeInterval,
                                       _ start: (@escaping @Sendable (Result<T, Error>) -> Void) -> Void) async throws -> T {
-        let once = Once()
+        let state = BoundState<T>()
         do {
-            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-                DispatchQueue.global().asyncAfter(deadline: .now() + max(0.05, seconds + 0.5)) { [weak self] in
-                    guard once.claim() else { return }
-                    self?.cancelTask()
-                    continuation.resume(throwing: Expired())
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                    let workItem = DispatchWorkItem { [weak self] in
+                        guard let cont = state.finish() else { return }
+                        self?.cancelTask()
+                        cont.resume(throwing: Expired())
+                    }
+                    guard !Task.isCancelled, state.install(continuation, timer: workItem) else {
+                        workItem.cancel()
+                        self.cancelTask()
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + max(0.05, seconds + 0.5), execute: workItem)
+                    start { result in
+                        guard let cont = state.finish() else { return }
+                        cont.resume(with: result)
+                    }
                 }
-                start { result in
-                    guard once.claim() else { return }
-                    continuation.resume(with: result)
+            } onCancel: { [weak self] in
+                if let cont = state.cancel() {
+                    self?.cancelTask()
+                    cont.resume(throwing: CancellationError())
+                } else {
+                    self?.cancelTask()
                 }
             }
         } catch is Expired {
             close()
             throw MailError("\(host) didn't answer in time.", noAnswer: true)
+        } catch is CancellationError {
+            close()
+            throw CancellationError()
         }
     }
 
@@ -282,31 +346,86 @@ final class SecureConnection: @unchecked Sendable {
 struct OverlongLine {
     /// Longer than any CR LF or literal marker ("{" + ten digits + "+}" is 13 bytes).
     static let keep = 32
+    private static let crlf = Data([13, 10])
     private(set) var skipped = 0
     private(set) var truncated = false
+    private var scanOffset = 0
 
     /// The line, without its CR LF, when the buffer holds its end; else nil after trimming an overlong start.
     mutating func take(from buffer: inout Data, maxLength: Int) -> (line: Data, truncated: Bool)? {
-        if let range = buffer.firstRange(of: Data([13, 10])) {
-            let line = buffer[buffer.startIndex..<range.lowerBound]
-            buffer.removeSubrange(buffer.startIndex..<range.upperBound)
-            return (Data(line), truncated)
+        var offset = 0
+        let result = take(from: &buffer, offset: &offset, maxLength: maxLength)
+        if offset > 0 {
+            buffer.removeSubrange(buffer.startIndex..<(buffer.startIndex + offset))
         }
-        if buffer.count > max(maxLength, Self.keep) {
-            let drop = buffer.count - Self.keep
+        return result
+    }
+
+    /// Cursor-based variant avoiding repeated front-of-buffer shifts and re-scanning.
+    mutating func take(from buffer: inout Data, offset: inout Int, maxLength: Int) -> (line: Data, truncated: Bool)? {
+        let available = buffer.count - offset
+        let searchStart = buffer.startIndex + offset + scanOffset
+        if searchStart < buffer.endIndex,
+           let range = buffer.range(of: Self.crlf, in: searchStart..<buffer.endIndex) {
+            let lineStart = buffer.startIndex + offset
+            let line = Data(buffer[lineStart..<range.lowerBound])
+            offset = range.upperBound - buffer.startIndex
+            scanOffset = 0
+            return (line, truncated)
+        }
+        if available > max(maxLength, Self.keep) {
+            let drop = available - Self.keep
             skipped += drop
-            buffer.removeFirst(drop)
+            offset += drop
             truncated = true
+            scanOffset = max(0, Self.keep - 1)
+        } else {
+            scanOffset = max(0, available - 1)
         }
         return nil
     }
 }
 
-/// True for the first caller only.
-private final class Once: @unchecked Sendable {
+/// Synchronises a single stream continuation with its cancellable watchdog timer and task cancellation handler.
+private final class BoundState<T>: @unchecked Sendable {
     private let lock = NSLock()
-    private var taken = false
-    func claim() -> Bool { lock.withLock { if taken { return false }; taken = true; return true } }
+    private var continuation: CheckedContinuation<T, Error>?
+    private var timer: DispatchWorkItem?
+    private var cancelled = false
+
+    func install(_ continuation: CheckedContinuation<T, Error>, timer: DispatchWorkItem) -> Bool {
+        lock.withLock {
+            if cancelled { return false }
+            self.continuation = continuation
+            self.timer = timer
+            return true
+        }
+    }
+
+    func finish() -> CheckedContinuation<T, Error>? {
+        let (cont, work) = lock.withLock { () -> (CheckedContinuation<T, Error>?, DispatchWorkItem?) in
+            let c = continuation
+            let w = timer
+            continuation = nil
+            timer = nil
+            return (c, w)
+        }
+        work?.cancel()
+        return cont
+    }
+
+    func cancel() -> CheckedContinuation<T, Error>? {
+        let (cont, work) = lock.withLock { () -> (CheckedContinuation<T, Error>?, DispatchWorkItem?) in
+            cancelled = true
+            let c = continuation
+            let w = timer
+            continuation = nil
+            timer = nil
+            return (c, w)
+        }
+        work?.cancel()
+        return cont
+    }
 }
 
 /// Judges the server's certificate for one connection and remembers the outcome. Every other challenge is turned down: no

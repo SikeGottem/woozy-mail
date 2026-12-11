@@ -62,8 +62,26 @@ struct StructuredEventTests {
     @Test func readsLenientJSON() {
         #expect(event("{\"@type\":\"Event\",\"name\":\"Trailing\",\"startDate\":\"2026-12-11\",}")?.title == "Trailing")
         #expect(event("{\"@type\":\"Event\",\"name\":\"Line\nbreak\",\"startDate\":\"2026-12-11\"}")?.title == "Line break")
+        #expect(event("{\"@type\":\"Event\",\"name\":\"Tab\tand\r\nCRLF\",\"startDate\":\"2026-12-11\"}")?.title == "Tab and CRLF")
         #expect(event("<!-- {\"@type\":\"Event\",\"name\":\"Wrapped\",\"startDate\":\"2026-12-11\"} -->")?.title == "Wrapped")
         #expect(event("//<![CDATA[\n{\"@type\":\"Event\",\"name\":\"CDATA\",\"startDate\":\"2026-12-11\"}\n//]]>")?.title == "CDATA")
+    }
+
+    @Test func parseHandlesStrictJSON5AndLazyFlattening() {
+        // Strict JSON succeeds on the first path (even with multi-line pretty formatting).
+        let strict = StructuredEvent.parse("{\n  \"@type\": \"Event\",\n  \"name\": \"Strict\"\n}") as? [String: Any]
+        #expect(strict?["name"] as? String == "Strict")
+
+        // JSON5 (single quotes, trailing comma, comment) succeeds on the second path.
+        let json5 = StructuredEvent.parse("{ /* comment */ '@type': 'Event', 'name': 'Five', }") as? [String: Any]
+        #expect(json5?["name"] as? String == "Five")
+
+        // Unescaped raw newline/tab inside a string requires the lazy flattening fallback.
+        let unescaped = StructuredEvent.parse("{\"@type\":\"Event\",\"name\":\"Raw\nline\tbreak\"}") as? [String: Any]
+        #expect(unescaped?["name"] as? String == "Raw line break")
+
+        // Invalid JSON with no control whitespace short-circuits cleanly to nil.
+        #expect(StructuredEvent.parse("{not valid json}") == nil)
     }
 
     @Test func noEventIsNil() {

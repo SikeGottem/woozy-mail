@@ -140,15 +140,13 @@ enum Deadline {
         let gate = Gate<T>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                gate.start(continuation)
+                guard gate.start(continuation) else { return }
                 let worker = Task {
                     do { gate.finish(.success(try await work())) } catch { gate.finish(.failure(error)) }
                 }
-                let timer = Task {
-                    do { try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000)) } catch { return }
-                    gate.finish(.failure(DeadlinePassed()))
-                }
-                gate.hold(worker, timer)
+                let deadline = DispatchWorkItem { gate.finish(.failure(DeadlinePassed())) }
+                gate.hold(worker: worker, timer: deadline)
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + max(0, seconds), execute: deadline)
             }
         } onCancel: {
             gate.finish(.failure(CancellationError()))
@@ -159,38 +157,52 @@ enum Deadline {
     private final class Gate<T: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<T, Error>?
-        private var tasks: [Task<Void, Never>] = []
+        private var worker: Task<Void, Never>?
+        private var timer: DispatchWorkItem?
         private var finished = false
         private var early: Result<T, Error>?
 
-        func start(_ continuation: CheckedContinuation<T, Error>) {
+        func start(_ continuation: CheckedContinuation<T, Error>) -> Bool {
             let result: Result<T, Error>? = lock.withLock {
                 if let early { return early }
+                if Task.isCancelled {
+                    finished = true
+                    return .failure(CancellationError())
+                }
                 self.continuation = continuation
                 return nil
             }
-            if let result { continuation.resume(with: result) }
-        }
-
-        func hold(_ tasks: Task<Void, Never>...) {
-            let cancelNow = lock.withLock {
-                if finished { return true }
-                self.tasks = tasks
+            if let result {
+                continuation.resume(with: result)
                 return false
             }
-            if cancelNow { tasks.forEach { $0.cancel() } }
+            return true
+        }
+
+        func hold(worker: Task<Void, Never>, timer: DispatchWorkItem) {
+            let cancelNow = lock.withLock {
+                if finished { return true }
+                self.worker = worker
+                self.timer = timer
+                return false
+            }
+            if cancelNow {
+                worker.cancel()
+                timer.cancel()
+            }
         }
 
         func finish(_ result: Result<T, Error>) {
-            let (waiting, running): (CheckedContinuation<T, Error>?, [Task<Void, Never>]) = lock.withLock {
-                guard !finished else { return (nil, []) }
+            let (waiting, running, pendingTimer): (CheckedContinuation<T, Error>?, Task<Void, Never>?, DispatchWorkItem?) = lock.withLock {
+                guard !finished else { return (nil, nil, nil) }
                 finished = true
-                defer { continuation = nil; tasks = [] }
+                defer { continuation = nil; worker = nil; timer = nil }
                 if continuation == nil { early = result }
-                return (continuation, tasks)
+                return (continuation, worker, timer)
             }
+            pendingTimer?.cancel()
+            running?.cancel()
             waiting?.resume(with: result)
-            running.forEach { $0.cancel() }
         }
     }
 }

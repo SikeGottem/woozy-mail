@@ -26,11 +26,15 @@ extension OutlookGraphProvider {
                     guard limit > 0, let url = Self.searchURL(parsed, top: min(100, max(25, limit * 2))) else { continuation.finish(); return }
                     let now = Date()
                     var hits: [GraphMessage] = []
+                    var seenConversations: Set<String> = []
                     var next: URL? = url
                     var pages = 0
-                    while let page = next, pages < Self.searchPages, GraphParsing.group(hits).count < limit {
+                    while let page = next, pages < Self.searchPages, seenConversations.count < limit {
+                        try Task.checkCancellation()
                         let answer = try await getPage(page)
-                        hits += answer.value.filter { Self.keeps($0, parsed, now: now) }
+                        let kept = answer.value.filter { Self.keeps($0, parsed, now: now) }
+                        hits += kept
+                        for m in kept { seenConversations.insert(m.conversation) }
                         next = answer.nextLink.flatMap(URL.init(string:))
                         pages += 1
                     }
@@ -61,12 +65,16 @@ extension OutlookGraphProvider {
         await withTaskGroup(of: (Int, Result<[GraphMessage], Error>).self) { group in
             var nextIndex = 0
             func addNext() {
-                guard nextIndex < conversations.count else { return }
+                guard !Task.isCancelled, nextIndex < conversations.count else { return }
                 let index = nextIndex, id = conversations[index].id
                 nextIndex += 1
                 group.addTask {
-                    do { return (index, .success(try await self.conversationMessages(id))) }
-                    catch { return (index, .failure(error)) }
+                    do {
+                        try Task.checkCancellation()
+                        return (index, .success(try await self.conversationMessages(id)))
+                    } catch {
+                        return (index, .failure(error))
+                    }
                 }
             }
             for _ in 0..<Self.parallelConversations { addNext() }
@@ -75,7 +83,11 @@ extension OutlookGraphProvider {
                 case .success(let messages): full[index] = messages
                 case .failure(let error): firstError = firstError ?? error
                 }
-                addNext()
+                if Task.isCancelled {
+                    group.cancelAll()
+                } else {
+                    addNext()
+                }
             }
         }
         let threads = conversations.indices.compactMap { index -> MailThread? in

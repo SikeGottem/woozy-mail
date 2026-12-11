@@ -12,6 +12,7 @@ public struct GmailGogProvider: MailProvider {
     let files: URL
     /// The cached threads and the rate-limit cooldown, kept across sync passes.
     let state = GmailSyncState()
+    private let gate: GogConcurrencyGate
     private let now: @Sendable () -> Date
 
     public init(account: MailAccount, runner: CommandRunning = ProcessRunner()) {
@@ -20,10 +21,16 @@ public struct GmailGogProvider: MailProvider {
 
     public init(account: MailAccount, runner: CommandRunning, gogPath: String, files: URL = GmailGogProvider.launchFiles,
                 now: @escaping @Sendable () -> Date = { Date() }) {
+        self.init(account: account, runner: runner, gogPath: gogPath, files: files, gate: .shared, now: now)
+    }
+
+    init(account: MailAccount, runner: CommandRunning, gogPath: String, files: URL = GmailGogProvider.launchFiles,
+         gate: GogConcurrencyGate, now: @escaping @Sendable () -> Date = { Date() }) {
         self.account = account
         self.runner = runner
         self.gogPath = gogPath
         self.files = files
+        self.gate = gate
         self.now = now
     }
 
@@ -34,7 +41,7 @@ public struct GmailGogProvider: MailProvider {
     public func fetchInbox(limit: Int) async throws -> [MailThread] {
         guard limit > 0 else { return [] }
         try checkCooldown()
-        let search = try await gog(["gmail", "search", "in:inbox", "--max", String(limit)])
+        let search = try await gog(["gmail", "search", "in:inbox", "--max", String(limit)], respectCooldown: true)
         let hits = try GmailParsing.decodeSearch(search)
         guard !hits.isEmpty else {
             state.noteSuccess(now: now())
@@ -42,6 +49,7 @@ public struct GmailGogProvider: MailProvider {
         }
         state.forgetAll(except: Set(hits.map(\.id)))
         let (threads, failed, firstError) = await fetchThreads(hits)
+        try Task.checkCancellation()
         // If every thread failed the inbox itself is the problem, so say so. If only some did, the rest still land, and the
         // failed ones are named so their cached copies stay in the inbox instead of looking archived.
         if threads.isEmpty, let firstError { throw firstError }
@@ -68,7 +76,7 @@ public struct GmailGogProvider: MailProvider {
         await withTaskGroup(of: (Int, Result<MailThread, Error>).self) { group in
             var next = 0
             func launch() {
-                guard next < pending.count, !coolingDown else { return }
+                guard next < pending.count, !coolingDown, !Task.isCancelled else { return }
                 let index = pending[next], hit = hits[index]
                 next += 1
                 group.addTask { (index, await Result { try await self.download(hit) }) }
@@ -76,6 +84,7 @@ public struct GmailGogProvider: MailProvider {
             for _ in 0..<min(Self.concurrency, pending.count) { launch() }
             while let (index, result) = await group.next() {
                 results[index] = result
+                if Task.isCancelled { group.cancelAll(); break }
                 launch()
             }
         }
@@ -103,10 +112,11 @@ public struct GmailGogProvider: MailProvider {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty, limit > 0 else { return [] }
         try checkCooldown()
-        let out = try await run(["gmail", "search", "--max=\(limit)"] + flags + ["--", words])
+        let out = try await run(["gmail", "search", "--max=\(limit)"] + flags + ["--", words], respectCooldown: true)
         let hits = try GmailParsing.decodeSearch(out)
         guard !hits.isEmpty else { return [] }
         let (threads, _, firstError) = await fetchThreads(hits)
+        try Task.checkCancellation()
         if threads.isEmpty, let firstError { throw firstError }
         return threads
     }
@@ -124,7 +134,7 @@ public struct GmailGogProvider: MailProvider {
                     let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !words.isEmpty, limit > 0 else { continuation.finish(); return }
                     try checkCooldown()
-                    let out = try await run(["gmail", "search", "--max=\(limit)"] + flags + ["--", words])
+                    let out = try await run(["gmail", "search", "--max=\(limit)"] + flags + ["--", words], respectCooldown: true)
                     let hits = try GmailParsing.decodeSearch(out)
                     let ids = hits.map(\.id)
                     var results: [Int: MailThread?] = [:]
@@ -146,7 +156,7 @@ public struct GmailGogProvider: MailProvider {
                     await withTaskGroup(of: (Int, MailThread?, Error?).self) { group in
                         var next = 0
                         func launch() {
-                            guard next < pending.count, !coolingDown else { return }
+                            guard next < pending.count, !coolingDown, !Task.isCancelled else { return }
                             let index = pending[next], hit = hits[index]
                             next += 1
                             group.addTask {
@@ -179,13 +189,17 @@ public struct GmailGogProvider: MailProvider {
 
     /// Downloads one search hit and caches it under the hit's fingerprint.
     private func download(_ hit: GmailParsing.SearchHit) async throws -> MailThread {
-        let thread = try await fetchThread(id: hit.id)
+        let thread = try await fetchThread(id: hit.id, respectCooldown: true)
         state.remember(thread, fingerprint: hit.fingerprint)
         return thread
     }
 
     public func fetchThread(id: String) async throws -> MailThread {
-        let out = try await gog(["gmail", "thread", "get", id])
+        try await fetchThread(id: id, respectCooldown: false)
+    }
+
+    private func fetchThread(id: String, respectCooldown: Bool) async throws -> MailThread {
+        let out = try await gog(["gmail", "thread", "get", id], respectCooldown: respectCooldown)
         let thread = try GmailParsing.decodeThread(out)
         return try GmailParsing.build(thread: thread, fallbackID: id, account: account)
     }
@@ -265,13 +279,29 @@ public struct GmailGogProvider: MailProvider {
         } catch {
             throw MailError("Couldn't make a place for the file: \(error.localizedDescription)")
         }
+        let temp = folder.appendingPathComponent(".\(UUID().uuidString).part")
+        defer { try? FileManager.default.removeItem(at: temp) }
         // The ids go after "--": an attachment id is base64 and can start with a dash, which would read as a flag.
-        _ = try await run(["gmail", "attachment", "--out=\(file.path)"] + flags + ["--", messageID, attachmentID])
-        guard FileManager.default.fileExists(atPath: file.path) else { throw MailError("Gmail didn't hand the file over.") }
-        // Marked as downloaded, so opening it goes through Gatekeeper like any file from the internet.
-        do { try Quarantine.mark(file) } catch {
-            try? FileManager.default.removeItem(at: file)
+        _ = try await run(["gmail", "attachment", "--out=\(temp.path)"] + flags + ["--", messageID, attachmentID])
+        guard FileManager.default.fileExists(atPath: temp.path) else { throw MailError("Gmail didn't hand the file over.") }
+        // Marked as downloaded before moving into the cache, so no un-quarantined or partial file ever lands at `file`.
+        do { try Quarantine.mark(temp) } catch {
             throw MailError("Couldn't save the file safely: \(error.localizedDescription)")
+        }
+        do {
+            try FileManager.default.linkItem(at: temp, to: file)
+        } catch CocoaError.fileWriteFileExists {
+            if FileManager.default.fileExists(atPath: file.path) { return file }
+            throw MailError("Couldn't save the file safely.")
+        } catch {
+            if FileManager.default.fileExists(atPath: file.path) { return file }
+            do {
+                try FileManager.default.moveItem(at: temp, to: file)
+            } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: file.path) {
+                return file
+            } catch {
+                throw MailError("Couldn't save the file safely: \(error.localizedDescription)")
+            }
         }
         return file
     }
@@ -301,21 +331,37 @@ public struct GmailGogProvider: MailProvider {
     /// The flags every call carries.
     private var flags: [String] { ["--json", "--no-input", "--account", account.email] }
 
-    private func gog(_ command: [String], stdin: String? = nil) async throws -> String {
-        try await run(arguments(command), stdin: stdin)
+    private func gog(_ command: [String], stdin: String? = nil, respectCooldown: Bool = false) async throws -> String {
+        try await run(arguments(command), stdin: stdin, respectCooldown: respectCooldown)
     }
 
     /// Runs gog with exactly these arguments.
-    private func run(_ arguments: [String], stdin: String? = nil) async throws -> String {
+    private func run(_ arguments: [String], stdin: String? = nil, respectCooldown: Bool = false) async throws -> String {
+        let runner = self.runner
+        let gogPath = self.gogPath
+        let account = self.account
+        let state = self.state
+        let now = self.now
         let result: ShellResult
         do {
-            result = try await runner.run(gogPath, arguments, stdin: stdin, environment: nil, timeout: 90)
+            result = try await gate.withPermit {
+                if respectCooldown, let left = state.cooldownLeft(now: now()) {
+                    throw Self.cooldownError(left, email: account.email)
+                }
+                let output = try await runner.run(gogPath, arguments, stdin: stdin, environment: nil, timeout: 90)
+                if !output.succeeded, Self.isRateLimit(output) {
+                    state.noteRateLimit(now: now(), retryAfter: Self.retryAfter(output))
+                }
+                return output
+            }
         } catch let error as MailError {
             throw error
         } catch let error as CommandTimedOut {
             // Kept as it is: for a send, a timeout means the email may have gone.
             Log.failure("gmail \(account.label)", "\(Log.verb(arguments)) timed out", error)
             throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             Log.failure("gmail \(account.label)", "\(Log.verb(arguments)) could not run", error)
             throw MailError("Could not run gog: \(error.localizedDescription)")
@@ -325,7 +371,6 @@ public struct GmailGogProvider: MailProvider {
             // The command's own words and gog's first line, never what it was run on.
             Log.failure("gmail \(account.label)", "\(Log.verb(arguments)) exited \(result.status)", error)
             guard Self.isRateLimit(result) else { throw error }
-            state.noteRateLimit(now: now(), retryAfter: Self.retryAfter(result))
             throw state.cooldownLeft(now: now()).map(cooldownError) ?? error
         }
         return result.stdout
@@ -342,8 +387,12 @@ public struct GmailGogProvider: MailProvider {
     }
 
     private func cooldownError(_ seconds: TimeInterval) -> MailError {
+        Self.cooldownError(seconds, email: account.email)
+    }
+
+    private static func cooldownError(_ seconds: TimeInterval, email: String) -> MailError {
         let minutes = Int((seconds / 60).rounded(.up))
-        return MailError("Gmail is rate limiting \(account.email). Trying again in \(minutes <= 1 ? "a minute" : "\(minutes) minutes").")
+        return MailError("Gmail is rate limiting \(email). Trying again in \(minutes <= 1 ? "a minute" : "\(minutes) minutes").")
     }
 
     static func isRateLimit(_ result: ShellResult) -> Bool {
@@ -352,11 +401,15 @@ public struct GmailGogProvider: MailProvider {
         return ["rate limit", "ratelimit", "429", "quota", "too many requests", "too many concurrent"].contains { lower.contains($0) }
     }
 
+    private static let retryAfterRegex = try! NSRegularExpression(pattern: #"retry after\s+(\d{4}-\d{2}-\d{2}T[0-9:.]+Z)"#, options: [.caseInsensitive])
+    private static let replyPrefixRegex = try! NSRegularExpression(pattern: #"^re\s*:"#, options: [.caseInsensitive])
+
     /// Gmail's own unblock time, from text like "User-rate limit exceeded.  Retry after 2026-11-28T07:22:13.859Z".
     static func retryAfter(_ result: ShellResult) -> Date? {
         let text = detail(result)
-        guard let range = text.range(of: #"(?i)retry after\s+(\d{4}-\d{2}-\d{2}T[0-9:.]+Z)"#, options: .regularExpression) else { return nil }
-        let stamp = text[range].split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+        let ns = text as NSString
+        guard let match = retryAfterRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let stamp = ns.substring(with: match.range(at: 1))
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return withFraction.date(from: stamp) ?? ISO8601DateFormatter().date(from: stamp)
@@ -392,7 +445,8 @@ public struct GmailGogProvider: MailProvider {
     static func replySubject(_ subject: String) -> String {
         let trimmed = HeaderText.oneLine(subject)
         if trimmed.isEmpty { return "Re: (no subject)" }
-        if trimmed.range(of: #"^re\s*:"#, options: [.regularExpression, .caseInsensitive]) != nil { return trimmed }
+        let ns = trimmed as NSString
+        if replyPrefixRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) != nil { return trimmed }
         return "Re: \(trimmed)"
     }
 
@@ -404,6 +458,66 @@ public struct GmailGogProvider: MailProvider {
         }
         if let inner = object["message"] as? [String: Any], let id = inner["id"] as? String, !id.isEmpty { return id }
         return nil
+    }
+}
+
+/// Shared cancellation-aware concurrency gate limiting total concurrent `gog` spawns across all Gmail accounts.
+actor GogConcurrencyGate {
+    static let defaultLimit = 6
+    static let shared = GogConcurrencyGate(limit: defaultLimit)
+
+    private let limit: Int
+    private var inFlight = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    init(limit: Int = defaultLimit) {
+        self.limit = max(1, limit)
+    }
+
+    func withPermit<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        try await acquire()
+        defer { release() }
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        if inFlight < limit {
+            inFlight += 1
+            return
+        }
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else if inFlight < limit {
+                    inFlight += 1
+                    continuation.resume()
+                } else {
+                    waiters.append((waiterID, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            // Hand off the permit directly (inFlight stays unchanged).
+            next.continuation.resume()
+            return
+        }
+        inFlight = max(0, inFlight - 1)
     }
 }
 

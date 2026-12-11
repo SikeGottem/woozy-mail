@@ -64,4 +64,35 @@ struct QuotedTextTests {
         #expect(page.contains("Content-Security-Policy"))
         #expect(!page.contains("<script"))
     }
+
+    @Test func cleanAndQuotedMatchesCleanAndQuotedAcrossAllShapes() {
+        let cases: [(raw: String, isHTML: Bool)] = [
+            ("Just a plain note without quotes.", false),
+            ("<p>Just an <b>HTML</b> note with &amp; entities and <a href=\"https://example.test/x\">a link</a>.</p>", true),
+            (plainReply, false),
+            (#"<div>Thanks, yes.</div><div class="gmail_quote"><div>On Thu Sam wrote:</div><blockquote class="gmail_quote">Are you free Friday?</blockquote></div>"#, true),
+            ("<p>Sounds good.</p><p>On Thu, 26 Nov 2026 at 09:00, Sam &lt;sam@example.test&gt; wrote:<br>&gt; Are you free?</p>", true),
+            ("FYI\n\n---------- Forwarded message ---------\nFrom: Sam <sam@example.test>\nDate: Mon\nSubject: Plans\n\nSee you Friday.", false),
+            (#"<div>FYI</div><div class="gmail_quote">---------- Forwarded message ---------<br>From: Pat &lt;pat@example.test&gt;<br>Subject: Venue<br><br>The venue is booked.</div>"#, true),
+            ("Line 1\n> inline quote\nLine 2", false),
+            ("<div>Top</div><blockquote>Old quoted block</blockquote>", true),
+            ("<div>Top</div><blockquote>---------- Forwarded message ---------<br>Body</blockquote>", true),
+        ]
+        for (raw, isHTML) in cases {
+            let combined = GmailBodyCleaner.cleanAndQuoted(raw, isHTML: isHTML)
+            #expect(combined.body == GmailBodyCleaner.clean(raw, isHTML: isHTML))
+            #expect(combined.quoted == GmailBodyCleaner.quoted(raw, isHTML: isHTML))
+        }
+    }
+
+    @Test func linearEntityAndLinkDecodingHandlesManyItemsQuickly() {
+        let repeatedLinks = (0..<400).map { i in
+            #"<a href="https://example.test/p?a=\#(i)&amp;b=2">Item &amp; \#(i) &#x27;ok&#39;</a>"#
+        }.joined(separator: " ")
+        let html = "<div>\(repeatedLinks)</div>"
+        let combined = GmailBodyCleaner.cleanAndQuoted(html, isHTML: true)
+        #expect(combined.quoted == nil)
+        #expect(combined.body.contains("[Item & 0 'ok'](https://example.test/p?a=0&b=2)"))
+        #expect(GmailBodyCleaner.decodeEntities("&amp;&lt;&gt;&#39;&#x27;&#X27;&unknown;&&#;&amp") == "&<>'''&unknown;&&#;&amp")
+    }
 }

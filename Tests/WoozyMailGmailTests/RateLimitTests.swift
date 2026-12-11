@@ -190,4 +190,81 @@ struct RateLimitTests {
         #expect(a[0].fingerprint != b[0].fingerprint)
         #expect(bare[0].fingerprint.isEmpty)
     }
+
+    @Test func syncStateBoundsEntryCountAndTotalBytesWithLRU() {
+        func makeThread(id: String, htmlSize: Int) -> MailThread {
+            let html = htmlSize > 0 ? String(repeating: "x", count: htmlSize) : nil
+            let msg = MailMessage(id: "m-\(id)", threadID: id, from: MailAddress(email: "sam@example.test"),
+                                  subject: "Sub \(id)", date: Date(timeIntervalSince1970: 0), bodyText: "hi", bodyHTML: html)
+            return MailThread(id: id, accountID: testAccount.id, subject: "Sub \(id)", messages: [msg], isUnread: false)
+        }
+
+        // Entry cap evicts least-recently-used.
+        let byEntries = GmailSyncState(entryLimit: 3, byteLimit: 1_000_000)
+        for i in 1...3 { byEntries.remember(makeThread(id: "t\(i)", htmlSize: 100), fingerprint: "f\(i)") }
+        // Touch t1 so t2 becomes least-recently-used.
+        #expect(byEntries.cached(id: "t1", fingerprint: "f1") != nil)
+        byEntries.remember(makeThread(id: "t4", htmlSize: 100), fingerprint: "f4")
+        #expect(byEntries.cachedCount == 3)
+        #expect(byEntries.cached(id: "t1", fingerprint: "f1") != nil)
+        #expect(byEntries.cached(id: "t2", fingerprint: "f2") == nil)
+        #expect(byEntries.cached(id: "t4", fingerprint: "f4") != nil)
+
+        // Byte cap bounds total retained HTML bytes.
+        let byBytes = GmailSyncState(entryLimit: 50, byteLimit: 5_000)
+        for i in 1...6 { byBytes.remember(makeThread(id: "b\(i)", htmlSize: 1_500), fingerprint: "fb\(i)") }
+        #expect(byBytes.cachedBytes <= 5_000)
+        #expect(byBytes.cachedCount <= 3)
+        #expect(byBytes.cached(id: "b6", fingerprint: "fb6") != nil)
+        #expect(byBytes.cached(id: "b1", fingerprint: "fb1") == nil)
+
+        // Oversized single thread is skipped instead of breaching the byte cap.
+        byBytes.remember(makeThread(id: "huge", htmlSize: 10_000), fingerprint: "fh")
+        #expect(byBytes.cached(id: "huge", fingerprint: "fh") == nil)
+        #expect(byBytes.cachedBytes <= 5_000)
+    }
+
+    @Test func concurrencyGateCapsActiveSpawnsAndHandlesCancellation() async throws {
+        let gate = GogConcurrencyGate(limit: 2)
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var active = 0
+            private var peak = 0
+            func enter() {
+                lock.withLock {
+                    active += 1
+                    peak = max(peak, active)
+                }
+            }
+            func leave() { lock.withLock { active -= 1 } }
+            var maxObserved: Int { lock.withLock { peak } }
+        }
+        let counter = Counter()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    try? await gate.withPermit {
+                        counter.enter()
+                        try await Task.sleep(nanoseconds: 15_000_000)
+                        counter.leave()
+                    }
+                }
+            }
+        }
+        #expect(counter.maxObserved <= 2)
+
+        // Cancelling a waiter does not leak permits.
+        let blocker1 = Task { try await gate.withPermit { try await Task.sleep(nanoseconds: 100_000_000) } }
+        let blocker2 = Task { try await gate.withPermit { try await Task.sleep(nanoseconds: 100_000_000) } }
+        try await Task.sleep(nanoseconds: 15_000_000)
+        let waiter = Task { try await gate.withPermit { 42 } }
+        try await Task.sleep(nanoseconds: 15_000_000)
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+        _ = try? await blocker1.value
+        _ = try? await blocker2.value
+        // Both permits are still available.
+        let value = try await gate.withPermit { 99 }
+        #expect(value == 99)
+    }
 }

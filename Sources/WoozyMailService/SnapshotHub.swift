@@ -5,6 +5,8 @@ import WoozyMailCore
 final class SnapshotHub: @unchecked Sendable {
     private let lock = NSLock()
     private var current: InboxSnapshot
+    private var generation: UInt64 = 0
+    private var finished = false
     private var subscribers: [UUID: AsyncStream<InboxSnapshot>.Continuation] = [:]
 
     init(_ initial: InboxSnapshot) { current = initial }
@@ -18,23 +20,41 @@ final class SnapshotHub: @unchecked Sendable {
     func subscribe() -> AsyncStream<InboxSnapshot> {
         let (stream, continuation) = AsyncStream<InboxSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let id = UUID()
-        lock.lock()
-        subscribers[id] = continuation
-        continuation.yield(current)
-        lock.unlock()
         continuation.onTermination = { [weak self] _ in self?.remove(id) }
-        return stream
+        var yieldedGeneration: UInt64?
+        while true {
+            lock.lock()
+            if finished {
+                lock.unlock()
+                continuation.finish()
+                return stream
+            }
+            if yieldedGeneration == generation {
+                subscribers[id] = continuation
+                lock.unlock()
+                return stream
+            }
+            let next = current
+            let nextGeneration = generation
+            lock.unlock()
+            continuation.yield(next)
+            yieldedGeneration = nextGeneration
+        }
     }
 
     func publish(_ snapshot: InboxSnapshot) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         current = snapshot
-        for continuation in subscribers.values { continuation.yield(snapshot) }
+        generation &+= 1
+        let all = Array(subscribers.values)
+        lock.unlock()
+        for continuation in all { continuation.yield(snapshot) }
     }
 
     func finishAll() {
         lock.lock()
-        let all = subscribers.values
+        finished = true
+        let all = Array(subscribers.values)
         subscribers.removeAll()
         lock.unlock()
         for continuation in all { continuation.finish() }

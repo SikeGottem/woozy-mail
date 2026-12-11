@@ -407,6 +407,85 @@ func message(_ body: () async throws -> Void) async -> String? {
         #expect(try await store.today().tasks.isEmpty)
         #expect(try await store.looseTasks().map(\.id) == [Int(ink)])
     }
+
+    // MARK: Fingerprint caching & debounced exports
+
+    @Test func fingerprintCacheServesAllProjectReadsFromOneSQLiteSnapshotAndInvalidatesOnWrite() async throws {
+        let arm = try await robotArm()
+        let tide = try await store.createProject(name: "Tidepool game", icon: nil, color: nil, fromTask: nil)
+        _ = try await store.addStep(projectID: tide.id, title: "Sketch map", after: [], idea: false)
+        let loose = try await store.addStep(projectID: nil, title: "Buy batteries", after: [], idea: false)
+        _ = try await store.add(title: "Water the plants")
+
+        let before = await store.stats()
+        let projects = try await store.projects(includeArchived: false)
+        let looseList = try await store.looseTasks()
+        let d1 = try await store.project(id: arm.project)
+        let d2 = try await store.project(id: tide.id)
+        let snap = try await store.projectsSnapshot(includeArchived: false)
+        let activeNames = await store.projects()
+
+        #expect(projects.count == 2)
+        #expect(looseList.map(\.id).contains(loose.id))
+        #expect(d1.steps.count == 3)
+        #expect(d2.steps.count == 1)
+        #expect(snap.projects == projects)
+        #expect(snap.details[arm.project] == d1)
+        #expect(snap.details[tide.id] == d2)
+        #expect(activeNames == ["Robot arm", "Tidepool game"])
+
+        let afterReads = await store.stats()
+        #expect(afterReads.snapshotReads == before.snapshotReads + 1, "2 + N project reads should share a single SQLite snapshot read")
+        #expect(afterReads.projectFallbackReads == before.projectFallbackReads)
+
+        // Repeated today() polls with unchanged DB hit SQLite once.
+        let day1 = try await store.today()
+        let day2 = try await store.today()
+        #expect(day1 == day2)
+        let afterToday = await store.stats()
+        #expect(afterToday.todayReads == before.todayReads + 1)
+
+        // A write invalidates both caches immediately.
+        _ = try await store.rename(task: arm.pick, title: "Pick metal-gear servos")
+        let refreshed = try await store.project(id: arm.project)
+        #expect(refreshed.steps.first?.title == "Pick metal-gear servos")
+        let afterWrite = await store.stats()
+        #expect(afterWrite.snapshotReads == afterReads.snapshotReads + 1)
+    }
+
+    @Test func debouncedExportCoalescesRapidWritesAndFlushExportPersistsImmediately() async throws {
+        let debounced = DatabaseProjects(
+            database: temp.databaseURL,
+            home: temp.home,
+            mayCreate: true,
+            exportDebounce: .milliseconds(120)
+        )
+        try await debounced.start()
+        let launchStats = await debounced.stats()
+        #expect(launchStats.exportWrites == 1, "launch writes the initial export once")
+
+        let p = try await debounced.createProject(name: "Bench", icon: nil, color: nil, fromTask: nil)
+        let s1 = try await debounced.addStep(projectID: p.id, title: "Cut timber", after: [], idea: false)
+        let s2 = try await debounced.addStep(projectID: p.id, title: "Sand legs", after: [s1.id], idea: false)
+        let immediatelyAfterWrites = await debounced.stats()
+        #expect(immediatelyAfterWrites.exportWrites == 1, "interactive writes return before the debounced export runs")
+
+        // Waiting past debounce triggers a single coalesced export containing all three mutations.
+        try await Task.sleep(for: .milliseconds(250))
+        let afterDebounce = await debounced.stats()
+        #expect(afterDebounce.exportWrites == 2, "rapid mutations coalesce into one export write")
+        let exported = try TasksFile.decode(Data(contentsOf: debounced.exportFile))
+        #expect(exported.projects[p.id]?.name == "Bench")
+        #expect(exported.items[s2.id]?.after == [s1.id])
+
+        // Another write followed by explicit flushExport() writes immediately without waiting for debounce.
+        let s3 = try await debounced.addStep(projectID: p.id, title: "Oil finish", after: [s2.id], idea: false)
+        #expect((await debounced.stats()).exportWrites == 2)
+        await debounced.flushExport()
+        #expect((await debounced.stats()).exportWrites == 3)
+        let flushed = try TasksFile.decode(Data(contentsOf: debounced.exportFile))
+        #expect(flushed.items[s3.id]?.title == "Oil finish")
+    }
 }
 
 extension LocalTime {

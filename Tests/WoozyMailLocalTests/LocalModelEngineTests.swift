@@ -30,7 +30,9 @@ private final class FakeModel: LocalModel, @unchecked Sendable {
     var queue: [String] = []
     var tooLongFor = 0
     var failure: String?
+    var errorQueue: [Error] = []
     private(set) var prompts: [String] = []
+    private(set) var extractDatesFlags: [Bool] = []
 
     init(_ fields: [String: Any] = [:]) { self.fields = fields }
 
@@ -40,12 +42,17 @@ private final class FakeModel: LocalModel, @unchecked Sendable {
     private func record(_ prompt: String) throws {
         try lock.withLock {
             prompts.append(prompt)
+            if !errorQueue.isEmpty { throw errorQueue.removeFirst() }
             if tooLongFor > 0 { tooLongFor -= 1; throw LocalModelError.tooLong }
             if let failure { throw LocalModelError.failed(failure) }
         }
     }
 
-    func brief(instructions: String, prompt: String) async throws -> [String: Any] { try record(prompt); return fields }
+    func brief(instructions: String, prompt: String, extractDates: Bool) async throws -> [String: Any] {
+        lock.withLock { extractDatesFlags.append(extractDates) }
+        try record(prompt)
+        return fields
+    }
     func event(instructions: String, prompt: String) async throws -> [String: Any] { try record(prompt); return fields }
     func text(instructions: String, prompt: String) async throws -> String {
         try record(prompt)
@@ -520,6 +527,7 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
     let name: String
     var state: EngineStatus = .ready
     var briefFails = false
+    var briefError: (any Error)?
     private(set) var briefs = 0
     private(set) var drafts = 0
 
@@ -529,6 +537,7 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
 
     func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
         briefs += 1
+        if let briefError { throw briefError }
         if briefFails { throw MailError("\(name) couldn't read it") }
         return Brief(threadKey: thread.key, messageID: "m1", kind: .fyi, ask: name, want: name, task: SuggestedTask(title: name), generatedAt: today)
     }
@@ -655,5 +664,173 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
             try await engine.adjust(draft: "Hi", instruction: "Shorter", for: thread("hi"), voice: voice)
         }
         #expect(claude.drafts == 0 && local.drafts == 0)
+    }
+}
+
+@Suite struct LocalStabilityAndPriorityTests {
+    @Test func oneAtATimeCancelsWaiterAndPrioritizesInteractive() async throws {
+        let gate = OneAtATime()
+        let log = LockedStrings()
+        let holderRelease = AsyncFlag()
+
+        let holder = Task {
+            try await gate.run(priority: .background) {
+                log.append("holder")
+                await holderRelease.wait()
+            }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+
+        let cancelled = Task {
+            try await gate.run(priority: .background) {
+                log.append("cancelled")
+            }
+        }
+        let bg = Task {
+            try await gate.run(priority: .background) {
+                log.append("bg")
+            }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        let interactive = Task {
+            try await gate.run(priority: .interactive) {
+                log.append("interactive")
+            }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await cancelled.value
+        }
+
+        await holderRelease.signal()
+        try await holder.value
+        try await bg.value
+        try await interactive.value
+
+        #expect(log.values == ["holder", "interactive", "bg"])
+    }
+
+    @Test func localTimeoutReleasesGateImmediately() async throws {
+        let gate = OneAtATime()
+        await #expect(throws: LocalModelError.timedOut) {
+            try await gate.run(priority: .background) {
+                try await withLocalTimeout(seconds: 0.05) {
+                    try await Task.sleep(for: .seconds(10))
+                    return "never"
+                }
+            }
+        }
+        // Gate is immediately usable after timeout.
+        let value = try await gate.run(priority: .interactive) { "ok" }
+        #expect(value == "ok")
+    }
+
+    @Test func briefFailsFastOnTerminalTimeoutAndInvalidGreedyShape() async {
+        let terminal = FakeModel(summary())
+        terminal.errorQueue = [LocalModelError.terminal("safety filter", infrastructure: false)]
+        let engine1 = LocalModelEngine(model: terminal, now: { today }, busyRetryDelay: .milliseconds(5))
+        await #expect(throws: MailError("safety filter")) {
+            _ = try await engine1.brief(for: thread("hello"), account: account, today: today)
+        }
+        #expect(terminal.prompts.count == 1, "terminal errors fail fast without retrying")
+        #expect(await engine1.status() == .ready, "per-email guardrail does not trip circuit breaker")
+
+        let timedOut = FakeModel(summary())
+        timedOut.errorQueue = [LocalModelError.timedOut]
+        let engine2 = LocalModelEngine(model: timedOut, now: { today }, busyRetryDelay: .milliseconds(5))
+        await #expect(throws: MailError.self) {
+            _ = try await engine2.brief(for: thread("hello"), account: account, today: today)
+        }
+        #expect(timedOut.prompts.count == 1, "timedOut fails fast without retrying")
+
+        let invalid = FakeModel(["kind": "invalid", "ask": ""])
+        let engine3 = LocalModelEngine(model: invalid, now: { today }, busyRetryDelay: .milliseconds(5))
+        await #expect(throws: MailError.self) {
+            _ = try await engine3.brief(for: thread("hello"), account: account, today: today)
+        }
+        #expect(invalid.prompts.count == 1, "deterministic greedy invalid shape is not re-run 3x")
+    }
+
+    @Test func busyErrorRetriesWithBackoffAndSucceeds() async throws {
+        let model = FakeModel(summary())
+        model.errorQueue = [LocalModelError.busy("busy")]
+        let engine = LocalModelEngine(model: model, now: { today }, busyRetryDelay: .milliseconds(5))
+        let brief = try await engine.brief(for: thread("hello"), account: account, today: today)
+        #expect(brief.kind == .needsYou)
+        #expect(model.prompts.count == 2)
+    }
+
+    @Test func consecutiveInfrastructureFailuresTripCircuitAndStopClaudeCascade() async {
+        let clock = LockedClock(today)
+        let model = FakeModel(summary())
+        model.errorQueue = [LocalModelError.timedOut, LocalModelError.timedOut, LocalModelError.timedOut]
+        let local = LocalModelEngine(model: model, now: { clock.now }, busyRetryDelay: .milliseconds(5))
+        let claude = StubEngine("claude")
+        let preferred = PreferredEngine(local: local, claude: claude)
+
+        // First two timeouts are below threshold; third trips the local circuit and must not cascade to Claude.
+        _ = try? await local.brief(for: thread("hello"), account: account, today: today)
+        _ = try? await local.brief(for: thread("hello"), account: account, today: today)
+        #expect(await local.status() == .ready)
+        await #expect(throws: MailError.self) {
+            _ = try await preferred.brief(for: thread("hello"), account: account, today: today)
+        }
+        #expect(claude.briefs == 0, "tripped local circuit does not cascade the thread onto Claude")
+        guard case .failing = await local.status() else {
+            Issue.record("expected local status to trip to .failing")
+            return
+        }
+        // Cooldown expires cleanly.
+        clock.advance(LocalEngineState.failingWindow + 1)
+        #expect(await local.status() == .ready)
+    }
+
+    @Test func briefSkipsDatesSessionWhenNoDateCuesExist() async throws {
+        let model = FakeModel(summary())
+        let engine = LocalModelEngine(model: model, now: { today })
+        _ = try await engine.brief(for: thread("Hi Alex, just checking in on how you are doing."), account: account, today: today)
+        _ = try await engine.brief(for: thread("Hi Alex, can you send the drafts by Friday?"), account: account, today: today)
+        #expect(model.extractDatesFlags == [false, true])
+    }
+
+    @Test func preferredEngineBriefDoesNotFallBackOnCancellation() async {
+        let local = StubEngine("local"), claude = StubEngine("claude")
+        local.briefError = CancellationError()
+        let preferred = PreferredEngine(local: local, claude: claude)
+        await #expect(throws: CancellationError.self) {
+            _ = try await preferred.brief(for: thread("hello"), account: account, today: today)
+        }
+        #expect(claude.briefs == 0)
+    }
+}
+
+private final class LockedStrings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func append(_ s: String) { lock.withLock { items.append(s) } }
+    var values: [String] { lock.withLock { items } }
+}
+
+private final class LockedClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    init(_ start: Date) { current = start }
+    var now: Date { lock.withLock { current } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+}
+
+private actor AsyncFlag {
+    private var signaled = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if signaled { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func signal() {
+        signaled = true
+        let list = waiters
+        waiters.removeAll()
+        for waiter in list { waiter.resume() }
     }
 }

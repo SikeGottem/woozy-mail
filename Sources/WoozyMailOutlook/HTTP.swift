@@ -47,6 +47,7 @@ public struct URLSessionHTTP: HTTPSending {
     public init(timeout: TimeInterval = 30) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = max(timeout * 4, 120)
         config.httpCookieStorage = nil
         config.urlCache = nil
         session = URLSession(configuration: config)

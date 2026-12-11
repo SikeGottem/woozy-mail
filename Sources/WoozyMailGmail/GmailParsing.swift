@@ -92,7 +92,8 @@ enum GmailParsing {
             if labels.contains("IMPORTANT") { anyImportant = true }
             let from = addresses(header("From", in: raw) ?? "").first ?? MailAddress(email: "unknown")
             let fromMe = from.email.lowercased() == account.email.lowercased() || labels.contains("SENT")
-            let (text, isHTML) = bodyText(raw.payload)
+            let (text, isHTML, html) = bodies(raw.payload)
+            let cleaned = GmailBodyCleaner.cleanAndQuoted(text, isHTML: isHTML)
             let snippet = raw.snippet.map { GmailBodyCleaner.decodeEntities($0) } ?? ""
             let messageID = raw.id ?? UUID().uuidString
             messages.append(MailMessage(
@@ -103,17 +104,17 @@ enum GmailParsing {
                 cc: addresses(header("Cc", in: raw) ?? ""),
                 subject: HeaderText.oneLine(decodeWords(header("Subject", in: raw) ?? "")),
                 date: internalDate(raw) ?? Date(),
-                bodyText: GmailBodyCleaner.clean(text, isHTML: isHTML),
+                bodyText: cleaned.body,
                 snippet: String(snippet.prefix(200)),
                 isFromMe: fromMe,
-                bodyHTML: htmlBody(raw.payload),
+                bodyHTML: html,
                 attachments: attachments(in: raw.payload, messageID: messageID),
                 replyTo: addresses(header("Reply-To", in: raw) ?? "").filter { $0.email.lowercased() != from.email.lowercased() },
                 isAutomated: AutomatedMail.headersSayAutomated(autoSubmitted: header("Auto-Submitted", in: raw), listID: header("List-Id", in: raw),
                                                                listUnsubscribe: header("List-Unsubscribe", in: raw), precedence: header("Precedence", in: raw)),
                 listUnsubscribe: header("List-Unsubscribe", in: raw),
                 listUnsubscribePost: header("List-Unsubscribe-Post", in: raw),
-                quotedText: GmailBodyCleaner.quoted(text, isHTML: isHTML)
+                quotedText: cleaned.quoted
             ))
         }
         return MailThread(
@@ -206,6 +207,27 @@ enum GmailParsing {
         return Date(timeIntervalSince1970: ms / 1000)
     }
 
+    /// Decodes the text/plain and text/html MIME parts at most once per message, returning the chosen body for cleaning
+    /// alongside the capped raw HTML for designed-email display.
+    static func bodies(_ part: GmailAPIPart?) -> (text: String, isHTML: Bool, html: String?) {
+        guard let part else { return ("", false, nil) }
+        let plain = firstBody(in: part, mime: "text/plain")
+        let rawHTML = firstBody(in: part, mime: "text/html")
+        let html: String?
+        if let rawHTML, !rawHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, rawHTML.utf8.count <= BodyHTML.limit {
+            html = rawHTML
+        } else {
+            html = nil
+        }
+        if let plain, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (plain, false, html)
+        }
+        if let rawHTML {
+            return (rawHTML, true, html)
+        }
+        return ("", false, nil)
+    }
+
     /// Prefers a non-empty text/plain part, else the HTML part. The flag says which one was found.
     static func bodyText(_ part: GmailAPIPart?) -> (String, Bool) {
         guard let part else { return ("", false) }
@@ -267,13 +289,19 @@ enum GmailParsing {
         }
     }
 
+    private static let encodedWordRegex = try! NSRegularExpression(pattern: #"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?="#)
+
     /// Decodes RFC 2047 encoded words ("=?UTF-8?B?...?=") in a header value; other text is returned as is.
     static func decodeWords(_ value: String) -> String {
         guard value.contains("=?") else { return value }
-        let re = try! NSRegularExpression(pattern: #"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?="#)
-        var out = value
         let ns = value as NSString
-        for m in re.matches(in: value, range: NSRange(location: 0, length: ns.length)).reversed() {
+        let matches = encodedWordRegex.matches(in: value, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return value }
+        var out = ""
+        out.reserveCapacity(value.utf8.count)
+        var cursor = value.startIndex
+        for m in matches {
+            guard let whole = Range(m.range, in: value), whole.lowerBound >= cursor else { continue }
             let charset = ns.substring(with: m.range(at: 1)).lowercased()
             let kind = ns.substring(with: m.range(at: 2)).lowercased()
             let payload = ns.substring(with: m.range(at: 3))
@@ -294,10 +322,13 @@ enum GmailParsing {
                 data = Data(bytes)
             }
             let encoding: String.Encoding = (charset == "iso-8859-1" || charset == "latin1") ? .isoLatin1 : .utf8
-            guard let data, let text = String(data: data, encoding: encoding), let range = Range(m.range, in: out) else { continue }
-            out.replaceSubrange(range, with: text)
+            guard let data, let text = String(data: data, encoding: encoding) else { continue }
+            out.append(contentsOf: value[cursor..<whole.lowerBound])
+            out.append(text)
+            cursor = whole.upperBound
         }
-        // Whitespace between two adjacent encoded words is not part of the text.
+        if cursor == value.startIndex { return value }
+        out.append(contentsOf: value[cursor...])
         return out
     }
 }

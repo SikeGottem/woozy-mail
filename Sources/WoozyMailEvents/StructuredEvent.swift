@@ -28,14 +28,23 @@ enum StructuredEvent {
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard !text.isEmpty else { return nil }
-        let flattened = text.replacingOccurrences(of: #"[\r\n\t]"#, with: " ", options: .regularExpression)
-        let attempts: [(String, JSONSerialization.ReadingOptions)] = [
-            (text, [.fragmentsAllowed]), (text, [.fragmentsAllowed, .json5Allowed]), (flattened, [.fragmentsAllowed, .json5Allowed]),
-        ]
-        for (candidate, options) in attempts {
-            if let value = try? JSONSerialization.jsonObject(with: Data(candidate.utf8), options: options) { return value }
+        let data = Data(text.utf8)
+        if let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) { return value }
+        if let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed, .json5Allowed]) { return value }
+        var flattened = data
+        var changed = false
+        flattened.withUnsafeMutableBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for idx in bytes.indices {
+                let c = bytes[idx]
+                if c == 0x0D || c == 0x0A || c == 0x09 {
+                    bytes[idx] = 0x20
+                    changed = true
+                }
+            }
         }
-        return nil
+        guard changed else { return nil }
+        return try? JSONSerialization.jsonObject(with: flattened, options: [.fragmentsAllowed, .json5Allowed])
     }
 
     /// Breadth first, so a top-level event (or one in `@graph`) is found before one nested inside another item, and the

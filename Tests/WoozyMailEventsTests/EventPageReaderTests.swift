@@ -181,4 +181,77 @@ struct EventPageReaderTests {
         let body = Data("<p>Crème brûlée".utf8).dropLast(1)
         #expect(EventPageReader.decode(Data(body), charset: nil).hasPrefix("<p>Crème br"))
     }
+
+    @Test func urlSessionPageFetcherStreamsChunksRespectsByteLimitAndRefusesRedirects() async throws {
+        final class StubProtocol: URLProtocol, @unchecked Sendable {
+            private static let lock = NSLock()
+            nonisolated(unsafe) static var handler: ((URLRequest) -> (HTTPURLResponse, [Data]))?
+
+            static func setHandler(_ h: ((URLRequest) -> (HTTPURLResponse, [Data]))?) {
+                lock.withLock { handler = h }
+            }
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                guard let h = Self.lock.withLock({ Self.handler }) else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.unknown))
+                    return
+                }
+                let (response, chunks) = h(request)
+                if (300...399).contains(response.statusCode),
+                   let loc = response.value(forHTTPHeaderField: "Location"),
+                   let target = URL(string: loc, relativeTo: request.url) {
+                    client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+                    return
+                }
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                for chunk in chunks {
+                    client?.urlProtocol(self, didLoad: chunk)
+                }
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        let fetcher = URLSessionPageFetcher(timeout: 5, protocolClasses: [StubProtocol.self])
+        defer { StubProtocol.setHandler(nil) }
+
+        // Multi-chunk HTML truncated cleanly at exact byteLimit.
+        let htmlURL = URL(string: "https://events.example.com/big")!
+        StubProtocol.setHandler { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "text/html; charset=utf-8"])!
+            return (resp, [Data(repeating: UInt8(ascii: "A"), count: 60), Data(repeating: UInt8(ascii: "B"), count: 60), Data(repeating: UInt8(ascii: "C"), count: 60)])
+        }
+        let limited = try await fetcher.fetch(htmlURL, byteLimit: 100)
+        #expect(limited.status == 200)
+        #expect(limited.body.count == 100)
+        #expect(limited.body == Data(repeating: UInt8(ascii: "A"), count: 60) + Data(repeating: UInt8(ascii: "B"), count: 40))
+
+        // Redirect is handed back unfollowed with empty body.
+        let redirURL = URL(string: "https://events.example.com/old")!
+        StubProtocol.setHandler { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 302, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Location": "https://other.example.org/new", "Content-Type": "text/html"])!
+            return (resp, [Data("should not be read".utf8)])
+        }
+        let redirected = try await fetcher.fetch(redirURL, byteLimit: 1024)
+        #expect(redirected.status == 302)
+        #expect(redirected.headers["location"] == "https://other.example.org/new")
+        #expect(redirected.body.isEmpty)
+
+        // Non-HTML content type is answered from headers alone without reading body.
+        let pdfURL = URL(string: "https://events.example.com/file.pdf")!
+        StubProtocol.setHandler { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "application/pdf"])!
+            return (resp, [Data("%PDF-1.7".utf8)])
+        }
+        let nonHTML = try await fetcher.fetch(pdfURL, byteLimit: 1024)
+        #expect(nonHTML.status == 200)
+        #expect(nonHTML.body.isEmpty)
+    }
 }

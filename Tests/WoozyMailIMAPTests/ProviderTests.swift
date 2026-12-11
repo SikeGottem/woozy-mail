@@ -231,8 +231,15 @@ import WoozyMailCore
         let provider = h.provider()
         let site = try #require(thread(try await provider.fetchInbox(limit: 10), "Site walk Friday?"))
         // Only the text was read; the file is not fetched until it is clicked.
-        #expect(h.imap.secureText.contains("UID FETCH 3 (UID BODY.PEEK[1])"))
-        #expect(!h.imap.secureText.contains("UID FETCH 3 (UID BODY.PEEK[2])"))
+        let bodyFetchLines = h.imap.secureText.components(separatedBy: "\r\n").filter { $0.contains("UID FETCH ") && $0.contains("BODY.PEEK[") }
+        let uid3Fetches = bodyFetchLines.filter { line in
+            guard let range = line.range(of: "UID FETCH "),
+                  let space = line[range.upperBound...].firstIndex(of: " ") else { return false }
+            let uids = line[range.upperBound..<space].split(separator: ",").map(String.init)
+            return uids.contains("3")
+        }
+        #expect(uid3Fetches.contains { $0.contains("BODY.PEEK[1]") })
+        #expect(!uid3Fetches.contains { $0.contains("BODY.PEEK[2]") })
         let file = try #require(site.messages.last?.attachments.first)
         let url = try await provider.attachment(messageID: file.messageID, attachmentID: file.id, name: file.name)
         #expect(try Data(contentsOf: url) == Fixtures.pdf)

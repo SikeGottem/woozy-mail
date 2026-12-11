@@ -39,15 +39,18 @@ enum IMAPWire {
 
     /// Parses values from `bytes`, up to the end. Throws when lists nest deeper than `maxDepth`.
     static func parse(_ bytes: Data) throws -> [IMAPValue] {
-        let array = [UInt8](bytes)
-        var i = 0
-        return try parseList(array, &i, nested: false, depth: 0)
+        try bytes.withUnsafeBytes { raw in
+            let buffer = raw.bindMemory(to: UInt8.self)
+            var i = 0
+            return try parseList(buffer, &i, nested: false, depth: 0)
+        }
     }
 
-    private static func parseList(_ b: [UInt8], _ i: inout Int, nested: Bool, depth: Int) throws -> [IMAPValue] {
+    private static func parseList(_ b: UnsafeBufferPointer<UInt8>, _ i: inout Int, nested: Bool, depth: Int) throws -> [IMAPValue] {
         guard depth <= maxDepth else { throw TooDeep() }
         var out: [IMAPValue] = []
-        while i < b.count {
+        let count = b.count
+        while i < count {
             let c = b[i]
             if c == 0x20 || c == 13 || c == 10 { i += 1; continue }
             if c == UInt8(ascii: ")") {
@@ -62,8 +65,8 @@ enum IMAPWire {
             if c == UInt8(ascii: "\"") {
                 i += 1
                 var s: [UInt8] = []
-                while i < b.count, b[i] != UInt8(ascii: "\"") {
-                    if b[i] == UInt8(ascii: "\\"), i + 1 < b.count { i += 1 }
+                while i < count, b[i] != UInt8(ascii: "\"") {
+                    if b[i] == UInt8(ascii: "\\"), i + 1 < count { i += 1 }
                     s.append(b[i]); i += 1
                 }
                 i += 1
@@ -73,29 +76,48 @@ enum IMAPWire {
             if c == UInt8(ascii: "{") {
                 // {n}CRLF then n bytes. `{n+}` is accepted too.
                 var j = i + 1
-                var digits = ""
-                while j < b.count, b[j] != UInt8(ascii: "}") { if b[j] != UInt8(ascii: "+") { digits.append(Character(Unicode.Scalar(b[j]))) }; j += 1 }
-                let n = min(Int(digits) ?? 0, b.count)
+                var n = 0
+                var overflow = false
+                var sawDigit = false
+                while j < count, b[j] != UInt8(ascii: "}") {
+                    let byte = b[j]
+                    if byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9") {
+                        sawDigit = true
+                        let (m, ov1) = n.multipliedReportingOverflow(by: 10)
+                        let (sum, ov2) = m.addingReportingOverflow(Int(byte - UInt8(ascii: "0")))
+                        if ov1 || ov2 { overflow = true } else { n = sum }
+                    } else if byte != UInt8(ascii: "+") {
+                        sawDigit = false
+                        n = 0
+                        overflow = true
+                    }
+                    j += 1
+                }
+                let literalLength = (!sawDigit || overflow) ? 0 : min(n, count)
                 j += 1
-                if j < b.count, b[j] == 13 { j += 1 }
-                if j < b.count, b[j] == 10 { j += 1 }
-                j = min(j, b.count)
-                let end = min(b.count, j + max(0, n))
-                out.append(.string(Data(b[j..<end])))
+                if j < count, b[j] == 13 { j += 1 }
+                if j < count, b[j] == 10 { j += 1 }
+                j = min(j, count)
+                let end = min(count, j + max(0, literalLength))
+                if let base = b.baseAddress, end > j {
+                    out.append(.string(Data(bytes: base + j, count: end - j)))
+                } else {
+                    out.append(.string(Data()))
+                }
                 i = end
                 continue
             }
             // An atom. Brackets are part of it, with whatever spaces and parentheses they hold: BODY[HEADER.FIELDS (A B)]<0>.
-            var s: [UInt8] = []
-            var depth = 0
-            while i < b.count {
+            let start = i
+            var bracketDepth = 0
+            while i < count {
                 let d = b[i]
-                if depth == 0 && (d == 0x20 || d == UInt8(ascii: "(") || d == UInt8(ascii: ")") || d == 13 || d == 10) { break }
-                if d == UInt8(ascii: "[") { depth += 1 }
-                if d == UInt8(ascii: "]") { depth = max(0, depth - 1) }
-                s.append(d); i += 1
+                if bracketDepth == 0 && (d == 0x20 || d == UInt8(ascii: "(") || d == UInt8(ascii: ")") || d == 13 || d == 10) { break }
+                if d == UInt8(ascii: "[") { bracketDepth += 1 }
+                if d == UInt8(ascii: "]") { bracketDepth = max(0, bracketDepth - 1) }
+                i += 1
             }
-            let atom = String(decoding: s, as: UTF8.self)
+            let atom = String(decoding: UnsafeBufferPointer(rebasing: b[start..<i]), as: UTF8.self)
             out.append(atom.uppercased() == "NIL" ? .nil_ : .atom(atom))
         }
         return out

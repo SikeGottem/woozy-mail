@@ -7,33 +7,80 @@ import WoozyMailCore
 /// under the first account, so its events never show twice. One account that fails doesn't hide the others; only when every
 /// account fails is the first reason thrown.
 public struct AccountsCalendarSource: CalendarSource {
+    /// Maximum concurrent `gog` calendar fetch operations across all accounts and calendars.
+    public static let maxConcurrentFetches = 4
+
     /// The account emails, in the order their calendars are listed.
     public let accounts: [String]
     private let make: @Sendable (String) -> any CalendarSource
+    private let cachedSources: [String: any CalendarSource]
+    private let limiter: CalendarConcurrencyLimiter
 
     public init(accounts: [String], make: @escaping @Sendable (String) -> any CalendarSource) {
-        var seen = Set<String>()
-        self.accounts = accounts.filter { seen.insert($0.lowercased()).inserted }
-        self.make = make
+        self.init(accounts: accounts, limiter: CalendarConcurrencyLimiter(limit: Self.maxConcurrentFetches), make: make)
     }
 
-    /// The live one: gog for each account.
+    /// The live one: gog for each account, resolving `gog` once and sharing one concurrency limiter.
     public init(accounts: [String]) {
-        self.init(accounts: accounts) { GogCalendarSource(accountEmail: $0) }
+        let gogPath = Tool.find("gog")
+        let limiter = CalendarConcurrencyLimiter(limit: Self.maxConcurrentFetches)
+        self.init(accounts: accounts, limiter: limiter) {
+            GogCalendarSource(accountEmail: $0, gogPath: gogPath, readLimiter: limiter)
+        }
+    }
+
+    init(accounts: [String], runner: CommandRunning, gogPath: String?, maxConcurrentFetches: Int = Self.maxConcurrentFetches) {
+        let limiter = CalendarConcurrencyLimiter(limit: maxConcurrentFetches)
+        self.init(accounts: accounts, limiter: limiter) {
+            GogCalendarSource(accountEmail: $0, runner: runner, gogPath: gogPath, readLimiter: limiter)
+        }
+    }
+
+    init(accounts: [String], maxConcurrentFetches: Int, make: @escaping @Sendable (String) -> any CalendarSource) {
+        self.init(accounts: accounts, limiter: CalendarConcurrencyLimiter(limit: maxConcurrentFetches), make: make)
+    }
+
+    private init(accounts: [String], limiter: CalendarConcurrencyLimiter, make: @escaping @Sendable (String) -> any CalendarSource) {
+        var seen = Set<String>()
+        let unique = accounts.filter { seen.insert($0.lowercased()).inserted }
+        self.accounts = unique
+        self.make = make
+        self.limiter = limiter
+        var built: [String: any CalendarSource] = [:]
+        built.reserveCapacity(unique.count)
+        for account in unique {
+            built[account.lowercased()] = make(account)
+        }
+        self.cachedSources = built
     }
 
     private func source(for account: String) -> any CalendarSource {
-        make(accounts.first { $0.lowercased() == account.lowercased() } ?? account)
+        if let cached = cachedSources[account.lowercased()] { return cached }
+        return make(account)
+    }
+
+    /// Runs an account-level read through the shared limiter unless the child source already acquires from that same limiter.
+    private func runBounded<T>(_ source: any CalendarSource, _ operation: () async throws -> T) async throws -> T {
+        if let gog = source as? GogCalendarSource, gog.readLimiter === limiter {
+            return try await operation()
+        }
+        return try await limiter.withPermit(operation)
     }
 
     public func calendars() async throws -> [CalendarInfo] {
-        let accounts = accounts, make = make
+        let accounts = accounts
+        guard !accounts.isEmpty else { return [] }
         var lists: [[CalendarInfo]?] = Array(repeating: nil, count: accounts.count)
         var firstError: Error?
         await withTaskGroup(of: (Int, Result<[CalendarInfo], Error>).self) { group in
             for (index, account) in accounts.enumerated() {
+                let source = source(for: account)
                 group.addTask {
-                    do { return (index, .success(try await make(account).calendars())) } catch { return (index, .failure(error)) }
+                    do {
+                        return (index, .success(try await self.runBounded(source) { try await source.calendars() }))
+                    } catch {
+                        return (index, .failure(error))
+                    }
                 }
             }
             for await (index, result) in group {
@@ -43,13 +90,14 @@ public struct AccountsCalendarSource: CalendarSource {
                 }
             }
         }
+        try Task.checkCancellation()
         if lists.allSatisfy({ $0 == nil }), let firstError { throw firstError }
         var seen = Set<String>()
         return lists.compactMap { $0 }.flatMap { $0 }.filter { seen.insert($0.id).inserted }
     }
 
     public func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent] {
-        // Each account reads its own calendars, all at once.
+        guard !calendars.isEmpty else { return [] }
         var byAccount: [String: [CalendarInfo]] = [:]
         var order: [String] = []
         for calendar in calendars {
@@ -65,7 +113,11 @@ public struct AccountsCalendarSource: CalendarSource {
             for (account, list) in groups {
                 let source = source(for: account)
                 group.addTask {
-                    do { return .success(try await source.events(in: list, from: from, to: to)) } catch { return .failure(error) }
+                    do {
+                        return .success(try await self.runBounded(source) { try await source.events(in: list, from: from, to: to) })
+                    } catch {
+                        return .failure(error)
+                    }
                 }
             }
             for await result in group {
@@ -75,6 +127,7 @@ public struct AccountsCalendarSource: CalendarSource {
                 }
             }
         }
+        try Task.checkCancellation()
         if failures > 0, failures == groups.count, let firstError { throw firstError }
         return found.sorted { $0.start != $1.start ? $0.start < $1.start : $0.title < $1.title }
     }

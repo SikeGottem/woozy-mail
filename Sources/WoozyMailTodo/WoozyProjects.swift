@@ -4,12 +4,16 @@ import WoozyMailCore
 
 extension WoozyTodoBridge: ProjectSource {
     public func projects(includeArchived: Bool) async throws -> [ProjectSummary] {
-        let result = try await call(Self.listProjectsArguments(includeArchived: includeArchived), timeout: 30)
+        let result = try await readLimiter.withPermit {
+            try await call(Self.listProjectsArguments(includeArchived: includeArchived), timeout: 30)
+        }
         return (result["projects"] as? [[String: Any]] ?? []).compactMap(Self.summary)
     }
 
     public func project(id: Int) async throws -> ProjectDetail {
-        let result = try await call(["get-project", "--id=\(id)"], timeout: 30)
+        let result = try await readLimiter.withPermit {
+            try await call(["get-project", "--id=\(id)"], timeout: 30)
+        }
         guard let row = result["project"] as? [String: Any], let project = Self.summary(row) else {
             throw MailError("Woozy Todo didn't send that project back. Refresh and try again.")
         }
@@ -22,7 +26,10 @@ extension WoozyTodoBridge: ProjectSource {
     }
 
     public func looseTasks() async throws -> [ProjectStep] {
-        Self.steps(try await call(["list-loose"], timeout: 30)["steps"])
+        let result = try await readLimiter.withPermit {
+            try await call(["list-loose"], timeout: 30)
+        }
+        return Self.steps(result["steps"])
     }
 
     public func createProject(name: String, icon: String?, color: String?, fromTask: Int?) async throws -> ProjectSummary {

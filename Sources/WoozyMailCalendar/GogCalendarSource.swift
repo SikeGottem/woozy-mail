@@ -8,24 +8,37 @@ public struct GogCalendarSource: CalendarSource {
     let accountEmail: String
     let runner: CommandRunning
     let gog: String?
+    let readLimiter: CalendarConcurrencyLimiter
 
     /// The most pages read for one calendar.
     static let pageLimit = 20
     static let pageSize = 250
+    static let maxConcurrentFetches = 4
 
     public init(accountEmail: String, runner: CommandRunning = ProcessRunner(), gogPath: String? = Tool.find("gog")) {
+        self.init(accountEmail: accountEmail, runner: runner, gogPath: gogPath,
+                  readLimiter: CalendarConcurrencyLimiter(limit: Self.maxConcurrentFetches))
+    }
+
+    init(accountEmail: String, runner: CommandRunning = ProcessRunner(), gogPath: String? = Tool.find("gog"),
+         readLimiter: CalendarConcurrencyLimiter) {
         self.accountEmail = accountEmail
         self.runner = runner
         self.gog = gogPath
+        self.readLimiter = readLimiter
     }
 
     // MARK: - CalendarSource
 
     public func calendars() async throws -> [CalendarInfo] {
+        let account = try account()
         var found: [CalendarInfo] = []
         var token: String?
         for _ in 0..<Self.pageLimit {
-            let result = try await run(try Self.calendarsArguments(account: account(), page: token), failure: "Couldn't read your list of calendars")
+            let arguments = Self.calendarsArguments(account: account, page: token)
+            let result = try await readLimiter.withPermit {
+                try await self.run(arguments, failure: "Couldn't read your list of calendars")
+            }
             guard let object = Self.jsonObject(result.stdout) else { throw MailError("Google Calendar's list of calendars couldn't be read.") }
             let list = object["calendars"] as? [[String: Any]] ?? []
             found += list.compactMap { Self.parseCalendar($0, account: accountEmail) }
@@ -37,14 +50,36 @@ public struct GogCalendarSource: CalendarSource {
 
     public func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent] {
         let account = try account()
-        var perCalendar: [[CalendarEvent]] = Array(repeating: [], count: calendars.count)
-        try await withThrowingTaskGroup(of: (Int, [CalendarEvent]).self) { group in
+        guard !calendars.isEmpty else { return [] }
+        var perCalendar: [[CalendarEvent]?] = Array(repeating: nil, count: calendars.count)
+        var failures: [(index: Int, calendar: CalendarInfo, error: Error)] = []
+        await withTaskGroup(of: (Int, Result<[CalendarEvent], Error>).self) { group in
             for (index, calendar) in calendars.enumerated() {
-                group.addTask { (index, try await self.events(in: calendar, account: account, from: from, to: to)) }
+                group.addTask {
+                    do {
+                        return (index, .success(try await self.events(in: calendar, account: account, from: from, to: to)))
+                    } catch {
+                        return (index, .failure(error))
+                    }
+                }
             }
-            for try await (index, found) in group { perCalendar[index] = found }
+            for await (index, result) in group {
+                switch result {
+                case .success(let found):
+                    perCalendar[index] = found
+                case .failure(let error):
+                    failures.append((index, calendars[index], error))
+                }
+            }
         }
-        return perCalendar.flatMap { $0 }.sorted(by: Self.inOrder)
+        try Task.checkCancellation()
+        if perCalendar.allSatisfy({ $0 == nil }), let firstError = failures.min(by: { $0.index < $1.index })?.error {
+            throw firstError
+        }
+        for failure in failures.sorted(by: { $0.index < $1.index }) {
+            Log.failure("calendar", "partial calendar refresh skipped \"\(failure.calendar.title)\"", failure.error)
+        }
+        return perCalendar.compactMap { $0 }.flatMap { $0 }.sorted(by: Self.inOrder)
     }
 
     public func create(_ draft: EventDraft, in calendar: CalendarInfo) async throws -> CalendarEvent {
@@ -132,7 +167,9 @@ public struct GogCalendarSource: CalendarSource {
         var token: String?
         for _ in 0..<Self.pageLimit {
             let arguments = Self.eventsArguments(calendarID: calendar.id, account: account, from: from, to: to, page: token)
-            let result = try await run(arguments, failure: "Couldn't read the events on \"\(calendar.title)\"")
+            let result = try await readLimiter.withPermit {
+                try await self.run(arguments, failure: "Couldn't read the events on \"\(calendar.title)\"")
+            }
             guard let object = Self.jsonObject(result.stdout) else { throw MailError("The events on \"\(calendar.title)\" couldn't be read.") }
             let list = object["events"] as? [[String: Any]] ?? []
             found += list.compactMap { Self.parseEvent($0, calendar: calendar.id, account: self.accountEmail) }
@@ -372,6 +409,54 @@ public struct GogCalendarSource: CalendarSource {
         return popups.compactMap { ($0["minutes"] as? NSNumber)?.intValue }.filter { $0 >= 0 }.min()
     }
 
+    private static let meetingURLRegex = try! NSRegularExpression(
+        pattern: #"https://(?:[a-z0-9-]+\.)?(?:meet\.google\.com/[a-z0-9-]+|zoom\.us/j/[0-9]+(?:\?[^\s<>"]*)?|teams\.microsoft\.com/l/meetup-join/[^\s<>"]+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let lineBreakTagRegex = try! NSRegularExpression(
+        pattern: #"<(?:br\s*/?|/(?:p|div|li|h[1-6]|tr)\s*)>"#,
+        options: [.caseInsensitive]
+    )
+    private static let listItemTagRegex = try! NSRegularExpression(
+        pattern: #"<li[^>]*>"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlTagRegex = try! NSRegularExpression(pattern: #"<[^>]*>"#)
+    private static let excessiveNewlinesRegex = try! NSRegularExpression(pattern: #"\n{3,}"#)
+    private static let numericEntityRegex = try! NSRegularExpression(pattern: #"&#(x[0-9a-fA-F]+|[0-9]+);"#)
+
+    private final class InstantParser: @unchecked Sendable {
+        private let lock = NSLock()
+        private let plain: ISO8601DateFormatter
+        private let fractional: ISO8601DateFormatter
+
+        init() {
+            let plain = ISO8601DateFormatter()
+            plain.formatOptions = [.withInternetDateTime]
+            self.plain = plain
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.fractional = fractional
+        }
+
+        func parse(_ text: String) -> Date? {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return lock.withLock {
+                if trimmed.contains(".") {
+                    return fractional.date(from: trimmed) ?? plain.date(from: trimmed)
+                }
+                return plain.date(from: trimmed) ?? fractional.date(from: trimmed)
+            }
+        }
+    }
+
+    private static let instantParser = InstantParser()
+
+    private static func replacing(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+        regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    }
+
     /// The call to join: Google's own Meet link, else a video entry in its conference data, else a Meet, Zoom or Teams link
     /// written in the place or the notes. Only https links count.
     static func meetingURL(_ object: [String: Any], place: String?, notes: String?) -> URL? {
@@ -383,9 +468,14 @@ public struct GogCalendarSource: CalendarSource {
         if let link = secure(object["hangoutLink"] as? String) { return link }
         let points = ((object["conferenceData"] as? [String: Any])?["entryPoints"] as? [[String: Any]]) ?? []
         if let video = points.first(where: { ($0["entryPointType"] as? String) == "video" }), let link = secure(video["uri"] as? String) { return link }
-        let pattern = #"https://(?:[a-z0-9-]+\.)?(?:meet\.google\.com/[a-z0-9-]+|zoom\.us/j/[0-9]+(?:\?[^\s<>"]*)?|teams\.microsoft\.com/l/meetup-join/[^\s<>"]+)"#
         for text in [place, notes].compactMap({ $0 }) {
-            if let range = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]), let link = secure(String(text[range])) { return link }
+            guard text.contains("://") else { continue }
+            let nsRange = NSRange(text.startIndex..., in: text)
+            if let match = Self.meetingURLRegex.firstMatch(in: text, range: nsRange),
+               let range = Range(match.range, in: text),
+               let link = secure(String(text[range])) {
+                return link
+            }
         }
         return nil
     }
@@ -403,24 +493,21 @@ public struct GogCalendarSource: CalendarSource {
 
     /// RFC 3339 with an offset or `Z`, with or without fractional seconds.
     static func parseInstant(_ text: String) -> Date? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let date = plain.date(from: trimmed) { return date }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: trimmed)
+        Self.instantParser.parse(text)
     }
 
     /// Google's description as plain text: line-breaking tags become newlines, other tags go, common entities are decoded, 4000 characters at most.
     static func plainText(_ html: String) -> String {
         var text = html
-        let breaks = ["<br\\s*/?>", "</p\\s*>", "</div\\s*>", "</li\\s*>", "</h[1-6]\\s*>", "</tr\\s*>"]
-        for pattern in breaks { text = text.replacingOccurrences(of: pattern, with: "\n", options: [.regularExpression, .caseInsensitive]) }
-        text = text.replacingOccurrences(of: "<li[^>]*>", with: "- ", options: [.regularExpression, .caseInsensitive])
-        text = text.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+        if text.contains("<") {
+            text = replacing(Self.lineBreakTagRegex, in: text, with: "\n")
+            text = replacing(Self.listItemTagRegex, in: text, with: "- ")
+            text = replacing(Self.htmlTagRegex, in: text, with: "")
+        }
         text = decodeEntities(text)
-        text = text.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        if text.contains("\n\n\n") {
+            text = replacing(Self.excessiveNewlinesRegex, in: text, with: "\n\n")
+        }
         return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
     }
 
@@ -430,9 +517,9 @@ public struct GogCalendarSource: CalendarSource {
         let named = ["&nbsp;": " ", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&apos;": "'"]
         for (entity, value) in named { result = result.replacingOccurrences(of: entity, with: value) }
         // Numeric entities such as &#8217; or &#x2019;.
-        if let pattern = try? NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);") {
+        if result.contains("&#") {
             let whole = NSRange(result.startIndex..., in: result)
-            for match in pattern.matches(in: result, range: whole).reversed() {
+            for match in Self.numericEntityRegex.matches(in: result, range: whole).reversed() {
                 guard let range = Range(match.range, in: result), let body = Range(match.range(at: 1), in: result) else { continue }
                 let digits = result[body]
                 let code = digits.hasPrefix("x") ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
@@ -475,4 +562,69 @@ public struct GogCalendarSource: CalendarSource {
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// Cancellation-aware async concurrency limiter that bounds in-flight calendar subprocesses without blocking Swift Concurrency threads.
+final class CalendarConcurrencyLimiter: @unchecked Sendable {
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let lock = NSLock()
+    private var available: Int
+    private var waiters: [Waiter] = []
+
+    init(limit: Int) {
+        self.available = max(1, limit)
+    }
+
+    func withPermit<T>(_ operation: () async throws -> T) async throws -> T {
+        try await acquire()
+        defer { release() }
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                var immediate: Result<Void, Error>?
+                lock.withLock {
+                    if Task.isCancelled {
+                        immediate = .failure(CancellationError())
+                    } else if available > 0 {
+                        available -= 1
+                        immediate = .success(())
+                    } else {
+                        waiters.append(Waiter(id: waiterID, continuation: continuation))
+                    }
+                }
+                if let immediate {
+                    continuation.resume(with: immediate)
+                }
+            }
+        } onCancel: {
+            let cancelled: CheckedContinuation<Void, Error>? = lock.withLock {
+                if let index = waiters.firstIndex(where: { $0.id == waiterID }) {
+                    return waiters.remove(at: index).continuation
+                }
+                return nil
+            }
+            cancelled?.resume(throwing: CancellationError())
+        }
+    }
+
+    private func release() {
+        let next: CheckedContinuation<Void, Error>? = lock.withLock {
+            if !waiters.isEmpty {
+                return waiters.removeFirst().continuation
+            }
+            available += 1
+            return nil
+        }
+        next?.resume(returning: ())
+    }
 }

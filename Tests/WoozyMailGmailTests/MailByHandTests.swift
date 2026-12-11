@@ -59,10 +59,76 @@ struct MailByHandProviderTests {
         #expect(Quarantine.isMarked(url))
         #expect(runner.calls.count == 1)
         // The ids come last, after "--": an attachment id can start with a dash.
-        #expect(runner.calls[0].arguments == ["gmail", "attachment", "--out=\(url.path)"] + Self.tail + ["--", "m1", "ANGjdJ8long"])
+        // gog writes to a unique sibling .part temp file, which is quarantined before moving to `url`.
+        let args = runner.calls[0].arguments
+        #expect(args.starts(with: ["gmail", "attachment"]))
+        let outFlag = try #require(args.first { $0.hasPrefix("--out=") })
+        let outURL = URL(fileURLWithPath: String(outFlag.dropFirst("--out=".count)))
+        #expect(outURL.deletingLastPathComponent().standardizedFileURL == url.deletingLastPathComponent().standardizedFileURL)
+        #expect(outURL.lastPathComponent.hasPrefix(".") && outURL.lastPathComponent.hasSuffix(".part"))
+        #expect(Array(args.dropFirst(3)) == Self.tail + ["--", "m1", "ANGjdJ8long"])
+        #expect(!FileManager.default.fileExists(atPath: outURL.path), "temp .part file is cleaned up")
+        #expect(try Data(contentsOf: url) == Data("pdf".utf8))
         let again = try await gmail.attachment(messageID: "m1", attachmentID: "ANGjdJ8long", name: "../../proof v2.pdf")
         #expect(again == url)
         #expect(runner.calls.count == 1, "a file already fetched this launch is reused")
+    }
+
+    @Test func failedAttachmentDownloadCleansUpTempAndNeverPoisonsCache() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-gmail-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        final class FlakyAttachmentRunner: CommandRunning, @unchecked Sendable {
+            private let lock = NSLock()
+            private var attempt = 0
+            func run(_ executable: String, _ arguments: [String], stdin: String?, environment: [String: String]?, timeout: TimeInterval) async throws -> ShellResult {
+                let current = lock.withLock { attempt += 1; return attempt }
+                if let out = arguments.first(where: { $0.hasPrefix("--out=") }) {
+                    let path = String(out.dropFirst("--out=".count))
+                    if current == 1 {
+                        // Simulate gog writing truncated data before exiting non-zero.
+                        FileManager.default.createFile(atPath: path, contents: Data("partial".utf8))
+                        return fail("connection reset")
+                    }
+                    if current == 2 {
+                        // Simulate gog writing partial data before timing out.
+                        FileManager.default.createFile(atPath: path, contents: Data("half".utf8))
+                        throw CommandTimedOut(tool: "gog", seconds: 90)
+                    }
+                    FileManager.default.createFile(atPath: path, contents: Data("complete-pdf".utf8))
+                }
+                return ok("{}")
+            }
+        }
+
+        let runner = FlakyAttachmentRunner()
+        let gmail = GmailGogProvider(account: testAccount, runner: runner, gogPath: Self.gogPath, files: folder)
+        let subfolder = folder.appendingPathComponent("m1-" + GmailGogProvider.shortHash("att-bad"), isDirectory: true)
+        let target = subfolder.appendingPathComponent("report.pdf")
+
+        // First attempt fails after partial write: neither cache target nor .part temp may remain.
+        await #expect(throws: MailError.self) {
+            _ = try await gmail.attachment(messageID: "m1", attachmentID: "att-bad", name: "report.pdf")
+        }
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        let afterFirst = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        #expect(afterFirst.isEmpty)
+
+        // Second attempt times out after partial write: still clean.
+        await #expect(throws: CommandTimedOut.self) {
+            _ = try await gmail.attachment(messageID: "m1", attachmentID: "att-bad", name: "report.pdf")
+        }
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        let afterSecond = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        #expect(afterSecond.isEmpty)
+
+        // Third attempt succeeds, quarantines, and lands atomically.
+        let url = try await gmail.attachment(messageID: "m1", attachmentID: "att-bad", name: "report.pdf")
+        #expect(url == target)
+        #expect(Quarantine.isMarked(url))
+        #expect(try Data(contentsOf: url) == Data("complete-pdf".utf8))
+        let afterThird = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        #expect(afterThird == ["report.pdf"])
     }
 
     static func replyRunner() -> FakeRunner {

@@ -7,36 +7,53 @@ package struct ThreadPayload {
     package struct Entry {
         package let message: MailMessage
         package let text: String
+        let squashedText: String
     }
 
     static let perMessageLimit = 6_000
     static let totalLimit = 16_000
+    /// Framing overhead charged against `totalLimit` per message so many short/empty messages cannot overflow context windows.
+    static let perMessageOverhead = 160
+    static let defaultMaxMessages = 25
 
     package let subject: String
     /// Oldest first.
     package let entries: [Entry]
     package let omitted: Int
+    /// Everything the model was shown, for checking its quotes against.
+    package let haystack: String
+    let squashedHaystack: String
 
     /// The limits are in characters. The on-device model reads far less at once than Claude, so it passes smaller ones.
-    package init(_ thread: MailThread, perMessageLimit: Int = ThreadPayload.perMessageLimit, totalLimit: Int = ThreadPayload.totalLimit) {
-        subject = String(thread.subject.prefix(200))
+    package init(
+        _ thread: MailThread,
+        perMessageLimit: Int = ThreadPayload.perMessageLimit,
+        totalLimit: Int = ThreadPayload.totalLimit,
+        maxMessages: Int = ThreadPayload.defaultMaxMessages
+    ) {
+        let subj = String(thread.subject.prefix(200))
+        subject = subj
         var kept: [Entry] = []
         var budget = totalLimit
+        let cap = max(1, maxMessages)
         for message in thread.messages.reversed() {
             // The model gets the words only: link targets are long, say nothing, and are the likeliest place for something hostile.
             let body = String(BodyText.plain(message.bodyText).prefix(perMessageLimit))
-            if !kept.isEmpty && body.count > budget { break }
-            let text = String(body.prefix(max(budget, 0)))
-            kept.append(Entry(message: message, text: text))
-            budget -= text.count
+            let overhead = Self.perMessageOverhead
+            if !kept.isEmpty && (kept.count >= cap || body.count + overhead > budget) { break }
+            let available = kept.isEmpty ? max(budget, 0) : max(budget - overhead, 0)
+            let text = String(body.prefix(available))
+            kept.append(Entry(message: message, text: text, squashedText: Text.squash(text)))
+            budget -= text.count + overhead
             if budget <= 0 { break }
         }
-        entries = kept.reversed()
+        let ordered = kept.reversed()
+        entries = Array(ordered)
         omitted = thread.messages.count - kept.count
+        let combined = ([subj] + entries.map { $0.message.from.displayName + " " + $0.text }).joined(separator: "\n")
+        haystack = combined
+        squashedHaystack = Text.squash(combined)
     }
-
-    /// Everything the model was shown, for checking its quotes against.
-    package var haystack: String { ([subject] + entries.map { $0.message.from.displayName + " " + $0.text }).joined(separator: "\n") }
 
     package static func sender(_ address: MailAddress) -> String {
         let name = address.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -45,12 +62,7 @@ package struct ThreadPayload {
     }
 
     package static func stamp(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = LocalTime.calendar
-        formatter.timeZone = LocalTime.timeZone
-        formatter.locale = Locale(identifier: "en_AU_POSIX")
-        formatter.dateFormat = "EEEE yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
+        PromptFormatters.stamp(date)
     }
 
     /// JSON with every "<" escaped, so nothing in an email can close the delimiter and pose as instructions.
@@ -73,15 +85,58 @@ package struct ThreadPayload {
     }
 }
 
+/// Lock-protected DateFormatter cache keyed by time zone identifier so prompts don't allocate a formatter per message.
+private enum PromptFormatters {
+    private static let lock = NSLock()
+    private static let posixLocale = Locale(identifier: "en_AU_POSIX")
+    nonisolated(unsafe) private static var stampFormatters: [String: DateFormatter] = [:]
+    nonisolated(unsafe) private static var todayFormatters: [String: DateFormatter] = [:]
+
+    static func stamp(_ date: Date) -> String {
+        let zone = LocalTime.timeZone
+        let calendar = LocalTime.calendar
+        return lock.withLock {
+            let formatter: DateFormatter
+            if let existing = stampFormatters[zone.identifier], existing.timeZone == zone {
+                formatter = existing
+            } else {
+                let created = DateFormatter()
+                created.calendar = calendar
+                created.timeZone = zone
+                created.locale = posixLocale
+                created.dateFormat = "EEEE yyyy-MM-dd HH:mm"
+                stampFormatters[zone.identifier] = created
+                formatter = created
+            }
+            return formatter.string(from: date)
+        }
+    }
+
+    static func today(_ date: Date) -> String {
+        let zone = LocalTime.timeZone
+        let calendar = LocalTime.calendar
+        return lock.withLock {
+            let formatter: DateFormatter
+            if let existing = todayFormatters[zone.identifier], existing.timeZone == zone {
+                formatter = existing
+            } else {
+                let created = DateFormatter()
+                created.calendar = calendar
+                created.timeZone = zone
+                created.locale = posixLocale
+                created.dateFormat = "EEEE d MMMM yyyy"
+                todayFormatters[zone.identifier] = created
+                formatter = created
+            }
+            return formatter.string(from: date)
+        }
+    }
+}
+
 package enum Prompts {
     /// "Thursday 26 November 2026 (2026-11-26)", the Sydney day.
     package static func todayLine(_ today: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = LocalTime.calendar
-        formatter.timeZone = LocalTime.timeZone
-        formatter.locale = Locale(identifier: "en_AU_POSIX")
-        formatter.dateFormat = "EEEE d MMMM yyyy"
-        return "Today is \(formatter.string(from: today)) (\(LocalTime.dayString(today))) in \(LocalTime.identifier)."
+        "Today is \(PromptFormatters.today(today)) (\(LocalTime.dayString(today))) in \(LocalTime.identifier)."
     }
 
     static let briefSystem = """

@@ -88,4 +88,33 @@ struct PageHTMLTests {
             #expect(Date().timeIntervalSince(began) < 5, "\(pattern) was slow")
         }
     }
+
+    @Test func skippingAttributesOnNonMetaScriptTagsPreservesParsingParity() {
+        let bigJS = String(repeating: "var x = 1;\n", count: 80_000)
+        let html = """
+        <html>
+        <head>
+            <title>Fallback Title</title>
+            <META NAME="OG:TITLE" CONTENT="Real &amp; Title" />
+            <script type="text/javascript">\(bigJS)</script>
+            <style media="screen">body { background: #fff; }</style>
+            <script type="application/ld+json">{"@type":"Event","name":"Show"}</script>
+        </head>
+        <body>
+            <div class="card" data-expr="a > b" title='c > d'>Hello</div>
+            <svg class="icon" viewBox="0 0 10 10"/><math display="inline"/>
+            <p data-attr=unquoted>World</p>
+        </body>
+        </html>
+        """
+        let page = PageHTML.scan(html)
+        #expect(page.title == "Real & Title")
+        #expect(page.text == "Hello\nWorld")
+        #expect(page.structuredData == [#"{"@type":"Event","name":"Show"}"#])
+
+        // Oversized structured data block is dropped without keeping it, while a following small block is kept.
+        let oversized = String(repeating: " ", count: PageHTML.blockLimit + 10)
+        let mixed = #"<script type="application/ld+json">{\#(oversized)}</script><script type="application/ld+json">{"ok":true}</script>"#
+        #expect(PageHTML.scan(mixed).structuredData == [#"{"ok":true}"#])
+    }
 }

@@ -24,29 +24,50 @@ struct MessageLocation: Hashable, Sendable {
 }
 
 /// What is known about one message without its body: enough to thread it, show it and find its parts.
+/// Immutable header-derived metadata is precomputed once on init so sorting and threading never re-parse headers or dates.
 struct StoredMessage: Sendable, Hashable {
-    var location: MessageLocation
-    var headers: MailHeaders
-    var parts: [MessagePart]
-    var internalDate: Date?
-    var size: Int
+    let location: MessageLocation
+    let headers: MailHeaders
+    let parts: [MessagePart]
+    let internalDate: Date?
+    let size: Int
     /// Its structure couldn't be read (too big or too deeply nested): it is placed in its thread, which reports it unread.
-    var unreadable = false
+    var unreadable: Bool
 
-    var messageID: String? { MIME.messageIDs(headers.first("Message-ID")).first }
-    var inReplyTo: [String] { MIME.messageIDs(headers.first("In-Reply-To")) }
-    var references: [String] { MIME.messageIDs(headers.first("References")) }
-    var subject: String { HeaderText.oneLine(MIME.decodeWords(headers.first("Subject") ?? "")) }
-    var from: MailAddress? { MIME.addresses(headers.first("From")).first }
-    var to: [MailAddress] { MIME.addresses(headers.first("To")) }
-    var cc: [MailAddress] { MIME.addresses(headers.first("Cc")) }
-    var date: Date { MIME.parseDate(headers.first("Date")) ?? internalDate ?? .distantPast }
-
+    let messageID: String?
+    let inReplyTo: [String]
+    let references: [String]
+    let subject: String
+    let from: MailAddress?
+    let to: [MailAddress]
+    let cc: [MailAddress]
+    let date: Date
     /// The app's id for the message: its Message-ID, which survives a move; else where it is.
-    var appID: String { messageID ?? "u:" + location.token }
-
+    let appID: String
     /// The first message of the conversation this one answers, as far as its own headers say.
-    var root: String? { references.first ?? inReplyTo.first ?? messageID }
+    let root: String?
+
+    init(location: MessageLocation, headers: MailHeaders, parts: [MessagePart], internalDate: Date?, size: Int, unreadable: Bool = false) {
+        self.location = location
+        self.headers = headers
+        self.parts = parts
+        self.internalDate = internalDate
+        self.size = size
+        self.unreadable = unreadable
+        let messageID = MIME.messageIDs(headers.first("Message-ID")).first
+        let inReplyTo = MIME.messageIDs(headers.first("In-Reply-To"))
+        let references = MIME.messageIDs(headers.first("References"))
+        self.messageID = messageID
+        self.inReplyTo = inReplyTo
+        self.references = references
+        self.subject = HeaderText.oneLine(MIME.decodeWords(headers.first("Subject") ?? ""))
+        self.from = MIME.addresses(headers.first("From")).first
+        self.to = MIME.addresses(headers.first("To"))
+        self.cc = MIME.addresses(headers.first("Cc"))
+        self.date = MIME.parseDate(headers.first("Date")) ?? internalDate ?? .distantPast
+        self.appID = messageID ?? "u:" + location.token
+        self.root = references.first ?? inReplyTo.first ?? messageID
+    }
 }
 
 enum Threading {
@@ -111,17 +132,21 @@ enum Threading {
         return MessageLocation(token: String(id.dropFirst()))
     }
 
+    private static let subjectPrefixRegex = try! NSRegularExpression(pattern: #"^((re|fwd?|aw|sv|antw)(\[\d+\])?\s*:\s*)"#, options: [.caseInsensitive])
+    private static let replyPrefixRegex = try! NSRegularExpression(pattern: #"^\s*(re|aw|sv|antw)(\[\d+\])?\s*:"#, options: [.caseInsensitive])
+
     /// "Re: Fwd: [list] Lunch?" as "lunch?".
     static func normalisedSubject(_ subject: String) -> String {
         var s = subject.trimmingCharacters(in: .whitespaces)
-        while let range = s.range(of: #"^((re|fwd?|aw|sv|antw)(\[\d+\])?\s*:\s*)"#, options: [.regularExpression, .caseInsensitive]) {
+        while let match = subjectPrefixRegex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+              let range = Range(match.range, in: s) {
             s.removeSubrange(range)
         }
         return s.lowercased().trimmingCharacters(in: .whitespaces)
     }
 
     static func isReply(_ subject: String) -> Bool {
-        subject.range(of: #"^\s*(re|aw|sv|antw)(\[\d+\])?\s*:"#, options: [.regularExpression, .caseInsensitive]) != nil
+        replyPrefixRegex.firstMatch(in: subject, range: NSRange(subject.startIndex..., in: subject)) != nil
     }
 
     static func participants(_ m: StoredMessage, me: Set<String>) -> Set<String> {

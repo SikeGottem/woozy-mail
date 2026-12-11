@@ -169,11 +169,14 @@ private let replyEvent = ok(#"{"id":"new1","summary":"Done","htmlLink":"https://
     #expect(Set(runner.calls.compactMap(\.arguments.last)) == ["a", "b"])
 }
 
-@Test func oneCalendarFailingFailsTheCallNamingIt() async {
+@Test func oneCalendarFailingReturnsHealthyCalendarsAndAllFailingThrowsNamingIt() async throws {
     let runner = Fake { args in
         args.last == "bad" ? ShellResult(status: 1, stdout: "", stderr: "retrying\nerror: 403 forbidden\n") : eventsReply([eventJSON("a1", "A")])
     }
-    do { _ = try await source(runner).events(in: [cal("good"), cal("bad", title: "Family")], from: wholeMonth.from, to: wholeMonth.to); Issue.record("should have thrown") }
+    let found = try await source(runner).events(in: [cal("good"), cal("bad", title: "Family")], from: wholeMonth.from, to: wholeMonth.to)
+    #expect(found.map(\.id) == ["good/a1"], "one failing shared calendar must not abort the account's healthy calendars")
+
+    do { _ = try await source(runner).events(in: [cal("bad", title: "Family")], from: wholeMonth.from, to: wholeMonth.to); Issue.record("should have thrown") }
     catch { #expect(mailMessage(error) == "Couldn't read the events on \"Family\": error: 403 forbidden") }
 }
 
@@ -516,4 +519,55 @@ private func snapshot() -> CalendarSnapshot {
     #expect(!arguments.contains { $0.hasPrefix("--summary") })
     #expect(throws: MailError.self) { try GogCalendarSource.retimeArguments(recurring(nil), start: sydney(2026, 12, 1, 15), end: sydney(2026, 12, 1, 16), account: me) }
     #expect(throws: MailError.self) { try GogCalendarSource.retimeArguments(plainEvent(), start: sydney(2026, 12, 1, 15), end: sydney(2026, 12, 1, 15), account: me) }
+}
+
+// MARK: - Parser parity & cached helpers
+
+@Test func parseInstantHandlesWholeFractionalOffsetsAndInvalid() {
+    let whole = GogCalendarSource.parseInstant("2026-12-01T10:00:00+11:00")
+    let utc = GogCalendarSource.parseInstant(" 2026-11-30T23:00:00Z \n")
+    let fractional = GogCalendarSource.parseInstant("2026-11-30T23:00:00.500Z")
+    let offsetFractional = GogCalendarSource.parseInstant("2026-12-01T10:00:00.250+11:00")
+    #expect(whole == sydney(2026, 12, 1, 10))
+    #expect(utc == whole)
+    #expect(fractional?.timeIntervalSince(whole!) == 0.5)
+    #expect(offsetFractional?.timeIntervalSince(whole!) == 0.25)
+    #expect(GogCalendarSource.parseInstant("") == nil)
+    #expect(GogCalendarSource.parseInstant("not-a-date") == nil)
+}
+
+@Test func plainTextAndMeetingURLMatchExpectedParsing() {
+    let html = """
+    <h2>Agenda</h2><ul><li class="x">Item 1</li><li>Item 2</li></ul><p>Bring <b>notes</b> &amp;lt;draft&amp;gt;</p><br/><br/><br/><div>Line&nbsp;two &#8217;a&#x2019; &apos;b&apos; &quot;c&quot;</div>
+    """
+    let expected = "Agenda\n- Item 1\n- Item 2\nBring notes &lt;draft&gt;\n\nLine two \u{2019}a\u{2019} 'b' \"c\""
+    #expect(GogCalendarSource.plainText(html) == expected)
+    #expect(GogCalendarSource.plainText("Plain text only") == "Plain text only")
+
+    #expect(GogCalendarSource.meetingURL([:], place: "Join HTTPS://MEET.GOOGLE.COM/abc-defg-hij now", notes: nil)?.absoluteString == "HTTPS://MEET.GOOGLE.COM/abc-defg-hij")
+    #expect(GogCalendarSource.meetingURL([:], place: "Room 4", notes: "Zoom: https://zoom.us/j/123456789?pwd=xyz")?.absoluteString == "https://zoom.us/j/123456789?pwd=xyz")
+    #expect(GogCalendarSource.meetingURL([:], place: "Room 4", notes: "No link here") == nil)
+}
+
+@Test func concurrencyLimiterCancelsWaitingTasksPromptly() async {
+    let limiter = CalendarConcurrencyLimiter(limit: 1)
+    let started = AsyncStream<Void>.makeStream()
+    let blocker = Task {
+        try await limiter.withPermit {
+            started.continuation.yield(())
+            try await Task.sleep(for: .seconds(5))
+        }
+    }
+    for await _ in started.stream { break }
+
+    let waiter = Task {
+        try await limiter.withPermit { 42 }
+    }
+    try? await Task.sleep(for: .milliseconds(20))
+    waiter.cancel()
+    await #expect(throws: CancellationError.self) {
+        _ = try await waiter.value
+    }
+    blocker.cancel()
+    _ = try? await blocker.value
 }

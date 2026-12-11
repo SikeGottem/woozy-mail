@@ -2,6 +2,106 @@
 import Foundation
 import WoozyMailCore
 
+/// Per-account thread-safe sync state: memoizes Graph `uniqueBody` 400 fallback, caches unchanged inbox conversations
+/// keyed by fingerprint, and shares 429 throttle cooldown across parallel workers.
+final class OutlookSyncState: @unchecked Sendable {
+    static let maxCachedConversations = 200
+    static let conversationCacheTTL: TimeInterval = 300
+
+    private struct CachedConversation {
+        var fingerprint: String
+        var thread: MailThread
+        var cachedAt: Date
+        var tick: UInt64
+    }
+
+    private let lock = NSLock()
+    private var uniqueBodyRejected = false
+    private var cooldownUntil: Date?
+    private var conversations: [String: CachedConversation] = [:]
+    private var tick: UInt64 = 0
+
+    var isUniqueBodyRejected: Bool { lock.withLock { uniqueBodyRejected } }
+
+    func markUniqueBodyRejected() {
+        lock.withLock { uniqueBodyRejected = true }
+    }
+
+    func cachedThread(for conversationID: String, fingerprint: String, now: Date) -> MailThread? {
+        lock.withLock {
+            guard var entry = conversations[conversationID],
+                  entry.fingerprint == fingerprint,
+                  now.timeIntervalSince(entry.cachedAt) < Self.conversationCacheTTL else {
+                return nil
+            }
+            tick &+= 1
+            entry.tick = tick
+            conversations[conversationID] = entry
+            return entry.thread
+        }
+    }
+
+    func storeThread(_ thread: MailThread, for conversationID: String, fingerprint: String, now: Date) {
+        lock.withLock {
+            tick &+= 1
+            conversations[conversationID] = CachedConversation(fingerprint: fingerprint, thread: thread, cachedAt: now, tick: tick)
+            if conversations.count > Self.maxCachedConversations {
+                let oldest = conversations.keys.sorted { (conversations[$0]?.tick ?? 0) < (conversations[$1]?.tick ?? 0) }
+                for key in oldest.prefix(conversations.count - Self.maxCachedConversations) {
+                    conversations.removeValue(forKey: key)
+                }
+            }
+        }
+    }
+
+    func invalidate(conversationID: String) {
+        lock.withLock { _ = conversations.removeValue(forKey: conversationID) }
+    }
+
+    func recordThrottle(delay: TimeInterval, now: Date) {
+        guard delay > 0 else { return }
+        lock.withLock {
+            let until = now.addingTimeInterval(delay)
+            if let existing = cooldownUntil {
+                if until > existing { cooldownUntil = until }
+            } else {
+                cooldownUntil = until
+            }
+        }
+    }
+
+    func remainingCooldown(now: Date) -> TimeInterval {
+        lock.withLock {
+            guard let until = cooldownUntil else { return 0 }
+            let remaining = until.timeIntervalSince(now)
+            if remaining <= 0 { cooldownUntil = nil; return 0 }
+            return remaining
+        }
+    }
+
+    func clearCooldown() {
+        lock.withLock { cooldownUntil = nil }
+    }
+
+    /// Stable fingerprint of a conversation's inbox messages from lightweight listing fields.
+    static func fingerprint(of messages: [GraphMessage]) -> String {
+        messages
+            .sorted { $0.id < $1.id }
+            .map { m in
+                [
+                    m.id,
+                    m.changeKey ?? "",
+                    m.lastModifiedDateTime ?? "",
+                    m.receivedDateTime ?? "",
+                    m.sentDateTime ?? "",
+                    m.isRead.map { $0 ? "1" : "0" } ?? "",
+                    m.isDraft.map { $0 ? "1" : "0" } ?? "",
+                ].joined(separator: "\u{1F}")
+            }
+            .joined(separator: "\u{1E}")
+    }
+}
+
 public struct OutlookGraphProvider: MailProvider {
     public static let graphBase = "https://graph.microsoft.com/v1.0"
     /// Graph allows four requests at once per mailbox; stay under it.
@@ -13,75 +113,117 @@ public struct OutlookGraphProvider: MailProvider {
     public let account: MailAccount
     public let auth: OutlookAuth
     private let http: HTTPSending
+    private let now: @Sendable () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
+    private let state = OutlookSyncState()
 
     public init(account: MailAccount, auth: OutlookAuth) {
         self.init(account: account, auth: auth, http: URLSessionHTTP())
     }
 
-    /// The seam tests use: a fake HTTP sender and a sleep that returns at once.
+    /// The seam tests use: a fake HTTP sender, optional clock, and a sleep that returns at once.
     public init(account: MailAccount, auth: OutlookAuth, http: HTTPSending,
+                now: @escaping @Sendable () -> Date = { Date() },
                 sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) }) {
         self.account = account
         self.auth = auth
         self.http = http
+        self.now = now
         self.sleep = sleep
     }
 
     // MARK: MailProvider
 
     /// Newest inbox messages, grouped by conversation; each conversation is then fetched whole across folders, so the
-    /// user's own sent replies are in it. If some conversations cannot be fetched, this throws `PartialInboxFetch` with the rest.
+    /// user's own sent replies are in it. Unchanged conversations are served from cache; if some conversations cannot be
+    /// fetched, this throws `PartialInboxFetch` with the rest.
     public func fetchInbox(limit: Int) async throws -> [MailThread] {
         guard limit > 0 else { return [] }
         var inbox: [GraphMessage] = []
+        var seenConversations: Set<String> = []
         var next: URL? = URLBuilder.url(Self.graphBase + "/me/mailFolders/inbox/messages", [
-            ("$select", GraphParsing.messageFields),
+            ("$select", GraphParsing.inboxListFields),
             ("$orderby", "receivedDateTime desc"),
             ("$top", String(min(100, max(10, limit * 2)))),
         ])
         var pages = 0
-        while let url = next, pages < Self.maxInboxPages, GraphParsing.group(inbox).count < limit {
+        while let url = next, pages < Self.maxInboxPages, seenConversations.count < limit {
+            try Task.checkCancellation()
             let page = try await getPage(url)
             inbox += page.value
+            for message in page.value where message.isDraft != true {
+                seenConversations.insert(message.conversation)
+            }
             next = page.nextLink.flatMap(URL.init(string:))
             pages += 1
         }
         let conversations = Array(GraphParsing.group(inbox).prefix(limit))
-        let mine = await myAddresses()
+        let currentTime = now()
+        var cachedThreads: [Int: MailThread] = [:]
+        var fingerprints: [Int: String] = [:]
+        var toFetch: [(index: Int, id: String)] = []
+        for (index, conversation) in conversations.enumerated() {
+            let fp = OutlookSyncState.fingerprint(of: conversation.messages)
+            fingerprints[index] = fp
+            if let cached = state.cachedThread(for: conversation.id, fingerprint: fp, now: currentTime) {
+                cachedThreads[index] = cached
+            } else {
+                toFetch.append((index, conversation.id))
+            }
+        }
+
+        let mine = toFetch.isEmpty ? Set<String>() : await myAddresses()
 
         var full: [Int: [GraphMessage]] = [:]
         var failures: [Int: Error] = [:]
-        await withTaskGroup(of: (Int, Result<[GraphMessage], Error>).self) { group in
-            var nextIndex = 0
-            func addNext() {
-                guard nextIndex < conversations.count else { return }
-                let index = nextIndex, id = conversations[index].id
-                nextIndex += 1
-                group.addTask {
-                    do { return (index, .success(try await self.conversationMessages(id))) }
-                    catch { return (index, .failure(error)) }
+        if !toFetch.isEmpty {
+            await withTaskGroup(of: (Int, Result<[GraphMessage], Error>).self) { group in
+                var nextOffset = 0
+                func addNext() {
+                    guard !Task.isCancelled, nextOffset < toFetch.count else { return }
+                    let target = toFetch[nextOffset]
+                    nextOffset += 1
+                    group.addTask {
+                        do {
+                            try Task.checkCancellation()
+                            return (target.index, .success(try await self.conversationMessages(target.id)))
+                        } catch {
+                            return (target.index, .failure(error))
+                        }
+                    }
                 }
-            }
-            for _ in 0..<Self.parallelConversations { addNext() }
-            while let (index, result) = await group.next() {
-                switch result {
-                case .success(let messages): full[index] = messages
-                case .failure(let error): failures[index] = error
+                for _ in 0..<Self.parallelConversations { addNext() }
+                while let (index, result) = await group.next() {
+                    switch result {
+                    case .success(let messages): full[index] = messages
+                    case .failure(let error): failures[index] = error
+                    }
+                    if Task.isCancelled {
+                        group.cancelAll()
+                    } else {
+                        addNext()
+                    }
                 }
-                addNext()
             }
         }
+        try Task.checkCancellation()
 
         // A conversation whose whole fetch failed is left out rather than built from its inbox copies alone: those lack the user's
         // replies in Sent Items, so it would wrongly look unanswered. It is named instead, so its cached copy stays as it was.
         var threads: [MailThread] = []
         var failed: [String] = []
         for (index, conversation) in conversations.enumerated() {
+            if let cached = cachedThreads[index] {
+                threads.append(cached)
+                continue
+            }
             if failures[index] != nil { failed.append(conversation.id); continue }
             let messages = full[index].flatMap { $0.isEmpty ? nil : $0 } ?? conversation.messages
             if let thread = GraphParsing.thread(conversationID: conversation.id, messages: messages, account: account, myAddresses: mine) {
                 threads.append(thread)
+                if let fp = fingerprints[index] {
+                    state.storeThread(thread, for: conversation.id, fingerprint: fp, now: currentTime)
+                }
             }
         }
         threads.sort { $0.lastDate > $1.lastDate }
@@ -128,6 +270,7 @@ public struct OutlookGraphProvider: MailProvider {
             throw SendFailure.unknown("Outlook was busy (\(response.status)) and gave no clear answer.")
         }
         guard response.isSuccess else { throw GraphError.from(response) }
+        state.invalidate(conversationID: threadID)
         return ""
     }
 
@@ -157,6 +300,7 @@ public struct OutlookGraphProvider: MailProvider {
         for message in inboxMessages {
             _ = try await send("POST", messageURL(message.id, "move"), json: ["destinationId": "archive"])
         }
+        state.invalidate(conversationID: threadID)
     }
 
     /// Moves the conversation's archived messages back to the inbox.
@@ -165,6 +309,7 @@ public struct OutlookGraphProvider: MailProvider {
         for message in archived {
             _ = try await send("POST", messageURL(message.id, "move"), json: ["destinationId": "inbox"])
         }
+        state.invalidate(conversationID: threadID)
     }
 
     /// Marks every unread message of the conversation read.
@@ -173,6 +318,7 @@ public struct OutlookGraphProvider: MailProvider {
         for message in messages where message.isRead == false {
             _ = try await send("PATCH", messageURL(message.id), json: ["isRead": true])
         }
+        state.invalidate(conversationID: threadID)
     }
 
     /// Marks the newest message of the conversation unread, as Outlook's own Mark as unread does.
@@ -180,6 +326,7 @@ public struct OutlookGraphProvider: MailProvider {
         let messages = try await conversationMessages(threadID, fields: "id,isRead,receivedDateTime,sentDateTime")
         guard let newest = messages.max(by: { $0.date < $1.date }) else { return }
         _ = try await send("PATCH", messageURL(newest.id), json: ["isRead": false])
+        state.invalidate(conversationID: threadID)
     }
 
     /// Outlook has flags, not stars: on flags the newest message, off clears the flag on every message of the conversation.
@@ -189,6 +336,7 @@ public struct OutlookGraphProvider: MailProvider {
         for message in targets {
             _ = try await send("PATCH", messageURL(message.id), json: ["flag": ["flagStatus": on ? "flagged" : "notFlagged"]])
         }
+        state.invalidate(conversationID: threadID)
     }
 
     public func attachment(messageID: String, attachmentID: String, name: String) async throws -> URL {
@@ -217,9 +365,12 @@ public struct OutlookGraphProvider: MailProvider {
     func conversationMessages(_ conversationID: String, folder: String? = nil, fields: String = GraphParsing.messageFields) async throws -> [GraphMessage] {
         let path = folder.map { "/me/mailFolders/\(URLBuilder.encode($0))/messages" } ?? "/me/messages"
         let escaped = conversationID.replacingOccurrences(of: "'", with: "''")
+        let effectiveFields = (state.isUniqueBodyRejected && fields.contains(",uniqueBody"))
+            ? fields.replacingOccurrences(of: ",uniqueBody", with: "")
+            : fields
         var next: URL? = URLBuilder.url(Self.graphBase + path, [
             ("$filter", "conversationId eq '\(escaped)'"),
-            ("$select", fields),
+            ("$select", effectiveFields),
             ("$top", "50"),
         ])
         var all: [GraphMessage] = []
@@ -235,12 +386,19 @@ public struct OutlookGraphProvider: MailProvider {
     }
 
     /// One page of messages. Graph documents `uniqueBody` for a single message; if a list request with it is refused (400),
-    /// the same request is made once more without it, and bodies then come from `body` and the quote cutter alone.
+    /// the rejection is remembered for this account and the same request is made once more without it, so bodies come from
+    /// `body` and the quote cutter alone.
     func getPage(_ url: URL) async throws -> GraphPage<GraphMessage> {
-        var response = try await send("GET", url, throwOnFailure: false)
         let encodedField = "%2CuniqueBody"
-        if response.status == 400, url.absoluteString.contains(encodedField),
-           let plainer = URL(string: url.absoluteString.replacingOccurrences(of: encodedField, with: "")) {
+        var target = url
+        if state.isUniqueBodyRejected, target.absoluteString.contains(encodedField),
+           let plainer = URL(string: target.absoluteString.replacingOccurrences(of: encodedField, with: "")) {
+            target = plainer
+        }
+        var response = try await send("GET", target, throwOnFailure: false)
+        if response.status == 400, target.absoluteString.contains(encodedField),
+           let plainer = URL(string: target.absoluteString.replacingOccurrences(of: encodedField, with: "")) {
+            state.markUniqueBodyRejected()
             response = try await send("GET", plainer, throwOnFailure: false)
         }
         guard response.isSuccess else { throw GraphError.from(response) }
@@ -256,10 +414,19 @@ public struct OutlookGraphProvider: MailProvider {
         await auth.addresses(for: account.email).union([account.email.lowercased()])
     }
 
-    /// One Graph call with the mailbox's token. A 401 refreshes the token once; 429, 503 and 504 wait for Retry-After and try
-    /// again unless `retryOnBusy` is false (a send, which must never go out twice).
+    /// One Graph call with the mailbox's token. A 401 refreshes the token once (coalesced by `failedToken`); 429, 503 and
+    /// 504 wait for Retry-After (sharing 429 cooldown across parallel workers) and try again unless `retryOnBusy` is false
+    /// (a send, which must never go out twice).
     func send(_ method: String, _ url: URL, json: [String: Any]? = nil, throwOnFailure: Bool = true, retryOnBusy: Bool = true) async throws -> HTTPResponse {
         let body = try json.map { try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
+        if retryOnBusy {
+            let wait = state.remainingCooldown(now: now())
+            if wait > 0 {
+                try Task.checkCancellation()
+                try await sleep(wait)
+                try Task.checkCancellation()
+            }
+        }
         var token = try await auth.accessToken(for: account.email)
         var refreshed = false
         var retries = 0
@@ -277,23 +444,39 @@ public struct OutlookGraphProvider: MailProvider {
                 Log.failure("outlook \(account.label)", "\(method) \(Self.kind(of: url)) did not finish", error)
                 throw error
             }
-            if !response.isSuccess, response.status != 401 || refreshed {
+            if response.isSuccess {
+                state.clearCooldown()
+                return response
+            }
+            if response.status != 401 || refreshed {
                 Log.failure("outlook \(account.label)", "\(method) \(Self.kind(of: url)) answered \(response.status)")
             }
             if response.status == 401, !refreshed {
                 refreshed = true
-                token = try await auth.accessToken(for: account.email, forceRefresh: true)
+                token = try await auth.accessToken(for: account.email, failedToken: token)
                 continue
             }
             if retryOnBusy, [429, 503, 504].contains(response.status), retries < Self.maxRetries {
                 retries += 1
-                try await sleep(Self.retryDelay(response, attempt: retries))
+                let delay = Self.retryDelay(response, attempt: retries)
+                if response.status == 429 {
+                    state.recordThrottle(delay: delay, now: now())
+                }
+                try await sleep(delay)
                 continue
             }
-            guard response.isSuccess || !throwOnFailure else { throw GraphError.from(response) }
+            guard !throwOnFailure else { throw GraphError.from(response) }
             return response
         }
     }
+
+    private static let httpDateLock = NSLock()
+    private static let httpDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return f
+    }()
 
     /// What a request was for, in one word for the log: the last part of its path that is a plain word ("messages", "replyAll",
     /// "sendMail"), never an id or a search.
@@ -306,10 +489,9 @@ public struct OutlookGraphProvider: MailProvider {
         let fallback = pow(2, Double(attempt))
         guard let value = response.header("Retry-After")?.trimmingCharacters(in: .whitespaces) else { return fallback }
         if let seconds = Double(value) { return min(max(seconds, 0), 120) }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        if let date = formatter.date(from: value) { return min(max(date.timeIntervalSinceNow, 0), 120) }
+        if let date = httpDateLock.withLock({ httpDateFormatter.date(from: value) }) {
+            return min(max(date.timeIntervalSinceNow, 0), 120)
+        }
         return fallback
     }
 }

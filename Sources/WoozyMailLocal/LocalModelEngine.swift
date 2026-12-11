@@ -13,22 +13,43 @@ private struct NamedModel: LocalModel {
     let inner: LocalModel
     private func named(_ text: String) -> String { VoiceProfile.current.fill(text) }
     func availability() -> LocalAvailability { inner.availability() }
+    func freshAvailability() -> LocalAvailability { inner.freshAvailability() }
     var readingBudget: Int { inner.readingBudget }
-    func brief(instructions: String, prompt: String) async throws -> [String: Any] { try await inner.brief(instructions: named(instructions), prompt: named(prompt)) }
+    func brief(instructions: String, prompt: String) async throws -> [String: Any] {
+        try await inner.brief(instructions: named(instructions), prompt: named(prompt))
+    }
+    func brief(instructions: String, prompt: String, extractDates: Bool) async throws -> [String: Any] {
+        try await inner.brief(instructions: named(instructions), prompt: named(prompt), extractDates: extractDates)
+    }
     func event(instructions: String, prompt: String) async throws -> [String: Any] { try await inner.event(instructions: named(instructions), prompt: named(prompt)) }
     func text(instructions: String, prompt: String) async throws -> String { try await inner.text(instructions: named(instructions), prompt: named(prompt)) }
 }
 
 public final class LocalModelEngine: BriefEngine {
+    static let maxLocalMessages = 12
+    static let defaultRefinementBudget: Duration = .seconds(15)
+
     let model: LocalModel
     private let now: @Sendable () -> Date
-    let gate = OneAtATime()
+    let gate: OneAtATime
+    let state = LocalEngineState()
+    private let busyRetryDelay: Duration
+    private let refinementBudget: Duration
 
-    public convenience init() { self.init(model: AppleLocalModel(), now: { Date() }) }
+    public convenience init() { self.init(model: AppleLocalModel(), gate: .shared, now: { Date() }) }
 
-    init(model: LocalModel, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(
+        model: LocalModel,
+        gate: OneAtATime = OneAtATime(),
+        now: @escaping @Sendable () -> Date = { Date() },
+        busyRetryDelay: Duration = .milliseconds(500),
+        refinementBudget: Duration = LocalModelEngine.defaultRefinementBudget
+    ) {
         self.model = NamedModel(inner: model)
+        self.gate = gate
         self.now = now
+        self.busyRetryDelay = busyRetryDelay
+        self.refinementBudget = refinementBudget
     }
 
     /// Matches "Alex's" and "Alex Chen's" for whoever the mail belongs to, so a brief that names them can say "your".
@@ -47,7 +68,8 @@ public final class LocalModelEngine: BriefEngine {
     }
 
     public func status() async -> EngineStatus {
-        switch model.availability() {
+        if let failing = await state.failingStatus(now: now()) { return failing }
+        switch model.freshAvailability() {
         case .ready: return .ready
         case .off(let why): return .failing(message: why)
         }
@@ -76,29 +98,89 @@ public final class LocalModelEngine: BriefEngine {
     """
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try Task.checkCancellation()
         guard let newest = thread.lastIncoming ?? thread.lastMessage else { throw MailError("This thread has no messages.") }
+        if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
+        switch model.availability() {
+        case .ready: break
+        case .off(let why): throw MailError(why)
+        }
+
         var budget = model.readingBudget
+        var payload = ThreadPayload(thread, perMessageLimit: max(budget * 3 / 4, 400), totalLimit: budget, maxMessages: Self.maxLocalMessages)
+        var prompt = Self.threadText(payload, account: account, today: today)
+        var hasDateCue = QuoteDates.hasDayCandidate(in: payload.haystack)
         var lastProblem = "The on-device model's brief could not be read."
-        for _ in 0..<3 {
-            let payload = ThreadPayload(thread, perMessageLimit: max(budget * 3 / 4, 400), totalLimit: budget)
+
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
             do {
-                let fields = try await gate.run { [model] in
-                    try await model.brief(instructions: Self.briefInstructions, prompt: Self.threadText(payload, account: account, today: today))
+                let fields = try await gate.run(priority: .background) { [model, prompt, hasDateCue] in
+                    try await model.brief(instructions: Self.briefInstructions, prompt: prompt, extractDates: hasDateCue)
                 }
+                await state.recordSuccess()
                 if let valid = BriefValidator.validate(Self.tidied(fields, sender: newest.from), payload: payload, today: today, repairDates: true) {
                     return Brief(threadKey: thread.key, messageID: newest.id, kind: valid.kind, ask: valid.ask, want: valid.want,
                                  deadline: valid.deadline, directions: valid.directions, task: valid.task, event: valid.event, generatedAt: now())
                 }
-                lastProblem = "The on-device model's brief was not in the expected shape."
+                // Greedy sampling is deterministic on the same prompt; don't re-run identical prompts 3x.
+                throw MailError("The on-device model's brief was not in the expected shape.")
+            } catch is CancellationError {
+                throw CancellationError()
             } catch LocalModelError.tooLong {
-                // Too much for its window: read the newest part only.
-                budget /= 2
+                // Too much for its window: read the newest part only, rebuilding payload only when budget shrinks.
+                let smaller = max(budget / 2, 400)
                 lastProblem = "This email is too long for the on-device model."
-            } catch LocalModelError.failed(let message) {
+                guard smaller < budget else { break }
+                budget = smaller
+                payload = ThreadPayload(thread, perMessageLimit: max(budget * 3 / 4, 400), totalLimit: budget, maxMessages: Self.maxLocalMessages)
+                prompt = Self.threadText(payload, account: account, today: today)
+                hasDateCue = QuoteDates.hasDayCandidate(in: payload.haystack)
+            } catch LocalModelError.timedOut {
+                let msg = LocalModelError.timedOut.message
+                await state.recordInfrastructureFailure(msg, now: now())
+                throw MailError(msg)
+            } catch LocalModelError.terminal(let message, let infrastructure) {
+                if infrastructure { await state.recordInfrastructureFailure(message, now: now()) }
+                throw MailError(message)
+            } catch LocalModelError.busy(let message) {
                 lastProblem = message
+                if attempt < 2 {
+                    try await Task.sleep(for: busyRetryDelay)
+                } else {
+                    await state.recordInfrastructureFailure(message, now: now())
+                }
+            } catch LocalModelError.transient(let message) {
+                lastProblem = message
+                if attempt == 2 {
+                    await state.recordInfrastructureFailure(message, now: now())
+                }
             }
         }
         throw MailError(lastProblem)
+    }
+
+    private static let voiceRegexLock = NSLock()
+    nonisolated(unsafe) private static var voiceRegexCache: [String: (possessive: NSRegularExpression, named: NSRegularExpression)] = [:]
+
+    private static func voiceRegexes(for who: VoiceProfile) -> (possessive: NSRegularExpression, named: NSRegularExpression) {
+        let key = "\(who.name)\0\(who.fullName)"
+        return voiceRegexLock.withLock {
+            if let existing = voiceRegexCache[key] { return existing }
+            let pair = (
+                possessive: try! NSRegularExpression(pattern: Self.possessive(of: who)),
+                named: try! NSRegularExpression(pattern: Self.named(who))
+            )
+            voiceRegexCache[key] = pair
+            return pair
+        }
+    }
+
+    private static let theUsersPossessive = try! NSRegularExpression(pattern: #"\b[Tt]he user's\b"#)
+    private static let theUserNamed = try! NSRegularExpression(pattern: #"(?<=\w )the user\b"#)
+
+    private static func replace(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+        regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
     }
 
     /// What a small model needs done for it. It finds the sentence that states a day far more reliably than it can tell a due
@@ -107,14 +189,16 @@ public final class LocalModelEngine: BriefEngine {
     /// are trimmed to what the checks accept, and one sentence is never both.
     static func tidied(_ fields: [String: Any], sender: MailAddress) -> [String: Any] {
         var fields = fields
+        let regexes = voiceRegexes(for: VoiceProfile.current)
         // The brief is read by the user, so "wants the user to decide" reads better as "wants you to decide".
         for key in ["ask", "want"] {
-            guard let text = fields[key] as? String else { continue }
-            fields[key] = text.replacingOccurrences(of: Self.possessive(of: VoiceProfile.current), with: "your", options: .regularExpression)
-                .replacingOccurrences(of: Self.named(VoiceProfile.current), with: "you", options: .regularExpression)
-                // The fields' own guides call them "the user", which the model sometimes writes out.
-                .replacingOccurrences(of: #"\b[Tt]he user's\b"#, with: "your", options: .regularExpression)
-                .replacingOccurrences(of: #"(?<=\w )the user\b"#, with: "you", options: .regularExpression)
+            guard var text = fields[key] as? String else { continue }
+            text = replace(regexes.possessive, in: text, with: "your")
+            text = replace(regexes.named, in: text, with: "you")
+            // The fields' own guides call them "the user", which the model sometimes writes out.
+            text = replace(theUsersPossessive, in: text, with: "your")
+            text = replace(theUserNamed, in: text, with: "you")
+            fields[key] = text
         }
         var deadline = (fields["deadline"] as? [String: Any]).flatMap { $0["quote"] as? String }.map(clause)
         let event = fields["event"] as? [String: Any]
@@ -160,13 +244,14 @@ public final class LocalModelEngine: BriefEngine {
     /// A clock time alone is not enough when the sentence sets a due time ("by 5pm Friday").
     static func readsAsEvent(_ text: String) -> Bool { found(eventCue, text) || (hasClockTime(text) && !found(deadlineCue, text)) }
 
+    private static let clauseDays = try! NSRegularExpression(pattern: #"\b(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|today|tomorrow|tonight)|\d"#, options: [.caseInsensitive])
+
     /// A quoted sentence cut down to what the checks take (20 words), keeping the part around its day words: the tail of a long
     /// sentence usually holds "on Monday 7 December at 6pm".
     static func clause(_ sentence: String) -> String {
         let words = sentence.split(whereSeparator: \.isWhitespace).map(String.init)
         guard words.count > 18 else { return words.joined(separator: " ") }
-        let days = try! NSRegularExpression(pattern: #"\b(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|today|tomorrow|tonight)|\d"#, options: [.caseInsensitive])
-        let hit = words.lastIndex { found(days, $0) } ?? words.count - 1
+        let hit = words.lastIndex { found(clauseDays, $0) } ?? words.count - 1
         let end = min(words.count, hit + 4)
         let start = max(0, end - 18)
         return words[start..<end].joined(separator: " ")
@@ -212,19 +297,50 @@ public final class LocalModelEngine: BriefEngine {
     """
 
     public func event(in page: EventPage, today: Date) async throws -> BriefEvent? {
+        try Task.checkCancellation()
+        if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
         guard model.availability() == .ready else { throw MailError("The on-device model isn't available to read that page.") }
-        let text = String(page.text.prefix(min(model.readingBudget, 6_000)))
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let shown = EventPage(url: page.url, event: nil, title: String(page.title.prefix(200)), text: text)
-        let prompt = "\(Prompts.todayLine(today))\n\nPage title: \(shown.title)\n\n\(text)\n\n[End of page]"
-        do {
-            let fields = try await gate.run { [model] in try await model.event(instructions: Self.pageInstructions, prompt: prompt) }
-            return BriefValidator.pageEvent(fields, page: shown, today: today)
-        } catch LocalModelError.tooLong {
-            throw MailError("That page is too long for the on-device model.")
-        } catch LocalModelError.failed(let message) {
-            throw MailError(message)
+        var limit = min(model.readingBudget, 6_000)
+        var lastProblem = "The on-device model couldn't read that page."
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            let text = String(page.text.prefix(limit))
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let shown = EventPage(url: page.url, event: nil, title: String(page.title.prefix(200)), text: text)
+            let prompt = "\(Prompts.todayLine(today))\n\nPage title: \(shown.title)\n\n\(text)\n\n[End of page]"
+            do {
+                let fields = try await gate.run(priority: .interactive) { [model] in
+                    try await model.event(instructions: Self.pageInstructions, prompt: prompt)
+                }
+                await state.recordSuccess()
+                return BriefValidator.pageEvent(fields, page: shown, today: today)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch LocalModelError.tooLong {
+                lastProblem = "That page is too long for the on-device model."
+                let smaller = max(limit / 2, 600)
+                guard smaller < limit else { break }
+                limit = smaller
+            } catch LocalModelError.timedOut {
+                let msg = LocalModelError.timedOut.message
+                await state.recordInfrastructureFailure(msg, now: now())
+                throw MailError(msg)
+            } catch LocalModelError.terminal(let message, let infrastructure) {
+                if infrastructure { await state.recordInfrastructureFailure(message, now: now()) }
+                throw MailError(message)
+            } catch LocalModelError.busy(let message) {
+                lastProblem = message
+                if attempt == 0 {
+                    try await Task.sleep(for: busyRetryDelay)
+                } else {
+                    await state.recordInfrastructureFailure(message, now: now())
+                }
+            } catch LocalModelError.transient(let message) {
+                lastProblem = message
+                if attempt == 1 { await state.recordInfrastructureFailure(message, now: now()) }
+            }
         }
+        throw MailError(lastProblem)
     }
 
     // MARK: Event in a thread, on request
@@ -240,21 +356,49 @@ public final class LocalModelEngine: BriefEngine {
     /// A closer look for an event, made only when Add to calendar is clicked on a thread whose brief found none. Since the
     /// user asked, any stated day counts, whatever the sentence around it reads like.
     public func event(for thread: MailThread, account: MailAccount, today: Date) async throws -> BriefEvent? {
+        try Task.checkCancellation()
+        if case .failing = await state.failingStatus(now: now()) { return nil }
         guard model.availability() == .ready else { return nil }
-        let budget = model.readingBudget
-        let payload = ThreadPayload(thread, perMessageLimit: max(budget * 3 / 4, 400), totalLimit: budget)
-        do {
-            var fields = try await gate.run { [model] in
-                try await model.event(instructions: Self.threadEventInstructions, prompt: Self.threadText(payload, account: account, today: today))
+        var budget = model.readingBudget
+        var lastProblem = "The on-device model couldn't read this one."
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            let payload = ThreadPayload(thread, perMessageLimit: max(budget * 3 / 4, 400), totalLimit: budget, maxMessages: Self.maxLocalMessages)
+            do {
+                var fields = try await gate.run(priority: .interactive) { [model] in
+                    try await model.event(instructions: Self.threadEventInstructions, prompt: Self.threadText(payload, account: account, today: today))
+                }
+                await state.recordSuccess()
+                if let quote = fields["quote"] as? String { fields["quote"] = Self.clause(quote) }
+                if (fields["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields["title"] = String(thread.subject.prefix(80)) }
+                return BriefValidator.event(fields, payload: payload, today: today, repair: true)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch LocalModelError.tooLong {
+                lastProblem = "This email is too long for the on-device model."
+                let smaller = max(budget / 2, 400)
+                guard smaller < budget else { break }
+                budget = smaller
+            } catch LocalModelError.timedOut {
+                let msg = LocalModelError.timedOut.message
+                await state.recordInfrastructureFailure(msg, now: now())
+                throw MailError(msg)
+            } catch LocalModelError.terminal(let message, let infrastructure) {
+                if infrastructure { await state.recordInfrastructureFailure(message, now: now()) }
+                throw MailError(message)
+            } catch LocalModelError.busy(let message) {
+                lastProblem = message
+                if attempt == 0 {
+                    try await Task.sleep(for: busyRetryDelay)
+                } else {
+                    await state.recordInfrastructureFailure(message, now: now())
+                }
+            } catch LocalModelError.transient(let message) {
+                lastProblem = message
+                if attempt == 1 { await state.recordInfrastructureFailure(message, now: now()) }
             }
-            if let quote = fields["quote"] as? String { fields["quote"] = Self.clause(quote) }
-            if (fields["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields["title"] = String(thread.subject.prefix(80)) }
-            return BriefValidator.event(fields, payload: payload, today: today, repair: true)
-        } catch LocalModelError.tooLong {
-            throw MailError("This email is too long for the on-device model.")
-        } catch LocalModelError.failed(let message) {
-            throw MailError(message)
         }
+        throw MailError(lastProblem)
     }
 
     // MARK: Draft
@@ -317,48 +461,74 @@ public final class LocalModelEngine: BriefEngine {
     /// out, is handed over ready: the older messages as two sentences from a reading of their own, the brief's line on what
     /// the email wants, and facts the app worked out in code.
     public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
+        try Task.checkCancellation()
         let direction = String(direction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
         guard !direction.isEmpty else { throw MailError("Pick or type what the reply should say.") }
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
-        let budget = max(model.readingBudget / 2, 1_200)
-        let payload = ThreadPayload(thread, perMessageLimit: budget * 3 / 4, totalLimit: budget)
-        let earlier = await earlierPart(of: thread, shown: payload)
-        var lines = ["Subject: \(payload.subject)"]
-        if let earlier { lines += ["", "[Earlier in this thread, in short]", earlier.summary] }
-        for entry in payload.entries {
-            let who = entry.message.isFromMe ? "from {me}" : "from \(ThreadPayload.sender(entry.message.from))"
-            lines += ["", "[Message \(who)]", entry.text]
+        if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
+        switch model.availability() {
+        case .ready: break
+        case .off(let why): throw MailError(why)
         }
-        let incoming = payload.entries.last(where: { !$0.message.isFromMe })
-        let name = incoming.map { Self.shortName($0.message.from) } ?? "there"
-        let formal = Self.reads(formal: incoming?.text ?? "")
-        lines += ["", "[End of thread]", ""]
-        if let want = brief?.want.trimmingCharacters(in: .whitespacesAndNewlines), !want.isEmpty, brief?.kind == .needsYou {
-            lines.append("What the email wants, in short: \(String(want.prefix(300)))")
-        }
-        let facts = context.facts.map { String($0.prefix(240)) }.prefix(4)
-        if !facts.isEmpty {
-            lines.append("Things {me} knows, in {me}'s own words. The reply may use them and must not contradict them:")
-            lines += facts.map { "- \($0)" }
-        }
-        lines += ["The reply is going to \(name)." + (formal ? " \(name) wrote formally, so be polite and a little more careful." : ""),
-                  "{me}'s note: \(direction)"]
-        let input = lines.joined(separator: "\n")
-        let sources = ([payload.haystack, earlier?.text ?? "", direction + Self.shorthandExpansions(in: direction)] + facts).joined(separator: "\n")
-        // How he really opens and closes an email to this person, from one he sent them; the thread itself is looked at when
-        // the app passed nothing.
-        var habits = (greeting: context.greeting, signOff: context.signOff)
-        if habits.greeting == nil, habits.signOff == nil, let email = incoming?.message.from.email {
-            habits = DraftContext.habits(with: email, in: [thread])
-        }
-        let frame = Frame(greeting: habits.greeting, signOff: habits.signOff)
 
-        let first = try await writeReply(input: input, sources: sources, name: name, formal: formal, frame: frame)
+        let started = ContinuousClock.now
+        let facts = context.facts.map { String($0.prefix(240)) }.prefix(4)
+        let buildInput: (ThreadPayload, (summary: String, text: String)?) -> (input: String, sources: String, name: String, formal: Bool, frame: Frame) = { payload, earlier in
+            var lines = ["Subject: \(payload.subject)"]
+            if let earlier { lines += ["", "[Earlier in this thread, in short]", earlier.summary] }
+            for entry in payload.entries {
+                let who = entry.message.isFromMe ? "from {me}" : "from \(ThreadPayload.sender(entry.message.from))"
+                lines += ["", "[Message \(who)]", entry.text]
+            }
+            let incoming = payload.entries.last(where: { !$0.message.isFromMe })
+            let name = incoming.map { Self.shortName($0.message.from) } ?? "there"
+            let formal = Self.reads(formal: incoming?.text ?? "")
+            lines += ["", "[End of thread]", ""]
+            if let want = brief?.want.trimmingCharacters(in: .whitespacesAndNewlines), !want.isEmpty, brief?.kind == .needsYou {
+                lines.append("What the email wants, in short: \(String(want.prefix(300)))")
+            }
+            if !facts.isEmpty {
+                lines.append("Things {me} knows, in {me}'s own words. The reply may use them and must not contradict them:")
+                lines += facts.map { "- \($0)" }
+            }
+            lines += ["The reply is going to \(name)." + (formal ? " \(name) wrote formally, so be polite and a little more careful." : ""),
+                      "{me}'s note: \(direction)"]
+            let input = lines.joined(separator: "\n")
+            let sources = ([payload.haystack, earlier?.text ?? "", direction + Self.shorthandExpansions(in: direction)] + facts).joined(separator: "\n")
+            // How he really opens and closes an email to this person, from one he sent them; the thread itself is looked at when
+            // the app passed nothing.
+            var habits = (greeting: context.greeting, signOff: context.signOff)
+            if habits.greeting == nil, habits.signOff == nil, let email = incoming?.message.from.email {
+                habits = DraftContext.habits(with: email, in: [thread])
+            }
+            return (input, sources, name, formal, Frame(greeting: habits.greeting, signOff: habits.signOff))
+        }
+
+        let budget = max(model.readingBudget / 2, 1_200)
+        let payload = ThreadPayload(thread, perMessageLimit: budget * 3 / 4, totalLimit: budget, maxMessages: Self.maxLocalMessages)
+        let earlier = try await earlierPart(of: thread, shown: payload)
+        var built = buildInput(payload, earlier)
+
+        let first: String
+        do {
+            first = try await writeReply(input: built.input, sources: built.sources, name: built.name, formal: built.formal, frame: built.frame, maxAttempts: 2)
+        } catch LocalModelError.tooLong {
+            // Single shrink-and-retry without the earlier summary when the draft prompt overflows the context window.
+            let smaller = max(budget / 2, 600)
+            let shrunkPayload = ThreadPayload(thread, perMessageLimit: smaller * 3 / 4, totalLimit: smaller, maxMessages: 4)
+            built = buildInput(shrunkPayload, nil)
+            do {
+                first = try await writeReply(input: built.input, sources: built.sources, name: built.name, formal: built.formal, frame: built.frame, maxAttempts: 1)
+            } catch LocalModelError.tooLong {
+                throw MailError("This thread is too long for the on-device model to draft a reply to. Write it yourself, or sign in to Claude.")
+            }
+        }
         // The app's own stand-in direction is not his words: a good reply shares none of them, so checking the reply against
         // it, or rewording it into the reply, would only do harm.
         if direction == ReplyDirection.plainAnswer { return first }
-        return await refined(first, note: direction, sources: sources) { [self] feedback in
-            try await writeReply(input: input + "\n\n" + feedback, sources: sources, name: name, formal: formal, frame: frame)
+        let finalBuilt = built
+        return try await refined(first, note: direction, sources: finalBuilt.sources, started: started) { [self] feedback in
+            try await writeReply(input: finalBuilt.input + "\n\n" + feedback, sources: finalBuilt.sources, name: finalBuilt.name, formal: finalBuilt.formal, frame: finalBuilt.frame, maxAttempts: 1)
         }
     }
 
@@ -370,19 +540,30 @@ public final class LocalModelEngine: BriefEngine {
 
     /// The messages too old to fit beside the newest ones, read on their own and cut to two sentences. Nil when everything
     /// fits, or when the reading fails: the reply is then written from the newest messages alone, as before.
-    func earlierPart(of thread: MailThread, shown: ThreadPayload) async -> (summary: String, text: String)? {
+    func earlierPart(of thread: MailThread, shown: ThreadPayload) async throws -> (summary: String, text: String)? {
+        try Task.checkCancellation()
         guard shown.omitted > 0 else { return nil }
         var older = thread
         older.messages = Array(thread.messages.prefix(shown.omitted))
         let budget = max(model.readingBudget * 3 / 4, 1_200)
-        let payload = ThreadPayload(older, perMessageLimit: budget / 2, totalLimit: budget)
+        let payload = ThreadPayload(older, perMessageLimit: budget / 2, totalLimit: budget, maxMessages: Self.maxLocalMessages)
         var lines: [String] = []
         for entry in payload.entries {
             lines += ["[Message \(entry.message.isFromMe ? "from {me}" : "from \(ThreadPayload.sender(entry.message.from))")]", entry.text, ""]
         }
         lines.append("[End of the older messages]")
         let prompt = lines.joined(separator: "\n")
-        guard let raw = try? await gate.run({ [model] in try await model.text(instructions: Self.earlierInstructions, prompt: prompt) }) else { return nil }
+        let raw: String
+        do {
+            raw = try await gate.run(priority: .interactive) { [model] in
+                try await model.text(instructions: Self.earlierInstructions, prompt: prompt)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            return nil
+        }
         let summary = String(DraftCleanup.clean(raw).replacingOccurrences(of: "\n", with: " ").prefix(400))
         // A summary that states a number or a day the older messages do not is not passed on.
         guard !summary.isEmpty, DraftCleanup.problem(in: summary, sources: payload.haystack) == nil else { return nil }
@@ -395,17 +576,38 @@ public final class LocalModelEngine: BriefEngine {
         var signOff: String?
     }
 
-    private func writeReply(input: String, sources: String, name: String, formal: Bool, frame: Frame = Frame()) async throws -> String {
-
+    private func writeReply(input: String, sources: String, name: String, formal: Bool, frame: Frame = Frame(), maxAttempts: Int = 2) async throws -> String {
         var lastProblem = "The on-device model's draft could not be read."
-        for _ in 0..<2 {
+        for attempt in 0..<maxAttempts {
+            try Task.checkCancellation()
             let raw: String
             do {
-                raw = try await gate.run { [model] in try await model.text(instructions: Self.draftInstructions, prompt: input) }
+                raw = try await gate.run(priority: .interactive) { [model] in
+                    try await model.text(instructions: Self.draftInstructions, prompt: input)
+                }
+                await state.recordSuccess()
+            } catch is CancellationError {
+                throw CancellationError()
             } catch LocalModelError.tooLong {
-                throw MailError("This thread is too long for the on-device model to draft a reply to. Write it yourself, or sign in to Claude.")
-            } catch LocalModelError.failed(let message) {
+                throw LocalModelError.tooLong
+            } catch LocalModelError.timedOut {
+                let msg = LocalModelError.timedOut.message
+                await state.recordInfrastructureFailure(msg, now: now())
+                throw MailError(msg)
+            } catch LocalModelError.terminal(let message, let infrastructure) {
+                if infrastructure { await state.recordInfrastructureFailure(message, now: now()) }
+                throw MailError(message)
+            } catch LocalModelError.busy(let message) {
                 lastProblem = message
+                if attempt + 1 < maxAttempts {
+                    try await Task.sleep(for: busyRetryDelay)
+                } else {
+                    await state.recordInfrastructureFailure(message, now: now())
+                }
+                continue
+            } catch LocalModelError.transient(let message) {
+                lastProblem = message
+                if attempt + 1 >= maxAttempts { await state.recordInfrastructureFailure(message, now: now()) }
                 continue
             }
             let body = Self.letter(DraftCleanup.clean(raw), to: name, formal: formal, frame: frame)
@@ -441,9 +643,12 @@ extension LocalModelEngine {
 
     /// A new email from one line. As with a reply, the model writes the middle and the greeting and sign-off are put on here.
     public func compose(to name: String, subject: String, direction: String, known: Bool, voice: VoiceProfile) async throws -> String {
+        try Task.checkCancellation()
         let direction = String(direction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
         guard !direction.isEmpty else { throw MailError("Say what the email should say first.") }
+        if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
         guard model.availability() == .ready else { throw MailError("The on-device model isn't available to write that.") }
+        let started = ContinuousClock.now
         let first = name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
         let subject = String(subject.prefix(200))
         let input = ["The email is going to \(first.isEmpty ? "someone whose name is not known" : first)."
@@ -451,22 +656,44 @@ extension LocalModelEngine {
                      "Subject: \(subject)", "{me}'s note: \(direction)"].joined(separator: "\n")
         let sources = direction + "\n" + subject + Self.shorthandExpansions(in: direction)
         let to = first.isEmpty ? "there" : first
-        let written = try await writeEmail(input: input, sources: sources, name: to, formal: !known)
-        return await refined(written, note: direction, sources: sources) { [self] feedback in
-            try await writeEmail(input: input + "\n\n" + feedback, sources: sources, name: to, formal: !known)
+        let written = try await writeEmail(input: input, sources: sources, name: to, formal: !known, maxAttempts: 2)
+        return try await refined(written, note: direction, sources: sources, started: started) { [self] feedback in
+            try await writeEmail(input: input + "\n\n" + feedback, sources: sources, name: to, formal: !known, maxAttempts: 1)
         }
     }
 
-    private func writeEmail(input: String, sources: String, name: String, formal: Bool) async throws -> String {
+    private func writeEmail(input: String, sources: String, name: String, formal: Bool, maxAttempts: Int = 2) async throws -> String {
         var lastProblem = "The email could not be written."
-        for _ in 0..<2 {
+        for attempt in 0..<maxAttempts {
+            try Task.checkCancellation()
             let raw: String
             do {
-                raw = try await gate.run { [model] in try await model.text(instructions: Self.composeInstructions, prompt: input) }
+                raw = try await gate.run(priority: .interactive) { [model] in
+                    try await model.text(instructions: Self.composeInstructions, prompt: input)
+                }
+                await state.recordSuccess()
+            } catch is CancellationError {
+                throw CancellationError()
             } catch LocalModelError.tooLong {
                 throw MailError("That is too much for the on-device model to write from. Type it yourself, or sign in to Claude.")
-            } catch LocalModelError.failed(let message) {
+            } catch LocalModelError.timedOut {
+                let msg = LocalModelError.timedOut.message
+                await state.recordInfrastructureFailure(msg, now: now())
+                throw MailError(msg)
+            } catch LocalModelError.terminal(let message, let infrastructure) {
+                if infrastructure { await state.recordInfrastructureFailure(message, now: now()) }
+                throw MailError(message)
+            } catch LocalModelError.busy(let message) {
                 lastProblem = message
+                if attempt + 1 < maxAttempts {
+                    try await Task.sleep(for: busyRetryDelay)
+                } else {
+                    await state.recordInfrastructureFailure(message, now: now())
+                }
+                continue
+            } catch LocalModelError.transient(let message) {
+                lastProblem = message
+                if attempt + 1 >= maxAttempts { await state.recordInfrastructureFailure(message, now: now()) }
                 continue
             }
             let body = Self.letter(DraftCleanup.clean(raw), to: name, formal: formal)
@@ -525,47 +752,87 @@ extension LocalModelEngine {
         """
     }
 
+    private static let shorterCue = try! NSRegularExpression(pattern: #"\b(short|shorter|shorten|brief|briefer|concise|trim|cut)\b"#, options: [.caseInsensitive])
+    private static let replyPrefix = try! NSRegularExpression(pattern: #"^(new reply|reply so far|reply)\s*:\s*"#, options: [.caseInsensitive])
+
     /// The reply in the box, changed as asked. Its own greeting and sign-off are kept; the model rewrites only the middle.
     public func adjust(draft: String, instruction: String, for thread: MailThread, voice: VoiceProfile) async throws -> String {
+        try Task.checkCancellation()
         let instruction = String(instruction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
         let old = Self.middle(of: draft)
         guard !instruction.isEmpty else { throw MailError("Say what to change first.") }
         guard !old.isEmpty else { throw MailError("There is no reply to change yet.") }
+        if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
         guard model.availability() == .ready else { throw MailError("The on-device model isn't available to change the reply. You can still edit it yourself.") }
-        let budget = max(model.readingBudget / 3, 900)
+        var budget = max(model.readingBudget / 3, 900)
         var newest = thread
         newest.messages = thread.lastIncoming.map { [$0] } ?? []
-        let payload = ThreadPayload(newest, perMessageLimit: budget, totalLimit: budget)
-        var lines: [String] = []
-        if let entry = payload.entries.last {
-            lines += ["[The email being answered, from \(ThreadPayload.sender(entry.message.from))]", entry.text, "[End of email]", ""]
-        }
-        let shorter = instruction.range(of: #"\b(short|shorter|shorten|brief|briefer|concise|trim|cut)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        let shorter = Self.found(Self.shorterCue, instruction)
         let style = Self.styleInstructions(for: instruction)
-        // A change of wording needs only the reply: the email beside it is one more thing to borrow from.
-        if style != nil { lines = [] }
-        lines += ["Reply so far: \(String(old.prefix(2_000)))"]
-        if style == nil {
-            lines.append("Change: \(instruction)")
-        } else if shorter {
-            // A number to hit: asked only to be shorter, it hands a short reply back as it was.
-            lines.append("Write it again in at most \(max(Self.words(old).count * 2 / 3, 6)) words.")
-        }
-        let input = lines.joined(separator: "\n")
         let asks = old.filter { $0 == "?" }.count
-        let sources = [payload.haystack, old, instruction + Self.shorthandExpansions(in: instruction)].joined(separator: "\n")
+
+        func buildAdjustPrompt(emailBudget: Int, replyLimit: Int) -> (input: String, sources: String) {
+            let payload = ThreadPayload(newest, perMessageLimit: emailBudget, totalLimit: emailBudget, maxMessages: 1)
+            var lines: [String] = []
+            if style == nil, emailBudget > 0, let entry = payload.entries.last {
+                lines += ["[The email being answered, from \(ThreadPayload.sender(entry.message.from))]", entry.text, "[End of email]", ""]
+            }
+            lines += ["Reply so far: \(String(old.prefix(replyLimit)))"]
+            if style == nil {
+                lines.append("Change: \(instruction)")
+            } else if shorter {
+                // A number to hit: asked only to be shorter, it hands a short reply back as it was.
+                lines.append("Write it again in at most \(max(Self.words(old).count * 2 / 3, 6)) words.")
+            }
+            let sources = [payload.haystack, old, instruction + Self.shorthandExpansions(in: instruction)].joined(separator: "\n")
+            return (lines.joined(separator: "\n"), sources)
+        }
+
+        var replyLimit = 2_000
+        var (input, sources) = buildAdjustPrompt(emailBudget: budget, replyLimit: replyLimit)
+        var shrunk = false
         var lastProblem = "The reply could not be changed."
-        for _ in 0..<3 {
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
             let raw: String
             do {
-                raw = try await gate.run { [model] in try await model.text(instructions: style ?? Self.adjustInstructions, prompt: input) }
+                raw = try await gate.run(priority: .interactive) { [model, input] in
+                    try await model.text(instructions: style ?? Self.adjustInstructions, prompt: input)
+                }
+                await state.recordSuccess()
+            } catch is CancellationError {
+                throw CancellationError()
             } catch LocalModelError.tooLong {
+                if !shrunk {
+                    shrunk = true
+                    budget = style == nil ? max(budget / 2, 400) : 0
+                    replyLimit = min(replyLimit, 1_200)
+                    (input, sources) = buildAdjustPrompt(emailBudget: budget, replyLimit: replyLimit)
+                    lastProblem = "That is too much for the on-device model to change at once. Edit it yourself, or sign in to Claude."
+                    continue
+                }
                 throw MailError("That is too much for the on-device model to change at once. Edit it yourself, or sign in to Claude.")
-            } catch LocalModelError.failed(let message) {
+            } catch LocalModelError.timedOut {
+                let msg = LocalModelError.timedOut.message
+                await state.recordInfrastructureFailure(msg, now: now())
+                throw MailError(msg)
+            } catch LocalModelError.terminal(let message, let infrastructure) {
+                if infrastructure { await state.recordInfrastructureFailure(message, now: now()) }
+                throw MailError(message)
+            } catch LocalModelError.busy(let message) {
                 lastProblem = message
+                if attempt < 2 {
+                    try await Task.sleep(for: busyRetryDelay)
+                } else {
+                    await state.recordInfrastructureFailure(message, now: now())
+                }
+                continue
+            } catch LocalModelError.transient(let message) {
+                lastProblem = message
+                if attempt == 2 { await state.recordInfrastructureFailure(message, now: now()) }
                 continue
             }
-            var new = DraftCleanup.clean(raw).replacingOccurrences(of: #"^(new reply|reply so far|reply)\s*:\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+            var new = Self.replace(Self.replyPrefix, in: DraftCleanup.clean(raw), with: "")
             new = Self.middle(of: new)
             switch DraftCleanup.problem(in: new, sources: sources) {
             case nil:
@@ -611,6 +878,9 @@ extension LocalModelEngine {
     /// A note this long has sentences of its own that can be said another way; a shorter one can only be repeated.
     static let rewordableWords = 12
 
+    private static let handedBackPattern = try! NSRegularExpression(pattern: #"\b(ask (if|whether|him|her|them)|tell (him|her|them)|say that|(response|reply) saying)\b"#, options: [.caseInsensitive])
+    private static let askInstructionPattern = try! NSRegularExpression(pattern: #"\bask (if|whether|him|her|them|for|about|when|what|how|who|where|which)\b"#, options: [.caseInsensitive])
+
     static func faults(note: String, draft: String) -> Faults {
         var found = Faults()
         let body = middle(of: draft)
@@ -627,13 +897,17 @@ extension LocalModelEngine {
         }
         let telling = Array(Set(noteWords.filter { $0.count >= 4 && !plainWords.contains($0) }))
         if telling.count >= 2 {
-            let gone = telling.filter { word in !draftWords.contains { $0.hasPrefix(word.prefix(4)) || sameWord(word, $0) } }
+            let draftSet = Set(draftWords)
+            let gone = telling.filter { word in
+                if draftSet.contains(word) { return false }
+                let prefix = word.prefix(4)
+                return !draftWords.contains { $0.hasPrefix(prefix) || sameWord(word, $0) }
+            }
             found.leftOut = Double(gone.count) / Double(telling.count) > 0.7
         }
-        found.handedBack = body.range(of: #"\b(ask (if|whether|him|her|them)|tell (him|her|them)|say that|(response|reply) saying)\b"#,
-                                      options: [.regularExpression, .caseInsensitive]) != nil
+        found.handedBack = Self.found(Self.handedBackPattern, body)
         // A note that says to ask something wants a question in the reply.
-        if note.range(of: #"\bask (if|whether|him|her|them|for|about|when|what|how|who|where|which)\b"#, options: [.regularExpression, .caseInsensitive]) != nil,
+        if Self.found(Self.askInstructionPattern, note),
            !body.contains("?"), body.range(of: "let me know", options: .caseInsensitive) == nil { found.handedBack = true }
         return found
     }
@@ -671,33 +945,57 @@ extension LocalModelEngine {
         }
         if faults.leftOut { notes.append("It left out what {me}'s note says. The reply must say what the note says.") }
         if faults.handedBack { notes.append("It repeated an instruction from the note instead of doing it. Write the question or the statement to the sender directly, using \"you\".") }
-        return "Your first try was:\n\(firstTry)\n\n" + notes.joined(separator: " ") + " Write it again. Keep every fact."
+        return "Your first try was:\n\(String(firstTry.prefix(1_200)))\n\n" + notes.joined(separator: " ") + " Write it again. Keep every fact."
     }
 
     /// One more try when the first draft copied the note, skipped it or handed an instruction back, then the better of the two.
-    /// A draft that is still mostly the note's own sentences has those sentences said again one at a time.
-    func refined(_ first: String, note: String, sources: String, again: (String) async throws -> String) async -> String {
+    /// Bounded by `refinementBudget` so a single Draft click never chains unbounded sequential sessions.
+    func refined(_ first: String, note: String, sources: String, started: ContinuousClock.Instant = .now, again: (String) async throws -> String) async throws -> String {
+        try Task.checkCancellation()
         var best = first
         var faults = Self.faults(note: note, draft: first)
         guard !faults.none else { return first }
-        if let second = try? await again(Self.feedback(faults, firstTry: Self.middle(of: first))) {
+        guard ContinuousClock.now - started < refinementBudget else { return best }
+        do {
+            let second = try await again(Self.feedback(faults, firstTry: Self.middle(of: first)))
             let found = Self.faults(note: note, draft: second)
             if found.weight < faults.weight { best = second; faults = found }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
         }
-        if faults.share >= 0.5 { best = await reworded(best, note: note) }
-        // Two tries that both talk past the note: the note itself, tidied a sentence at a time, says what he meant.
-        if faults.leftOut, let plain = await fromNoteAlone(note, like: best, sources: sources) { best = plain }
+        try Task.checkCancellation()
+        guard ContinuousClock.now - started < refinementBudget else { return best }
+        // Never chain both `fromNoteAlone` and `reworded` in one draft click.
+        if faults.leftOut {
+            if let plain = try await fromNoteAlone(note, like: best, sources: sources, started: started) { best = plain }
+        } else if faults.share >= 0.5 {
+            best = try await reworded(best, note: note, started: started)
+        }
         return best
     }
 
     /// The note's own sentences, each put through the rewording prompt, which never sees the thread and so cannot answer a
     /// question the note does not. Nil when any sentence comes back unusable.
-    func fromNoteAlone(_ note: String, like draft: String, sources: String) async -> String? {
+    func fromNoteAlone(_ note: String, like draft: String, sources: String, started: ContinuousClock.Instant = .now) async throws -> String? {
         let pieces = Self.sentences(in: note)
         guard !pieces.isEmpty, pieces.count <= 3 else { return nil }
         var written: [String] = []
         for piece in pieces {
-            guard let raw = try? await gate.run({ [model] in try await model.text(instructions: Self.rewordInstructions, prompt: "Sentence: \(piece)") }) else { return nil }
+            try Task.checkCancellation()
+            guard ContinuousClock.now - started < refinementBudget else { return nil }
+            let raw: String
+            do {
+                raw = try await gate.run(priority: .interactive) { [model] in
+                    try await model.text(instructions: Self.rewordInstructions, prompt: "Sentence: \(piece)")
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                return nil
+            }
             let new = Self.oneSentence(raw)
             guard !new.isEmpty, new.count <= piece.count * 3 / 2 + 30, DraftCleanup.problem(in: new, sources: sources) == nil else { return nil }
             written.append(new)
@@ -711,9 +1009,11 @@ extension LocalModelEngine {
         return Self.faults(note: note, draft: plain).leftOut ? nil : plain
     }
 
+    private static let sentencePrefix = try! NSRegularExpression(pattern: #"^(new|sentence)\s*:\s*"#, options: [.caseInsensitive])
+
     /// The model's answer to a rewording, cut to its first line with any label taken off and a full stop put on.
     static func oneSentence(_ raw: String) -> String {
-        var new = DraftCleanup.clean(raw).replacingOccurrences(of: #"^(new|sentence)\s*:\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+        var new = Self.replace(Self.sentencePrefix, in: DraftCleanup.clean(raw), with: "")
         new = new.components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces) ?? ""
         if let last = new.last, !".!?".contains(last) { new += "." }
         return new
@@ -733,15 +1033,27 @@ extension LocalModelEngine {
 
     /// The draft with each sentence that is six or more of the note's words in a row said another way. A rewording is taken only
     /// when it adds no number or day, keeps the ones the sentence had, stays about as long and copies less.
-    func reworded(_ draft: String, note: String) async -> String {
+    func reworded(_ draft: String, note: String, started: ContinuousClock.Instant = .now) async throws -> String {
         let noteWords = Self.words(note)
         var draft = draft
         var asked = 0
         for sentence in Self.sentences(in: Self.middle(of: draft)) where asked < 3 {
+            try Task.checkCancellation()
+            guard ContinuousClock.now - started < refinementBudget else { break }
             let before = Self.longestRun(note: noteWords, in: sentence)
             guard before >= 6 else { continue }
             asked += 1
-            guard let raw = try? await gate.run({ [model] in try await model.text(instructions: Self.rewordInstructions, prompt: "Sentence: \(sentence)") }) else { continue }
+            let raw: String
+            do {
+                raw = try await gate.run(priority: .interactive) { [model] in
+                    try await model.text(instructions: Self.rewordInstructions, prompt: "Sentence: \(sentence)")
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                continue
+            }
             let new = Self.oneSentence(raw)
             guard !new.isEmpty, !new.contains("!"), new.count <= sentence.count * 3 / 2 + 20,
                   DraftCleanup.problem(in: new, sources: sentence) == nil, DraftCleanup.problem(in: sentence, sources: new) == nil,
@@ -763,38 +1075,48 @@ extension LocalModelEngine {
         copiedRuns(note: note, draft: words(sentence)).map(\.count).max() ?? 0
     }
 
+    private static let emDashBetweenWords = try! NSRegularExpression(pattern: #"(?<=[A-Za-z,.])\s*—\s*(?=[A-Za-z])"#)
+    private static let lowercaseAI = try! NSRegularExpression(pattern: #"\bai\b"#)
+
     /// The model writes only the middle of the reply; the greeting and the sign-off are put on here, because left to itself it
     /// greets the wrong person ("Hi the user") and runs the sign-off into the text. Any greeting or sign-off it wrote anyway is
     /// taken off first.
     static func letter(_ draft: String, to name: String, formal: Bool, frame: Frame = Frame()) -> String {
         var body = middle(of: draft)
         guard !body.isEmpty else { return "" }
-        body = body.replacingOccurrences(of: #"(?<=[A-Za-z,.])\s*—\s*(?=[A-Za-z])"#, with: ", ", options: .regularExpression)
-        body = body.replacingOccurrences(of: #"\bai\b"#, with: "AI", options: .regularExpression)
+        body = Self.replace(Self.emDashBetweenWords, in: body, with: ", ")
+        body = Self.replace(Self.lowercaseAI, in: body, with: "AI")
         body = body.prefix(1).uppercased() + body.dropFirst()
         if let last = body.last, !".!?".contains(last) { body += "." }
         return "\(frame.greeting ?? "Hi") \(name),\n\n\(body)\n\n" + (frame.signOff ?? (formal ? VoiceProfile.current.formalSignOff : VoiceProfile.current.casualSignOff))
     }
 
+    private static let greetingLine = try! NSRegularExpression(pattern: #"^(hi|hello|hey|dear)\b[^.!?]{0,40}[,:]?$"#, options: [.caseInsensitive])
+    private static let signOffLine = try! NSRegularExpression(pattern: #"^(cheers|kind regards|regards|best|best regards|thanks|thank you|many thanks|sincerely)[,.!]?$"#, options: [.caseInsensitive])
+    private static let leakedPromptLine = try! NSRegularExpression(pattern: #"^(the (reply|email) is (to|going to)\b.*|reply\s*:)$"#, options: [.caseInsensitive])
+
     /// The draft with any greeting, sign-off and leaked prompt label taken off.
     static func middle(of draft: String) -> String {
         var lines = draft.replacingOccurrences(of: "\\n", with: "\n").components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        while let first = lines.first, first.isEmpty || first.range(of: #"^(hi|hello|hey|dear)\b[^.!?]{0,40}[,:]?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        while let first = lines.first, first.isEmpty || Self.found(Self.greetingLine, first) {
             lines.removeFirst()
         }
-        if let end = lines.firstIndex(where: { $0.range(of: #"^(cheers|kind regards|regards|best|best regards|thanks|thank you|many thanks|sincerely)[,.!]?$"#, options: [.regularExpression, .caseInsensitive]) != nil }) {
+        if let end = lines.firstIndex(where: { Self.found(Self.signOffLine, $0) }) {
             lines.removeSubrange(end...)
         }
         while let last = lines.last, last.isEmpty || VoiceProfile.current.signs(last) { lines.removeLast() }
-        lines.removeAll { $0.range(of: #"^(the (reply|email) is (to|going to)\b.*|reply\s*:)$"#, options: [.regularExpression, .caseInsensitive]) != nil }
+        lines.removeAll { Self.found(Self.leakedPromptLine, $0) }
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    private static let tomorrowShorthand = try! NSRegularExpression(pattern: #"\b(tmrw|tmr|tmrow|tomo|2moro|2morrow)\b"#, options: [.caseInsensitive])
+    private static let tonightShorthand = try! NSRegularExpression(pattern: #"\b(tonite|2nite)\b"#, options: [.caseInsensitive])
 
     /// Words the owner types short that the draft rightly spells out, so the day check does not call them invented.
     static func shorthandExpansions(in note: String) -> String {
         var extra = ""
-        if note.range(of: #"\b(tmrw|tmr|tmrow|tomo|2moro|2morrow)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { extra += "\ntomorrow" }
-        if note.range(of: #"\b(tonite|2nite)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { extra += "\ntonight" }
+        if Self.found(Self.tomorrowShorthand, note) { extra += "\ntomorrow" }
+        if Self.found(Self.tonightShorthand, note) { extra += "\ntonight" }
         return extra
     }
 
@@ -808,10 +1130,18 @@ extension LocalModelEngine {
         guard sloppy else { return false }
         let draftWords = words(middle(of: draft))
         guard !draftWords.isEmpty, !noteWords.isEmpty else { return false }
-        func covered(_ these: [String], by those: [String]) -> Double {
-            Double(these.filter { word in those.contains { sameWord(word, $0) } }.count) / Double(these.count)
+        let noteSet = Set(noteWords)
+        let draftSet = Set(draftWords)
+        func covered(_ these: [String], by those: [String], exact: Set<String>) -> Double {
+            var matched = 0
+            for word in these {
+                if exact.contains(word) || those.contains(where: { sameWord(word, $0) }) {
+                    matched += 1
+                }
+            }
+            return Double(matched) / Double(these.count)
         }
-        return covered(draftWords, by: noteWords) >= 0.8 && covered(noteWords, by: draftWords) >= 0.8
+        return covered(draftWords, by: noteWords, exact: noteSet) >= 0.8 && covered(noteWords, by: draftWords, exact: draftSet) >= 0.8
     }
 
     private static func words(_ text: String) -> [String] {
@@ -821,39 +1151,140 @@ extension LocalModelEngine {
     /// Equal, or one slip apart for a longer word (so a fixed typo still counts as the same word).
     private static func sameWord(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
-        guard min(a.count, b.count) >= 4, abs(a.count - b.count) <= 2 else { return false }
         let x = Array(a), y = Array(b)
-        var previous = Array(0...y.count)
+        let maxDist = x.count >= 8 ? 2 : 1
+        guard min(x.count, y.count) >= 4, abs(x.count - y.count) <= maxDist else { return false }
+        var row = Array(0...y.count)
         for i in 1...x.count {
-            var row = [i]
-            for j in 1...y.count { row.append(min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + (x[i - 1] == y[j - 1] ? 0 : 1))) }
-            previous = row
+            var prevDiag = row[0]
+            row[0] = i
+            var rowMin = i
+            for j in 1...y.count {
+                let saved = row[j]
+                let cost = x[i - 1] == y[j - 1] ? 0 : 1
+                let val = min(row[j] + 1, row[j - 1] + 1, prevDiag + cost)
+                row[j] = val
+                prevDiag = saved
+                if val < rowMin { rowMin = val }
+            }
+            if rowMin > maxDist { return false }
         }
-        return previous[y.count] <= (a.count >= 8 ? 2 : 1)
+        return row[y.count] <= maxDist
     }
+
+    private static let formalCue = try! NSRegularExpression(pattern: #"\b(dear\b|kind regards|best regards|warm regards|regards,|sincerely|yours faithfully)"#, options: [.caseInsensitive])
 
     /// the user signs off "Kind Regards" to someone who writes formally and "Cheers" otherwise, so the reply takes its cue from
     /// how the sender wrote.
     static func reads(formal text: String) -> Bool {
-        text.range(of: #"\b(dear\b|kind regards|best regards|warm regards|regards,|sincerely|yours faithfully)"#, options: [.regularExpression, .caseInsensitive]) != nil
+        Self.found(Self.formalCue, text)
     }
 }
 
-/// Lets one piece of work through at a time, in the order asked. The on-device model is one shared thing: two readings at once
-/// only make both slower.
-actor OneAtATime {
-    private var busy = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+/// Priority for queued on-device model work: interactive clicks (draft, adjust, compose, event, project plan) jump ahead of background inbox briefs.
+enum LocalCallPriority: Sendable {
+    case interactive
+    case background
+}
 
-    func run<Value: Sendable>(_ work: @Sendable () async throws -> Value) async throws -> Value {
-        if busy {
-            await withCheckedContinuation { waiting.append($0) }
-        } else {
-            busy = true
-        }
-        defer {
-            if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
-        }
+/// Lets one piece of work through at a time, with interactive priority over background briefs and immediate cancellation of queued waiters.
+/// Shared by default across `LocalModelEngine` and `LocalProjectPlanner` so they never fight over Apple's single on-device model.
+actor OneAtATime {
+    static let shared = OneAtATime()
+
+    private struct Waiter {
+        let id: UInt64
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private var busy = false
+    private var nextID: UInt64 = 0
+    private var interactiveWaiting: [Waiter] = []
+    private var backgroundWaiting: [Waiter] = []
+
+    func run<Value>(priority: LocalCallPriority = .background, _ work: @Sendable () async throws -> Value) async throws -> Value {
+        try await acquire(priority: priority)
+        defer { release() }
+        try Task.checkCancellation()
         return try await work()
+    }
+
+    private func acquire(priority: LocalCallPriority) async throws {
+        try Task.checkCancellation()
+        if !busy {
+            busy = true
+            return
+        }
+        nextID &+= 1
+        let id = nextID
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let waiter = Waiter(id: id, continuation: continuation)
+                switch priority {
+                case .interactive: interactiveWaiting.append(waiter)
+                case .background: backgroundWaiting.append(waiter)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+    }
+
+    private func cancelWaiter(id: UInt64) {
+        if let index = interactiveWaiting.firstIndex(where: { $0.id == id }) {
+            interactiveWaiting.remove(at: index).continuation.resume(throwing: CancellationError())
+        } else if let index = backgroundWaiting.firstIndex(where: { $0.id == id }) {
+            backgroundWaiting.remove(at: index).continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func release() {
+        if !interactiveWaiting.isEmpty {
+            interactiveWaiting.removeFirst().continuation.resume()
+        } else if !backgroundWaiting.isEmpty {
+            backgroundWaiting.removeFirst().continuation.resume()
+        } else {
+            busy = false
+        }
+    }
+}
+
+/// Tracks consecutive on-device infrastructure failures (timeouts, missing assets, system errors) so a broken daemon
+/// trips `status()` to `.failing` for a cooldown window instead of cascading every thread in an inbox batch onto Claude.
+actor LocalEngineState {
+    static let failuresBeforeFailing = 3
+    static let failingWindow: TimeInterval = 3 * 60
+
+    private var failuresInARow = 0
+    private var lastFailure: String?
+    private var lastFailureAt: Date?
+
+    func recordSuccess() {
+        failuresInARow = 0
+        lastFailure = nil
+        lastFailureAt = nil
+    }
+
+    func recordInfrastructureFailure(_ message: String, now: Date) {
+        failuresInARow += 1
+        lastFailure = message
+        lastFailureAt = now
+    }
+
+    func failingStatus(now: Date) -> EngineStatus? {
+        guard let lastFailureAt, now.timeIntervalSince(lastFailureAt) < Self.failingWindow else {
+            if lastFailureAt != nil {
+                failuresInARow = 0
+                lastFailure = nil
+                self.lastFailureAt = nil
+            }
+            return nil
+        }
+        guard failuresInARow >= Self.failuresBeforeFailing, let lastFailure else { return nil }
+        return .failing(message: "The on-device model keeps failing. \(lastFailure)")
     }
 }

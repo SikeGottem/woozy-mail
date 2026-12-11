@@ -41,9 +41,9 @@ package enum DraftCleanup {
         if let invented = runs(of: digitRun, in: draft).first(where: { !known.contains($0) }) {
             return .unsupported(invented)
         }
-        let knownDays = Set(runs(of: wordPattern, in: sources).compactMap(dayOrMonth(abbreviationsToo: true)))
+        let knownDays = Set(runs(of: wordPattern, in: sources).compactMap { Self.allDayOrMonth[$0.lowercased()] })
         for word in runs(of: wordPattern, in: draft) {
-            if let canonical = dayOrMonth(abbreviationsToo: false)(word), !knownDays.contains(canonical) {
+            if let canonical = Self.fullDayOrMonth[word.lowercased()], !knownDays.contains(canonical) {
                 return .unsupported(word)
             }
         }
@@ -55,25 +55,28 @@ package enum DraftCleanup {
             .compactMap { Range($0.range, in: text).map { String(text[$0]) } }
     }
 
-    private static let weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-    private static let months = ["january", "february", "march", "april", "may", "june", "july", "august",
-                                 "september", "october", "november", "december"]
+    /// Full weekdays, months (excluding "may", which is too often a verb) and "tomorrow"/"tonight", for checking drafts.
+    private static let fullDayOrMonth: [String: String] = [
+        "tomorrow": "tomorrow", "tonight": "tonight",
+        "monday": "monday", "tuesday": "tuesday", "wednesday": "wednesday", "thursday": "thursday",
+        "friday": "friday", "saturday": "saturday", "sunday": "sunday",
+        "january": "january", "february": "february", "march": "march", "april": "april",
+        "june": "june", "july": "july", "august": "august", "september": "september",
+        "october": "october", "november": "november", "december": "december",
+    ]
 
-    /// A weekday, month or "tomorrow"/"tonight" in canonical form. In a draft only full names count ("may" is too often a verb);
-    /// in the sources the usual short forms ("Fri", "Dec") count too.
-    private static func dayOrMonth(abbreviationsToo: Bool) -> (String) -> String? {
-        { word in
-            let lower = word.lowercased()
-            if lower == "tomorrow" || lower == "tonight" { return lower }
-            for name in weekdays + months where name != "may" || abbreviationsToo {
-                if lower == name { return name }
-                if abbreviationsToo, lower.count >= 3, name.hasPrefix(lower),
-                   ["mon", "tue", "tues", "wed", "weds", "thu", "thur", "thurs", "fri", "sat", "sun",
-                    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"].contains(lower) {
-                    return name
-                }
-            }
-            return nil
-        }
-    }
+    /// Full names (including "may") plus common short forms ("Fri", "Dec"), for reading what the sources allow.
+    private static let allDayOrMonth: [String: String] = {
+        var map = fullDayOrMonth
+        map["may"] = "may"
+        let abbreviations: [(String, String)] = [
+            ("mon", "monday"), ("tue", "tuesday"), ("tues", "tuesday"), ("wed", "wednesday"), ("weds", "wednesday"),
+            ("thu", "thursday"), ("thur", "thursday"), ("thurs", "thursday"), ("fri", "friday"), ("sat", "saturday"), ("sun", "sunday"),
+            ("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"),
+            ("jun", "june"), ("jul", "july"), ("aug", "august"), ("sep", "september"), ("sept", "september"),
+            ("oct", "october"), ("nov", "november"), ("dec", "december"),
+        ]
+        for (short, full) in abbreviations { map[short] = full }
+        return map
+    }()
 }

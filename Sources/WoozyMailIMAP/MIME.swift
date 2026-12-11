@@ -38,12 +38,20 @@ struct MailHeaders: Sendable, Hashable {
 enum MIME {
     // MARK: Encoded words
 
+    private static let encodedWordRegex = try! NSRegularExpression(pattern: #"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?="#)
+    private static let messageIDRegex = try! NSRegularExpression(pattern: #"<[^<>\s]+>"#)
+    private static let whitespaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
+
+    static func collapseWhitespace(_ text: String) -> String {
+        let ns = text as NSString
+        return whitespaceRegex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+    }
+
     /// Decodes RFC 2047 encoded words ("=?UTF-8?B?...?=") in a header value; whitespace between two adjacent words is dropped.
     static func decodeWords(_ value: String) -> String {
         guard value.contains("=?") else { return value }
-        let re = try! NSRegularExpression(pattern: #"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?="#)
         let ns = value as NSString
-        let matches = re.matches(in: value, range: NSRange(location: 0, length: ns.length))
+        let matches = encodedWordRegex.matches(in: value, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return value }
         var out = ""
         var last = 0
@@ -102,10 +110,15 @@ enum MIME {
     }
 
     static func base64(_ data: Data) -> Data {
-        let clean = data.filter { !($0 == 13 || $0 == 10 || $0 == 32 || $0 == 9) }
-        var s = String(decoding: clean, as: UTF8.self)
-        while s.count % 4 != 0 { s += "=" }
-        return Data(base64Encoded: s, options: .ignoreUnknownCharacters) ?? Data()
+        if let decoded = Data(base64Encoded: data, options: .ignoreUnknownCharacters) { return decoded }
+        // Handle unpadded base64 without allocating an intermediate String copy.
+        var padded = data
+        padded.reserveCapacity(data.count + 3)
+        for _ in 0..<3 {
+            padded.append(UInt8(ascii: "="))
+            if let decoded = Data(base64Encoded: padded, options: .ignoreUnknownCharacters) { return decoded }
+        }
+        return Data()
     }
 
     /// The part's bytes with its Content-Transfer-Encoding undone.
@@ -190,42 +203,65 @@ enum MIME {
 
     /// The message ids in a Message-ID, In-Reply-To or References header, with their angle brackets, in order.
     static func messageIDs(_ header: String?) -> [String] {
-        guard let header else { return [] }
-        let re = try! NSRegularExpression(pattern: #"<[^<>\s]+>"#)
+        guard let header, header.contains("<") else { return [] }
         let ns = header as NSString
-        return re.matches(in: header, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+        return messageIDRegex.matches(in: header, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
     }
 
     // MARK: Dates
 
+    private static let dateLock = NSLock()
+    private static let headerDateFormatters: [DateFormatter] = [
+        "EEE, d MMM yyyy HH:mm:ss Z",
+        "d MMM yyyy HH:mm:ss Z",
+        "EEE, d MMM yyyy HH:mm Z",
+        "d MMM yyyy HH:mm Z",
+        "EEE, d MMM yyyy HH:mm:ss zzz",
+        "d MMM yyyy HH:mm:ss zzz",
+    ].map { format in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = format
+        return f
+    }
+    private static let internalDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "d-MMM-yyyy HH:mm:ss Z"
+        return f
+    }()
+    private static let outgoingDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "EEE, d MMM yyyy HH:mm:ss Z"
+        return f
+    }()
+
     static func parseDate(_ value: String?) -> Date? {
         guard var text = value?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
         if let paren = text.firstIndex(of: "(") { text = String(text[..<paren]).trimmingCharacters(in: .whitespaces) }
-        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        for format in ["EEE, d MMM yyyy HH:mm:ss Z", "d MMM yyyy HH:mm:ss Z", "EEE, d MMM yyyy HH:mm Z", "d MMM yyyy HH:mm Z",
-                       "EEE, d MMM yyyy HH:mm:ss zzz", "d MMM yyyy HH:mm:ss zzz"] {
-            formatter.dateFormat = format
-            if let date = formatter.date(from: text) { return date }
+        text = collapseWhitespace(text)
+        return dateLock.withLock {
+            for formatter in headerDateFormatters {
+                if let date = formatter.date(from: text) { return date }
+            }
+            return nil
         }
-        return nil
     }
 
     /// IMAP's INTERNALDATE: "17-Jul-1996 02:44:25 -0700".
     static func parseInternalDate(_ value: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "d-MMM-yyyy HH:mm:ss Z"
-        return formatter.date(from: value.trimmingCharacters(in: .whitespaces))
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        return dateLock.withLock {
+            internalDateFormatter.date(from: trimmed)
+        }
     }
 
     /// "Mon, 7 Dec 2026 10:15:00 +1100", as the Date header is written.
     static func formatDate(_ date: Date, timeZone: TimeZone = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "EEE, d MMM yyyy HH:mm:ss Z"
-        return formatter.string(from: date)
+        dateLock.withLock {
+            outgoingDateFormatter.timeZone = timeZone
+            return outgoingDateFormatter.string(from: date)
+        }
     }
 }

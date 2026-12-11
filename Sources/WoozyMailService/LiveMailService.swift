@@ -10,6 +10,7 @@ public actor LiveMailService: MailService {
     static let fetchLimit = 50
     static let maxConcurrentBriefs = 2
     static let maxBriefsPerPass = 30
+    static let briefCircuitBreakerThreshold = 2
     /// First retry of a failed brief waits this long; each further failure doubles it, up to `maxBriefBackoff`.
     static let firstBriefBackoff: TimeInterval = 120
     static let maxBriefBackoff: TimeInterval = 6 * 3600
@@ -37,6 +38,7 @@ public actor LiveMailService: MailService {
     private var loopTask: Task<Void, Never>?
     private var passTask: Task<Void, Never>?
     private var briefTask: Task<Void, Never>?
+    private var briefRescanNeeded = false
     private var briefFailures: [String: BriefFailure] = [:]
     /// Threads with a reply out right now. A second send on one is refused until the first returns.
     private var sendingKeys: Set<String> = []
@@ -44,9 +46,15 @@ public actor LiveMailService: MailService {
     private var sendingNew: Set<OutgoingEmail> = []
     /// Threads being read because they were opened, so opening one twice reads it once.
     private var readingNow: Set<String> = []
+    /// Threads with a task creation out right now, so a double-click cannot create duplicate external tasks.
+    private var makingTaskKeys: Set<String> = []
+    /// Threads with a calendar event creation out right now, so a double-click cannot create duplicate events.
+    private var addingEventKeys: Set<String> = []
     /// Bumped each time a user action writes a thread. A pass whose fetch began before an edit must not overwrite it with older mail.
     private var editGeneration = 0
     private var editedAt: [String: Int] = [:]
+    /// Refcount of optimistic mutations currently awaiting a provider RPC, so overlapping syncs never clobber them.
+    private var inFlightEdits: [String: Int] = [:]
 
     struct BriefFailure: Equatable {
         var attempts: Int
@@ -99,7 +107,16 @@ public actor LiveMailService: MailService {
         let loaded = opened.loadSyncMeta()
         self.meta = loaded
         // The first snapshot is the last known inbox, so the app opens instantly; staleness is stated by lastSync and accountErrors.
-        self.hub = SnapshotHub(Self.makeSnapshot(store: opened, accounts: unique.mapValues { $0.account }, meta: loaded, now: now()))
+        let initialAccounts = unique.mapValues { $0.account }
+        let initialSnapshot: InboxSnapshot
+        do {
+            initialSnapshot = try Self.makeSnapshot(store: opened, accounts: initialAccounts, meta: loaded, now: now())
+        } catch {
+            Log.failure("store", "initial snapshot read failed", error)
+            initialSnapshot = InboxSnapshot(engine: loaded.engine, lastSync: loaded.lastSync,
+                                            accountErrors: loaded.accountErrors.filter { initialAccounts[$0.key] != nil })
+        }
+        self.hub = SnapshotHub(initialSnapshot)
     }
 
     deinit {
@@ -176,6 +193,8 @@ public actor LiveMailService: MailService {
         for gone in forgetting where unique[gone] == nil {
             Log.attempt("store", "forgetAccount") { try store.forgetAccount(gone) }
             meta.accountErrors[gone] = nil
+            let prefix = "\(gone)/"
+            briefFailures = briefFailures.filter { !$0.key.hasPrefix(prefix) }
         }
         meta.accountErrors = meta.accountErrors.filter { unique[$0.key] != nil }
         Log.attempt("store", "saveSyncMeta") { try store.saveSyncMeta(meta) }
@@ -210,9 +229,22 @@ public actor LiveMailService: MailService {
         guard let thread = store.thread(key: threadKey) else { throw Self.missingThread }
         var context = DraftContext(facts: facts)
         if let email = thread.lastIncoming?.from.email {
-            let habits = DraftContext.habits(with: email, in: [thread] + store.recentThreads(limit: 600))
-            context.greeting = habits.greeting
-            context.signOff = habits.signOff
+            let localHabits = DraftContext.habits(with: email, in: [thread])
+            let localDate = thread.messages
+                .filter { $0.isFromMe && $0.to.contains(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame }) }
+                .map(\.date)
+                .max()
+            let stored = store.sentHabit(for: email)
+            if let stored, localHabits.greeting == nil && localHabits.signOff == nil {
+                context.greeting = stored.greeting
+                context.signOff = stored.signOff
+            } else if let stored, let localDate, stored.date > localDate {
+                context.greeting = stored.greeting
+                context.signOff = stored.signOff
+            } else {
+                context.greeting = localHabits.greeting
+                context.signOff = localHabits.signOff
+            }
         }
         return try await engine.draft(for: thread, brief: currentBrief(for: thread), direction: direction, voice: .current, context: context)
     }
@@ -231,7 +263,11 @@ public actor LiveMailService: MailService {
         }
         guard !sendingKeys.contains(reply.threadKey) else { throw MailError("That reply is still sending.") }
         sendingKeys.insert(reply.threadKey)
-        defer { sendingKeys.remove(reply.threadKey) }
+        beginEdit(reply.threadKey)
+        defer {
+            sendingKeys.remove(reply.threadKey)
+            endEdit(reply.threadKey)
+        }
         let sentID: String
         do {
             sentID = try await provider.sendReply(threadID: thread.id, body: reply.body, replyAll: reply.replyAll, attachments: reply.attachments,
@@ -261,7 +297,7 @@ public actor LiveMailService: MailService {
         // The account may have been removed while the reply was on its way: its mail is not written back into the cache.
         guard providers[accountID] != nil else { return }
         noteEdit(thread.key)
-        Log.attempt("store", "upsert") { try store.upsert(updated, inInbox: store.isInInbox(key: thread.key)) }
+        Log.attempt("store", "upsert") { try store.upsertPreservingInbox(updated, defaultInInbox: true) }
         // A reply he sends is the nudge: the reminder that waited on the thread is done. The app offers a new one.
         Log.attempt("store", "deleteFollowUp") { try store.deleteFollowUp(threadKey: thread.key) }
         publish()
@@ -269,6 +305,10 @@ public actor LiveMailService: MailService {
 
     public func makeTask(threadKey: String, task: NewTask) async throws -> TaskLink {
         guard store.thread(key: threadKey) != nil else { throw Self.missingThread }
+        if let existing = store.link(threadKey: threadKey) { return existing }
+        guard !makingTaskKeys.contains(threadKey) else { throw MailError("A task is already being created for this email.") }
+        makingTaskKeys.insert(threadKey)
+        defer { makingTaskKeys.remove(threadKey) }
         let created = try await todo.addTask(task)
         let link = TaskLink(threadKey: threadKey, taskID: created.id, title: created.title.isEmpty ? task.title : created.title,
                             project: task.project, dueDate: task.deadline?.date, done: false, createdAt: now(), changeID: created.changeID)
@@ -294,16 +334,16 @@ public actor LiveMailService: MailService {
     /// Like every brief, the result only becomes data on the row.
     public func readNow(threadKey: String) async {
         guard let thread = store.thread(key: threadKey), let incoming = thread.lastIncoming, let account = accounts[thread.accountID],
-              store.briefedMessageIDs()[threadKey] != incoming.id, !readingNow.contains(threadKey) else { return }
+              store.briefedMessageID(threadKey: threadKey) != incoming.id, !readingNow.contains(threadKey) else { return }
         let job = BriefJob(thread: thread, account: account, messageID: incoming.id)
         if let failure = briefFailures[job.failureKey], failure.retryAt > now() { return }
         readingNow.insert(threadKey)
         defer { readingNow.remove(threadKey) }
         guard await engine.status() == .ready else { return }
         do {
-            land(job, .success(try await engine.brief(for: thread, account: account, today: now())))
+            _ = land(job, .success(try await engine.brief(for: thread, account: account, today: now())))
         } catch {
-            land(job, .failure(error))
+            _ = land(job, .failure(error))
         }
     }
 
@@ -313,10 +353,13 @@ public actor LiveMailService: MailService {
     public func addEvent(threadKey: String, event: BriefEvent) async throws -> EventLink {
         guard let thread = store.thread(key: threadKey) else { throw Self.missingThread }
         if let existing = store.eventLink(threadKey: threadKey) { return existing }
+        guard !addingEventKeys.contains(threadKey) else { throw MailError("An event is already being added for this email.") }
         guard let calendar else { throw MailError("Add to calendar isn't set up on this Mac.") }
         guard let account = calendarAccount(for: thread) else {
             throw MailError("Add to calendar needs a Google account, and none is signed in.")
         }
+        addingEventKeys.insert(threadKey)
+        defer { addingEventKeys.remove(threadKey) }
         let created = try await calendar.addEvent(NewEvent(event: event, accountEmail: account.email, notes: Self.eventNotes(thread, event: event)))
         let link = EventLink(threadKey: threadKey, created: created, event: event, createdAt: now())
         do {
@@ -402,18 +445,8 @@ public actor LiveMailService: MailService {
 
     /// People, not mailing lists: senders of mail that is not a receipt or newsletter come first, then the rest, each newest first.
     public func contacts() async -> [MailAddress] {
-        var people: [MailAddress] = []
-        var bulk: [MailAddress] = []
-        var seen: Set<String> = []
         let mine = Set(providerList.map { $0.account.email.lowercased() })
-        for thread in store.recentThreads(limit: 600) {
-            for message in thread.messages.reversed() where !message.isFromMe {
-                let key = message.from.email.lowercased()
-                guard !key.isEmpty, !mine.contains(key), seen.insert(key).inserted else { continue }
-                if thread.isBulk { bulk.append(message.from) } else { people.append(message.from) }
-            }
-        }
-        return Array((people + bulk).prefix(400))
+        return store.contacts(excluding: mine, limit: 400)
     }
 
     /// Only from the compose pane's Send. Sends once: the same email asked for twice while the first is still going is refused.
@@ -447,8 +480,8 @@ public actor LiveMailService: MailService {
     /// Only from the compose pane's Write button.
     public func composeDraft(to: [String], subject: String, direction: String) async throws -> String {
         let first = to.first?.lowercased() ?? ""
-        let known = store.recentThreads(limit: 600).first { thread in thread.messages.contains { $0.from.email.lowercased() == first } }
-        let name = known?.messages.first { $0.from.email.lowercased() == first }?.from.displayName ?? ""
+        let known = first.isEmpty ? nil : store.contact(email: first)
+        let name = known?.displayName ?? ""
         return try await engine.compose(to: name, subject: subject, direction: direction, known: known != nil, voice: .current)
     }
 
@@ -457,10 +490,13 @@ public actor LiveMailService: MailService {
 
     /// Archived mail still in the cache, newest first, with whatever was known about each (brief, task, event).
     public func archived() async -> [InboxRow] {
-        let briefs = store.allBriefs()
-        let links = store.allLinks()
-        let events = store.allEventLinks()
-        return store.archivedThreads(limit: Self.archivedLimit).compactMap { thread -> InboxRow? in
+        let threads = store.archivedThreads(limit: Self.archivedLimit)
+        guard !threads.isEmpty else { return [] }
+        let keys = threads.map(\.key)
+        let briefs = store.briefs(for: keys)
+        let links = store.links(for: keys)
+        let events = store.eventLinks(for: keys)
+        return threads.compactMap { thread -> InboxRow? in
             guard let account = accounts[thread.accountID] else { return nil }
             let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
             return InboxRow(thread: thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key])
@@ -470,6 +506,8 @@ public actor LiveMailService: MailService {
     /// Only from a Move to inbox click on an archived email.
     public func unarchive(threadKey: String) async throws {
         let (thread, provider) = try lookup(threadKey)
+        beginEdit(threadKey)
+        defer { endEdit(threadKey) }
         do {
             try await provider.unarchive(threadID: thread.id)
         } catch {
@@ -483,6 +521,8 @@ public actor LiveMailService: MailService {
     /// Removes the inbox label. Never deletes.
     public func archive(threadKey: String) async throws {
         let (thread, provider) = try lookup(threadKey)
+        beginEdit(threadKey)
+        defer { endEdit(threadKey) }
         do {
             try await provider.archive(threadID: thread.id)
         } catch {
@@ -492,7 +532,7 @@ public actor LiveMailService: MailService {
         Log.attempt("store", "setInInbox") { try store.setInInbox(key: threadKey, false) }
         Log.attempt("store", "deleteSnooze") { try store.deleteSnooze(threadKey: threadKey) }
         // A reminder still waiting goes on waiting out of the inbox; one that has come back is done with.
-        if let followUp = store.followUps()[threadKey], FollowingUp.isDue(followUp, now: now()) {
+        if let followUp = store.followUp(threadKey: threadKey), FollowingUp.isDue(followUp, now: now()) {
             Log.attempt("store", "deleteFollowUp") { try store.deleteFollowUp(threadKey: threadKey) }
         }
         publish()
@@ -517,18 +557,19 @@ public actor LiveMailService: MailService {
         let (thread, provider) = try lookup(threadKey)
         var changed = thread
         edit(&changed)
-        noteEdit(threadKey)
-        Log.attempt("store", "upsert") { try store.upsert(changed, inInbox: store.isInInbox(key: threadKey)) }
+        beginEdit(threadKey)
+        defer { endEdit(threadKey) }
+        Log.attempt("store", "upsert") { try store.upsertPreservingInbox(changed, defaultInInbox: true) }
         publish()
         do {
             try await write(provider, thread.id)
         } catch {
             // Only the field this changed goes back, so anything else that landed meanwhile stays.
-            if var now = store.thread(key: threadKey) {
-                now.isUnread = changed.isUnread == thread.isUnread ? now.isUnread : thread.isUnread
-                now.isStarred = changed.isStarred == thread.isStarred ? now.isStarred : thread.isStarred
+            if var current = store.thread(key: threadKey) {
+                current.isUnread = changed.isUnread == thread.isUnread ? current.isUnread : thread.isUnread
+                current.isStarred = changed.isStarred == thread.isStarred ? current.isStarred : thread.isStarred
                 noteEdit(threadKey)
-                Log.attempt("store", "upsert") { try store.upsert(now, inInbox: store.isInInbox(key: threadKey)) }
+                Log.attempt("store", "upsert") { try store.upsertPreservingInbox(current, defaultInInbox: true) }
                 publish()
             }
             throw MailError(failure)
@@ -615,18 +656,41 @@ public actor LiveMailService: MailService {
     /// Keeps found threads on this Mac as search results, without moving any in or out of the inbox, and returns them as rows.
     /// `keeping` false only makes rows of threads the cache already holds.
     private func rows(kept found: [MailThread], keeping: Bool = true) -> [InboxRow] {
-        let briefs = store.allBriefs()
-        let links = store.allLinks()
-        let events = store.allEventLinks()
+        guard !found.isEmpty else { return [] }
+        // A search that began before its account was removed keeps nothing of it.
+        let active = found.compactMap { thread -> (MailThread, MailAccount)? in
+            guard let account = accounts[thread.accountID] else { return nil }
+            return (thread, account)
+        }
+        guard !active.isEmpty else { return [] }
+        let strippedThreads: [MailThread]
+        if keeping {
+            do {
+                strippedThreads = try store.upsertSearchBatch(active.map(\.0))
+            } catch {
+                Log.failure("store", "upsertSearchBatch", error)
+                strippedThreads = active.map { Self.stripBodyHTML($0.0) }
+            }
+        } else {
+            strippedThreads = active.map { Self.stripBodyHTML($0.0) }
+        }
+        let keys = strippedThreads.map(\.key)
+        let briefs = store.briefs(for: keys)
+        let links = store.links(for: keys)
+        let events = store.eventLinks(for: keys)
         var rows: [InboxRow] = []
-        for thread in found {
-            // A search that began before its account was removed keeps nothing of it.
-            guard let account = accounts[thread.accountID] else { continue }
-            if keeping { Log.attempt("store", "upsert") { try store.upsert(thread, inInbox: store.isInInbox(key: thread.key), fromSearch: true) } }
+        rows.reserveCapacity(strippedThreads.count)
+        for (thread, (_, account)) in zip(strippedThreads, active) {
             let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
-            rows.append(InboxRow(thread: store.thread(key: thread.key) ?? thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key]))
+            rows.append(InboxRow(thread: thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key]))
         }
         return rows
+    }
+
+    private static func stripBodyHTML(_ thread: MailThread) -> MailThread {
+        var copy = thread
+        for index in copy.messages.indices { copy.messages[index].bodyHTML = nil }
+        return copy
     }
 
     /// Every account at once, each handing over its threads in batches as they are read. A batch is kept on this Mac and
@@ -642,21 +706,23 @@ public actor LiveMailService: MailService {
                 var firstError: Error?
                 // What this Mac already keeps comes first, at once; the mailboxes' answers land under it.
                 let local = await localRows(words, limit: limit)
-                if !local.isEmpty { continuation.yield(local) }
+                if !local.isEmpty, !Task.isCancelled { continuation.yield(local) }
                 await withTaskGroup(of: Void.self) { group in
                     let (stream, feed) = AsyncStream<(String, Result<[MailThread], Error>)>.makeStream()
                     var open = providers.count
                     for provider in providers {
                         group.addTask {
                             do {
-                                for try await batch in provider.searchProgressively(words, limit: limit) { feed.yield((provider.account.id, .success(batch))) }
-                                feed.yield((provider.account.id, .success([])))
+                                for try await batch in provider.searchProgressively(words, limit: limit) {
+                                    if !batch.isEmpty { feed.yield((provider.account.id, .success(batch))) }
+                                }
                             } catch { feed.yield((provider.account.id, .failure(error))) }
                             feed.yield(("", .success([])))
                         }
                     }
                     if open == 0 { feed.finish() }
                     for await (accountID, result) in stream {
+                        if Task.isCancelled { break }
                         if accountID.isEmpty { open -= 1; if open == 0 { feed.finish() }; continue }
                         switch result {
                         case .success(let threads):
@@ -665,12 +731,15 @@ public actor LiveMailService: MailService {
                                 thread.accountID = accountID
                                 return thread
                             }
+                            guard !kept.isEmpty, !Task.isCancelled else { continue }
                             let rows = await keptRows(kept)
-                            if !rows.isEmpty { delivered += rows.count; continuation.yield(Self.sorted(rows)) }
+                            if !rows.isEmpty, !Task.isCancelled { delivered += rows.count; continuation.yield(Self.sorted(rows)) }
                         case .failure(let error): firstError = firstError ?? error
                         }
                     }
+                    group.cancelAll()
                 }
+                if Task.isCancelled { continuation.finish(); return }
                 // What was found on this Mac never stands in for a mailbox that couldn't be searched: that is still said.
                 if delivered == 0, let firstError { continuation.finish(throwing: MailError("Couldn't search: \(Self.short(firstError))")) } else { continuation.finish() }
             }
@@ -717,17 +786,19 @@ public actor LiveMailService: MailService {
     public func markRead(threadKey: String) async {
         guard let (thread, provider) = try? lookup(threadKey) else { return }
         // Opening a row that came back from snooze is the end of that snooze.
-        if store.snoozes()[threadKey]?.woke == true {
+        if store.snooze(threadKey: threadKey)?.woke == true {
             Log.attempt("store", "deleteSnooze") { try store.deleteSnooze(threadKey: threadKey) }
             if !thread.isUnread { publish() }
         }
-        if thread.isUnread {
+        let wasUnread = thread.isUnread
+        if wasUnread {
             var read = thread
             read.isUnread = false
-            noteEdit(threadKey)
-            Log.attempt("store", "upsert") { try store.upsert(read, inInbox: store.isInInbox(key: threadKey)) }
+            beginEdit(threadKey)
+            Log.attempt("store", "upsert") { try store.upsertPreservingInbox(read, defaultInInbox: true) }
             publish()
         }
+        defer { if wasUnread { endEdit(threadKey) } }
         // Shown as read here either way; if the mailbox was not told, the next sync shows it unread again, and the log says why.
         do { try await provider.markRead(threadID: thread.id) } catch { Log.failure("mail", "mark read did not reach the mailbox", error) }
     }
@@ -758,8 +829,8 @@ public actor LiveMailService: MailService {
         }
         let status = await statusRead
         if Task.isCancelled { return }
-        // Sends, archives and reads made while this fetch was out are newer than what it brought back.
-        let protected = Set(editedAt.filter { $0.value > startGeneration }.keys)
+        // Sends, archives and reads made while this fetch was out (or still awaiting their provider RPC) are newer than what it brought back.
+        let protected = Set(editedAt.filter { $0.value > startGeneration }.keys).union(inFlightEdits.keys)
         editedAt = editedAt.filter { $0.value > startGeneration }
 
         var everyoneOK = true
@@ -813,8 +884,14 @@ public actor LiveMailService: MailService {
 
     // MARK: Brief queue
 
+    private enum BriefOutcome { case succeeded, failed, cancelled }
+
     private func startBriefingIfIdle() {
-        guard briefTask == nil else { return }
+        if briefTask != nil {
+            briefRescanNeeded = true
+            return
+        }
+        briefRescanNeeded = false
         briefTask = Task { await self.drainBriefs() }
     }
 
@@ -826,11 +903,28 @@ public actor LiveMailService: MailService {
     /// Threads Claude should read next: in the inbox, not bulk, someone else wrote last, no brief for that message yet,
     /// and not waiting out a backoff. Newest first, at most `maxBriefsPerPass`.
     private func briefJobs() -> [BriefJob] {
-        let briefed = store.briefedMessageIDs()
+        let inbox: [MailThread]
+        let briefed: [String: String]
+        let rules: [String: SenderRule]
+        do {
+            inbox = try store.inboxThreadsThrowing()
+            briefed = try store.briefedMessageIDsThrowing(for: inbox.map(\.key))
+            rules = try store.senderRulesThrowing()
+        } catch {
+            Log.failure("store", "could not read inbox for briefing", error)
+            return []
+        }
+        // Prune stale backoff entries whose thread left the inbox or received a newer incoming message.
+        let activeFailureKeys = Set(inbox.compactMap { thread -> String? in
+            guard let incoming = thread.lastIncoming else { return nil }
+            return "\(thread.key)#\(incoming.id)"
+        })
+        if !briefFailures.isEmpty {
+            briefFailures = briefFailures.filter { activeFailureKeys.contains($0.key) }
+        }
         let at = now()
         var jobs: [BriefJob] = []
-        let rules = store.senderRules()
-        for stored in store.inboxThreads() {
+        for stored in inbox {
             let thread = InboxRow.applying(rules, to: stored).0
             guard !thread.isBulk, !thread.isReplied, let incoming = thread.lastIncoming,
                   let account = accounts[thread.accountID], briefed[thread.key] != incoming.id else { continue }
@@ -843,47 +937,77 @@ public actor LiveMailService: MailService {
     }
 
     private func drainBriefs() async {
-        defer { briefTask = nil }
-        var pending = briefJobs()[...]
-        guard !pending.isEmpty else { return }
+        defer {
+            briefTask = nil
+            briefRescanNeeded = false
+        }
         let engine = self.engine
-        let today = now()
-        await withTaskGroup(of: (BriefJob, Result<Brief, Error>).self) { group in
-            func launch(_ job: BriefJob) {
-                group.addTask {
-                    do { return (job, .success(try await engine.brief(for: job.thread, account: job.account, today: today))) }
-                    catch { return (job, .failure(error)) }
+        var trippedCircuit = false
+        repeat {
+            briefRescanNeeded = false
+            var pending = briefJobs()[...]
+            guard !pending.isEmpty else { break }
+            let today = now()
+            var consecutiveFailures = 0
+            await withTaskGroup(of: (BriefJob, Result<Brief, Error>).self) { group in
+                func launch(_ job: BriefJob) {
+                    group.addTask {
+                        do { return (job, .success(try await engine.brief(for: job.thread, account: job.account, today: today))) }
+                        catch { return (job, .failure(error)) }
+                    }
+                }
+                for _ in 0..<Self.maxConcurrentBriefs {
+                    guard let job = pending.popFirst() else { break }
+                    launch(job)
+                }
+                while let (job, result) = await group.next() {
+                    switch land(job, result) {
+                    case .succeeded:
+                        consecutiveFailures = 0
+                    case .cancelled:
+                        break
+                    case .failed:
+                        consecutiveFailures += 1
+                        if consecutiveFailures >= Self.briefCircuitBreakerThreshold {
+                            trippedCircuit = true
+                            pending.removeAll()
+                            let currentStatus = await engine.status()
+                            if currentStatus != .ready {
+                                meta.engine = currentStatus
+                                Log.attempt("store", "saveSyncMeta") { try store.saveSyncMeta(meta) }
+                                publish()
+                                group.cancelAll()
+                            }
+                        }
+                    }
+                    if !trippedCircuit, !Task.isCancelled, let next = pending.popFirst() { launch(next) }
                 }
             }
-            for _ in 0..<Self.maxConcurrentBriefs {
-                guard let job = pending.popFirst() else { break }
-                launch(job)
-            }
-            while let (job, result) = await group.next() {
-                land(job, result)
-                if !Task.isCancelled, let next = pending.popFirst() { launch(next) }
-            }
-        }
+        } while briefRescanNeeded && !trippedCircuit && !Task.isCancelled
     }
 
     /// Stores a brief and publishes. A brief only ever becomes data on a row; it never triggers an action.
-    private func land(_ job: BriefJob, _ result: Result<Brief, Error>) {
+    private func land(_ job: BriefJob, _ result: Result<Brief, Error>) -> BriefOutcome {
         switch result {
         case .success(var brief):
             brief.threadKey = job.thread.key
             brief.messageID = job.messageID
             // A newer message may have arrived while Claude was reading; then this brief is already stale. Drop it. So is a brief
             // whose account was removed while it was being written.
-            guard accounts[job.thread.accountID] != nil, let stored = store.thread(key: job.thread.key), stored.lastIncoming?.id == job.messageID else { return }
+            guard accounts[job.thread.accountID] != nil, let stored = store.thread(key: job.thread.key), stored.lastIncoming?.id == job.messageID else {
+                return .succeeded
+            }
             briefFailures[job.failureKey] = nil
             Log.attempt("store", "save") { try store.save(brief) }
             publish()
+            return .succeeded
         case .failure(let error):
-            if error is CancellationError || Task.isCancelled { return }
+            if error is CancellationError || Task.isCancelled { return .cancelled }
             let attempts = (briefFailures[job.failureKey]?.attempts ?? 0) + 1
             // No subject or sender: only that a brief failed, how many times, and the engine's own reason.
             Log.failure("brief", "an email was not read (try \(attempts))", error)
             briefFailures[job.failureKey] = BriefFailure(attempts: attempts, retryAt: now().addingTimeInterval(Self.backoff(attempts: attempts)))
+            return .failed
         }
     }
 
@@ -897,25 +1021,59 @@ public actor LiveMailService: MailService {
     var currentSnapshot: InboxSnapshot { hub.snapshot }
 
     private func publish() {
-        hub.publish(Self.makeSnapshot(store: store, accounts: accounts, meta: meta, now: now()))
+        do {
+            let next = try Self.makeSnapshot(store: store, accounts: accounts, meta: meta, now: now())
+            guard next != hub.snapshot else { return }
+            hub.publish(next)
+        } catch {
+            Log.failure("store", "snapshot read failed", error)
+        }
     }
 
-    /// Publishes again if a snoozed thread's time has come. The poll loop publishes on every pass, which wakes them too.
+    /// Publishes again if a snoozed thread's time has come or a follow-up newly became due.
     public func wakeDue() {
         let at = now()
-        let inbox = Set(store.inboxThreads(withOlder: Set(store.snoozes().keys)).map(\.key))
-        if store.snoozes().values.contains(where: { !$0.woke && $0.until <= at && inbox.contains($0.threadKey) }) { publish() }
-        else if store.followUps().values.contains(where: { FollowingUp.isDue($0, now: at) }) { publish() }
+        let snoozes = store.snoozes()
+        let unWokenDue = snoozes.values.filter { !$0.woke && $0.until <= at }
+        if !unWokenDue.isEmpty {
+            let inboxKeys = store.inboxThreadKeys(withOlder: Set(unWokenDue.map(\.threadKey)))
+            if unWokenDue.contains(where: { inboxKeys.contains($0.threadKey) }) {
+                publish()
+                return
+            }
+        }
+        let followUps = store.followUps()
+        let alreadyDueOnRows = Set(hub.snapshot.rows.compactMap { $0.followUp != nil ? $0.id : nil })
+        if followUps.values.contains(where: { FollowingUp.isDue($0, now: at) && !alreadyDueOnRows.contains($0.threadKey) }) {
+            publish()
+        }
     }
 
     /// Snoozed threads leave `rows` for `snoozed` until they wake; one that has woken leads its group, unread on this Mac.
-    static func makeSnapshot(store: MailStore, accounts: [String: MailAccount], meta: SyncMeta, now: Date) -> InboxSnapshot {
-        let briefs = store.allBriefs()
-        let links = store.allLinks()
-        let events = store.allEventLinks()
-        let rules = store.senderRules()
-        let rows = store.inboxThreads(withOlder: Set(store.snoozes().keys)).compactMap { stored -> InboxRow? in
+    static func makeSnapshot(store: MailStore, accounts: [String: MailAccount], meta: SyncMeta, now: Date) throws -> InboxSnapshot {
+        let snoozes = try store.snoozesThrowing()
+        let followUps = try store.followUpsThrowing()
+        let rules = try store.senderRulesThrowing()
+        let inbox = try store.inboxThreadsThrowing(withOlder: Set(snoozes.keys))
+
+        let inboxActive = inbox.compactMap { stored -> (MailThread, MailAccount)? in
             guard let account = accounts[stored.accountID] else { return nil }
+            return (stored, account)
+        }
+        let inboxKeys = inboxActive.map { $0.0.key }
+        let inboxKeySet = Set(inboxKeys)
+
+        let dueFollowUpKeys = followUps.values
+            .filter { !inboxKeySet.contains($0.threadKey) && FollowingUp.isDue($0, now: now) }
+            .map(\.threadKey)
+        let dueFollowUpThreads = try store.threadsThrowing(keys: dueFollowUpKeys)
+
+        let allActiveKeys = inboxKeys + Array(dueFollowUpThreads.keys)
+        let briefs = try store.briefsThrowing(for: inboxKeys)
+        let links = try store.linksThrowing(for: allActiveKeys)
+        let events = try store.eventLinksThrowing(for: allActiveKeys)
+
+        let rows = inboxActive.map { stored, account -> InboxRow in
             let (thread, rule) = InboxRow.applying(rules, to: stored)
             let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
             var row = InboxRow(thread: thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key])
@@ -924,20 +1082,21 @@ public actor LiveMailService: MailService {
         }.sorted { left, right in
             left.thread.lastDate != right.thread.lastDate ? left.thread.lastDate > right.thread.lastDate : left.id < right.id
         }
-        let split = Snoozing.apply(store.snoozes(), to: rows, now: now)
-        for woke in split.woke { Log.attempt("store", "save") { try store.save(woke) } }
+
+        let split = Snoozing.apply(snoozes, to: rows, now: now)
         // Reminders that have come back: a thread out of the inbox (archived, Sent) shows again here, on this Mac only.
-        let followUps = store.followUps()
         let inRows = Set(split.rows.map(\.id)).union(split.snoozed.map(\.id))
-        let kept = followUps.values.filter { !inRows.contains($0.threadKey) && FollowingUp.isDue($0, now: now) }.compactMap { followUp -> InboxRow? in
-            guard let stored = store.thread(key: followUp.threadKey), let account = accounts[stored.accountID] else { return nil }
+        let kept = dueFollowUpKeys.compactMap { key -> InboxRow? in
+            guard !inRows.contains(key), let stored = dueFollowUpThreads[key], let account = accounts[stored.accountID] else { return nil }
             let (thread, rule) = InboxRow.applying(rules, to: stored)
             var row = InboxRow(thread: thread, account: account, brief: nil, link: links[thread.key], event: events[thread.key])
             row.senderRule = rule
             return row
         }
         let waiting = FollowingUp.apply(followUps, to: split.rows, kept: kept, now: now)
-        for key in waiting.answered { Log.attempt("store", "deleteFollowUp") { try store.deleteFollowUp(threadKey: key) } }
+        Log.attempt("store", "recordWakeAndAnswered") {
+            try store.recordWakeAndAnswered(woke: split.woke, answeredFollowUps: waiting.answered)
+        }
         var snapshot = InboxSnapshot(
             rows: waiting.rows,
             engine: meta.engine,
@@ -945,7 +1104,7 @@ public actor LiveMailService: MailService {
             readUpTo: rows.compactMap { $0.brief?.generatedAt }.max(),
             accountErrors: meta.accountErrors.filter { accounts[$0.key] != nil },
             snoozed: split.snoozed,
-            olderNotFetched: store.olderInboxCount()
+            olderNotFetched: try store.olderInboxCountThrowing()
         )
         snapshot.followUps = followUps.filter { !waiting.answered.contains($0.key) }
         return snapshot
@@ -956,6 +1115,18 @@ public actor LiveMailService: MailService {
     private func noteEdit(_ key: String) {
         editGeneration += 1
         editedAt[key] = editGeneration
+    }
+
+    private func beginEdit(_ key: String) {
+        inFlightEdits[key, default: 0] += 1
+        noteEdit(key)
+    }
+
+    private func endEdit(_ key: String) {
+        noteEdit(key)
+        if let count = inFlightEdits[key] {
+            if count <= 1 { inFlightEdits[key] = nil } else { inFlightEdits[key] = count - 1 }
+        }
     }
 
     private func currentBrief(for thread: MailThread) -> Brief? {
