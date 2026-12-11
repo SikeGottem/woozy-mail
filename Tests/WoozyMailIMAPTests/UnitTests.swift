@@ -307,7 +307,18 @@ struct PasswordStoreTests {
     }
 
     @Test func theKeychainStoreUsesTheAppsOwnServiceName() {
-        // Only the name is checked: the tests never touch the real Keychain.
+        // Only the name is checked: the tests never touch the real Keychain or Credential Manager.
+        #if canImport(Security)
         #expect(KeychainPasswordStore().service == "Woozy Mail IMAP")
+        #endif
+        #expect(PlatformPasswordStore().service == "Woozy Mail IMAP")
+    }
+
+    @Test func imapCleaningBridgesGmailBodyCleanerCrossPlatform() {
+        let raw = "Sounds good, see you Friday!\r\n\r\nOn Thu, Sam wrote:\r\n> Are we still on for Friday?"
+        let cleaned = IMAPCleaning.clean(raw, isHTML: false)
+        #expect(cleaned == "Sounds good, see you Friday!")
+        let quoted = IMAPCleaning.quoted(raw, isHTML: false)
+        #expect(quoted?.contains("Are we still on for Friday?") == true)
     }
 }

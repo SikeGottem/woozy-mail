@@ -1,5 +1,8 @@
 // Direct Google Calendar REST API v3 source and bridge backed by native GoogleAuth OAuth tokens: zero gog CLI dependency.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import WoozyMailCore
 import WoozyMailGmail
 
@@ -279,7 +282,7 @@ public struct GoogleCalendarSource: CalendarSource {
         var attendees = (existing["attendees"] as? [[String: Any]]) ?? []
         var updatedSelf = false
         for idx in attendees.indices {
-            let isSelf = (attendees[idx]["self"] as? Bool) == true
+            let isSelf = GogCalendarSource.jsonBool(attendees[idx]["self"]) == true
             let emailMatch = (attendees[idx]["email"] as? String)?.caseInsensitiveCompare(accountEmail) == .orderedSame
             if isSelf || emailMatch {
                 attendees[idx]["responseStatus"] = answer.rawValue

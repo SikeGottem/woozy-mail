@@ -16,7 +16,7 @@ public struct GmailGogProvider: MailProvider {
     private let now: @Sendable () -> Date
 
     public init(account: MailAccount, runner: CommandRunning = ProcessRunner()) {
-        self.init(account: account, runner: runner, gogPath: Tool.find("gog") ?? "/opt/homebrew/bin/gog")
+        self.init(account: account, runner: runner, gogPath: GmailAccounts.resolveGogPath() ?? GmailAccounts.defaultGogPath)
     }
 
     public init(account: MailAccount, runner: CommandRunning, gogPath: String, files: URL = GmailGogProvider.launchFiles,
@@ -298,37 +298,94 @@ public struct GmailGogProvider: MailProvider {
         guard file.standardizedFileURL.deletingLastPathComponent() == folder.standardizedFileURL else {
             throw MailError("Couldn't save the file safely.")
         }
-        if FileManager.default.fileExists(atPath: file.path) { return file }
+        let filePath = Self.nativePath(for: file)
+        if FileManager.default.fileExists(atPath: filePath) { return file }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
             throw MailError("Couldn't make a place for the file: \(error.localizedDescription)")
         }
         let temp = folder.appendingPathComponent(".\(UUID().uuidString).part")
+        let tempPath = Self.nativePath(for: temp)
         defer { try? FileManager.default.removeItem(at: temp) }
         // The ids go after "--": an attachment id is base64 and can start with a dash, which would read as a flag.
-        _ = try await run(["gmail", "attachment", "--out=\(temp.path)"] + flags + ["--", messageID, attachmentID])
-        guard FileManager.default.fileExists(atPath: temp.path) else { throw MailError("Gmail didn't hand the file over.") }
+        _ = try await run(["gmail", "attachment", "--out=\(tempPath)"] + flags + ["--", messageID, attachmentID])
+        guard FileManager.default.fileExists(atPath: tempPath) else { throw MailError("Gmail didn't hand the file over.") }
         // Marked as downloaded before moving into the cache, so no un-quarantined or partial file ever lands at `file`.
         do { try Quarantine.mark(temp) } catch {
             throw MailError("Couldn't save the file safely: \(error.localizedDescription)")
         }
-        do {
-            try FileManager.default.linkItem(at: temp, to: file)
-        } catch CocoaError.fileWriteFileExists {
-            if FileManager.default.fileExists(atPath: file.path) { return file }
-            throw MailError("Couldn't save the file safely.")
-        } catch {
-            if FileManager.default.fileExists(atPath: file.path) { return file }
+        try await Self.publishAttachment(from: temp, to: file)
+        return file
+    }
+
+    /// Publishes a quarantined temp file to its final cache path atomically, falling back cleanly when hard links aren't
+    /// supported or when Windows antivirus briefly locks a newly created file.
+    static func publishAttachment(from temp: URL, to file: URL) async throws {
+        let filePath = nativePath(for: file)
+        #if os(Windows)
+        // Skip linkItem on Windows: swift-corelibs-foundation's linkItem behavior diverges from POSIX link(2),
+        // whereas moveItem preserves the NTFS :Zone.Identifier ADS atomically on the same volume.
+        if FileManager.default.fileExists(atPath: filePath) { return }
+        let retryDelaysMs: [UInt64] = [10, 25, 50]
+        var lastError: Error?
+        for attempt in 0...retryDelaysMs.count {
             do {
                 try FileManager.default.moveItem(at: temp, to: file)
-            } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: file.path) {
-                return file
+                if FileManager.default.fileExists(atPath: filePath) { return }
             } catch {
-                throw MailError("Couldn't save the file safely: \(error.localizedDescription)")
+                if FileManager.default.fileExists(atPath: filePath) { return }
+                lastError = error
+                if attempt < retryDelaysMs.count {
+                    try? await Task.sleep(nanoseconds: retryDelaysMs[attempt] * 1_000_000)
+                }
             }
         }
-        return file
+        throw MailError("Couldn't save the file safely: \(lastError?.localizedDescription ?? "unknown error")")
+        #else
+        do {
+            try FileManager.default.linkItem(at: temp, to: file)
+            return
+        } catch CocoaError.fileWriteFileExists {
+            if FileManager.default.fileExists(atPath: filePath) { return }
+            throw MailError("Couldn't save the file safely.")
+        } catch {
+            if FileManager.default.fileExists(atPath: filePath) { return }
+        }
+        do {
+            try FileManager.default.moveItem(at: temp, to: file)
+        } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: filePath) {
+            return
+        } catch {
+            if FileManager.default.fileExists(atPath: filePath) { return }
+            throw MailError("Couldn't save the file safely: \(error.localizedDescription)")
+        }
+        #endif
+    }
+
+    /// Native filesystem path safe for external tools (`gog.exe`) and `FileManager`, avoiding Swift 6 Windows `URL.path`
+    /// leading-slash formatting (`"/C:/..."`).
+    static func nativePath(for url: URL) -> String {
+        #if os(Windows)
+        return url.withUnsafeFileSystemRepresentation { ptr in
+            if let ptr { return normalizeWindowsPath(String(cString: ptr)) }
+            return normalizeWindowsPath(url.path)
+        }
+        #else
+        return url.path
+        #endif
+    }
+
+    static func normalizeWindowsPath(_ raw: String) -> String {
+        var path = raw
+        if path.count >= 3, path.first == "/" {
+            let second = path[path.index(after: path.startIndex)]
+            let third = path[path.index(path.startIndex, offsetBy: 2)]
+            if second.isASCII && second.isLetter && third == ":" {
+                path.removeFirst()
+            }
+        }
+        return path.replacingOccurrences(of: "/", with: "\\")
     }
 
     /// Where this launch keeps the files it fetched. Each launch starts a new folder, so nothing old is ever handed out.
@@ -337,7 +394,7 @@ public struct GmailGogProvider: MailProvider {
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
 
     /// One `--attach=<path>` per file, as `--flag=value` so no path can be read as another flag.
-    static func attachFlags(_ files: [URL]) -> [String] { files.map { "--attach=\($0.path)" } }
+    static func attachFlags(_ files: [URL]) -> [String] { files.map { "--attach=\(Self.nativePath(for: $0))" } }
 
     /// A short, stable name for a long attachment id, so two files with one name in one email never meet.
     static func shortHash(_ text: String) -> String {
@@ -460,12 +517,13 @@ public struct GmailGogProvider: MailProvider {
         if isRateLimit(result) {
             return MailError("Gmail is rate limiting \(account.email). Try again in a minute.")
         }
-        if lower.contains("no such host") || lower.contains("network is unreachable") || lower.contains("connection refused") {
+        if lower.contains("no such host") || lower.contains("network is unreachable") || lower.contains("connection refused")
+            || lower.contains("connectex") || lower.contains("dial tcp") {
             return MailError("Could not reach Gmail. Check the internet connection.")
         }
         // Mid-flight timeouts, dropped connections, or 502/503/504 mean a send may already have reached Gmail.
         let ambiguous = ["timeout", "deadline exceeded", "connection reset", "unexpected eof", "broken pipe", "eof",
-                         "502 ", "503 ", "504 ", "(502)", "(503)", "(504)", "connection"]
+                         "wsarecv", "wsasend", "502 ", "503 ", "504 ", "(502)", "(503)", "(504)", "connection"]
         if ambiguous.contains(where: { lower.contains($0) }) {
             return MailError("Could not reach Gmail. Check the internet connection.", noAnswer: true)
         }

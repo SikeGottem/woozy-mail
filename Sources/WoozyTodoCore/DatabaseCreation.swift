@@ -1,16 +1,20 @@
 // Makes the task database the first time the app runs on a Mac that has none, so nobody has to set one up by hand. An existing database is never touched.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 
 extension TodoDatabase {
     /// The engine's rule, mirrored: the app makes a database without being asked only when no WOOZY_TODO_DB is set (so it is the default
     /// path) and the woozy home has never held a state.json (so the engine has never run on this Mac). Anywhere else a missing database is
     /// a moment of another tool putting it back, and making an empty one would hide his data.
     public static func mayCreateImplicitly(environment: [String: String] = ProcessInfo.processInfo.environment,
-                                           homeDirectory: String = NSHomeDirectory(),
+                                           homeDirectory: String = TodoPlatformPaths.homeDirectory(),
                                            fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> Bool {
-        guard (environment["WOOZY_TODO_DB"] ?? "").isEmpty else { return false }
-        return !fileExists(FilePlanSource.defaultURL(environment: environment, homeDirectory: homeDirectory).path)
+        guard (TodoPlatformPaths.environmentValue("WOOZY_TODO_DB", in: environment) ?? "").isEmpty else { return false }
+        return !fileExists(TodoPlatformPaths.nativePath(for: FilePlanSource.defaultURL(environment: environment, homeDirectory: homeDirectory)))
     }
 
     /// True when this call made the database. The engine can be making it at the same moment, so losing that race is fine.
@@ -19,7 +23,7 @@ extension TodoDatabase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        guard sqlite3_open_v2(url.path, &handle, flags, nil) == SQLITE_OK, handle != nil else {
+        guard sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &handle, flags, nil) == SQLITE_OK, handle != nil else {
             sqlite3_close_v2(handle)
             throw TodoError.unavailable
         }

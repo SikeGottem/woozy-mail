@@ -1,5 +1,8 @@
 // Checks the calendar data layer: parsing calendars and events, paging, merging, exact gog arguments for every write, errors, and the cache file, all with a fake runner and canned JSON.
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 import Testing
 import WoozyMailCore
 @testable import WoozyMailCalendar
@@ -400,19 +403,47 @@ private func snapshot() -> CalendarSnapshot {
 @Test func cacheFileRoundTripsAndIsPrivate() throws {
     let folder = tempFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let file = CalendarCacheFile(url: folder.appendingPathComponent("nested/calendar.json"))
+    let fileURL = folder.appendingPathComponent("nested/calendar.json")
+    let file = CalendarCacheFile(url: fileURL)
     try file.save(snapshot())
     #expect(file.load() == snapshot())
-    let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("nested/calendar.json").path)[.posixPermissions] as? Int
+    #if os(Windows)
+    #expect(isProtectedPrivateDACL(fileURL))
+    #else
+    let mode = try FileManager.default.attributesOfItem(atPath: fileURL.path)[.posixPermissions] as? Int
     #expect(mode == 0o600)
+    #endif
     // Saving again replaces the file, still private, and leaves no temporary files behind.
     var newer = snapshot()
     newer.events = []
     try file.save(newer)
     #expect(file.load() == newer)
-    #expect(try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("nested/calendar.json").path)[.posixPermissions] as? Int == 0o600)
+    #if os(Windows)
+    #expect(isProtectedPrivateDACL(fileURL))
+    #else
+    #expect(try FileManager.default.attributesOfItem(atPath: fileURL.path)[.posixPermissions] as? Int == 0o600)
+    #endif
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("nested").path) == ["calendar.json"])
 }
+
+#if os(Windows)
+private func isProtectedPrivateDACL(_ url: URL) -> Bool {
+    let native = url.withUnsafeFileSystemRepresentation { ptr in
+        ptr.map { String(cString: $0) } ?? url.path
+    }
+    let pathW: [WCHAR] = Array(native.utf16) + [0]
+    var sd: PSECURITY_DESCRIPTOR?
+    let status = pathW.withUnsafeBufferPointer { ptr in
+        GetNamedSecurityInfoW(ptr.baseAddress, SE_FILE_OBJECT, DWORD(DACL_SECURITY_INFORMATION), nil, nil, nil, nil, &sd)
+    }
+    guard status == DWORD(ERROR_SUCCESS), let sd else { return false }
+    defer { LocalFree(sd) }
+    var control: SECURITY_DESCRIPTOR_CONTROL = 0
+    var revision: DWORD = 0
+    guard GetSecurityDescriptorControl(sd, &control, &revision) else { return false }
+    return (control & SECURITY_DESCRIPTOR_CONTROL(SE_DACL_PROTECTED)) != 0
+}
+#endif
 
 @Test func missingCacheFileLoadsAsNil() {
     #expect(CalendarCacheFile(url: tempFolder().appendingPathComponent("nothing.json")).load() == nil)

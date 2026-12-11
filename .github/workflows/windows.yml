@@ -1,0 +1,533 @@
+name: Windows Build, Test & Package
+
+on:
+  push:
+    branches:
+      - feat/windows-port
+      - main
+    tags:
+      - "windows-v*"
+  pull_request:
+    branches:
+      - feat/windows-port
+      - main
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      skip_electron:
+        description: "Skip Electron UI build and installer packaging (Swift backend only)"
+        required: false
+        default: "false"
+        type: boolean
+      publish_release:
+        description: "Publish a GitHub Pre-release with the Windows .exe installer and portable .zip"
+        required: false
+        default: "false"
+        type: boolean
+      release_tag:
+        description: "Tag name when publish_release is true (defaults to windows-v<version>-beta.<run_number>)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  windows-build-and-package:
+    name: Build, Test & Package (Windows x64)
+    if: ${{ github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'windows-v') }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "windows/package-lock.json"
+
+      - name: Verify Mac-to-Windows parity & portability gates
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          if (-not (Test-Path "Scripts\check-parity.mjs")) {
+            throw "Missing Scripts\check-parity.mjs"
+          }
+          $global:LASTEXITCODE = 0
+          node Scripts/check-parity.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Set up Visual Studio MSVC build environment
+        uses: compnerd/gha-setup-vsdevenv@v6
+
+      - name: Set up Swift 6.2 toolchain
+        uses: SwiftyLab/setup-swift@v1
+        with:
+          swift-version: "6.2"
+
+      - name: Print Swift & Windows environment
+        run: |
+          swift --version
+          swiftc -print-target-info
+
+      - name: Build C shims, WoozyGeometry, all 11 Swift libraries, WoozyMailBridge, and WoozyMailCheck (Debug)
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          $targets = @(
+            "CWinSecurity",
+            "CSQLite",
+            "WoozyGeometry",
+            "WoozyMailCore",
+            "WoozyMailGmail",
+            "WoozyMailOutlook",
+            "WoozyMailIMAP",
+            "WoozyMailClaude",
+            "WoozyMailLocal",
+            "WoozyMailCalendar",
+            "WoozyMailEvents",
+            "WoozyMailTodo",
+            "WoozyMailService",
+            "WoozyTodoCore"
+          )
+          $failed = New-Object System.Collections.Generic.List[string]
+          foreach ($t in $targets) {
+            Write-Host "==> Building target: $t"
+            $global:LASTEXITCODE = 0
+            swift build --target $t
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::Target failed: $t"
+              $failed.Add($t)
+            }
+          }
+          Write-Host "==> Building executable products: WoozyMailBridge & WoozyMailCheck (Debug)"
+          $global:LASTEXITCODE = 0
+          swift build --product WoozyMailBridge
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Product failed: WoozyMailBridge"
+            $failed.Add("WoozyMailBridge")
+          }
+          $global:LASTEXITCODE = 0
+          swift build --product WoozyMailCheck
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Product failed: WoozyMailCheck"
+            $failed.Add("WoozyMailCheck")
+          }
+          if ($failed.Count -gt 0) {
+            throw "Build failed for target(s): $($failed -join ', ')"
+          }
+
+      - name: Run all 12 Swift backend test targets
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          $global:LASTEXITCODE = 0
+          $binLines = @(& swift build --show-bin-path)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binDir = (@($binLines | Where-Object { $_ -and $_.Trim() -ne "" }) | Select-Object -Last 1).Trim()
+          $env:WOOZY_MAIL_BRIDGE_PATH = Join-Path $binDir "WoozyMailBridge.exe"
+          $global:LASTEXITCODE = 0
+          swift build --build-tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $failed = New-Object System.Collections.Generic.List[string]
+
+          # Run all XCTest suites (WoozyTodoCoreTests) without --filter so SwiftPM does not expand 600+ test names past
+          # Windows's 32,767-character CreateProcessW command-line limit (ERROR_FILENAME_EXCED_RANGE / Win32 206).
+          Write-Host "=== Testing XCTest suites (WoozyTodoCoreTests) ==="
+          $global:LASTEXITCODE = 0
+          swift test --skip-build --enable-xctest --disable-swift-testing --no-parallel
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::XCTest suites failed (exit $LASTEXITCODE)"
+            $failed.Add("WoozyTodoCoreTests (XCTest)")
+          }
+
+          $swiftTestingTargets = @(
+            "WoozyMailCoreTests",
+            "WoozyMailGmailTests",
+            "WoozyMailOutlookTests",
+            "WoozyMailIMAPTests",
+            "WoozyMailClaudeTests",
+            "WoozyMailLocalTests",
+            "WoozyMailCalendarTests",
+            "WoozyMailEventsTests",
+            "WoozyMailTodoTests",
+            "WoozyMailServiceTests",
+            "WoozyMailBridgeTests"
+          )
+          foreach ($target in $swiftTestingTargets) {
+            Write-Host "=== Testing $target ==="
+            $global:LASTEXITCODE = 0
+            swift test --skip-build --disable-xctest --enable-swift-testing --no-parallel --filter "^${target}\."
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::Test target failed: $target (exit $LASTEXITCODE)"
+              $failed.Add($target)
+            }
+          }
+          if ($failed.Count -gt 0) {
+            throw "Failed test target(s): $($failed -join ', ')"
+          }
+
+      - name: Run WoozyMailCheck end-to-end verification (Debug)
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          $global:LASTEXITCODE = 0
+          $binLines = @(& swift build --show-bin-path)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binDir = (@($binLines | Where-Object { $_ -and $_.Trim() -ne "" }) | Select-Object -Last 1).Trim()
+          $env:WOOZY_MAIL_BRIDGE_PATH = Join-Path $binDir "WoozyMailBridge.exe"
+          $global:LASTEXITCODE = 0
+          & (Join-Path $binDir "WoozyMailCheck.exe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Release WoozyMailBridge.exe and WoozyMailCheck.exe
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          $global:LASTEXITCODE = 0
+          swift build -c release --product WoozyMailBridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $global:LASTEXITCODE = 0
+          swift build -c release --product WoozyMailCheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $global:LASTEXITCODE = 0
+          $releaseLines = @(& swift build -c release --show-bin-path)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $releaseBin = (@($releaseLines | Where-Object { $_ -and $_.Trim() -ne "" }) | Select-Object -Last 1).Trim()
+          $env:WOOZY_MAIL_BRIDGE_PATH = Join-Path $releaseBin "WoozyMailBridge.exe"
+          $global:LASTEXITCODE = 0
+          & (Join-Path $releaseBin "WoozyMailCheck.exe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Bundle WoozyMailBridge.exe and Swift runtime DLLs
+        id: bundle-bridge
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          function Get-SafeParentPath {
+            param([string]$Path, [int]$Levels = 1)
+            $cur = $Path
+            for ($i = 0; $i -lt $Levels; $i++) {
+              if ([string]::IsNullOrWhiteSpace($cur)) { return $null }
+              $cur = Split-Path -Parent $cur
+            }
+            if ([string]::IsNullOrWhiteSpace($cur)) { return $null }
+            return $cur
+          }
+
+          $global:LASTEXITCODE = 0
+          $releaseLines = @(& swift build -c release --show-bin-path)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $releaseBin = (@($releaseLines | Where-Object { $_ -and $_.Trim() -ne "" }) | Select-Object -Last 1).Trim()
+          $bridgeExe = Join-Path $releaseBin "WoozyMailBridge.exe"
+          if (-not (Test-Path $bridgeExe)) {
+            throw "Release WoozyMailBridge.exe not found at $bridgeExe"
+          }
+
+          $bundleDir = Join-Path $PWD "windows\resources\bin"
+          New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
+          Copy-Item -Force $bridgeExe (Join-Path $bundleDir "WoozyMailBridge.exe")
+
+          # Detect active Swift version so matching Runtimes\<ver>\usr\bin is prioritized first.
+          $swiftVersionTag = $null
+          try {
+            $global:LASTEXITCODE = 0
+            $verText = (& swift --version) -join "`n"
+            if ($verText -match 'Swift version (\d+\.\d+(?:\.\d+)?)') {
+              $swiftVersionTag = $Matches[1]
+            }
+          } catch {
+            $swiftVersionTag = $null
+          }
+
+          # Copy Swift runtime DLLs so WoozyMailBridge.exe runs on clean Windows PCs without Swift installed.
+          $runtimeDirs = New-Object System.Collections.Generic.List[string]
+          $toolchainDirs = New-Object System.Collections.Generic.List[string]
+
+          if ($env:SWIFT_RUNTIME_DIR -and (Test-Path $env:SWIFT_RUNTIME_DIR)) {
+            $runtimeDirs.Add($env:SWIFT_RUNTIME_DIR)
+          }
+          $swiftcCmd = Get-Command swiftc -ErrorAction SilentlyContinue
+          if ($swiftcCmd -and $swiftcCmd.Source) {
+            $toolchainBin = Get-SafeParentPath $swiftcCmd.Source 1
+            if ($toolchainBin) {
+              $toolchainDirs.Add($toolchainBin)
+              # Standard Swift Windows installer layout: ...\Toolchains\<ver>\usr\bin -> ...\Runtimes\<ver>\usr\bin
+              $swiftRoot = Get-SafeParentPath $toolchainBin 4
+              if ($swiftRoot -and (Test-Path (Join-Path $swiftRoot "Runtimes"))) {
+                Get-ChildItem -Path (Join-Path $swiftRoot "Runtimes") -Recurse -Directory -Filter "bin" -ErrorAction SilentlyContinue |
+                  ForEach-Object { $runtimeDirs.Add($_.FullName) }
+              }
+            }
+          }
+          if ($env:SDKROOT) {
+            $sdkParent = Get-SafeParentPath $env:SDKROOT 2
+            if ($sdkParent -and (Test-Path (Join-Path $sdkParent "Runtimes"))) {
+              Get-ChildItem -Path (Join-Path $sdkParent "Runtimes") -Recurse -Directory -Filter "bin" -ErrorAction SilentlyContinue |
+                ForEach-Object { $runtimeDirs.Add($_.FullName) }
+            }
+          }
+          foreach ($root in @("C:\Program Files\Swift\Runtimes", "$env:LOCALAPPDATA\Programs\Swift\Runtimes")) {
+            if ($root -and (Test-Path $root)) {
+              Get-ChildItem -Path $root -Recurse -Directory -Filter "bin" -ErrorAction SilentlyContinue |
+                ForEach-Object { $runtimeDirs.Add($_.FullName) }
+            }
+          }
+
+          $uniqueRuntimeDirs = @($runtimeDirs | Select-Object -Unique)
+          if ($swiftVersionTag -and $uniqueRuntimeDirs.Count -gt 1) {
+            $matching = @($uniqueRuntimeDirs | Where-Object { $_ -like "*$swiftVersionTag*" })
+            $other = @($uniqueRuntimeDirs | Where-Object { $_ -notlike "*$swiftVersionTag*" })
+            $uniqueRuntimeDirs = @($matching + $other)
+          }
+
+          $copied = 0
+          $seen = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+          $excludeTestDlls = '^(Testing|XCTest|swift-testing)'
+          $toolchainRuntimeRegex = '^(swift|Foundation|_FoundationICU|dispatch|BlocksRuntime|icu|zlib|libxml2|libcurl|Synchronization)'
+
+          # 1. Redistributable Runtimes\...\usr\bin FIRST (copies all runtime DLLs including _FoundationICU.dll, excluding test-only DLLs)
+          foreach ($dir in $uniqueRuntimeDirs) {
+            if (Test-Path $dir) {
+              Get-ChildItem -Path $dir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $name = $_.Name
+                if (($name -notmatch $excludeTestDlls) -and $seen.Add($name)) {
+                  Copy-Item -Force $_.FullName (Join-Path $bundleDir $name)
+                  $copied++
+                }
+              }
+            }
+          }
+          # 2. Fallback to toolchain bin ONLY for runtime DLLs not already found in Runtimes
+          foreach ($dir in ($toolchainDirs | Select-Object -Unique)) {
+            if (Test-Path $dir) {
+              Get-ChildItem -Path $dir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $name = $_.Name
+                if (($name -match $toolchainRuntimeRegex) -and ($name -notmatch $excludeTestDlls) -and $seen.Add($name)) {
+                  Copy-Item -Force $_.FullName (Join-Path $bundleDir $name)
+                  $copied++
+                }
+              }
+            }
+          }
+          # 3. Also include any DLLs emitted directly into the SwiftPM release bin directory.
+          Get-ChildItem -Path $releaseBin -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            if (($_.Name -notmatch $excludeTestDlls) -and $seen.Add($_.Name)) {
+              Copy-Item -Force $_.FullName (Join-Path $bundleDir $_.Name)
+              $copied++
+            }
+          }
+
+          if ($copied -le 0) {
+            throw "No Swift runtime DLLs were bundled into $bundleDir."
+          }
+          $mandatoryDlls = @(
+            "swiftCore.dll",
+            "FoundationEssentials.dll",
+            "FoundationInternationalization.dll",
+            "_FoundationICU.dll",
+            "dispatch.dll",
+            "BlocksRuntime.dll"
+          )
+          $missingMandatory = @($mandatoryDlls | Where-Object { -not (Test-Path (Join-Path $bundleDir $_)) })
+          if ($missingMandatory.Count -gt 0) {
+            throw "Missing mandatory Swift runtime DLL(s) in ${bundleDir}: $($missingMandatory -join ', ')"
+          }
+
+          $dumpbin = Get-Command dumpbin -ErrorAction SilentlyContinue
+          $bundledExe = Join-Path $bundleDir "WoozyMailBridge.exe"
+          if ($dumpbin -and (Test-Path $bundledExe)) {
+            $global:LASTEXITCODE = 0
+            $depLines = @(& dumpbin /dependents $bundledExe)
+            if ($LASTEXITCODE -eq 0) {
+              $systemDllPattern = '^(KERNEL32|USER32|ADVAPI32|CRYPT32|WS2_32|BCRYPT|SHELL32|OLE32|OLEAUT32|NTDLL|SECUR32|SHLWAPI|IPHLPAPI|WINHTTP|RPCRT4|VERSION|GDI32|COMDLG32|COMCTL32|NETAPI32|USERENV|PSAPI|DBGHELP|UCRTBASE|API-MS-WIN-|EXT-MS-WIN-)'
+              $msvcRedistPattern = '^(VCRUNTIME140|MSVCP140|CONCRT140)'
+              $missingNonSystem = New-Object System.Collections.Generic.List[string]
+              foreach ($line in $depLines) {
+                if ($line -match '^\s+([A-Za-z0-9_.\-]+\.dll)\s*$') {
+                  $dep = $Matches[1]
+                  if (($dep -match $systemDllPattern) -or ($dep -match $msvcRedistPattern)) { continue }
+                  if (-not (Test-Path (Join-Path $bundleDir $dep))) {
+                    $missingNonSystem.Add($dep)
+                  }
+                }
+              }
+              if ($missingNonSystem.Count -gt 0) {
+                throw "dumpbin /dependents found unbundled non-system DLL(s): $($missingNonSystem -join ', ')"
+              }
+            }
+          }
+
+          Write-Host "Bundled $copied DLL(s) + WoozyMailBridge.exe in ${bundleDir}:"
+          Get-ChildItem -Path $bundleDir | Format-Table Name, Length -AutoSize
+
+      - name: Install, typecheck, test, and build Windows Electron + React app
+        if: ${{ inputs.skip_electron != true }}
+        working-directory: windows
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "package-lock.json") {
+            npm ci
+          } else {
+            npm install
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          npm run test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows installer (electron-builder)
+        if: ${{ inputs.skip_electron != true }}
+        working-directory: windows
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          $requiredResources = @(
+            "resources\icon.ico",
+            "resources\icon.png",
+            "resources\tray-icon.png",
+            "resources\bin\WoozyMailBridge.exe"
+          )
+          $missing = @($requiredResources | Where-Object { -not (Test-Path $_) })
+          if ($missing.Count -gt 0) {
+            throw "Missing required Windows packaging input(s): $($missing -join ', ')"
+          }
+          $global:LASTEXITCODE = 0
+          npx electron-builder --win --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows installer artifact
+        if: ${{ inputs.skip_electron != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: woozy-mail-windows-installer
+          path: |
+            windows/release/*.exe
+            windows/release/*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload WoozyMailBridge standalone artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: woozy-mail-bridge-windows-x64
+          path: |
+            windows/resources/bin/WoozyMailBridge.exe
+            windows/resources/bin/*.dll
+          retention-days: 30
+
+      - name: Publish / Attach Windows Installers to GitHub Release
+        if: ${{ (github.event_name == 'release' || startsWith(github.ref, 'refs/tags/windows-v') || inputs.publish_release == true) && inputs.skip_electron != true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG_NAME: ${{ github.event.release.tag_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+          GIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $files = @(Get-ChildItem -Path "windows\release" -File | Where-Object {
+            ($_.Name -like "WoozyMail-Setup-*.exe") -or ($_.Name -like "WoozyMail-Portable-*.zip")
+          })
+          if ($files.Count -eq 0) {
+            throw "No Windows installer (WoozyMail-Setup-*.exe) or portable (WoozyMail-Portable-*.zip) files found in windows\release"
+          }
+
+          foreach ($f in $files) {
+            if (($f.Name -like "*.dmg") -or ($f.Name -like "Woozy-Mail-*.zip") -or ($f.Name -eq "appcast.xml")) {
+              throw "Refusing to upload macOS release asset from Windows job: $($f.Name)"
+            }
+          }
+
+          $assetPaths = @($files | ForEach-Object { $_.FullName })
+
+          if ($env:EVENT_NAME -eq "release") {
+            # Unified Mac + Windows release: upload only Windows installers directly onto the published
+            # Mac v* release without touching macOS .dmg, .zip, or Sparkle appcast.xml.
+            $tag = if ([string]::IsNullOrWhiteSpace($env:RELEASE_TAG_NAME)) { "" } else { $env:RELEASE_TAG_NAME.Trim() }
+            if ([string]::IsNullOrWhiteSpace($tag)) {
+              throw "Missing github.event.release.tag_name on release event"
+            }
+            Write-Host "==> Attaching Windows installers to published release $tag"
+            $global:LASTEXITCODE = 0
+            gh release upload $tag @assetPaths --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            # Standalone Windows beta/prerelease (refs/tags/windows-v* or workflow_dispatch publish_release).
+            # Always marked --prerelease so macOS Sparkle releases/latest/download/appcast.xml stays unaffected.
+            $defaultVersion = "0.14.3"
+            if (Test-Path "Scripts\version.sh") {
+              $verLine = Get-Content "Scripts\version.sh" | Where-Object { $_ -match '^VERSION=' } | Select-Object -First 1
+              if ($verLine) {
+                $parsed = ($verLine -replace '^VERSION=', '').Trim()
+                if ($parsed) { $defaultVersion = $parsed }
+              }
+            }
+
+            $gitRef = if ($null -eq $env:GIT_REF) { "" } else { $env:GIT_REF }
+            $tag = if ($gitRef.StartsWith("refs/tags/")) {
+              $env:GIT_REF_NAME
+            } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
+              $env:INPUT_RELEASE_TAG.Trim()
+            } else {
+              "windows-v${defaultVersion}-beta.$($env:RUN_NUMBER)"
+            }
+
+            $notes = @(
+              'Windows 10/11 (x64) preview build of Woozy Mail + floating Woozy To-Do Bar.',
+              '',
+              '> **Pre-release note:** Marked as a pre-release so macOS Sparkle auto-updates (`releases/latest/download/appcast.xml`) stay unaffected. Windows SmartScreen may show an unsigned-app warning on first run ("More info" -> "Run anyway").',
+              '',
+              '### Install',
+              '- **Installer (recommended):** Download and run `WoozyMail-Setup-*.exe`',
+              '- **Portable:** Extract the `.zip` archive and run `Woozy Mail.exe`',
+              '- **Try without connecting accounts:** Launch with `--demo`'
+            ) -join "`n"
+
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $global:LASTEXITCODE = 0
+            & gh release view $tag > $null 2>&1
+            $releaseExists = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $prevEAP
+            $global:LASTEXITCODE = 0
+            if ($releaseExists) {
+              Write-Host "==> Uploading Windows installers to existing pre-release $tag"
+              gh release upload $tag @assetPaths --clobber
+            } else {
+              Write-Host "==> Creating GitHub Pre-release $tag"
+              gh release create $tag @assetPaths `
+                --prerelease `
+                --target "$($env:GIT_SHA)" `
+                --title "Woozy Mail for Windows ($tag)" `
+                --notes $notes
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

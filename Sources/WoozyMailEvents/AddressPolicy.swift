@@ -1,5 +1,8 @@
 // Decides which web addresses the event page reader may fetch: https on the normal port, a real public host name, and only public IP addresses once that name is resolved.
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 /// One resolved IP address, as its raw bytes: 4 for IPv4, 16 for IPv6.
 struct IPAddress: Hashable, Sendable, CustomStringConvertible {
@@ -12,6 +15,18 @@ struct IPAddress: Hashable, Sendable, CustomStringConvertible {
 
     /// Strict dotted-quad IPv4 ("203.0.113.7") or any IPv6 text form, as `inet_pton` reads them. Used by tests and fakes.
     init?(_ text: String) {
+        #if os(Windows)
+        var v4 = IN_ADDR()
+        if inet_pton(AF_INET, text, &v4) == 1 {
+            self.bytes = withUnsafeBytes(of: &v4) { Array($0) }
+            return
+        }
+        var v6 = IN6_ADDR()
+        if inet_pton(AF_INET6, text, &v6) == 1 {
+            self.bytes = withUnsafeBytes(of: &v6) { Array($0) }
+            return
+        }
+        #else
         var v4 = in_addr()
         if inet_pton(AF_INET, text, &v4) == 1 {
             self.bytes = withUnsafeBytes(of: &v4) { Array($0) }
@@ -22,6 +37,7 @@ struct IPAddress: Hashable, Sendable, CustomStringConvertible {
             self.bytes = withUnsafeBytes(of: &v6) { Array($0) }
             return
         }
+        #endif
         return nil
     }
 
@@ -124,10 +140,69 @@ enum AddressPolicy {
     }
 
     /// True for a host written as an IP address in any form the system would accept: IPv6, dotted IPv4, and the decimal,
-    /// hex, octal and shortened forms ("2130706433", "0x7f000001", "0177.0.0.1", "127.1") that `inet_aton` also reads.
+    /// hex, octal and shortened forms ("2130706433", "0x7f000001", "0177.0.0.1", "127.1") that BSD `inet_aton` also reads.
     static func isIPLiteral(_ host: String) -> Bool {
         if host.contains(":") { return true }
-        var v4 = in_addr()
-        return inet_aton(host, &v4) != 0
+        return isBSDIPv4Literal(host)
+    }
+
+    /// Pure-Swift equivalent of BSD `inet_aton` (unavailable on Windows): validates 1–4 dot-separated decimal, octal
+    /// (`0`-prefixed), or hex (`0x`/`0X`-prefixed) parts against BSD per-position bounds.
+    static func isBSDIPv4Literal(_ host: String) -> Bool {
+        guard !host.isEmpty else { return false }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...4).contains(parts.count) else { return false }
+        var values: [UInt64] = []
+        values.reserveCapacity(parts.count)
+        for part in parts {
+            guard let value = parseBSDIPv4Part(part) else { return false }
+            values.append(value)
+        }
+        switch values.count {
+        case 1: return values[0] <= 0xFFFF_FFFF
+        case 2: return values[0] <= 0xFF && values[1] <= 0xFF_FFFF
+        case 3: return values[0] <= 0xFF && values[1] <= 0xFF && values[2] <= 0xFFFF
+        case 4: return values.allSatisfy { $0 <= 0xFF }
+        default: return false
+        }
+    }
+
+    private static func parseBSDIPv4Part(_ part: Substring) -> UInt64? {
+        guard !part.isEmpty else { return nil }
+        let bytes = Array(part.utf8)
+        let radix: UInt64
+        let digits: ArraySlice<UInt8>
+        if bytes.count >= 2, bytes[0] == UInt8(ascii: "0"), bytes[1] == UInt8(ascii: "x") || bytes[1] == UInt8(ascii: "X") {
+            radix = 16
+            digits = bytes.dropFirst(2)
+        } else if bytes.count > 1, bytes[0] == UInt8(ascii: "0") {
+            radix = 8
+            digits = bytes.dropFirst(1)
+        } else {
+            radix = 10
+            digits = bytes[...]
+        }
+        guard !digits.isEmpty else { return nil }
+        var value: UInt64 = 0
+        for byte in digits {
+            let digit: UInt64
+            switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "7"):
+                digit = UInt64(byte - UInt8(ascii: "0"))
+            case UInt8(ascii: "8")...UInt8(ascii: "9") where radix >= 10:
+                digit = UInt64(byte - UInt8(ascii: "0"))
+            case UInt8(ascii: "a")...UInt8(ascii: "f") where radix == 16:
+                digit = UInt64(byte - UInt8(ascii: "a") + 10)
+            case UInt8(ascii: "A")...UInt8(ascii: "F") where radix == 16:
+                digit = UInt64(byte - UInt8(ascii: "A") + 10)
+            default:
+                return nil
+            }
+            let (mul, mOverflow) = value.multipliedReportingOverflow(by: radix)
+            let (sum, aOverflow) = mul.addingReportingOverflow(digit)
+            guard !mOverflow, !aOverflow, sum <= 0xFFFF_FFFF else { return nil }
+            value = sum
+        }
+        return value
     }
 }

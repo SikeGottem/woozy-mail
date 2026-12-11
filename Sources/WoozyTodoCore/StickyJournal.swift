@@ -57,14 +57,14 @@ public enum StickyJournal {
 
     /// The home holding state.json, sticky.lock and sticky/: WOOZY_TODO_HOME, a database copy's own home, or ~/.woozy-todo.
     public static func defaultHome(environment: [String: String] = ProcessInfo.processInfo.environment,
-                                   homeDirectory: String = NSHomeDirectory()) -> URL {
+                                   homeDirectory: String = TodoPlatformPaths.homeDirectory()) -> URL {
         FilePlanSource.defaultURL(environment: environment, homeDirectory: homeDirectory).deletingLastPathComponent()
     }
 
     /// Days that have a note (a file with more than whitespace in it), oldest first. Read from disk: call off the main actor.
     public static func days(home: URL) -> [String] {
         let folder = folder(home: home)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [] }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: TodoPlatformPaths.nativePath(for: folder)) else { return [] }
         return names.compactMap { name -> String? in
             guard name.hasSuffix(".md") else { return nil }
             let day = String(name.dropLast(3))
@@ -96,13 +96,14 @@ public enum StickyJournal {
     @discardableResult
     public static func migrate(home: URL) throws -> Migration {
         let legacy = home.appendingPathComponent(legacyName)
-        guard FileManager.default.fileExists(atPath: legacy.path) else { return .nothing }
+        let legacyPath = TodoPlatformPaths.nativePath(for: legacy)
+        guard FileManager.default.fileExists(atPath: legacyPath) else { return .nothing }
         return try StickyFile(url: legacy, lockURL: lockURL(home: home)).withLock(timeout: 5) {
-            guard FileManager.default.fileExists(atPath: legacy.path) else { return .nothing }
+            guard FileManager.default.fileExists(atPath: legacyPath) else { return .nothing }
             let text = StickyFile(url: legacy).read() ?? ""
             var result = Migration.renamedEmpty
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let modified = (try? FileManager.default.attributesOfItem(atPath: legacy.path))?[.modificationDate] as? Date ?? Date()
+                let modified = (try? FileManager.default.attributesOfItem(atPath: legacyPath))?[.modificationDate] as? Date ?? Date()
                 let day = day(of: modified)
                 let target = file(day: day, home: home)
                 try FileManager.default.createDirectory(at: folder(home: home), withIntermediateDirectories: true)
@@ -119,11 +120,15 @@ public enum StickyJournal {
             }
             var destination = home.appendingPathComponent(migratedName)
             var counter = 1
-            while FileManager.default.fileExists(atPath: destination.path) {
+            while FileManager.default.fileExists(atPath: TodoPlatformPaths.nativePath(for: destination)) {
                 destination = home.appendingPathComponent("\(migratedName).\(counter)")
                 counter += 1
             }
+            #if os(Windows)
+            try FileManager.default.moveItem(at: legacy, to: destination)
+            #else
             guard rename(legacy.path, destination.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            #endif
             return result
         }
     }

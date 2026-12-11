@@ -68,7 +68,7 @@ import Testing
     @Test func theDocumentedExampleReads() throws {
         let doc = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("docs/TASKS-FILE.md")
-        let text = try String(contentsOf: doc, encoding: .utf8)
+        let text = try String(contentsOf: doc, encoding: .utf8).replacingOccurrences(of: "\r\n", with: "\n")
         let start = try #require(text.range(of: "```json\n"))
         let end = try #require(text.range(of: "\n```", range: start.upperBound..<text.endIndex))
         let world = try TasksFile.decode(Data(text[start.upperBound..<end.lowerBound].utf8))

@@ -1,5 +1,7 @@
 // Tests the plan schema decoding, merge rules, why-line, pill first-match order, stage geometry and key routing.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import XCTest
 @testable import WoozyTodoCore
 

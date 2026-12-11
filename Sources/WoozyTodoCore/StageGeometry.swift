@@ -1,5 +1,10 @@
 // Pure geometry of the fixed transparent stage: anchored corners, stage frame, panel height limit, quadrants, snap targets.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 public enum StageAnchor: String, Sendable, CaseIterable {

@@ -1,5 +1,12 @@
 // The network behind the event page reader: a name resolver and a one-request fetcher with no cookies, cache, credentials or automatic redirects, each behind a small protocol so tests never touch the network.
+import Dispatch
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if os(Windows)
+import WinSDK
+#endif
 import WoozyMailCore
 
 /// Turns a host name into the addresses it points at.
@@ -57,12 +64,59 @@ enum PageContentType {
 
 // MARK: Live
 
+#if os(Windows)
+private enum WinSockRuntime {
+    static let initialized: Bool = {
+        var data = WSADATA()
+        return WSAStartup(WORD(0x0202), &data) == 0
+    }()
+}
+#endif
+
 /// Resolves names with the system resolver (`getaddrinfo`), off the caller's thread. A lookup cannot be cancelled once it
 /// has started; the reader's overall deadline stops waiting for it instead.
 struct SystemResolver: HostResolving {
     func addresses(for host: String) async throws -> [IPAddress] {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                #if os(Windows)
+                guard WinSockRuntime.initialized else {
+                    continuation.resume(throwing: MailError("The page could not be reached."))
+                    return
+                }
+                var hints = ADDRINFOA()
+                hints.ai_family = AF_UNSPEC
+                hints.ai_socktype = SOCK_STREAM
+                var list: UnsafeMutablePointer<ADDRINFOA>?
+                let status = getaddrinfo(host, "443", &hints, &list)
+                guard status == 0, let first = list else {
+                    continuation.resume(throwing: MailError("The page could not be reached."))
+                    return
+                }
+                defer { freeaddrinfo(first) }
+                var found: [IPAddress] = []
+                var cursor: UnsafeMutablePointer<ADDRINFOA>? = first
+                while let entry = cursor {
+                    if let raw = entry.pointee.ai_addr {
+                        switch Int32(raw.pointee.sa_family) {
+                        case AF_INET:
+                            let bytes = raw.withMemoryRebound(to: SOCKADDR_IN.self, capacity: 1) { pointer in
+                                withUnsafeBytes(of: pointer.pointee.sin_addr) { Array($0) }
+                            }
+                            if let address = IPAddress(bytes: bytes) { found.append(address) }
+                        case AF_INET6:
+                            let bytes = raw.withMemoryRebound(to: SOCKADDR_IN6.self, capacity: 1) { pointer in
+                                withUnsafeBytes(of: pointer.pointee.sin6_addr) { Array($0) }
+                            }
+                            if let address = IPAddress(bytes: bytes) { found.append(address) }
+                        default:
+                            break
+                        }
+                    }
+                    cursor = entry.pointee.ai_next
+                }
+                continuation.resume(returning: found)
+                #else
                 var hints = addrinfo()
                 hints.ai_family = AF_UNSPEC
                 hints.ai_socktype = SOCK_STREAM
@@ -95,6 +149,7 @@ struct SystemResolver: HostResolving {
                     cursor = entry.pointee.ai_next
                 }
                 continuation.resume(returning: found)
+                #endif
             }
         }
     }
@@ -118,11 +173,15 @@ struct URLSessionPageFetcher: PageFetching {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        #if !canImport(FoundationNetworking)
         configuration.waitsForConnectivity = false
+        #endif
         configuration.timeoutIntervalForRequest = timeout
         configuration.timeoutIntervalForResource = timeout
         configuration.httpMaximumConnectionsPerHost = 1
+        #if !canImport(FoundationNetworking)
         configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
+        #endif
         configuration.httpAdditionalHeaders = [
             "User-Agent": Self.userAgent,
             "Accept": "text/html,application/xhtml+xml;q=0.9",
@@ -226,7 +285,12 @@ private final class BoundedPageDelegate: NSObject, URLSessionDataDelegate, @unch
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+        #if canImport(Darwin)
+        let isServerTrust = challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+        #else
+        let isServerTrust = challenge.protectionSpace.authenticationMethod == "NSURLAuthenticationMethodServerTrust"
+        #endif
+        if isServerTrust {
             completionHandler(.performDefaultHandling, nil)
         } else {
             completionHandler(.cancelAuthenticationChallenge, nil)

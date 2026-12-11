@@ -506,7 +506,7 @@ public struct OutlookGraphProvider: MailProvider {
 
     /// Retry-After in seconds (or an HTTP date), else 2, 4, 8 s. Capped at two minutes.
     static func retryDelay(_ response: HTTPResponse, attempt: Int) -> TimeInterval {
-        let fallback = pow(2, Double(attempt))
+        let fallback = Double(1 << min(max(attempt, 0), 30))
         guard let value = response.header("Retry-After")?.trimmingCharacters(in: .whitespaces) else { return fallback }
         if let seconds = Double(value) { return min(max(seconds, 0), 120) }
         if let date = httpDateLock.withLock({ httpDateFormatter.date(from: value) }) {

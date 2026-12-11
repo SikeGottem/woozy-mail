@@ -1,5 +1,8 @@
 // Direct Gmail REST API v1 provider backed by native GoogleAuth OAuth tokens: reads, searches, replies, sends, archives, stars, marks read/unread, and downloads quarantined attachments with zero external CLI tools.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import WoozyMailCore
 
 public struct GmailAPIProvider: MailProvider {
@@ -240,7 +243,8 @@ public struct GmailAPIProvider: MailProvider {
         guard file.standardizedFileURL.deletingLastPathComponent() == folder.standardizedFileURL else {
             throw MailError("Couldn't save the file safely.")
         }
-        if FileManager.default.fileExists(atPath: file.path) { return file }
+        let filePath = GmailGogProvider.nativePath(for: file)
+        if FileManager.default.fileExists(atPath: filePath) { return file }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
@@ -261,26 +265,12 @@ public struct GmailAPIProvider: MailProvider {
         let temp = folder.appendingPathComponent(".\(UUID().uuidString).part")
         defer { try? FileManager.default.removeItem(at: temp) }
         do {
-            try bytes.write(to: temp, options: .atomic)
+            try GmailAtomicFile.writeNewFile(bytes, to: temp)
             try Quarantine.mark(temp)
         } catch {
             throw MailError("Couldn't save the file safely: \(error.localizedDescription)")
         }
-        do {
-            try FileManager.default.linkItem(at: temp, to: file)
-        } catch CocoaError.fileWriteFileExists {
-            if FileManager.default.fileExists(atPath: file.path) { return file }
-            throw MailError("Couldn't save the file safely.")
-        } catch {
-            if FileManager.default.fileExists(atPath: file.path) { return file }
-            do {
-                try FileManager.default.moveItem(at: temp, to: file)
-            } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: file.path) {
-                return file
-            } catch {
-                throw MailError("Couldn't save the file safely: \(error.localizedDescription)")
-            }
-        }
+        try await GmailGogProvider.publishAttachment(from: temp, to: file)
         return file
     }
 

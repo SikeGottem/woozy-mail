@@ -41,8 +41,9 @@ private let plan = """
     defer { try? FileManager.default.removeItem(at: home) }
     let runner = FakeRunner { _ in ShellResult(status: 0, stdout: "{}", stderr: "") }
     let bridge = WoozyTodoBridge(runner: runner, environment: ["WOOZY_TODO_HOME": home.path], woozyctlPath: fakeEngine)
-    #expect(WoozyTodoBridge.stateFile(environment: ["WOOZY_TODO_HOME": home.path]) == home.appendingPathComponent("state.json").path)
-    #expect(WoozyTodoBridge.stateFile(environment: [:]).hasSuffix("/.woozy-todo/state.json"))
+    let statePath = WoozyTodoBridge.stateFile(environment: ["WOOZY_TODO_HOME": home.path])
+    #expect(statePath.replacingOccurrences(of: "\\", with: "/") == home.appendingPathComponent("state.json").path.replacingOccurrences(of: "\\", with: "/"))
+    #expect(WoozyTodoBridge.stateFile(environment: [:]).replacingOccurrences(of: "\\", with: "/").hasSuffix("/.woozy-todo/state.json"))
     await #expect(throws: MailError.self) { try await bridge.today() }
     try Data(plan.utf8).write(to: home.appendingPathComponent("state.json"))
     #expect(try await bridge.today().tasks.count == 2)

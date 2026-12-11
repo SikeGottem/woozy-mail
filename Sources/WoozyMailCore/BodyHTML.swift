@@ -2,22 +2,37 @@
 import Foundation
 
 public enum BodyHTML {
+    /// Complete sanitized HTML render metadata returned to bridge consumers.
+    public struct RenderResult: Equatable, Sendable {
+        public var isDesigned: Bool
+        public var hasWebPictures: Bool
+        public var hidesQuotes: Bool
+        public var sanitizedHtml: String
+        public var trackersBlocked: Int
+        public var blockedImageCount: Int
+    }
+
     /// Raw HTML kept per message is capped here; a bigger one falls back to plain text.
     public static let limit = 1_500_000
 
     private static let stripPatterns: [NSRegularExpression] = [
         #"(?is)<script\b.*?</script\s*>"#,
         #"(?is)<script\b[^>]*>"#,
-        #"(?is)<(iframe|object|embed|applet|frame|frameset)\b.*?</\1\s*>"#,
-        #"(?is)<(iframe|object|embed|applet|frame|frameset)\b[^>]*>"#,
+        #"(?is)<(iframe|object|embed|applet|frame|frameset|noscript)\b.*?</\1\s*>"#,
+        #"(?is)<(iframe|object|embed|applet|frame|frameset|noscript)\b[^>]*>"#,
         #"(?is)</?form\b[^>]*>"#,
         #"(?is)<base\b[^>]*>"#,
         #"(?is)<link\b[^>]*>"#,
         #"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>"#,
-        // Inline handlers cannot run with scripting off, but there is no reason to keep them.
+        // Inline handlers cannot run with scripting off, but there is no reason to keep them (quoted or unquoted).
         #"(?i)\son[a-z]+\s*=\s*"[^"]*""#,
         #"(?i)\son[a-z]+\s*=\s*'[^']*'"#,
+        #"(?i)\son[a-z]+\s*=\s*[^\s"'=<>`]+"#,
     ].map { try! NSRegularExpression(pattern: $0) }
+
+    private static let unsafeURLAttrRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(href|src|action|formaction|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text/html)[^']*'|(?:javascript|vbscript|data\s*:\s*text/html)[^\s"'=<>`]+)"#
+    )
 
     private static let quoteElementRegex = try! NSRegularExpression(
         pattern: #"(?is)<[a-z][^>]*\b(class\s*=\s*["'][^"']*\b(gmail_quote|gmail_extra|yahoo_quoted)\b|type\s*=\s*["']?cite\b)"#
@@ -49,6 +64,12 @@ public enum BodyHTML {
     /// The email as a complete page for a web view with scripting off. Untrusted input: everything active is stripped here and
     /// then forbidden again by the page's content security policy, so neither layer is trusted alone.
     public static func document(for html: String) -> String {
+        render(for: html, loadRemoteImages: true, blockTrackers: true).sanitizedHtml
+    }
+
+    /// Sanitizes untrusted email HTML, optionally stripping tracking pixels and blocking remote HTTPS images,
+    /// and reports accurate `trackersBlocked` and `blockedImageCount` metrics alongside the locked-down page.
+    public static func render(for html: String, loadRemoteImages: Bool = true, blockTrackers: Bool = true) -> RenderResult {
         let mutable = NSMutableString(string: html)
         // Run stripPatterns to a bounded fixed point so nested obfuscated tags (e.g. `<scr<script>ipt>`) cannot survive.
         for _ in 0..<4 {
@@ -58,25 +79,48 @@ public enum BodyHTML {
             }
             if replaced == 0 { break }
         }
-        let body = dropTrackingPixels(mutable as String)
+        unsafeURLAttrRegex.replaceMatches(in: mutable, range: NSRange(location: 0, length: mutable.length), withTemplate: "$1=\"#\"")
+        let stripped = mutable as String
+        let body: String
+        let trackersBlocked: Int
+        if blockTrackers {
+            let outcome = dropTrackingPixelsCounting(stripped)
+            body = outcome.html
+            trackersBlocked = outcome.removed
+        } else {
+            body = stripped
+            trackersBlocked = 0
+        }
+        let bodyNS = body as NSString
+        let remoteMatchCount = webPictureRegex.numberOfMatches(in: body, range: NSRange(location: 0, length: bodyNS.length))
+        let hasPictures = remoteMatchCount > 0
         // A reply's quoted earlier mail is hidden, as in the plain-text view. A forward is the message itself, so it stays.
         let hideQuotes = body.range(of: "forwarded message", options: .caseInsensitive) == nil
         // The page's own class `wm-quotes` (set by the app when asked to Show quoted text) lifts the rule; nothing in an email can.
         let quoteRule = hideQuotes ? "html:not(.wm-quotes) :is(" + quoteSelectors.joined(separator: ", ") + ") { display: none !important; }" : ""
+        let imgRule = loadRemoteImages ? webPictures : ownPictures
         let head = """
         <!doctype html><html><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; \(webPictures); style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; \(imgRule); style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">
         <meta name="color-scheme" content="light only">
         <style>
         html, body { margin: 0; padding: 0; background: #ffffff; color: #1c1c1e; color-scheme: light only; }
-        body { padding: 16px; font: 15px/1.5 -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; overflow: hidden; word-wrap: break-word; }
+        body { padding: 16px; font: 15px/1.5 -apple-system, "SF Pro Text", "Segoe UI", "Helvetica Neue", system-ui, sans-serif; overflow: hidden; word-wrap: break-word; }
         img { max-width: 100% !important; height: auto; }
         table { max-width: 100% !important; }
         a { color: #1f5fd1; }
         \(quoteRule)
         </style></head><body>
         """
-        return head + body + "</body></html>"
+        let page = head + body + "</body></html>"
+        return RenderResult(
+            isDesigned: isDesigned(html),
+            hasWebPictures: hasPictures,
+            hidesQuotes: hidesQuotes(in: page),
+            sanitizedHtml: page,
+            trackersBlocked: trackersBlocked,
+            blockedImageCount: loadRemoteImages ? 0 : remoteMatchCount
+        )
     }
 
     /// What the page hides as earlier quoted mail in a reply.
@@ -111,10 +155,15 @@ public enum BodyHTML {
 
     /// Removes images that exist only to report an open: one or two pixels in either direction, or hidden outright.
     static func dropTrackingPixels(_ html: String) -> String {
+        dropTrackingPixelsCounting(html).html
+    }
+
+    static func dropTrackingPixelsCounting(_ html: String) -> (html: String, removed: Int) {
         let ns = html as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
         var out: NSMutableString?
         var lastEnd = 0
+        var removed = 0
         imgTagRegex.enumerateMatches(in: html, range: fullRange) { match, _, _ in
             guard let match else { return }
             let range = match.range
@@ -122,6 +171,7 @@ public enum BodyHTML {
                 || tinyStyleRegex.firstMatch(in: html, range: range) != nil
                 || hiddenStyleRegex.firstMatch(in: html, range: range) != nil
             if isPixel {
+                removed += 1
                 let builder = out ?? {
                     let buffer = NSMutableString(capacity: ns.length)
                     out = buffer
@@ -133,10 +183,10 @@ public enum BodyHTML {
                 lastEnd = range.location + range.length
             }
         }
-        guard let out else { return html }
+        guard let out else { return (html, 0) }
         if lastEnd < ns.length {
             out.append(ns.substring(from: lastEnd))
         }
-        return out as String
+        return (out as String, removed)
     }
 }

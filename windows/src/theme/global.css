@@ -1,0 +1,700 @@
+/* Woozy Mail Windows Design System — Global tokens, surfaces, style hooks, motion, and Windows scrollbars. */
+
+:root {
+  /* Classic Light defaults before ThemeProvider hydrates */
+  --dpr: 1;
+  --ink-primary: rgba(0, 0, 0, 0.92);
+  --ink-secondary: rgba(0, 0, 0, 0.72);
+  --ink-accent: #0058D0;
+  --ink-accent-text: #0058D0;
+  --ink-on-accent: #FFFFFF;
+  --ink-amber: #9C5400;
+  --ink-red: #BE1E1E;
+  --ink-green: #148C46;
+  --ink-surface: #FAFAFC;
+  --ink-sidebar: #F0F0F4;
+  --ink-paper: #FFFFFF;
+  --ink-raised: #FFFFFF;
+  --ink-card: rgba(0, 0, 0, 0.05);
+  --ink-wash: rgba(0, 0, 0, 0.05);
+  --ink-hover: rgba(0, 0, 0, 0.03);
+  --ink-selection: rgba(0, 0, 0, 0.085);
+  --ink-button-fill: rgba(0, 0, 0, 0.08);
+  --ink-rim: rgba(0, 0, 0, 0.1);
+  --ink-rule: rgba(0, 0, 0, 0.12);
+  --ink-shadow: #000000;
+  --ink-veil: rgba(0, 0, 0, 0.06);
+  --ink-accent-glyph: #0058D0;
+  --ink-done-mark: #148C46;
+  --ink-choice-mark: #0058D0;
+  --ink-tick-done: #148C46;
+  --ink-box-edge: rgba(0, 0, 0, 0.1);
+  --ink-box-edge-width: 0.75px;
+  --ink-focus-ring: #0058D0;
+  --ink-focus-width: 2px;
+  --ink-accent-soft: rgba(0, 88, 208, 0.12);
+  --ink-green-soft: rgba(20, 140, 70, 0.12);
+  --ink-amber-soft: rgba(156, 84, 0, 0.12);
+  --ink-red-soft: rgba(190, 30, 30, 0.12);
+
+  --ink-ground-bg: #F0F0F4;
+  --ink-ground-image: none;
+  --sheet-bg: #FFFFFF;
+  --sheet-glass: none;
+  --sheet-edge: rgba(0, 0, 0, 0.1);
+  --sheet-edge-width: 0.5px;
+  --sheet-shadow: 0px 1px 10px 0px rgba(0, 0, 0, 0.07);
+
+  --ink-hairline-raw: 0.5px;
+  --ink-hairline: max(0.5px, calc(1px / var(--dpr, 1)));
+  --stroke-outline: 1px;
+  --stroke-focus: 1.5px;
+  --stroke-ring: 2px;
+  --stroke-edge: 0.75px;
+
+  --radius-compact: 7px;
+  --radius-control: 10px;
+  --radius-card: 12px;
+  --radius-box: 14px;
+  --radius-sheet: 16px;
+  --radius-modal: 24px;
+  --radius-tile: 10px;
+  --radius-tile-inner: 8px;
+  --radius-pill: 9999px;
+
+  --shadow-object: none;
+  --shadow-floating: 0px 6px 36px 0px rgba(0, 0, 0, 0.16), 0px 1px 4px 0px rgba(0, 0, 0, 0.08);
+  --shadow-modal: 0px 16px 64px 0px rgba(0, 0, 0, 0.26), 0px 2px 6px 0px rgba(0, 0, 0, 0.08);
+  --shadow-hard: none;
+
+  --style-outline-width: 0px;
+  --style-outline-color: transparent;
+  --style-head-rule: 0px;
+  --style-grain-opacity: 0;
+  --style-halftone-opacity: 0;
+
+  --font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-label: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "Courier New", monospace;
+  --font-size-scale: 1;
+  --font-title-size: 22px;
+  --font-title-weight: 700;
+  --font-title-tracking: -0.2px;
+  --font-title-leading: calc(1em + 2px);
+  --font-label-size: 14px;
+  --font-label-weight: 600;
+  --font-label-tracking: 0px;
+  --font-label-leading: calc(1em + 2px);
+  --font-body-size: 16px;
+  --font-body-weight: 400;
+  --font-body-tracking: 0px;
+  --font-body-leading: calc(1em + 3px);
+  --font-note-size: 14px;
+  --font-note-leading: calc(1em + 2px);
+  --font-small-size: 12px;
+  --font-small-leading: calc(1em + 1px);
+  --font-tiny-size: 11px;
+  --font-tiny-leading: calc(1em + 1px);
+  --font-bold-weight: 700;
+  --font-regular-weight: 400;
+
+  --space-hair: 2px;
+  --space-xs: 4px;
+  --space-s: 8px;
+  --space-m: 12px;
+  --space-l: 16px;
+  --space-xl: 24px;
+  --space-xxl: 32px;
+
+  --edge-box: 10px;
+  --edge-text: 32px;
+  --edge-gutter: 32px;
+  --edge-gutter-compact: 20px;
+  --edge-hang: 12px;
+  --edge-word: 8px;
+
+  --height-compact: 28px;
+  --height-regular: 36px;
+  --icon-inline: 12px;
+  --icon-control: 14px;
+  --opacity-disabled: 0.4;
+  --press-scale: 0.96;
+
+  --move-hover: 120ms ease-out;
+  --move-press: 80ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  --move-spring: 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  --move-snappy: 210ms cubic-bezier(0.2, 0.96, 0.32, 1);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Base Document Styling                                                     */
+/* ------------------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-family);
+  font-size: var(--font-body-size);
+  font-weight: var(--font-body-weight);
+  line-height: var(--font-body-leading);
+  letter-spacing: var(--font-body-tracking);
+  color: var(--ink-primary);
+  background-color: var(--ink-ground-bg);
+  background-image: var(--ink-ground-image);
+  background-attachment: fixed;
+  background-size: 100vw 100vh;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+  user-select: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+::selection {
+  background-color: var(--ink-accent);
+  color: var(--ink-on-accent);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Typography Scale & Visual-Only Letter Case (ThemeStyle.swift:17-18)       */
+/* ------------------------------------------------------------------------- */
+
+.woozy-type-title {
+  font-family: var(--font-display);
+  font-size: var(--font-title-size);
+  font-weight: var(--font-title-weight);
+  letter-spacing: var(--font-title-tracking);
+  line-height: var(--font-title-leading);
+}
+
+.woozy-type-body {
+  font-family: var(--font-family);
+  font-size: var(--font-body-size);
+  font-weight: var(--font-body-weight);
+  letter-spacing: var(--font-body-tracking);
+  line-height: var(--font-body-leading);
+}
+
+.woozy-type-note {
+  font-family: var(--font-family);
+  font-size: var(--font-note-size);
+  font-weight: var(--font-regular-weight);
+  line-height: var(--font-note-leading);
+}
+
+.woozy-type-small {
+  font-family: var(--font-family);
+  font-size: var(--font-small-size);
+  font-weight: var(--font-regular-weight);
+  line-height: var(--font-small-leading);
+}
+
+.woozy-type-tiny {
+  font-family: var(--font-family);
+  font-size: var(--font-tiny-size);
+  font-weight: var(--font-regular-weight);
+  line-height: var(--font-tiny-leading);
+}
+
+.woozy-role-display {
+  font-family: var(--font-display);
+}
+
+.woozy-role-label {
+  font-family: var(--font-label);
+  letter-spacing: var(--font-label-tracking);
+}
+
+/* Visual-only uppercase: DOM strings, clipboard copy, search, and ARIA remain sentence case */
+[data-style-display-upper="true"] .woozy-role-display,
+[data-style-display-upper="true"] .woozy-type-title {
+  text-transform: uppercase;
+}
+
+[data-style-label-upper="true"] .woozy-role-label {
+  text-transform: uppercase;
+}
+
+/* Editorial & Atelier true OpenType small-caps on labels (Cambria / Palatino Linotype on Windows) */
+[data-style-small-caps="true"] .woozy-role-label {
+  font-variant-caps: small-caps;
+  font-feature-settings: "smcp" 1;
+}
+
+.woozy-tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Window Ground, Frosted Glass Sheets & Liquid Glass Toolbars               */
+/* ------------------------------------------------------------------------- */
+
+.woozy-window-ground {
+  background-color: var(--ink-ground-bg);
+  background-image: var(--ink-ground-image);
+  background-attachment: fixed;
+  background-size: 100vw 100vh;
+}
+
+.woozy-ground-patch {
+  background-color: var(--ink-ground-bg);
+  background-image: var(--ink-ground-image);
+  background-attachment: fixed;
+  background-size: 100vw 100vh;
+}
+
+.woozy-sheet {
+  position: relative;
+  border-radius: var(--radius-sheet);
+  background-color: var(--sheet-bg);
+  border: var(--sheet-edge-width) solid var(--sheet-edge);
+  box-shadow: var(--sheet-shadow);
+  overflow: hidden;
+}
+
+/* Bento & frosted-glass themes: translucent sheet glass over viewport-aligned pastel/aurora wash */
+[data-glass="true"] .woozy-sheet {
+  backdrop-filter: blur(24px) saturate(1.15);
+  -webkit-backdrop-filter: blur(24px) saturate(1.15);
+}
+
+.woozy-sheet-fill {
+  background-color: var(--sheet-bg);
+}
+
+[data-glass="true"] .woozy-sheet-fill {
+  background-color: var(--sheet-bg);
+  backdrop-filter: blur(24px) saturate(1.15);
+  -webkit-backdrop-filter: blur(24px) saturate(1.15);
+}
+
+/* Sheet edge drawn over top of contents so sticky toolbars never clip Riso/Swiss/Neubrutal frames */
+[data-style-edge-on-top="true"] .woozy-sheet::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: var(--sheet-edge-width) solid var(--sheet-edge);
+  pointer-events: none;
+  z-index: 20;
+}
+
+/* Editorial column rule on leading edge of each sheet */
+[data-style-column-rules="true"] .woozy-sheet::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--ink-hairline);
+  background-color: var(--ink-rule);
+  pointer-events: none;
+  z-index: 21;
+}
+
+/* Reading pane Liquid Glass toolbar group & close disc */
+.woozy-liquid-glass {
+  background-color: color-mix(in srgb, var(--ink-raised) 76%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: var(--stroke-edge) solid var(--ink-rule);
+}
+
+[data-ic="true"] .woozy-sheet,
+[data-ic="true"] .woozy-sheet-fill,
+[data-reduce-transparency="true"] .woozy-sheet,
+[data-reduce-transparency="true"] .woozy-sheet-fill {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background-color: var(--ink-paper);
+}
+
+[data-ic="true"] .woozy-liquid-glass,
+[data-reduce-transparency="true"] .woozy-liquid-glass {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background-color: var(--ink-raised);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Style Theme Surface Overlays: FilmGrain, Halftone, Duotone, CRT           */
+/* ------------------------------------------------------------------------- */
+
+.woozy-film-grain {
+  position: absolute;
+  inset: 0;
+  background-image: var(--style-grain-tile);
+  background-repeat: repeat;
+  background-size: 128px 128px;
+  opacity: var(--style-grain-opacity);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.woozy-halftone {
+  position: absolute;
+  inset: 0;
+  background-image: var(--style-halftone-tile);
+  background-repeat: repeat;
+  background-size: 8px 8px;
+  mix-blend-mode: multiply;
+  opacity: var(--style-halftone-opacity);
+  pointer-events: none;
+  z-index: 5;
+}
+
+[data-ic="true"] .woozy-film-grain,
+[data-ic="true"] .woozy-halftone,
+[data-reduce-transparency="true"] .woozy-film-grain,
+[data-reduce-transparency="true"] .woozy-halftone {
+  display: none;
+}
+
+.woozy-picture-treated {
+  transition: filter var(--move-hover);
+  filter: var(--picture-blur, none);
+}
+
+[data-style-greyscale="true"] .woozy-picture-treated {
+  filter: var(--picture-blur, ) grayscale(1) contrast(1.35);
+}
+
+[data-style-duotone="true"] .woozy-picture-treated {
+  filter: var(--picture-blur, ) url(#woozy-duotone-filter);
+}
+
+/* Terminal & Amber CRT subtle phosphor scanlines & glow (off in Increase Contrast / Reduced Transparency; UX-051) */
+[data-style-crt="true"] .woozy-window-ground,
+[data-style-crt="true"] .woozy-crt-scanlines {
+  position: relative;
+}
+
+[data-style-crt="true"] .woozy-window-ground::after,
+[data-style-crt="true"] .woozy-crt-scanlines::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.14) 2px,
+    rgba(0, 0, 0, 0.14) 4px
+  );
+  pointer-events: none;
+  z-index: 10;
+}
+
+[data-style-crt="true"][data-ic="false"] .woozy-type-title,
+[data-style-crt="true"][data-ic="false"] .woozy-role-display,
+[data-style-crt="true"][data-ic="false"] .woozy-crt-glow {
+  text-shadow: 0 0 8px color-mix(in srgb, var(--ink-accent) 32%, transparent);
+}
+
+[data-style-crt="true"][data-ic="true"] .woozy-window-ground::after,
+[data-style-crt="true"][data-reduce-transparency="true"] .woozy-window-ground::after,
+[data-style-crt="true"][data-ic="true"] .woozy-crt-scanlines::after,
+[data-style-crt="true"][data-reduce-transparency="true"] .woozy-crt-scanlines::after {
+  display: none;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Elevations & Focus Rings & Button Press Scale                             */
+/* ------------------------------------------------------------------------- */
+
+.woozy-elevation-object {
+  background-color: var(--ink-raised);
+  border: var(--ink-box-edge-width) solid var(--ink-box-edge);
+  box-shadow: var(--shadow-object);
+}
+
+.woozy-elevation-floating {
+  background-color: var(--ink-raised);
+  border: var(--ink-box-edge-width) solid var(--ink-box-edge);
+  box-shadow: var(--shadow-floating);
+}
+
+.woozy-elevation-modal {
+  background-color: var(--ink-raised);
+  border: var(--ink-box-edge-width) solid var(--ink-box-edge);
+  box-shadow: var(--shadow-modal);
+}
+
+/* Keyboard focus ring: 2px accent ring (Classic/Riso/Neubrutal) or 1px ink outline (Noir/Editorial/Terminal/Swiss) */
+.woozy-focusable {
+  outline: none;
+}
+
+.woozy-focusable:focus-visible {
+  outline: var(--ink-focus-width, var(--stroke-ring)) solid var(--ink-focus-ring, var(--ink-accent));
+  outline-offset: 2px;
+}
+
+[data-style-focus="outline"] .woozy-focusable:focus-visible {
+  outline: var(--stroke-outline) solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+/* Tactile visual tile hover lift (SettingsVisualKit.swift:373) */
+.woozy-tile-hover {
+  transition:
+    transform var(--move-hover),
+    background-color var(--move-hover),
+    border-color var(--move-hover),
+    box-shadow var(--move-hover);
+}
+
+.woozy-tile-hover:hover:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(1.015);
+}
+
+/* Tactile keycap badge (SettingsShortcuts.swift:515-544) */
+.woozy-keycap-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 2.5px 6px;
+  border-radius: min(var(--radius-compact), 5px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-style-square="true"] .woozy-keycap-badge {
+  border-radius: 0px;
+}
+
+/* Hidden scrollbar helper (e.g. NavRail pinned projects) */
+.woozy-scroll-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.woozy-scroll-hidden::-webkit-scrollbar {
+  display: none;
+}
+
+/* Shared press scale (0.96) for buttons <= 36px tall; rows, cards, fields & switches never scale */
+.woozy-pressable {
+  transition:
+    background-color var(--move-hover),
+    border-color var(--move-hover),
+    color var(--move-hover),
+    opacity var(--move-hover),
+    transform var(--move-press);
+}
+
+.woozy-pressable:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(var(--press-scale));
+}
+
+.woozy-pressable:disabled,
+.woozy-pressable[aria-disabled="true"] {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+/* Row rule hairline under list rows when rowRules === true */
+[data-style-row-rules="true"] .woozy-row-ruled {
+  border-bottom: var(--ink-hairline) solid var(--ink-rule);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Animations (DESIGN.md:249-255, Components.swift:1211-1261)                */
+/* ------------------------------------------------------------------------- */
+
+@keyframes woozy-progress-pulse {
+  from {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0.3;
+  }
+}
+
+.woozy-progress-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  animation: woozy-progress-pulse 900ms ease-in-out infinite alternate;
+}
+
+@keyframes woozy-enter-view {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes woozy-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes woozy-enter-modal {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.woozy-animate-view {
+  animation: woozy-enter-view var(--move-spring) both;
+}
+
+.woozy-animate-toast {
+  transform-origin: bottom center;
+  animation: woozy-toast-in 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.woozy-animate-modal {
+  animation: woozy-enter-modal var(--move-snappy) both;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Reduced Motion & High Contrast Media Queries                              */
+/* ------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .woozy-progress-dot {
+    animation: none;
+    opacity: 0.9;
+  }
+  .woozy-pressable:active:not(:disabled),
+  .woozy-tile-hover:hover:not(:disabled) {
+    transform: none;
+  }
+  .woozy-animate-view,
+  .woozy-animate-toast,
+  .woozy-animate-modal {
+    animation: none;
+  }
+  * {
+    transition-duration: 120ms !important;
+  }
+}
+
+[data-reduce-motion="true"] .woozy-progress-dot {
+  animation: none;
+  opacity: 0.9;
+}
+
+[data-reduce-motion="true"] .woozy-pressable:active:not(:disabled),
+[data-reduce-motion="true"] .woozy-tile-hover:hover:not(:disabled) {
+  transform: none;
+}
+
+[data-reduce-motion="true"] .woozy-animate-view,
+[data-reduce-motion="true"] .woozy-animate-toast,
+[data-reduce-motion="true"] .woozy-animate-modal {
+  animation: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .woozy-sheet,
+  .woozy-sheet-fill {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-color: var(--ink-paper);
+  }
+  .woozy-liquid-glass {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-color: var(--ink-raised);
+  }
+  .woozy-film-grain,
+  .woozy-halftone {
+    display: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --stroke-edge: 1px;
+  }
+}
+
+/* Windows High Contrast (Forced Colors) crisp system focus & borders */
+@media (forced-colors: active) {
+  .woozy-focusable:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  .woozy-sheet,
+  .woozy-elevation-object,
+  .woozy-elevation-floating,
+  .woozy-elevation-modal {
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Clean Windows Custom Scrollbars                                           */
+/* ------------------------------------------------------------------------- */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-rule) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--ink-rule);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ink-secondary);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}

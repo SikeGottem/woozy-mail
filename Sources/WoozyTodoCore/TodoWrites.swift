@@ -306,7 +306,7 @@ extension TodoDatabase {
                 try setSection(connection, taskID: taskID, status: row.status ?? "todo", from: "today", to: toSection ?? "this_week")
             }
             if toSection == nil, (dueDays(row.due, now: now) ?? 1) <= 0 {
-                try writeKeptOut(connection, taskID: taskID, status: row.status ?? "todo")
+                try writeKeptOut(connection, taskID: taskID, status: row.status ?? "todo", at: now)
             }
         }
     }
@@ -321,9 +321,10 @@ extension TodoDatabase {
         }
     }
 
-    private func writeKeptOut(_ connection: SQLiteConnection, taskID: Int64, status: String) throws {
+    private func writeKeptOut(_ connection: SQLiteConnection, taskID: Int64, status: String, at now: Date? = nil) throws {
         try writeLog(connection, taskID: taskID, action: Self.keptOutAction, from: status, to: status,
-                     note: "Kept out of Today for the day, from the Woozy Todo panel by explicit user action.")
+                     note: "Kept out of Today for the day, from the Woozy Todo panel by explicit user action.",
+                     createdAt: now)
     }
 
     // MARK: Suggestions
@@ -432,11 +433,19 @@ extension TodoDatabase {
     }
 
     func writeLog(_ connection: SQLiteConnection, taskID: Int64, action: String, from: String?, to: String?,
-                          note: String) throws {
-        try connection.run(
-            "INSERT INTO task_logs (task_id, action, from_status, to_status, note) VALUES (?, ?, ?, ?, ?)",
-            [.int(taskID), .text(action), SQLValue(from), SQLValue(to), .text(note)]
-        )
+                          note: String, createdAt: Date? = nil) throws {
+        if let createdAt {
+            let formatter = Formatters.date("yyyy-MM-dd HH:mm:ss", locale: "en_US_POSIX", timeZone: TimeZone(identifier: "UTC"), gregorian: false)
+            try connection.run(
+                "INSERT INTO task_logs (task_id, action, from_status, to_status, note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                [.int(taskID), .text(action), SQLValue(from), SQLValue(to), .text(note), .text(formatter.string(from: createdAt))]
+            )
+        } else {
+            try connection.run(
+                "INSERT INTO task_logs (task_id, action, from_status, to_status, note) VALUES (?, ?, ?, ?, ?)",
+                [.int(taskID), .text(action), SQLValue(from), SQLValue(to), .text(note)]
+            )
+        }
     }
 }
 

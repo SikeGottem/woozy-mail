@@ -1,5 +1,8 @@
 // The small HTTP seam the Outlook code talks through, so tests can hand back canned Microsoft responses; the live one is URLSession.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import WoozyMailCore
 
 public struct HTTPRequest: Hashable, Sendable {
@@ -41,13 +44,20 @@ public protocol HTTPSending: Sendable {
 }
 
 /// Blocks cross-origin or non-HTTPS redirects so OAuth Bearer tokens can never leak to third-party hosts.
-private final class SameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let from = task.originalRequest?.url, let to = request.url,
+final class SameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static func isAllowedRedirect(from: URL?, to: URL?) -> Bool {
+        guard let from, let to,
               to.scheme?.lowercased() == "https",
               to.host?.lowercased() == from.host?.lowercased(),
               to.port == from.port else {
+            return false
+        }
+        return true
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard Self.isAllowedRedirect(from: task.originalRequest?.url, to: request.url) else {
             completionHandler(nil)
             return
         }
@@ -63,9 +73,14 @@ public struct URLSessionHTTP: HTTPSending {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = max(timeout * 4, 120)
-        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
         config.urlCache = nil
+        #if !canImport(FoundationNetworking)
+        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        #endif
         session = URLSession(configuration: config, delegate: SameOriginRedirectGuard(), delegateQueue: nil)
     }
 
@@ -77,7 +92,13 @@ public struct URLSessionHTTP: HTTPSending {
         let data: Data
         let response: URLResponse
         do {
+            #if canImport(FoundationNetworking)
+            (data, response) = try await sendTask(urlRequest)
+            #else
             (data, response) = try await session.data(for: urlRequest)
+            #endif
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             // A timeout or a connection lost part-way can come after Microsoft took the request.
             let partWay = (error as? URLError).map { [.timedOut, .networkConnectionLost].contains($0.code) } ?? false
@@ -90,6 +111,87 @@ public struct URLSessionHTTP: HTTPSending {
         }
         return HTTPResponse(status: http.statusCode, headers: headers, body: data)
     }
+
+    #if canImport(FoundationNetworking)
+    /// Bridges `URLSession.dataTask(with:completionHandler:)` to async/await on platforms where `FoundationNetworking`
+    /// lacks the native `async` `data(for:)` API, preserving task cancellation and single-resume guarantees.
+    private func sendTask(_ urlRequest: URLRequest) async throws -> (Data, URLResponse) {
+        final class State: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+            private var task: URLSessionDataTask?
+            private var finished = false
+            private var early: Result<(Data, URLResponse), Error>?
+
+            func start(task: URLSessionDataTask, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+                let immediate: Result<(Data, URLResponse), Error>? = lock.withLock {
+                    if let early { return early }
+                    if Task.isCancelled {
+                        finished = true
+                        return .failure(CancellationError())
+                    }
+                    self.task = task
+                    self.continuation = continuation
+                    return nil
+                }
+                if let immediate {
+                    task.cancel()
+                    continuation.resume(with: immediate)
+                } else {
+                    task.resume()
+                }
+            }
+
+            func finish(_ result: Result<(Data, URLResponse), Error>) {
+                let waiting: CheckedContinuation<(Data, URLResponse), Error>? = lock.withLock {
+                    guard !finished else { return nil }
+                    finished = true
+                    let c = continuation
+                    continuation = nil
+                    task = nil
+                    if c == nil { early = result }
+                    return c
+                }
+                waiting?.resume(with: result)
+            }
+
+            func cancel() {
+                let (waiting, active): (CheckedContinuation<(Data, URLResponse), Error>?, URLSessionDataTask?) = lock.withLock {
+                    guard !finished else { return (nil, nil) }
+                    finished = true
+                    let c = continuation
+                    let t = task
+                    continuation = nil
+                    task = nil
+                    if c == nil { early = .failure(CancellationError()) }
+                    return (c, t)
+                }
+                active?.cancel()
+                waiting?.resume(throwing: CancellationError())
+            }
+        }
+
+        let state = State()
+        let task = session.dataTask(with: urlRequest) { data, response, error in
+            if let error {
+                state.finish(.failure(error))
+                return
+            }
+            guard let response else {
+                state.finish(.failure(URLError(.badServerResponse)))
+                return
+            }
+            state.finish(.success((data ?? Data(), response)))
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.start(task: task, continuation: continuation)
+            }
+        } onCancel: {
+            state.cancel()
+        }
+    }
+    #endif
 }
 
 /// Builds URLs whose query values are strictly percent-encoded. URLComponents leaves `+` alone, which servers read as a space,

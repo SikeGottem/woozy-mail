@@ -32,8 +32,8 @@ public struct IMAPProvider: MailProvider {
     static let sentWindow = 150
     static let batchSize = 12
 
-    /// The app's provider: the system trust store, the Keychain password, nothing else.
-    public init(settings: IMAPAccountSettings, passwords: PasswordStore = KeychainPasswordStore()) {
+    /// The app's provider: the system trust store, the platform password store, nothing else.
+    public init(settings: IMAPAccountSettings, passwords: PasswordStore = PlatformPasswordStore()) {
         self.init(settings: settings, passwords: passwords, trust: .system)
     }
 
@@ -415,7 +415,7 @@ public struct IMAPProvider: MailProvider {
         guard file.standardizedFileURL.deletingLastPathComponent() == folder.standardizedFileURL else {
             throw MailError("Couldn't save the file safely.")
         }
-        if FileManager.default.fileExists(atPath: file.path) { return file }
+        if FileManager.default.fileExists(atPath: file.nativeFilePath) { return file }
         let data: Data = try await mapped("get the file") {
             try await session.perform(userInitiated: true) { client in
                 let info = try await client.open(ref.location.mailbox, readOnly: true)
@@ -447,18 +447,50 @@ public struct IMAPProvider: MailProvider {
         let temp = folder.appendingPathComponent(".\(UUID().uuidString).part")
         defer { try? FileManager.default.removeItem(at: temp) }
         do {
+            #if os(Windows)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: temp)
+            #else
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             guard FileManager.default.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
                 throw MailError("Couldn't save the file safely.")
             }
+            #endif
             // Marked as downloaded before moving into the cache, so no un-quarantined file ever lands at `file`.
             try Quarantine.mark(temp)
+            #if os(Windows)
+            if !FileManager.default.fileExists(atPath: file.nativeFilePath) {
+                let retryDelaysMs: [UInt64] = [10, 25, 50]
+                var lastError: Error?
+                var published = false
+                for attempt in 0...retryDelaysMs.count {
+                    do {
+                        try FileManager.default.moveItem(at: temp, to: file)
+                        if FileManager.default.fileExists(atPath: file.nativeFilePath) {
+                            published = true
+                            break
+                        }
+                    } catch {
+                        if FileManager.default.fileExists(atPath: file.nativeFilePath) {
+                            published = true
+                            break
+                        }
+                        lastError = error
+                        if attempt < retryDelaysMs.count {
+                            try? await Task.sleep(for: .milliseconds(retryDelaysMs[attempt]))
+                        }
+                    }
+                }
+                if !published, let lastError { throw lastError }
+            }
+            #else
             do {
                 try FileManager.default.linkItem(at: temp, to: file)
             } catch CocoaError.fileWriteFileExists {
                 if FileManager.default.fileExists(atPath: file.path) { return file }
                 throw MailError("Couldn't save the file safely.")
             }
+            #endif
         } catch {
             throw MailError("Couldn't save the file: \(error.localizedDescription)")
         }
@@ -652,7 +684,11 @@ public struct IMAPProvider: MailProvider {
         let sentCopy = message.bcc.isEmpty ? bytes : message.bytes(includingBcc: true)
         let stored: String?
         do { stored = try passwords.password(for: settings.email) } catch {
+            #if os(Windows)
+            throw SendFailure.notSent("Couldn't read the password for \(settings.email) from Windows Credential Manager.")
+            #else
             throw SendFailure.notSent("Couldn't read the password for \(settings.email) from the Keychain.")
+            #endif
         }
         guard let stored, !stored.isEmpty else {
             throw SendFailure.notSent("There's no password saved for \(settings.email). Add the account again in Mail Accounts.")

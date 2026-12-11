@@ -22,7 +22,7 @@ public struct AccountsCalendarSource: CalendarSource {
 
     /// The live one: gog for each account, resolving `gog` once and sharing one concurrency limiter.
     public init(accounts: [String]) {
-        let gogPath = Tool.find("gog")
+        let gogPath = GogCalendarLocator.findGog()
         let limiter = CalendarConcurrencyLimiter(limit: Self.maxConcurrentFetches)
         self.init(accounts: accounts, limiter: limiter) {
             GogCalendarSource(accountEmail: $0, gogPath: gogPath, readLimiter: limiter)

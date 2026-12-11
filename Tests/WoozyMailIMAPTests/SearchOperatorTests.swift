@@ -1,4 +1,5 @@
 // Checks IMAP search with Gmail-style operators: the SEARCH keys and mailboxes built from a parsed search, and searches run end to end against the fake server.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Testing
 import WoozyMailCore
@@ -96,3 +97,4 @@ struct SearchKeyTests {
         #expect(h.imapSync { $0.searches }.isEmpty)
     }
 }
+#endif

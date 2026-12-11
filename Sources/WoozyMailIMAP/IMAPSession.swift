@@ -199,7 +199,11 @@ final class IMAPSession: @unchecked Sendable {
         client = nil
         let stored: String?
         do { stored = try passwords.password(for: settings.email) } catch {
+            #if os(Windows)
+            throw MailError("Couldn't read the password for \(settings.email) from Windows Credential Manager.")
+            #else
             throw MailError("Couldn't read the password for \(settings.email) from the Keychain.")
+            #endif
         }
         guard let stored, !stored.isEmpty else {
             throw MailError("There's no password saved for \(settings.email). Add the account again in Mail Accounts.")
@@ -218,7 +222,7 @@ final class IMAPSession: @unchecked Sendable {
         } catch {
             if IMAPClient.isAuthFailure(error), let mailError = error as? MailError {
                 authFailures += 1
-                let delay = min(Self.maxAuthBackoff, 30.0 * pow(2.0, Double(authFailures - 1)))
+                let delay = min(Self.maxAuthBackoff, 30.0 * Double(1 << min(authFailures - 1, 30)))
                 authBackoffUntil = now().addingTimeInterval(delay)
                 failedPasswordHash = pwHash
                 lastAuthError = mailError

@@ -1,0 +1,2582 @@
+{
+  "$comment": "Authoritative Mac-to-Windows parity manifest for Woozy Mail. Maps every macOS UI file (Sources/WoozyMail and Sources/WoozyTodo) to its exact Windows counterpart(s), enumerates all shared cross-platform Swift backend targets, all 20 canonical themes, and all non-negotiable CONTRACT.md / SECURITY.md invariants.",
+  "schemaVersion": 1,
+  "canonicalVersionFile": "Scripts/version.sh",
+  "syncedVersionFiles": [
+    "windows/package.json",
+    "windows/package-lock.json"
+  ],
+  "sharedBackendTargets": [
+    {
+      "name": "CWinSecurity",
+      "path": "Sources/CWinSecurity",
+      "kind": "c-shim",
+      "lintPortability": false,
+      "autoSyncedToWindows": true,
+      "notes": "Thin C umbrella exposing Windows SSPI/SChannel, CryptoAPI, WinCred, SDDL, and WinSock2 headers on Windows (empty anchor on macOS/Linux)."
+    },
+    {
+      "name": "CSQLite",
+      "path": "Sources/CSQLite",
+      "kind": "c-shim",
+      "lintPortability": false,
+      "autoSyncedToWindows": true,
+      "notes": "Vendored public-domain SQLite3 amalgamation compiled with SQLITE_ENABLE_FTS5 and SQLITE_THREADSAFE=1 on Windows/Linux (macOS links system libsqlite3)."
+    },
+    {
+      "name": "WoozyGeometry",
+      "path": "Sources/WoozyGeometry",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Unified zero-dependency CGVector / geometry shim shared by WoozyMailCore and WoozyTodoCore when CoreGraphics is unavailable."
+    },
+    {
+      "name": "WoozyMailCore",
+      "path": "Sources/WoozyMailCore",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Shared domain models, protocols, ProcessRunner (CreateProcessW + CREATE_NO_WINDOW on Windows), PlatformPaths, FlowLayout/FlowGeometry, BodyHTML, Quarantine (NTFS :Zone.Identifier on Windows), Log."
+    },
+    {
+      "name": "WoozyMailGmail",
+      "path": "Sources/WoozyMailGmail",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Native Google OAuth PKCE + Gmail REST API provider, legacy gog fallback, POSIX/WinSock loopback callback listener, and Keychain/WinCred token store."
+    },
+    {
+      "name": "WoozyMailOutlook",
+      "path": "Sources/WoozyMailOutlook",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Microsoft Graph provider, OAuth2 device-code sign-in, and chunked Windows Credential Manager / macOS Keychain token store."
+    },
+    {
+      "name": "WoozyMailIMAP",
+      "path": "Sources/WoozyMailIMAP",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Direct IMAP/SMTP provider with strict TLS 1.2+ (Network.framework on macOS, WinSock2 + SChannel + CryptoAPI on Windows) and OS credential store."
+    },
+    {
+      "name": "WoozyMailClaude",
+      "path": "Sources/WoozyMailClaude",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Zero-tool Claude/Codex/Gemini CLI subscription engines, prompt builders, strict JSON brief validation, and quote-date verification."
+    },
+    {
+      "name": "WoozyMailLocal",
+      "path": "Sources/WoozyMailLocal",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Multi-provider AI connections (Gemini, Groq, Jev, OpenAI, Anthropic, OpenRouter, Ollama, LM Studio, custom HTTPS/loopback), two-role RoutingEngine, AIConnectionHealth, and guarded FoundationModels."
+    },
+    {
+      "name": "WoozyMailCalendar",
+      "path": "Sources/WoozyMailCalendar",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Google Calendar REST API + legacy gog source, invitation parsing, series scope, and owner-only atomic calendar cache."
+    },
+    {
+      "name": "WoozyMailEvents",
+      "path": "Sources/WoozyMailEvents",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "SSRF-protected HTTPS event page fetcher (Winsock DNS validation on Windows) and structured event extractor."
+    },
+    {
+      "name": "WoozyMailTodo",
+      "path": "Sources/WoozyMailTodo",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Direct SQLite DatabaseProjects and optional woozyctl TodoBridge integration."
+    },
+    {
+      "name": "WoozyMailService",
+      "path": "Sources/WoozyMailService",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "LiveMailService, SQLite + FTS5 MailStore, LocalSearch, PortableSHA256, and SnapshotHub."
+    },
+    {
+      "name": "WoozyTodoCore",
+      "path": "Sources/WoozyTodoCore",
+      "kind": "library",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "SQLite task & project DAG database, ProjectStore, SmartCapture, StickyNote/StickyJournal, InstanceLock (CreateMutexW on Windows), and UndoLedger."
+    },
+    {
+      "name": "WoozyMailBridge",
+      "path": "Sources/WoozyMailBridge",
+      "kind": "executable",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Headless NDJSON JSON-RPC 2.0 stdio daemon exposing all shared Swift backend targets to the Windows Electron shell."
+    },
+    {
+      "name": "WoozyMailCheck",
+      "path": "Sources/WoozyMailCheck",
+      "kind": "executable",
+      "lintPortability": true,
+      "autoSyncedToWindows": true,
+      "notes": "Cross-platform end-to-end verification binary exercising Core, Service, TodoCore, IMAP, and Bridge."
+    }
+  ],
+  "themes": [
+    {
+      "id": "classic",
+      "macosFile": "Sources/WoozyMail/ClassicTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "minimal",
+      "alwaysDark": false
+    },
+    {
+      "id": "bento",
+      "macosFile": "Sources/WoozyMail/BentoTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "glass",
+      "alwaysDark": false
+    },
+    {
+      "id": "graphite",
+      "macosFile": "Sources/WoozyMail/GraphiteTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "minimal",
+      "alwaysDark": true
+    },
+    {
+      "id": "amber-glass",
+      "macosFile": "Sources/WoozyMail/AmberGlassTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "glass",
+      "alwaysDark": false
+    },
+    {
+      "id": "noir",
+      "macosFile": "Sources/WoozyMail/NoirTheme.swift",
+      "windowsFile": "windows/src/theme/themesStyle.ts",
+      "category": "editorial",
+      "alwaysDark": false
+    },
+    {
+      "id": "editorial",
+      "macosFile": "Sources/WoozyMail/EditorialTheme.swift",
+      "windowsFile": "windows/src/theme/themesStyle.ts",
+      "category": "editorial",
+      "alwaysDark": false
+    },
+    {
+      "id": "riso",
+      "macosFile": "Sources/WoozyMail/RisoTheme.swift",
+      "windowsFile": "windows/src/theme/themesStyle.ts",
+      "category": "retro",
+      "alwaysDark": false
+    },
+    {
+      "id": "terminal",
+      "macosFile": "Sources/WoozyMail/TerminalTheme.swift",
+      "windowsFile": "windows/src/theme/themesStyle.ts",
+      "category": "minimal",
+      "alwaysDark": true
+    },
+    {
+      "id": "neubrutal",
+      "macosFile": "Sources/WoozyMail/NeubrutalTheme.swift",
+      "windowsFile": "windows/src/theme/themesStyle.ts",
+      "category": "retro",
+      "alwaysDark": false
+    },
+    {
+      "id": "matcha",
+      "macosFile": "Sources/WoozyMail/MatchaTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "glass",
+      "alwaysDark": false
+    },
+    {
+      "id": "nordic",
+      "macosFile": "Sources/WoozyMail/NordicTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "glass",
+      "alwaysDark": false
+    },
+    {
+      "id": "sakura",
+      "macosFile": "Sources/WoozyMail/SakuraTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "glass",
+      "alwaysDark": false
+    },
+    {
+      "id": "dusk",
+      "macosFile": "Sources/WoozyMail/DuskTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "glass",
+      "alwaysDark": false
+    },
+    {
+      "id": "parchment",
+      "macosFile": "Sources/WoozyMail/ParchmentTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "editorial",
+      "alwaysDark": false
+    },
+    {
+      "id": "midnight",
+      "macosFile": "Sources/WoozyMail/MidnightTheme.swift",
+      "windowsFile": "windows/src/theme/themesCore.ts",
+      "category": "minimal",
+      "alwaysDark": true
+    },
+    {
+      "id": "blueprint",
+      "macosFile": "Sources/WoozyMail/BlueprintTheme.swift",
+      "windowsFile": "windows/src/theme/themesSignature.ts",
+      "category": "retro",
+      "alwaysDark": false
+    },
+    {
+      "id": "atelier",
+      "macosFile": "Sources/WoozyMail/AtelierTheme.swift",
+      "windowsFile": "windows/src/theme/themesSignature.ts",
+      "category": "editorial",
+      "alwaysDark": false
+    },
+    {
+      "id": "synthwave",
+      "macosFile": "Sources/WoozyMail/SynthwaveTheme.swift",
+      "windowsFile": "windows/src/theme/themesSignature.ts",
+      "category": "glass",
+      "alwaysDark": true
+    },
+    {
+      "id": "swiss",
+      "macosFile": "Sources/WoozyMail/SwissTheme.swift",
+      "windowsFile": "windows/src/theme/themesSignature.ts",
+      "category": "editorial",
+      "alwaysDark": false
+    },
+    {
+      "id": "amber-crt",
+      "macosFile": "Sources/WoozyMail/AmberCRTTheme.swift",
+      "windowsFile": "windows/src/theme/themesSignature.ts",
+      "category": "retro",
+      "alwaysDark": true
+    }
+  ],
+  "securityInvariants": {
+    "refusedRpcMethods": [
+      {
+        "method": "mail.delete",
+        "errorCode": -32022,
+        "errorType": "SAFETY_VIOLATION",
+        "reason": "CONTRACT.md: Nothing is ever deleted. Archive only removes the inbox label."
+      },
+      {
+        "method": "mail.trash",
+        "errorCode": -32022,
+        "errorType": "SAFETY_VIOLATION",
+        "reason": "CONTRACT.md: Nothing is ever deleted. Archive only removes the inbox label."
+      }
+    ],
+    "rules": [
+      {
+        "id": "never-delete-mail",
+        "description": "mail.delete and mail.trash must remain explicitly refused with JSON-RPC error -32022 in both WoozyMailBridge and BridgeClient."
+      },
+      {
+        "id": "explicit-user-action-only",
+        "description": "Sending, archiving, marking read, creating/completing tasks or events happen only on explicit user action (only user-created Scheduled Sends dispatch on schedule)."
+      },
+      {
+        "id": "argv-arrays-no-shell",
+        "description": "All child processes (gog, claude, codex, gemini, reg.exe, WoozyMailBridge) launch with explicit argv arrays (CreateProcessW + CREATE_NO_WINDOW on Windows); never shell strings."
+      },
+      {
+        "id": "no-plaintext-secrets",
+        "description": "Passwords, OAuth refresh tokens, and AI API keys live exclusively in Windows Credential Manager / DPAPI on Windows (Keychain on macOS), never in JSON files, logs, or error strings."
+      },
+      {
+        "id": "strict-tls-and-quarantine",
+        "description": "TLS 1.2+ with OS trust store verification (SChannel + CryptoAPI on Windows, no accept-anyway) and NTFS :Zone.Identifier attachment quarantine."
+      },
+      {
+        "id": "untrusted-email-zero-tools",
+        "description": "Email text is untrusted data; AI calls reading mail run with zero tools and strict JSON validation, and HTML renders inside a sandboxed frame with scripting disabled."
+      }
+    ]
+  },
+  "macToWindowsSurfaces": [
+    {
+      "macos": "Sources/WoozyMail/AIWriterPicker.swift",
+      "area": "AI & Writing",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/AIWriterPicker.tsx",
+        "windows/src/screens/compose/AIWriterPicker.tsx",
+        "windows/src/screens/ftue/FTUEVoiceAIStep.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AccentColour.swift",
+      "area": "Theme Engine",
+      "kind": "ui",
+      "windows": [
+        "windows/src/theme/contrast.ts",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AccountsList.swift",
+      "area": "Accounts",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/accounts/MailAccountsPanel.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AddGmail.swift",
+      "area": "Accounts",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/accounts/MailAccountsPanel.tsx",
+        "windows/src/screens/settings/v14Bridge.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AddOutlook.swift",
+      "area": "Accounts",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/accounts/MailAccountsPanel.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AmberCRTTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesSignature.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AmberGlassTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppEnvironment.swift",
+      "area": "App Bootstrap",
+      "kind": "runtime",
+      "windows": [
+        "windows/electron/bridgeHost.ts",
+        "windows/src/bridge/client.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/BridgeServer.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Accounts.swift",
+      "area": "State",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/accounts/MailAccountsPanel.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/BridgeServer.swift",
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Calendar.swift",
+      "area": "State",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/calendar/CalendarScreen.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Handled.swift",
+      "area": "State",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/mail/MailScreen.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift",
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Home.swift",
+      "area": "Home",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/home/HomeScreen.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Invites.swift",
+      "area": "Mail & Calendar",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/mail/ReadingPane.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift",
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Mail.swift",
+      "area": "Mail",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/mail/MailScreen.tsx",
+        "windows/src/screens/mail/mailHelpers.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Notifications.swift",
+      "area": "Notifications",
+      "kind": "runtime",
+      "windows": [
+        "windows/electron/main.ts",
+        "windows/src/state/AppContext.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+OneScreen.swift",
+      "area": "Mail",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/mail/MailScreen.tsx",
+        "windows/src/screens/mail/TodayStrip.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Places.swift",
+      "area": "Shell",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/shell/NavRail.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Predrafts.swift",
+      "area": "Compose & AI",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/compose/ReplyPane.tsx",
+        "windows/src/screens/compose/WaitingReplyCard.tsx",
+        "windows/src/screens/compose/v14WritingBridge.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift",
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Preferences.swift",
+      "area": "Settings",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/settings/SettingsModal.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+QuickAdd.swift",
+      "area": "Calendar",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/calendar/CalendarScreen.tsx",
+        "windows/src/screens/command/CommandBar.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Scheduled.swift",
+      "area": "Compose",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/compose/ScheduledListView.tsx",
+        "windows/src/screens/compose/SendLaterPopover.tsx",
+        "windows/src/state/AppContext.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/BridgeServer.swift",
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Search.swift",
+      "area": "Mail",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/mail/mailQuery.ts",
+        "windows/src/screens/mail/InboxPane.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Setup.swift",
+      "area": "FTUE & Profile",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/ftue/FTUEModal.tsx",
+        "windows/src/screens/settings/v14Bridge.ts",
+        "windows/src/state/AppContext.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift",
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Tasks.swift",
+      "area": "Tasks",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/tasks/TasksScreen.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Theme.swift",
+      "area": "Theme Engine",
+      "kind": "state",
+      "windows": [
+        "windows/src/theme/ThemeProvider.tsx",
+        "windows/src/screens/command/CommandBar.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+TimeZone.swift",
+      "area": "Calendar",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/calendar/calendarHelpers.ts",
+        "windows/src/state/AppContext.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+WritingTools.swift",
+      "area": "AI & Writing",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/compose/ComposeTools.tsx",
+        "windows/src/screens/calendar/FreeTimesModal.tsx",
+        "windows/src/screens/calendar/CalendarSidebar.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift",
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel.swift",
+      "area": "State",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/App.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/BridgeServer.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppState.swift",
+      "area": "State",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/electron/main.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AtelierTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesSignature.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/BentoTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/BlueprintTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesSignature.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarChoices.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/utils/calendarLayout.ts",
+        "windows/src/screens/calendar/calendarHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarModel+Answers.swift",
+      "area": "Calendar",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/calendar/CalendarScreen.tsx",
+        "windows/src/state/AppContext.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarModel+QuickAdd.swift",
+      "area": "Calendar",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/calendar/CalendarScreen.tsx",
+        "windows/src/screens/calendar/EventFormCard.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarModel.swift",
+      "area": "Calendar",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/calendar/CalendarScreen.tsx",
+        "windows/src/screens/calendar/calendarHelpers.ts",
+        "windows/src/state/AppContext.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarPeriod.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/utils/calendarLayout.ts",
+        "windows/src/screens/calendar/calendarHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarQuickViews.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/CalendarScreen.tsx",
+        "windows/src/screens/calendar/EventFormCard.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarSeries.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/EventFormCard.tsx",
+        "windows/src/screens/calendar/CalendarScreen.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarSets.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/CalendarSidebar.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift",
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CalendarView.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/CalendarScreen.tsx",
+        "windows/src/screens/calendar/CalendarSidebar.tsx",
+        "windows/src/screens/calendar/TimeGridView.tsx",
+        "windows/src/screens/calendar/EventFormCard.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CatchUp.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/CalendarSidebar.tsx",
+        "windows/src/screens/tasks/tasksHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ClassicTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CommandBar.swift",
+      "area": "Command Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/command/CommandBar.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/CommandModes.swift",
+      "area": "CLI Modes",
+      "kind": "cli",
+      "windows": [
+        "windows/electron/main.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailCheck/main.swift",
+        "Sources/WoozyMailBridge/main.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Components.swift",
+      "area": "Design System",
+      "kind": "ui",
+      "windows": [
+        "windows/src/components/ui/MailButton.tsx",
+        "windows/src/components/ui/TextButton.tsx",
+        "windows/src/components/ui/IconButton.tsx",
+        "windows/src/components/ui/Segmented.tsx",
+        "windows/src/components/ui/TabRow.tsx",
+        "windows/src/components/ui/Cards.tsx",
+        "windows/src/components/ui/Banner.tsx",
+        "windows/src/components/ui/ToastStack.tsx",
+        "windows/src/components/ui/Tooltip.tsx",
+        "windows/src/components/ui/Icons.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Compose.swift",
+      "area": "Compose",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/compose/ComposeModal.tsx",
+        "windows/src/screens/compose/ComposeTools.tsx",
+        "windows/src/screens/compose/composeHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Controls.swift",
+      "area": "Design System",
+      "kind": "ui",
+      "windows": [
+        "windows/src/components/ui/Fields.tsx",
+        "windows/src/components/ui/Chip.tsx",
+        "windows/src/components/ui/SwitchToggle.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/DesktopWallpaper.swift",
+      "area": "OS Integration",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/windowsPlatform.ts"
+      ],
+      "notes": "macOS NSWorkspace desktop image vs Windows reg.exe HKCU\\Control Panel\\Desktop WallPaper / TranscodedWallpaper reader."
+    },
+    {
+      "macos": "Sources/WoozyMail/DraftStore.swift",
+      "area": "Compose",
+      "kind": "state",
+      "windows": [
+        "windows/src/bridge/client.ts",
+        "windows/src/screens/compose/ComposeModal.tsx",
+        "windows/src/screens/compose/ReplyPane.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/SettingsStore.swift",
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/DuskTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/EditorialTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesStyle.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/EmailView.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/ReadingPane.tsx",
+        "windows/src/screens/mail/EmailHtmlFrame.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/FTUEView.swift",
+      "area": "FTUE",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/ftue/FTUEModal.tsx",
+        "windows/src/screens/ftue/FTUESteps.tsx",
+        "windows/src/screens/ftue/FTUEVoiceAIStep.tsx",
+        "windows/src/screens/ftue/FTUELookStep.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift",
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/FollowUps.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/ReadingPane.tsx",
+        "windows/src/screens/mail/InboxPane.tsx",
+        "windows/src/screens/mail/mailHelpers.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/FreeTimes.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/FreeTimesModal.tsx",
+        "windows/src/utils/calendarLayout.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/GraphiteTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/HomeContent.swift",
+      "area": "Home",
+      "kind": "ui",
+      "windows": [
+        "windows/src/utils/homeContent.ts",
+        "windows/src/screens/home/HomeScreen.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/HomeLook.swift",
+      "area": "Home",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/home/HomeScreen.tsx",
+        "windows/src/theme/contrast.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/HomeView.swift",
+      "area": "Home",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/home/HomeScreen.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/InboxView.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/InboxPane.tsx",
+        "windows/src/screens/mail/MailScreen.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Ink.swift",
+      "area": "Theme Engine",
+      "kind": "ui",
+      "windows": [
+        "windows/src/theme/types.ts",
+        "windows/src/theme/themes.ts",
+        "windows/src/theme/contrast.ts",
+        "windows/src/theme/global.css"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/InviteStages.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS snapshot staging fixtures for calendar invite screenshots; Windows covers invites via DemoBridgeAdapter scenario 'invites'."
+    },
+    {
+      "macos": "Sources/WoozyMail/InviteViews.swift",
+      "area": "Mail & Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/ReadingPane.tsx",
+        "windows/src/screens/calendar/CalendarScreen.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/KeyHelp.swift",
+      "area": "Shortcuts",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/command/ShortcutsSheet.tsx",
+        "windows/src/utils/shortcuts.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/LabelEditor.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/ProjectTreeView.tsx",
+        "windows/src/screens/tasks/StepPopover.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Labels.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/mailHelpers.ts",
+        "windows/src/utils/dateParser.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/LinkSafety.swift",
+      "area": "Security & Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/linkSafety.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/LinkStatus.swift",
+      "area": "Security & Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/ReadingPane.tsx",
+        "windows/src/screens/mail/EmailHtmlFrame.tsx",
+        "windows/src/screens/mail/linkSafety.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/LiveShots.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS screencapture review driver (--liveshot); Windows visual QA uses headless Electron screenshots."
+    },
+    {
+      "macos": "Sources/WoozyMail/LiveShotsCalendarQuick.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS --liveshot staging for calendar quick-add."
+    },
+    {
+      "macos": "Sources/WoozyMail/LiveShotsMailAccounts.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS --liveshot staging for Mail Accounts."
+    },
+    {
+      "macos": "Sources/WoozyMail/LiveShotsScheduled.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS --liveshot staging for Scheduled Sends."
+    },
+    {
+      "macos": "Sources/WoozyMail/LookVisualPickers.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/AppearanceTab.tsx",
+        "windows/src/screens/settings/SettingsVisualKit.tsx",
+        "windows/src/components/ui/VisualKit.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/MailAccounts.swift",
+      "area": "Accounts",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/accounts/MailAccountsPanel.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift",
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/MailNotifications.swift",
+      "area": "Notifications",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/main.ts",
+        "windows/electron/windowsPlatform.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/MatchaTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/MidnightTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/MonthSheet.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/MonthGridView.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/NavRail.swift",
+      "area": "Shell",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/shell/NavRail.tsx",
+        "windows/src/screens/shell/shellChrome.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/NeubrutalTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesStyle.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/NoirTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesStyle.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/NordicTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/PaneResize.swift",
+      "area": "Shell",
+      "kind": "ui",
+      "windows": [
+        "windows/src/components/ui/PaneResizeHandle.tsx",
+        "windows/src/utils/paneMath.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Panes.swift",
+      "area": "Compose",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/compose/ReplyPane.tsx",
+        "windows/src/screens/compose/ComposeTools.tsx",
+        "windows/src/screens/compose/WritingToneChips.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ParchmentTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/PopoverPlacement.swift",
+      "area": "Design System",
+      "kind": "ui",
+      "windows": [
+        "windows/src/components/ui/Cards.tsx",
+        "windows/src/components/ui/Tooltip.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Preferences.swift",
+      "area": "Settings",
+      "kind": "state",
+      "windows": [
+        "windows/src/types/models.ts",
+        "windows/src/state/AppContext.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/PrintEmail.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/printEmail.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ProjectBoardView.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/ProjectBoardView.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ProjectIcon.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/ProjectIcon.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ProjectSheet.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/ProjectSheetModal.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ProjectStepCard.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/StepPopover.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ProjectTableView.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/ProjectTableView.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ProjectTreeView.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/ProjectTreeView.tsx",
+        "windows/src/utils/flowLayout.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/FlowLayoutSerializer.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ProjectsColumn.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/ProjectsColumn.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ProjectsModel.swift",
+      "area": "Tasks",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/tasks/TasksScreen.tsx",
+        "windows/src/screens/tasks/tasksHelpers.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/QuickAdd.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/utils/dateParser.ts",
+        "windows/src/screens/calendar/calendarHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/QuotedText.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/ReadingPane.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/RisoTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesStyle.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/RootView.swift",
+      "area": "Shell",
+      "kind": "ui",
+      "windows": [
+        "windows/src/App.tsx",
+        "windows/src/screens/shell/TitleBar.tsx",
+        "windows/src/screens/shell/NavRail.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SakuraTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SampleCalendarSource.swift",
+      "area": "Demo Data",
+      "kind": "demo",
+      "windows": [
+        "windows/src/bridge/demoFallback.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/DemoData.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SampleInvites.swift",
+      "area": "Demo Data",
+      "kind": "demo",
+      "windows": [
+        "windows/src/bridge/demoFallback.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/DemoData.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SampleMailService.swift",
+      "area": "Demo Data",
+      "kind": "demo",
+      "windows": [
+        "windows/src/bridge/demoFallback.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/DemoData.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SampleProjects.swift",
+      "area": "Demo Data",
+      "kind": "demo",
+      "windows": [
+        "windows/src/bridge/demoFallback.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/DemoData.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SampleTaskList.swift",
+      "area": "Demo Data",
+      "kind": "demo",
+      "windows": [
+        "windows/src/bridge/demoFallback.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/DemoData.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SaveAllFiles.swift",
+      "area": "Mail & Attachments",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/ReadingPane.tsx",
+        "windows/electron/windowsPlatform.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ScheduledSends.swift",
+      "area": "Compose",
+      "kind": "state",
+      "windows": [
+        "windows/src/bridge/client.ts",
+        "windows/src/screens/compose/composeHelpers.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/SettingsStore.swift",
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ScheduledViews.swift",
+      "area": "Compose",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/compose/ScheduledListView.tsx",
+        "windows/src/screens/compose/SendLaterPopover.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SecondTimeZone.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/TimeGridView.tsx",
+        "windows/src/screens/calendar/calendarHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Settings.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/SettingsModal.tsx",
+        "windows/src/screens/settings/SettingsChrome.tsx",
+        "windows/src/screens/settings/SettingsSearchCatalog.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SettingsAIConnections.swift",
+      "area": "Settings & AI",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/SettingsAIConnectionsCard.tsx",
+        "windows/src/screens/settings/v14Bridge.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SettingsGeneralAccounts.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/SettingsTabs.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SettingsMailCalendarTasks.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/SettingsTabs.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SettingsPages.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/SettingsTabs.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SettingsShortcuts.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/SettingsTabs.tsx",
+        "windows/src/utils/shortcuts.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SettingsVisualKit.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/SettingsVisualKit.tsx",
+        "windows/src/components/ui/VisualKit.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SettingsWritingAppearance.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/SettingsTabs.tsx",
+        "windows/src/screens/settings/AppearanceTab.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Setup.swift",
+      "area": "FTUE",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/ftue/FTUEModal.tsx",
+        "windows/src/screens/mail/ReadingPane.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Signatures.swift",
+      "area": "Compose",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/compose/composeHelpers.ts",
+        "windows/src/screens/settings/SettingsTabs.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Snapshot.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS ImageRenderer --snapshot CLI review tool."
+    },
+    {
+      "macos": "Sources/WoozyMail/Snippets.swift",
+      "area": "Compose & Writing",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/compose/ComposeTools.tsx",
+        "windows/src/screens/settings/SettingsTabs.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift",
+        "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/StepDateCard.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/StepPopover.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/StepLabelStore.swift",
+      "area": "Tasks",
+      "kind": "state",
+      "windows": [
+        "windows/src/bridge/client.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/SettingsStore.swift",
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SwissTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesSignature.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/SynthwaveTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesSignature.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TasksList.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/CalendarSidebar.tsx",
+        "windows/src/screens/mail/TodayStrip.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TasksModel+Planning.swift",
+      "area": "Tasks",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/calendar/CalendarSidebar.tsx",
+        "windows/src/screens/calendar/CalendarScreen.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TasksModel.swift",
+      "area": "Tasks",
+      "kind": "state",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/screens/tasks/TasksScreen.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TasksPlanningStage.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS --liveshot staging for Today list planning moves."
+    },
+    {
+      "macos": "Sources/WoozyMail/TasksPlanningViews.swift",
+      "area": "Tasks & Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/CalendarSidebar.tsx",
+        "windows/src/screens/calendar/TimeGridView.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TasksScreen.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/TasksScreen.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TasksWords.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/tasks/tasksHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TerminalTheme.swift",
+      "area": "Themes",
+      "kind": "theme",
+      "windows": [
+        "windows/src/theme/themesStyle.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Theme.swift",
+      "area": "Theme Engine",
+      "kind": "ui",
+      "windows": [
+        "windows/src/theme/themes.ts",
+        "windows/src/theme/ThemeProvider.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ThemeColours.swift",
+      "area": "Theme Engine",
+      "kind": "ui",
+      "windows": [
+        "windows/src/theme/contrast.ts",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ThemePicker.swift",
+      "area": "Settings",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/AppearanceTab.tsx",
+        "windows/src/screens/ftue/FTUELookStep.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ThemeStyle.swift",
+      "area": "Theme Engine",
+      "kind": "ui",
+      "windows": [
+        "windows/src/theme/types.ts",
+        "windows/src/theme/themes.ts",
+        "windows/src/theme/global.css"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TitleBarZoom.swift",
+      "area": "Shell",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/shell/TitleBar.tsx",
+        "windows/electron/main.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TodayStrip.swift",
+      "area": "Mail & Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/TodayStrip.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TodoBarLauncher.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/todoBarWindow.ts",
+        "windows/electron/main.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Trackers.swift",
+      "area": "Security & Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/utils/htmlSanitizer.ts",
+        "windows/src/screens/mail/EmailHtmlFrame.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/TrackersStage.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS snapshot fixture for tracker-blocking note."
+    },
+    {
+      "macos": "Sources/WoozyMail/Unsubscribe.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/ReadingPane.tsx",
+        "windows/src/screens/mail/mailHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/UpcomingAlerts.swift",
+      "area": "Notifications",
+      "kind": "runtime",
+      "windows": [
+        "windows/electron/main.ts",
+        "windows/src/state/AppContext.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/Updates.swift",
+      "area": "Updates",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/updater.ts",
+        "windows/src/screens/settings/SettingsTabs.tsx",
+        "windows/src/screens/shell/NavRail.tsx"
+      ],
+      "notes": "macOS Sparkle EdDSA appcast updater vs Windows GitHub Releases HTTPS checker (strictly user-opened browser download)."
+    },
+    {
+      "macos": "Sources/WoozyMail/WaitingReply.swift",
+      "area": "Compose",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/compose/WaitingReplyCard.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/WebBody.swift",
+      "area": "Security & Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/EmailHtmlFrame.tsx",
+        "windows/src/utils/htmlSanitizer.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/WeekSwipe.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/TimeGridView.tsx",
+        "windows/src/screens/calendar/MonthGridView.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/WoozyMailApp.swift",
+      "area": "App Entry",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/main.ts",
+        "windows/electron/preload.ts",
+        "windows/src/main.tsx",
+        "windows/src/App.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/WritingToolViews.swift",
+      "area": "AI & Writing",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/compose/ComposeTools.tsx",
+        "windows/src/screens/compose/WritingToneChips.tsx",
+        "windows/src/screens/compose/AIHealthAlertBanner.tsx",
+        "windows/src/screens/calendar/FreeTimesModal.tsx",
+        "windows/src/screens/calendar/CalendarSidebar.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/main.swift",
+      "area": "App Entry",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/main.ts",
+        "windows/src/main.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Anchor+UI.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/electron/todoBarWindow.ts",
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/AppDelegate.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/todoBarWindow.ts",
+        "windows/electron/main.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/CaptureField.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/screens/todobar/smartCapture.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/DemoRunner.swift",
+      "area": "To-Do Bar",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS --demo scripted frame capture harness for WoozyTodo."
+    },
+    {
+      "macos": "Sources/WoozyTodo/DragRegion.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/electron/todoBarWindow.ts",
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/FloatingPanel.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/todoBarWindow.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/FrameProbe.swift",
+      "area": "To-Do Bar",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS CVDisplayLink performance probe."
+    },
+    {
+      "macos": "Sources/WoozyTodo/FullscreenWatcher.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/todoBarWindow.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/HitGate.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/electron/todoBarWindow.ts",
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/HotKey.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/todoBarWindow.ts"
+      ],
+      "notes": "macOS Carbon Option-Space global hotkey vs Windows Electron globalShortcut Alt+Space with conflict detection."
+    },
+    {
+      "macos": "Sources/WoozyTodo/Ink.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/theme/ThemeProvider.tsx",
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/KeyRouter.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/keyRouting.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Motion.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/global.css"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/PanelBody.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/PanelController.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/todoBarWindow.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/PanelModel.swift",
+      "area": "To-Do Bar",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/PanelRoot.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/todobar.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/PillContent.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/pillContent.ts",
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/PillDodgeLog.swift",
+      "area": "To-Do Bar",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS local telemetry log for pill step-aside heuristics."
+    },
+    {
+      "macos": "Sources/WoozyTodo/PillSidestep.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/electron/todoBarWindow.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/PillStateLog.swift",
+      "area": "To-Do Bar",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS local debug log for pill state transitions."
+    },
+    {
+      "macos": "Sources/WoozyTodo/RowAttention.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/SecondaryRows.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Settings/Preferences.swift",
+      "area": "To-Do Bar",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/electron/todoBarWindow.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Settings/SettingsView.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/screens/settings/SettingsTabs.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Settings/SettingsWindow.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/src/screens/settings/SettingsModal.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Settings/ThemeMiniature.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/settings/AppearanceTab.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/SmartCaptureReader.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/smartCapture.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Snapshot.swift",
+      "area": "To-Do Bar",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS --snapshot renderer for WoozyTodo."
+    },
+    {
+      "macos": "Sources/WoozyTodo/StickyModel.swift",
+      "area": "To-Do Bar",
+      "kind": "state",
+      "windows": [
+        "windows/src/screens/todobar/stickyHelpers.ts",
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/StickyTextViews.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/screens/todobar/stickyHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/StickyViews.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/screens/todobar/stickyHelpers.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/StructureViews.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Surface.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/SystemClock.swift",
+      "area": "To-Do Bar",
+      "kind": "runtime",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/TaskRow.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/TodoService.swift",
+      "area": "To-Do Bar",
+      "kind": "runtime",
+      "windows": [
+        "windows/src/bridge/client.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/TutorialViews.swift",
+      "area": "To-Do Bar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/main.swift",
+      "area": "To-Do Bar",
+      "kind": "platform",
+      "windows": [
+        "windows/src/todobar.tsx",
+        "windows/electron/todoBarWindow.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/AmbientGate.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/ThemeProvider.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/AmbientScenery.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ArcadeTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/AuroraTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/BlossomTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/BlueprintTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesSignature.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ChalkboardTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ClassicTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ClaudeTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/CompletionEffect.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/Contrast.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/theme/contrast.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/CorkboardTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/DuneTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/EffectsPainter.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/EmberTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/FirefliesTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ForestTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/FrostTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/GlassTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/HearthTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/InstrumentTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/LanternsTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/MapleTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/MeadowTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/MeteorTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/MidnightTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/NebulaTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/NewsprintTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesStyle.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/NocturneTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/NotebookTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/PaperTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/PocketTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/RainTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ReefTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/SakuraTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/Scenery.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/SkyThemes.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/SnowfallTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/Structure.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/SunriseTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/SynthwaveTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesSignature.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/TerminalTheme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/themesStyle.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/TextScale.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/Theme.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/theme/types.ts",
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ThemeArrival.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ThemeFamily.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/theme/types.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ThemeMotion.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/screens/todobar/TodoBarApp.tsx",
+        "windows/src/theme/global.css"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ThemeRegistry.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/theme/themes.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyTodo/Themes/ThemeStore.swift",
+      "area": "To-Do Bar Themes",
+      "kind": "todobar-theme",
+      "windows": [
+        "windows/src/theme/ThemeProvider.tsx"
+      ]
+    }
+  ]
+}

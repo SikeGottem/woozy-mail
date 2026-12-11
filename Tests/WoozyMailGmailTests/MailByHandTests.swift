@@ -67,7 +67,7 @@ struct MailByHandProviderTests {
         #expect(outURL.deletingLastPathComponent().standardizedFileURL == url.deletingLastPathComponent().standardizedFileURL)
         #expect(outURL.lastPathComponent.hasPrefix(".") && outURL.lastPathComponent.hasSuffix(".part"))
         #expect(Array(args.dropFirst(3)) == Self.tail + ["--", "m1", "ANGjdJ8long"])
-        #expect(!FileManager.default.fileExists(atPath: outURL.path), "temp .part file is cleaned up")
+        #expect(!FileManager.default.fileExists(atPath: outURL.nativeFilePath), "temp .part file is cleaned up")
         #expect(try Data(contentsOf: url) == Data("pdf".utf8))
         let again = try await gmail.attachment(messageID: "m1", attachmentID: "ANGjdJ8long", name: "../../proof v2.pdf")
         #expect(again == url)
@@ -85,17 +85,18 @@ struct MailByHandProviderTests {
                 let current = lock.withLock { attempt += 1; return attempt }
                 if let out = arguments.first(where: { $0.hasPrefix("--out=") }) {
                     let path = String(out.dropFirst("--out=".count))
+                    let outURL = URL(fileURLWithPath: path)
                     if current == 1 {
                         // Simulate gog writing truncated data before exiting non-zero.
-                        FileManager.default.createFile(atPath: path, contents: Data("partial".utf8))
+                        try Data("partial".utf8).write(to: outURL)
                         return fail("connection reset")
                     }
                     if current == 2 {
                         // Simulate gog writing partial data before timing out.
-                        FileManager.default.createFile(atPath: path, contents: Data("half".utf8))
+                        try Data("half".utf8).write(to: outURL)
                         throw CommandTimedOut(tool: "gog", seconds: 90)
                     }
-                    FileManager.default.createFile(atPath: path, contents: Data("complete-pdf".utf8))
+                    try Data("complete-pdf".utf8).write(to: outURL)
                 }
                 return ok("{}")
             }
@@ -110,16 +111,16 @@ struct MailByHandProviderTests {
         await #expect(throws: MailError.self) {
             _ = try await gmail.attachment(messageID: "m1", attachmentID: "att-bad", name: "report.pdf")
         }
-        #expect(!FileManager.default.fileExists(atPath: target.path))
-        let afterFirst = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        #expect(!FileManager.default.fileExists(atPath: target.nativeFilePath))
+        let afterFirst = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.nativeFilePath)) ?? []
         #expect(afterFirst.isEmpty)
 
         // Second attempt times out after partial write: still clean.
         await #expect(throws: CommandTimedOut.self) {
             _ = try await gmail.attachment(messageID: "m1", attachmentID: "att-bad", name: "report.pdf")
         }
-        #expect(!FileManager.default.fileExists(atPath: target.path))
-        let afterSecond = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        #expect(!FileManager.default.fileExists(atPath: target.nativeFilePath))
+        let afterSecond = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.nativeFilePath)) ?? []
         #expect(afterSecond.isEmpty)
 
         // Third attempt succeeds, quarantines, and lands atomically.
@@ -127,7 +128,7 @@ struct MailByHandProviderTests {
         #expect(url == target)
         #expect(Quarantine.isMarked(url))
         #expect(try Data(contentsOf: url) == Data("complete-pdf".utf8))
-        let afterThird = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.path)) ?? []
+        let afterThird = (try? FileManager.default.contentsOfDirectory(atPath: subfolder.nativeFilePath)) ?? []
         #expect(afterThird == ["report.pdf"])
     }
 
@@ -163,14 +164,19 @@ struct MailByHandProviderTests {
 
     @Test func filesGoAsOneAttachFlagEachOnBothSendPaths() async throws {
         let files = [URL(fileURLWithPath: "/tmp/a b.pdf"), URL(fileURLWithPath: "/tmp/--to=x.png")]
+        #if os(Windows)
+        let expectedAttach = files.map { "--attach=\(GmailGogProvider.nativePath(for: $0))" }
+        #else
+        let expectedAttach = ["--attach=/tmp/a b.pdf", "--attach=/tmp/--to=x.png"]
+        #endif
         let runner = Self.replyRunner()
         _ = try await provider(runner).sendReply(threadID: "t5", body: "Hi", replyAll: true, attachments: files)
-        #expect(runner.calls.last?.arguments.suffix(2 + Self.tail.count) == ["--attach=/tmp/a b.pdf", "--attach=/tmp/--to=x.png"] + Self.tail)
+        #expect(Array(runner.calls.last?.arguments.suffix(2 + Self.tail.count) ?? []) == expectedAttach + Self.tail)
 
         let fresh = FakeRunner { _ in ok("{\"id\": \"m9\"}") }
         _ = try await provider(fresh).sendNew(to: ["a@x.example"], cc: [], bcc: ["b@y.example", "c@z.example"], subject: "Files", body: "Hello", attachments: files)
-        #expect(fresh.calls.last?.arguments == ["gmail", "send", "--to=a@x.example", "--bcc=b@y.example,c@z.example", "--subject=Files", "--body-file=-",
-                                                "--attach=/tmp/a b.pdf", "--attach=/tmp/--to=x.png"] + Self.tail)
+        #expect(fresh.calls.last?.arguments == ["gmail", "send", "--to=a@x.example", "--bcc=b@y.example,c@z.example", "--subject=Files", "--body-file=-"]
+            + expectedAttach + Self.tail)
     }
 }
 

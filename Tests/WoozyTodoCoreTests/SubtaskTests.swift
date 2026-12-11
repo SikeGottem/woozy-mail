@@ -1,5 +1,7 @@
 // Subtasks (docs/TODO-PANEL.md, Subtasks): the one-level rules, placing and counting, Tab routing, and the nest, un-nest and completion writes on a copy.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 import XCTest
 @testable import WoozyTodoCore

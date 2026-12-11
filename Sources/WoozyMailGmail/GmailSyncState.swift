@@ -149,6 +149,6 @@ final class GmailSyncState: @unchecked Sendable {
     }
 
     static func cooldown(strikes: Int) -> TimeInterval {
-        min(firstCooldown * pow(2, Double(max(strikes, 1) - 1)), maxCooldown)
+        min(firstCooldown * Double(1 << min(max(strikes, 1) - 1, 30)), maxCooldown)
     }
 }

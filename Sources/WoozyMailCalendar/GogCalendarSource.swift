@@ -15,12 +15,12 @@ public struct GogCalendarSource: CalendarSource {
     static let pageSize = 250
     static let maxConcurrentFetches = 4
 
-    public init(accountEmail: String, runner: CommandRunning = ProcessRunner(), gogPath: String? = Tool.find("gog")) {
+    public init(accountEmail: String, runner: CommandRunning = ProcessRunner(), gogPath: String? = GogCalendarLocator.findGog()) {
         self.init(accountEmail: accountEmail, runner: runner, gogPath: gogPath,
                   readLimiter: CalendarConcurrencyLimiter(limit: Self.maxConcurrentFetches))
     }
 
-    init(accountEmail: String, runner: CommandRunning = ProcessRunner(), gogPath: String? = Tool.find("gog"),
+    init(accountEmail: String, runner: CommandRunning = ProcessRunner(), gogPath: String? = GogCalendarLocator.findGog(),
          readLimiter: CalendarConcurrencyLimiter) {
         self.accountEmail = accountEmail
         self.runner = runner
@@ -407,8 +407,8 @@ public struct GogCalendarSource: CalendarSource {
         return CalendarInfo(
             id: id, accountEmail: account, title: text("summaryOverride") ?? text("summary") ?? id, colorHex: color,
             canEdit: role == "owner" || role == "writer",
-            isPrimary: (object["primary"] as? Bool) == true || id.caseInsensitiveCompare(account) == .orderedSame,
-            isSelected: (object["selected"] as? Bool) ?? false)
+            isPrimary: jsonBool(object["primary"]) == true || id.caseInsensitiveCompare(account) == .orderedSame,
+            isSelected: jsonBool(object["selected"]) ?? false)
     }
 
     private static func isHexColor(_ text: String) -> Bool {
@@ -440,7 +440,7 @@ public struct GogCalendarSource: CalendarSource {
             .flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
         let original = (object["originalStartTime"] as? [String: Any]).flatMap { ($0["dateTime"] as? String) ?? ($0["date"] as? String) }
         let guests = (object["attendees"] as? [[String: Any]]) ?? []
-        let me = guests.first { ($0["self"] as? Bool) == true }
+        let me = guests.first { jsonBool($0["self"]) == true }
         let recurring = ((object["recurringEventId"] as? String)?.isEmpty == false)
 
         var event = CalendarEvent(
@@ -449,7 +449,7 @@ public struct GogCalendarSource: CalendarSource {
             location: place?.isEmpty == false ? place : nil, notes: notes?.isEmpty == false ? notes : nil, webURL: link,
             isRecurring: recurring, originalStart: recurring ? original : nil,
             isFree: (object["transparency"] as? String) == "transparent",
-            guestCount: guests.filter { ($0["self"] as? Bool) != true }.count,
+            guestCount: guests.filter { jsonBool($0["self"]) != true }.count,
             myResponse: me?["responseStatus"] as? String,
             meetingURL: meetingURL(object, place: place, notes: notes), alertMinutes: alertMinutes(object),
             seriesID: recurring ? (object["recurringEventId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
@@ -459,9 +459,42 @@ public struct GogCalendarSource: CalendarSource {
 
     /// The event's own popup alert nearest its start, in minutes before. Nil when it uses the calendar's default or sets none.
     static func alertMinutes(_ object: [String: Any]) -> Int? {
-        guard let reminders = object["reminders"] as? [String: Any], (reminders["useDefault"] as? Bool) != true else { return nil }
+        guard let reminders = object["reminders"] as? [String: Any], jsonBool(reminders["useDefault"]) != true else { return nil }
         let popups = ((reminders["overrides"] as? [[String: Any]]) ?? []).filter { ($0["method"] as? String) == "popup" }
-        return popups.compactMap { ($0["minutes"] as? NSNumber)?.intValue }.filter { $0 >= 0 }.min()
+        return popups.compactMap { jsonInt($0["minutes"]) }.filter { $0 >= 0 }.min()
+    }
+
+    static func jsonBool(_ value: Any?) -> Bool? {
+        guard let value else { return nil }
+        #if canImport(CoreFoundation) && !os(Windows)
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
+        if type(of: value) == Bool.self, let b = value as? Bool { return b }
+        return nil
+        #else
+        if type(of: value) == Bool.self, let b = value as? Bool { return b }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode == "B" || typeCode == "c" { return number.boolValue }
+        }
+        return nil
+        #endif
+    }
+
+    private static func jsonInt(_ value: Any?) -> Int? {
+        guard let value else { return nil }
+        #if canImport(CoreFoundation) && !os(Windows)
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.intValue }
+        return nil
+        #else
+        if type(of: value) == Bool.self { return nil }
+        if type(of: value) == Int.self, let i = value as? Int { return i }
+        if type(of: value) == Double.self, let d = value as? Double, d.isFinite { return Int(d) }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode != "B" && typeCode != "c" { return number.intValue }
+        }
+        return nil
+        #endif
     }
 
     private static let meetingURLRegex = try! NSRegularExpression(
@@ -617,6 +650,117 @@ public struct GogCalendarSource: CalendarSource {
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// Platform-aware `gog` executable lookup shared by Calendar sources and bridge.
+/// On Windows, strictly resolves `.exe` binaries and refuses `.bat`/`.cmd`/`.ps1` wrappers and WindowsApps Store stubs.
+@usableFromInline
+enum GogCalendarLocator {
+    @usableFromInline
+    static func findGog() -> String? {
+        findGog(
+            environment: ProcessInfo.processInfo.environment,
+            executableDirectory: Bundle.main.executableURL?.deletingLastPathComponent().nativeFilePath
+        )
+    }
+
+    static func findGog(
+        environment: [String: String],
+        executableDirectory: String?
+    ) -> String? {
+        #if os(Windows)
+        let fm = FileManager.default
+        let isRealFile: (String) -> Bool = { path in
+            guard isSafeWindowsExecutable(path) else { return false }
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: path, isDirectory: &isDir) && !isDir.boolValue
+        }
+        if let override = PlatformPaths.environmentValue("WOOZY_GOG_PATH", in: environment, caseInsensitive: true)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty,
+           isRealFile(override) {
+            return override
+        }
+        if let found = Tool.find("gog"), isRealFile(found) {
+            return found
+        }
+        return windowsGogCandidates(environment: environment, executableDirectory: executableDirectory).first(where: isRealFile)
+        #else
+        return Tool.find("gog")
+        #endif
+    }
+
+    static func isSafeWindowsExecutable(_ path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let normalized = trimmed.replacingOccurrences(of: "/", with: "\\").lowercased()
+        guard normalized.hasSuffix(".exe") else { return false }
+        if normalized.contains("\\microsoft\\windowsapps\\") { return false }
+        return true
+    }
+
+    static func windowsGogCandidates(environment: [String: String], executableDirectory: String?) -> [String] {
+        func env(_ key: String) -> String? {
+            if let exact = environment[key], !exact.isEmpty { return exact }
+            let target = key.lowercased()
+            return environment.first { $0.key.lowercased() == target && !$0.value.isEmpty }?.value
+        }
+        func join(_ dir: String, _ parts: String...) -> String {
+            var base = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+            if base.hasPrefix("\""), base.hasSuffix("\""), base.count >= 2 {
+                base = String(base.dropFirst().dropLast())
+            }
+            base = base.replacingOccurrences(of: "/", with: "\\")
+            while base.hasSuffix("\\") && base.count > 3 { base.removeLast() }
+            return ([base] + parts).joined(separator: "\\")
+        }
+
+        var candidates: [String] = []
+        var seen = Set<String>()
+        func add(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isSafeWindowsExecutable(trimmed) else { return }
+            let key = trimmed.replacingOccurrences(of: "/", with: "\\").lowercased()
+            if seen.insert(key).inserted { candidates.append(trimmed) }
+        }
+
+        if let override = env("WOOZY_GOG_PATH") {
+            add(override.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n\"")))
+        }
+        if let appDir = executableDirectory, !appDir.isEmpty {
+            let normalizedDir: String
+            if appDir.count >= 3, appDir.first == "/", appDir.dropFirst().first?.isASCII == true,
+               appDir.dropFirst().first?.isLetter == true, appDir.dropFirst(2).first == ":" {
+                normalizedDir = String(appDir.dropFirst())
+            } else {
+                normalizedDir = appDir
+            }
+            add(join(normalizedDir, "gog.exe"))
+        }
+        if let pathEnv = env("PATH") {
+            for rawDir in pathEnv.split(separator: ";") {
+                let dir = rawDir.trimmingCharacters(in: CharacterSet(charactersIn: " \t\""))
+                guard !dir.isEmpty else { continue }
+                add(join(dir, "gog.exe"))
+            }
+        }
+        if let localAppData = env("LOCALAPPDATA") {
+            add(join(localAppData, "Programs", "gog", "gog.exe"))
+            add(join(localAppData, "Microsoft", "WinGet", "Links", "gog.exe"))
+        }
+        if let userProfile = env("USERPROFILE") {
+            add(join(userProfile, "scoop", "shims", "gog.exe"))
+            add(join(userProfile, "go", "bin", "gog.exe"))
+            add(join(userProfile, ".local", "bin", "gog.exe"))
+        }
+        if let programData = env("ProgramData") {
+            add(join(programData, "chocolatey", "bin", "gog.exe"))
+        }
+        if let programFiles = env("ProgramFiles") {
+            add(join(programFiles, "gog", "gog.exe"))
+        }
+        return candidates
+    }
 }
 
 /// Cancellation-aware async concurrency limiter that bounds in-flight calendar subprocesses without blocking Swift Concurrency threads.

@@ -96,7 +96,7 @@ public actor LiveMailService: MailService {
         let opened: MailStore
         var problem: String?
         do {
-            opened = try MailStore(path: storePath.path)
+            opened = try MailStore(url: storePath)
         } catch {
             problem = error.localizedDescription
             // An in-memory SQLite database cannot fail to open short of the process being out of memory.
@@ -773,7 +773,7 @@ public actor LiveMailService: MailService {
     /// the id the cache holds now is the one asked for.
     public func attachment(threadKey: String, messageID: String, attachmentID: String, name: String) async throws -> URL {
         let key = "\(threadKey)#\(messageID)#\(name)"
-        if let known = fetchedFiles[key], FileManager.default.fileExists(atPath: known.path) { return known }
+        if let known = fetchedFiles[key], FileManager.default.fileExists(atPath: PortablePath.fileSystemPath(for: known)) { return known }
         let (thread, provider) = try lookup(threadKey)
         let files = thread.messages.first { $0.id == messageID }?.attachments ?? []
         guard let current = files.first(where: { $0.id == attachmentID }) ?? files.first(where: { $0.name == name }) else {
@@ -1038,7 +1038,8 @@ public actor LiveMailService: MailService {
     }
 
     static func backoff(attempts: Int) -> TimeInterval {
-        min(firstBriefBackoff * pow(2, Double(max(attempts, 1) - 1)), maxBriefBackoff)
+        let exponent = min(max(attempts, 1) - 1, 30)
+        return min(firstBriefBackoff * Double(Int64(1) << exponent), maxBriefBackoff)
     }
 
     // MARK: Snapshot

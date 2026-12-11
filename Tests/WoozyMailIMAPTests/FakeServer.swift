@@ -1,4 +1,5 @@
 // A localhost-only line server for the tests: TLS from the start, STARTTLS (a plain front that relays into a TLS listener after the upgrade), or never TLS; it records every byte it receives, split into before and after TLS.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Network
 @testable import WoozyMailIMAP
@@ -202,3 +203,4 @@ final class LineBuffer {
         return Data(out)
     }
 }
+#endif

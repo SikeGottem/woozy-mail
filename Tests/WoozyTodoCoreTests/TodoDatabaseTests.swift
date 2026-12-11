@@ -1,6 +1,10 @@
 // Tests lane queries, no limit on Today, accept, dismiss, complete, undo, add, audit logs and locking on temp DB copies.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import XCTest
 @testable import WoozyTodoCore
 
@@ -119,7 +123,7 @@ final class LaneTests: CopyTestCase {
         TestDB.exec(url, "PRAGMA journal_mode=DELETE")
         XCTAssertEqual(TestDB.scalar(url, "PRAGMA journal_mode"), "delete")
         var other: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(other) }
         XCTAssertEqual(sqlite3_exec(other, "BEGIN EXCLUSIVE", nil, nil, nil), SQLITE_OK)
         defer { sqlite3_exec(other, "ROLLBACK", nil, nil, nil) }
@@ -132,6 +136,23 @@ final class LaneTests: CopyTestCase {
         Thread.sleep(forTimeInterval: 0.05)
         try db.addTask(title: "fingerprint probe")
         XCTAssertNotEqual(before, db.fingerprint())
+    }
+
+    func testCleanWALReadWithBeginDeferredLeavesNoStrayShm() throws {
+        // Put the DB in WAL mode, write a task, checkpoint & close cleanly so -wal/-shm are gone,
+        // then verify loadSnapshot and loadTodayTasks read cleanly via immutable=1 + BEGIN DEFERRED.
+        TestDB.exec(url, "PRAGMA journal_mode=WAL")
+        _ = try db.addTask(title: "WAL immutable probe", toToday: true)
+        TestDB.exec(url, "PRAGMA wal_checkpoint(TRUNCATE)")
+        let basePath = TodoPlatformPaths.nativePath(for: url)
+        try? FileManager.default.removeItem(atPath: basePath + "-wal")
+        try? FileManager.default.removeItem(atPath: basePath + "-shm")
+
+        let snapshot = try db.loadSnapshot()
+        XCTAssertTrue(snapshot.today.contains { $0.title == "WAL immutable probe" })
+        let today = try db.loadTodayTasks()
+        XCTAssertTrue(today.contains { $0.title == "WAL immutable probe" })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: basePath + "-shm"))
     }
 }
 

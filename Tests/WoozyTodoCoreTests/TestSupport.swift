@@ -1,6 +1,10 @@
 // Test helpers: temp copies of .data/woozy-copy.db, raw SQL seeding and querying outside the code under test.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import XCTest
 @testable import WoozyTodoCore
 
@@ -15,14 +19,16 @@ enum TestDB {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let target = dir.appendingPathComponent("woozy.db")
         var source: OpaquePointer?
-        guard sqlite3_open_v2(master.path, &source, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+        let masterPath = TodoPlatformPaths.nativePath(for: master)
+        let targetPath = TodoPlatformPaths.nativePath(for: target)
+        guard sqlite3_open_v2(masterPath, &source, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
             // No copy of anyone's data on this Mac: an empty database from the app's own layout stands in, and each test seeds what it needs.
             sqlite3_close(source)
             try TodoDatabase(url: target).createIfMissing()
             return target
         }
         defer { sqlite3_close(source) }
-        guard sqlite3_exec(source, "VACUUM INTO '\(target.path)'", nil, nil, nil) == SQLITE_OK else {
+        guard sqlite3_exec(source, "VACUUM INTO '\(targetPath.replacingOccurrences(of: "'", with: "''"))'", nil, nil, nil) == SQLITE_OK else {
             throw NSError(domain: "TestDB", code: 1)
         }
         return target
@@ -30,7 +36,7 @@ enum TestDB {
 
     static func exec(_ url: URL, _ sql: String) {
         var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(db)))
     }
@@ -38,7 +44,7 @@ enum TestDB {
     /// Runs a query and returns every row as an array of optional strings.
     static func query(_ url: URL, _ sql: String) -> [[String?]] {
         var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
+        guard sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_close(db) }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }

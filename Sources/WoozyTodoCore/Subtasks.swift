@@ -1,5 +1,7 @@
 // Subtask rules with no I/O: the one-level nesting rules, placing subtasks under their parents in each lane, parent counts, and drop targets.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 // MARK: - The one-level rules

@@ -1,7 +1,159 @@
 // Writes an outgoing email as RFC 5322 bytes: Date, Message-ID, In-Reply-To and References, UTF-8 headers as encoded words, the text as quoted-printable, and files as a multipart/mixed message.
 import Foundation
+#if canImport(UniformTypeIdentifiers)
 import UniformTypeIdentifiers
+#endif
 import WoozyMailCore
+
+/// Deterministic extension-to-MIME-type table used on platforms without UniformTypeIdentifiers (e.g. Windows).
+enum PortableMIME {
+    private static let table: [String: String] = [
+        // Documents & Text
+        "pdf": "application/pdf",
+        "txt": "text/plain",
+        "text": "text/plain",
+        "log": "text/plain",
+        "csv": "text/csv",
+        "tsv": "text/tab-separated-values",
+        "rtf": "application/rtf",
+        "md": "text/markdown",
+        "markdown": "text/markdown",
+        "html": "text/html",
+        "htm": "text/html",
+        "xml": "application/xml",
+        "json": "application/json",
+        "yaml": "application/yaml",
+        "yml": "application/yaml",
+        "toml": "application/toml",
+        "ics": "text/calendar",
+        "ical": "text/calendar",
+        "ifb": "text/calendar",
+        "vcf": "text/vcard",
+        "vcard": "text/vcard",
+        "eml": "message/rfc822",
+        "epub": "application/epub+zip",
+
+        // Office & Productivity
+        "doc": "application/msword",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls": "application/vnd.ms-excel",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt": "application/vnd.ms-powerpoint",
+        "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt": "application/vnd.oasis.opendocument.text",
+        "ods": "application/vnd.oasis.opendocument.spreadsheet",
+        "odp": "application/vnd.oasis.opendocument.presentation",
+        "pages": "application/vnd.apple.pages",
+        "numbers": "application/vnd.apple.numbers",
+        "key": "application/vnd.apple.keynote",
+
+        // Images
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "jpe": "image/jpeg",
+        "gif": "image/gif",
+        "webp": "image/webp",
+        "svg": "image/svg+xml",
+        "bmp": "image/bmp",
+        "ico": "image/vnd.microsoft.icon",
+        "tif": "image/tiff",
+        "tiff": "image/tiff",
+        "heic": "image/heic",
+        "heif": "image/heif",
+        "avif": "image/avif",
+        "psd": "image/vnd.adobe.photoshop",
+
+        // Audio
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "m4a": "audio/mp4",
+        "aac": "audio/aac",
+        "ogg": "audio/ogg",
+        "oga": "audio/ogg",
+        "flac": "audio/flac",
+        "opus": "audio/opus",
+        "aif": "audio/aiff",
+        "aiff": "audio/aiff",
+        "mid": "audio/midi",
+        "midi": "audio/midi",
+        "weba": "audio/webm",
+
+        // Video
+        "mp4": "video/mp4",
+        "mov": "video/quicktime",
+        "m4v": "video/x-m4v",
+        "webm": "video/webm",
+        "mkv": "video/x-matroska",
+        "avi": "video/x-msvideo",
+        "wmv": "video/x-ms-wmv",
+        "mpeg": "video/mpeg",
+        "mpg": "video/mpeg",
+        "ogv": "video/ogg",
+        "3gp": "video/3gpp",
+
+        // Archives & Disk Images
+        "zip": "application/zip",
+        "gz": "application/gzip",
+        "gzip": "application/gzip",
+        "tgz": "application/gzip",
+        "tar": "application/x-tar",
+        "7z": "application/x-7z-compressed",
+        "rar": "application/vnd.rar",
+        "bz2": "application/x-bzip2",
+        "xz": "application/x-xz",
+        "zst": "application/zstd",
+        "dmg": "application/x-apple-diskimage",
+        "iso": "application/x-iso9660-image",
+
+        // Code, Web & Fonts
+        "css": "text/css",
+        "js": "text/javascript",
+        "mjs": "text/javascript",
+        "cjs": "text/javascript",
+        "ts": "text/typescript",
+        "tsx": "text/typescript",
+        "mts": "text/typescript",
+        "jsx": "text/jsx",
+        "swift": "text/x-swift",
+        "py": "text/x-python",
+        "rb": "text/x-ruby",
+        "rs": "text/x-rust",
+        "go": "text/x-go",
+        "java": "text/x-java-source",
+        "kt": "text/x-kotlin",
+        "kts": "text/x-kotlin",
+        "c": "text/x-c",
+        "h": "text/x-c",
+        "cc": "text/x-c++",
+        "cpp": "text/x-c++",
+        "cxx": "text/x-c++",
+        "hpp": "text/x-c++",
+        "cs": "text/x-csharp",
+        "sh": "application/x-sh",
+        "bash": "application/x-sh",
+        "zsh": "application/x-sh",
+        "sql": "application/sql",
+        "wasm": "application/wasm",
+        "diff": "text/x-diff",
+        "patch": "text/x-diff",
+        "ini": "text/plain",
+        "cfg": "text/plain",
+        "conf": "text/plain",
+        "woff": "font/woff",
+        "woff2": "font/woff2",
+        "ttf": "font/ttf",
+        "otf": "font/otf",
+    ]
+
+    /// Looks up the MIME type for a filename extension (case-insensitive, ignoring leading dots/whitespace).
+    /// Returns `"application/octet-stream"` when the extension is empty or unknown.
+    static func type(forExtension ext: String) -> String {
+        let key = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+        guard !key.isEmpty else { return "application/octet-stream" }
+        return table[key] ?? "application/octet-stream"
+    }
+}
 
 struct OutgoingFile: Sendable, Hashable {
     var name: String
@@ -12,7 +164,11 @@ struct OutgoingFile: Sendable, Hashable {
     static func read(_ url: URL) throws -> OutgoingFile {
         let data: Data
         do { data = try Data(contentsOf: url) } catch { throw SendFailure.notSent("Couldn't read \(url.lastPathComponent) to attach it.") }
+        #if canImport(UniformTypeIdentifiers)
         let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        #else
+        let type = PortableMIME.type(forExtension: url.pathExtension)
+        #endif
         return OutgoingFile(name: url.lastPathComponent, mimeType: type, data: data)
     }
 }

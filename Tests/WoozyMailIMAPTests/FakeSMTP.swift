@@ -1,4 +1,5 @@
 // A scripted fake SMTP submission server for the tests: EHLO, STARTTLS, AUTH PLAIN and LOGIN, MAIL, RCPT, DATA; it keeps each message's envelope and exact bytes, and can refuse a recipient or vanish after the data.
+#if canImport(Network) && canImport(Security)
 import Foundation
 @testable import WoozyMailIMAP
 
@@ -125,3 +126,4 @@ final class FakeSMTPSession: FakeSession {
         }
     }
 }
+#endif

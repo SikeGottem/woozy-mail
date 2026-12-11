@@ -1,7 +1,14 @@
-// Native Google OAuth 2.0 (PKCE + RFC 8252 loopback redirect) for one-click "Continue with Google", Keychain refresh-token storage, and coalesced access-token refresh for both Gmail and Google Calendar.
+// Native Google OAuth 2.0 (PKCE + RFC 8252 loopback redirect) for one-click "Continue with Google", OS credential-store refresh-token storage, and coalesced access-token refresh for both Gmail and Google Calendar.
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(Security)
 import Security
+#endif
 import WoozyMailCore
 
 public enum GoogleAuthError: Error, LocalizedError, Hashable, Sendable {
@@ -85,7 +92,7 @@ public actor GoogleAuth {
             resolveClient: { GoogleOAuthConfig.resolve(home: home) },
             scopes: Self.scopes,
             http: GoogleURLSessionHTTP(),
-            store: KeychainGoogleTokenStore()
+            store: PlatformGoogleTokenStore()
         )
     }
 
@@ -95,7 +102,7 @@ public actor GoogleAuth {
             resolveClient: { GoogleOAuthConfig.resolve(home: home) },
             scopes: Self.geminiScopes,
             http: GoogleURLSessionHTTP(),
-            store: KeychainGoogleTokenStore(service: Self.geminiKeychainService)
+            store: PlatformGoogleTokenStore(service: Self.geminiKeychainService)
         )
     }
 
@@ -103,7 +110,7 @@ public actor GoogleAuth {
         client: GoogleOAuthClient,
         scopes: [String] = GoogleAuth.scopes,
         http: GoogleHTTPSending = GoogleURLSessionHTTP(),
-        store: GoogleTokenStore = KeychainGoogleTokenStore(),
+        store: GoogleTokenStore = PlatformGoogleTokenStore(),
         callbackFactory: @escaping CallbackFactory = { try await GoogleLoopbackServer.start() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -119,7 +126,7 @@ public actor GoogleAuth {
         resolveClient: @escaping ClientResolver,
         scopes: [String] = GoogleAuth.scopes,
         http: GoogleHTTPSending = GoogleURLSessionHTTP(),
-        store: GoogleTokenStore = KeychainGoogleTokenStore(),
+        store: GoogleTokenStore = PlatformGoogleTokenStore(),
         callbackFactory: @escaping CallbackFactory = { try await GoogleLoopbackServer.start() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -407,14 +414,34 @@ public actor GoogleAuth {
         return GoogleURLBuilder.url(authorizationEndpoint, params)
     }
 
+    /// True only for Google's HTTPS OAuth authorization host (`https://accounts.google.com/...`), so callers never open untrusted schemes or hosts.
+    public static func isAllowedAuthorizationURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "accounts.google.com"
+    }
+
     public static func pkceChallenge(for verifier: String) -> String {
-        let digest = SHA256.hash(data: Data(verifier.utf8))
-        return base64URL(Data(digest))
+        let input = Data(verifier.utf8)
+        #if canImport(CryptoKit)
+        let digest = Data(SHA256.hash(data: input))
+        #else
+        let digest = GooglePortableSHA256.hash(input)
+        #endif
+        return base64URL(digest)
     }
 
     public static func randomBase64URL(byteCount: Int) -> String {
         var bytes = [UInt8](repeating: 0, count: max(16, byteCount))
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        #if canImport(Security)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if status != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            for i in bytes.indices { bytes[i] = rng.next() }
+        }
+        #else
+        // Swift's SystemRandomNumberGenerator uses BCryptGenRandom on Windows and getrandom on Linux.
+        var rng = SystemRandomNumberGenerator()
+        for i in bytes.indices { bytes[i] = rng.next() }
+        #endif
         return base64URL(Data(bytes))
     }
 

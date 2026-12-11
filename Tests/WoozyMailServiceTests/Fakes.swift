@@ -230,6 +230,7 @@ actor FakeEngine: BriefEngine {
     var gated = false
     private(set) var briefCalls: [String] = []
     private(set) var draftCalls: [(threadKey: String, brief: Brief?, direction: String, voice: VoiceProfile)] = []
+    private(set) var draftContexts: [DraftContext] = []
     private(set) var statusCalls = 0
     private(set) var inFlight = 0
     private(set) var maxInFlight = 0
@@ -267,6 +268,11 @@ actor FakeEngine: BriefEngine {
     func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile) async throws -> String {
         draftCalls.append((thread.key, brief, direction, voice))
         return "Hi Nadia,\n\n\(direction).\n\nCheers,\nAlex C"
+    }
+
+    func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
+        draftContexts.append(context)
+        return try await draft(for: thread, brief: brief, direction: direction, voice: voice)
     }
 }
 

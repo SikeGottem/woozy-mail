@@ -162,7 +162,7 @@ private let me = HTTPResponse(status: 200, json: #"{"mail":"Z1234567@ad.northfie
 /// Touches the real login keychain, so it only runs with WOOZY_MAIL_KEYCHAIN_TEST=1, under a test-only service name, and cleans up.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["WOOZY_MAIL_KEYCHAIN_TEST"] == "1"))
 func keychainStoreRoundTrip() throws {
-    let store = KeychainTokenStore(service: "com.woozy.mail.outlook.tests")
+    let store = PlatformTokenStore(service: "com.woozy.mail.outlook.tests")
     let email = "keychain-test-\(UUID().uuidString)@example.com"
     defer { try? store.removeRefreshToken(for: email) }
     #expect(try store.refreshToken(for: email) == nil)

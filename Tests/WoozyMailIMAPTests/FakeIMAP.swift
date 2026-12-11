@@ -1,4 +1,5 @@
 // A scripted, stateful fake IMAP server for the tests: mailboxes with SPECIAL-USE flags, sign-in, STARTTLS, SELECT/EXAMINE, FETCH with BODYSTRUCTURE and sections, SEARCH, STORE, MOVE or COPY+EXPUNGE, CREATE, APPEND, THREAD, plus switches for misbehaving.
+#if canImport(Network) && canImport(Security)
 import Foundation
 @testable import WoozyMailIMAP
 
@@ -382,3 +383,4 @@ enum MailHeadersBytes {
         return Data(raw[raw.startIndex..<r.upperBound])
     }
 }
+#endif

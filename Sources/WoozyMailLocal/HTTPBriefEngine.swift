@@ -1,5 +1,8 @@
 // Universal HTTP BriefEngine supporting Google Gemini, OpenAI, Anthropic API, OpenRouter, Ollama, and Custom OpenAI-compatible proxies with zero third-party SDKs.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import WoozyMailClaude
 import WoozyMailCore
 
@@ -8,20 +11,61 @@ public protocol AIHTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
-/// Default `URLSession` transport enforcing TLS 1.2+ and refusing cross-origin redirects that could leak API keys.
+/// Blocks cross-origin or scheme-changing redirects so API keys and OAuth Bearer tokens can never leak to third-party hosts.
+private final class SameOriginAIRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(SecureAIHTTPTransport.shouldAllowRedirect(from: task.originalRequest?.url, to: request.url) ? request : nil)
+    }
+}
+
+/// Default `URLSession` transport enforcing TLS 1.2+ (on Apple platforms; SChannel/libcurl system trust on Windows)
+/// and refusing cross-origin redirects that could leak API keys.
 public final class SecureAIHTTPTransport: NSObject, AIHTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
-    private lazy var session: URLSession = {
+    private let session: URLSession
+
+    public override init() {
         let config = URLSessionConfiguration.ephemeral
-        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 90
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }()
+        #if !canImport(FoundationNetworking)
+        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        #endif
+        self.session = URLSession(configuration: config, delegate: SameOriginAIRedirectGuard(), delegateQueue: nil)
+        super.init()
+    }
 
-    public override init() { super.init() }
+    static func shouldAllowRedirect(from original: URL?, to next: URL?) -> Bool {
+        guard let orig = original, let next,
+              let origScheme = orig.scheme?.lowercased(),
+              let nextScheme = next.scheme?.lowercased(),
+              let origHost = orig.host?.lowercased(), !origHost.isEmpty,
+              let nextHost = next.host?.lowercased(), !nextHost.isEmpty,
+              origScheme == nextScheme,
+              origHost == nextHost,
+              orig.port == next.port else {
+            return false
+        }
+        return true
+    }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        #if canImport(FoundationNetworking)
+        let (data, response) = try await sendTask(request)
+        #else
         let (data, response) = try await session.data(for: request)
+        #endif
         guard let http = response as? HTTPURLResponse else {
             throw MailError("The AI server sent an unreadable reply.")
         }
@@ -32,16 +76,92 @@ public final class SecureAIHTTPTransport: NSObject, AIHTTPTransport, URLSessionT
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? {
-        guard let orig = task.originalRequest?.url, let next = request.url,
-              orig.scheme?.lowercased() == next.scheme?.lowercased(),
-              orig.host?.lowercased() == next.host?.lowercased(),
-              orig.port == next.port else {
-            return nil
-        }
-        return request
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(Self.shouldAllowRedirect(from: task.originalRequest?.url, to: request.url) ? request : nil)
     }
+
+    #if canImport(FoundationNetworking)
+    /// Bridges `URLSession.dataTask(with:completionHandler:)` to async/await on Windows/Linux where `FoundationNetworking`
+    /// lacks the native `async` `data(for:)` API, preserving task cancellation and single-resume guarantees.
+    private func sendTask(_ urlRequest: URLRequest) async throws -> (Data, URLResponse) {
+        final class State: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+            private var task: URLSessionDataTask?
+            private var finished = false
+            private var early: Result<(Data, URLResponse), Error>?
+
+            func start(task: URLSessionDataTask, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+                let immediate: Result<(Data, URLResponse), Error>? = lock.withLock {
+                    if let early { return early }
+                    if Task.isCancelled {
+                        finished = true
+                        return .failure(CancellationError())
+                    }
+                    self.task = task
+                    self.continuation = continuation
+                    return nil
+                }
+                if let immediate {
+                    task.cancel()
+                    continuation.resume(with: immediate)
+                } else {
+                    task.resume()
+                }
+            }
+
+            func finish(_ result: Result<(Data, URLResponse), Error>) {
+                let waiting: CheckedContinuation<(Data, URLResponse), Error>? = lock.withLock {
+                    guard !finished else { return nil }
+                    finished = true
+                    let c = continuation
+                    continuation = nil
+                    task = nil
+                    if c == nil { early = result }
+                    return c
+                }
+                waiting?.resume(with: result)
+            }
+
+            func cancel() {
+                let (waiting, active): (CheckedContinuation<(Data, URLResponse), Error>?, URLSessionDataTask?) = lock.withLock {
+                    guard !finished else { return (nil, nil) }
+                    finished = true
+                    let c = continuation
+                    let t = task
+                    continuation = nil
+                    task = nil
+                    if c == nil { early = .failure(CancellationError()) }
+                    return (c, t)
+                }
+                active?.cancel()
+                waiting?.resume(throwing: CancellationError())
+            }
+        }
+
+        let state = State()
+        let task = session.dataTask(with: urlRequest) { data, response, error in
+            if let error {
+                state.finish(.failure(error))
+                return
+            }
+            guard let response else {
+                state.finish(.failure(URLError(.badServerResponse)))
+                return
+            }
+            state.finish(.success((data ?? Data(), response)))
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.start(task: task, continuation: continuation)
+            }
+        } onCancel: {
+            state.cancel()
+        }
+    }
+    #endif
 }
 
 /// Async OAuth Bearer token provider for Google Gemini so users can sign in with "Continue with Google" instead of pasting an API key.
@@ -70,6 +190,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
     private let now: @Sendable () -> Date
     private let gate: CallGate
     private let retryDelay: Duration
+    private let health: AIConnectionHealth
 
     static let attempts = 2
     /// Larger context budget than Apple Intelligence (~4k), enabling full thread + relationship history comprehension.
@@ -82,7 +203,8 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         geminiOAuth: GeminiOAuthSession? = nil,
         transport: AIHTTPTransport = SecureAIHTTPTransport(),
         now: @escaping @Sendable () -> Date = { Date() },
-        retryDelay: Duration = .milliseconds(250)
+        retryDelay: Duration = .milliseconds(250),
+        health: AIConnectionHealth = .shared
     ) {
         self.connection = connection
         self.apiKeyProvider = apiKey
@@ -90,6 +212,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         self.transport = transport
         self.now = now
         self.retryDelay = retryDelay
+        self.health = health
         // Local Ollama runs one request at a time to protect VRAM; cloud APIs scan up to 4 threads concurrently.
         let limit = connection.kind == .ollama ? 1 : 4
         self.gate = CallGate(limit: limit)
@@ -122,7 +245,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             if connection.kind == .jev {
                 let sample = try await jevDecide(state: "Subject: Quick check\nFrom: test@example.com\nBody: Are we still on for tomorrow?")
                 let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-                AIConnectionHealth.shared.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
+                health.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
                 return (ms, "System 1 ready (\(sample.label.displayName))")
             }
             let model = useWriterModel ? effectiveWriterModel : effectiveScannerModel
@@ -135,10 +258,10 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 temperature: 0
             )
             let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-            AIConnectionHealth.shared.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
+            health.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
             return (ms, reply.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch {
-            AIConnectionHealth.shared.recordFailure(id: connection.id, providerName: connection.name, message: error.localizedDescription)
+            health.recordFailure(id: connection.id, providerName: connection.name, message: error.localizedDescription)
             throw error
         }
     }
@@ -243,6 +366,9 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         let old = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { throw MailError("Say what to change first.") }
         guard !old.isEmpty else { throw MailError("There is no reply to change yet.") }
+        guard connection.kind.supportsWriting else {
+            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in Settings → Writing.")
+        }
         let payload = ThreadPayload(thread, perMessageLimit: Self.maxPerMessageChars, totalLimit: Self.maxTotalChars)
         let system = voice.fill(Prompts.adjustSystem)
         let input = voice.fill(Prompts.adjustInput(payload, draft: String(old.prefix(6_000)), instruction: instruction, voice: voice))
@@ -283,6 +409,9 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         try Task.checkCancellation()
         let direction = String(direction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
         guard !direction.isEmpty else { throw MailError("Say what the email should say first.") }
+        guard connection.kind.supportsWriting else {
+            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in Settings → Writing.")
+        }
         let system = voice.fill(Prompts.composeSystem)
         let input = voice.fill(Prompts.composeInput(to: String(name.prefix(120)), subject: String(subject.prefix(200)),
                                                     direction: direction, known: known, voice: voice))
@@ -626,7 +755,15 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             ],
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await transport.send(req)
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        }
         let status = response.statusCode
         if status == 401 || status == 403 {
             throw MailError("Jev rejected your API key (HTTP \(status)). Check it in Settings → Writing.")
@@ -638,6 +775,32 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         return try Self.parseJevResponse(data)
     }
 
+    /// Extracts a finite floating-point number from JSON without treating JSON booleans as 0/1
+    /// and without dropping integer values (e.g. `0` or `1`) on `swift-corelibs-foundation` (Windows).
+    static func jsonNumber(_ value: Any?) -> Double? {
+        guard let value else { return nil }
+        #if canImport(ObjectiveC)
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            let d = number.doubleValue
+            return d.isFinite ? d : nil
+        }
+        return nil
+        #else
+        if type(of: value) == Bool.self { return nil }
+        if type(of: value) == Double.self, let d = value as? Double { return d.isFinite ? d : nil }
+        if type(of: value) == Int.self, let i = value as? Int { return Double(i) }
+        if type(of: value) == Int64.self, let i = value as? Int64 { return Double(i) }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode == "B" || typeCode == "c" { return nil }
+            let d = number.doubleValue
+            return d.isFinite ? d : nil
+        }
+        return nil
+        #endif
+    }
+
     static func parseJevResponse(_ data: Data) throws -> JevTriageOutcome {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MailError("Jev returned an unreadable response.")
@@ -647,12 +810,12 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             ?? root
 
         func probability(for key: String) -> Double {
-            if let num = answers[key] as? Double { return num }
+            if let num = Self.jsonNumber(answers[key]) { return num }
             if let dict = answers[key] as? [String: Any] {
-                if let p = dict["probability"] as? Double { return p }
-                if let p = dict["score"] as? Double { return p }
-                if let p = dict["yes"] as? Double { return p }
-                if let p = dict["value"] as? Double { return p }
+                if let p = Self.jsonNumber(dict["probability"]) { return p }
+                if let p = Self.jsonNumber(dict["score"]) { return p }
+                if let p = Self.jsonNumber(dict["yes"]) { return p }
+                if let p = Self.jsonNumber(dict["value"]) { return p }
             }
             return 0.5
         }
@@ -663,9 +826,14 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 if let picked = (dict["choice"] as? String) ?? (dict["label"] as? String) ?? (dict["selected"] as? String) {
                     return picked.lowercased()
                 }
-                if let probs = dict["probabilities"] as? [String: Double],
-                   let top = probs.max(by: { $0.value < $1.value }) {
-                    return top.key.lowercased()
+                if let rawProbs = dict["probabilities"] as? [String: Any] {
+                    let probs: [(String, Double)] = rawProbs.compactMap { entry in
+                        guard let num = Self.jsonNumber(entry.value) else { return nil }
+                        return (entry.key, num)
+                    }
+                    if let top = probs.max(by: { $0.1 < $1.1 }) {
+                        return top.0.lowercased()
+                    }
                 }
             }
             return nil

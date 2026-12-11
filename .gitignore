@@ -7,3 +7,12 @@ dist/
 .claude/
 Scripts/*.local.json
 Scripts/*.local.sh
+
+# Windows Electron + Vite build artifacts, dependencies and staged native binaries
+windows/node_modules/
+windows/dist/
+windows/dist-electron/
+windows/release/
+windows/resources/bin/
+windows/.vite/
+windows/*.tsbuildinfo

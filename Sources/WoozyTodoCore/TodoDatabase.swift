@@ -26,21 +26,32 @@ public struct TodoDatabase: Sendable {
     /// WOOZY_TODO_DB when set, otherwise the canonical database. The one place the to-do bar and Woozy Mail both get the path from,
     /// so they always open the same file; tests hand in their own environment.
     public static func defaultURL(environment: [String: String] = ProcessInfo.processInfo.environment,
-                                  homeDirectory: String = NSHomeDirectory()) -> URL {
-        if let override = environment["WOOZY_TODO_DB"], !override.isEmpty {
-            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+                                  homeDirectory: String = TodoPlatformPaths.homeDirectory()) -> URL {
+        if let override = TodoPlatformPaths.environmentValue("WOOZY_TODO_DB", in: environment), !override.isEmpty {
+            return URL(fileURLWithPath: TodoPlatformPaths.expandTilde(override))
         }
-        return URL(fileURLWithPath: homeDirectory).appendingPathComponent(".openclaw/workspace/woozy.db")
+        return URL(fileURLWithPath: homeDirectory)
+            .appendingPathComponent(".openclaw")
+            .appendingPathComponent("workspace")
+            .appendingPathComponent("woozy.db")
     }
 
-    /// Cheap change detector: inode, size, and nanosecond mtime of the database and its WAL via POSIX `stat`,
-    /// avoiding 1-second Foundation mtime collisions without tripping on `-shm` read-lock updates.
+    /// Cheap change detector: inode, size, and nanosecond mtime of the database and its WAL via POSIX `stat` on Apple platforms
+    /// (and Win32 100-ns `GetFileInformationByHandle` on Windows / `FileManager` attributes on Linux), avoiding 1-second mtime
+    /// collisions without tripping on `-shm` read-lock updates.
     public func fingerprint() -> String {
+        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
         [url.path, url.path + "-wal"].map { path -> String in
             var st = stat()
             guard stat(path, &st) == 0 else { return "-" }
             return "\(st.st_ino):\(st.st_size)@\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)"
         }.joined(separator: "|")
+        #else
+        let basePath = TodoPlatformPaths.nativePath(for: url)
+        return [basePath, basePath + "-wal"].map { path -> String in
+            TodoPlatformPaths.fileFingerprint(atPath: path) ?? "-"
+        }.joined(separator: "|")
+        #endif
     }
 
     // MARK: Reads
@@ -292,11 +303,27 @@ public struct TodoDatabase: Sendable {
             dueDate = (labels["due_date"] as? String).flatMap { Self.isISODate($0) ? $0 : nil }
             project = (labels["project"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             isQuestion = labels["question"] as? Bool ?? false
-            about = (labels["about_task_ids"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.int64Value }
+            about = (labels["about_task_ids"] as? [Any] ?? []).compactMap(Self.jsonInt64)
         }
         let origin = cleanSender(sender) ?? "Triage"
         return Suggestion(id: id, title: title, origin: origin, isMaybe: classification != "new", priority: priority,
                           reason: reason, url: url, dueDate: dueDate, project: project, isQuestion: isQuestion, occurredAt: occurredDate(occurredAt), aboutTaskIDs: about)
+    }
+
+    private static func jsonInt64(_ value: Any) -> Int64? {
+        #if canImport(CoreFoundation) && !os(Windows)
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.int64Value }
+        #else
+        if type(of: value) == Bool.self { return nil }
+        if type(of: value) == Int64.self, let v = value as? Int64 { return v }
+        if type(of: value) == Int.self, let v = value as? Int { return Int64(v) }
+        if type(of: value) == Double.self, let v = value as? Double, v.isFinite { return Int64(v) }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode != "B" && typeCode != "c" { return number.int64Value }
+        }
+        #endif
+        return nil
     }
 
     static func isISODate(_ value: String) -> Bool {

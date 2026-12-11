@@ -38,7 +38,11 @@ private func bridge(_ runner: FakeRunner) -> WoozyTodoBridge {
     let created = try await bridge(runner).addTask(task)
     #expect(created == CreatedTask(id: 42, title: "Send Nadia the drafts"))
     let call = try #require(runner.calls.first)
+    #if os(Windows)
+    #expect(!call.executable.isEmpty && call.executable.lowercased().hasSuffix(".exe"))
+    #else
     #expect(call.executable == "/usr/bin/python3")
+    #endif
     #expect(call.arguments == [
         fakeWoozyctl, "--json", "add-task", "--section=this_week", "--priority=high",
         "--due-date=2026-11-27", "--due-time=17:00", "--due-source=Email from Nadia (Juniper): \"by Friday 27 November\"",

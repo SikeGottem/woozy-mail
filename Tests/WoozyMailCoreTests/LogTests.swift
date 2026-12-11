@@ -84,15 +84,19 @@ private final class Clock: @unchecked Sendable {
         file.append("one")
         file.append("two")
         #expect(try String(contentsOf: url, encoding: .utf8) == "one\ntwo\n")
-        let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
+        #if !os(Windows)
+        let mode = try FileManager.default.attributesOfItem(atPath: url.nativeFilePath)[.posixPermissions] as? NSNumber
         #expect(mode?.int16Value == 0o600)
+        #endif
 
         for index in 0..<30 { file.append("line \(index) " + String(repeating: "x", count: 20)) }
         let old = url.appendingPathExtension("1")
-        #expect(FileManager.default.fileExists(atPath: old.path), "the one before is kept beside it")
-        let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int ?? 0
+        #expect(FileManager.default.fileExists(atPath: old.nativeFilePath), "the one before is kept beside it")
+        let size = PlatformPaths.fileSize(atPath: url.nativeFilePath) ?? 0
         #expect(size < 400, "and the current one starts small again")
-        let newMode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
+        #if !os(Windows)
+        let newMode = try FileManager.default.attributesOfItem(atPath: url.nativeFilePath)[.posixPermissions] as? NSNumber
         #expect(newMode?.int16Value == 0o600)
+        #endif
     }
 }

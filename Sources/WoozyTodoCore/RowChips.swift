@@ -1,5 +1,7 @@
 // What a one-line row says beside its title, worked out from stored fields: the date chip, the project's colour, the Later groups, the task being worked on, and whether the whole list fits open.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 // MARK: - Date chip

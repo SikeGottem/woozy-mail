@@ -1,0 +1,66 @@
+# Electron Builder packaging configuration for Woozy Mail on Windows x64 (NSIS installer + Portable ZIP).
+appId: com.woozy.mail
+productName: Woozy Mail
+copyright: Copyright © 2026 Woozy Mail
+asar: true
+
+protocols:
+  - name: Mailto Protocol
+    schemes:
+      - mailto
+
+directories:
+  output: release
+  buildResources: resources
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+  # Frontend deps (react, react-dom, lucide-react) are already bundled by Vite into dist/,
+  # and main/preload are bundled by esbuild with --external:electron only; skip node_modules
+  # to keep app.asar lean without drifting package.json from package-lock.json.
+  - "!node_modules/**/*"
+  - "!**/node_modules/**/*"
+  - "!**/*.map"
+
+extraResources:
+  - from: resources/bin
+    to: bin
+    filter:
+      - "**/*"
+  - from: resources/icon.ico
+    to: icons/icon.ico
+  - from: resources/icon.png
+    to: icons/icon.png
+  - from: resources/tray-icon.png
+    to: icons/tray-icon.png
+
+win:
+  icon: resources/icon.ico
+  requestedExecutionLevel: asInvoker
+  artifactName: WoozyMail-Portable-${version}-${arch}.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Woozy Mail
+  uninstallDisplayName: Woozy Mail
+  deleteAppDataOnUninstall: false
+  packElevateHelper: false
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  installerHeaderIcon: resources/icon.ico
+  artifactName: WoozyMail-Setup-${version}-${arch}.${ext}
+
+compression: normal

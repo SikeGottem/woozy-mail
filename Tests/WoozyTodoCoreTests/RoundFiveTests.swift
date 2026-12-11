@@ -224,9 +224,11 @@ final class RoundFiveWordingTests: XCTestCase {
         XCTAssertEqual(recent, "Couldn\u{2019}t read the schedule, so no times are shown. Trying again.")
     }
 
+    #if !os(Windows)
     func testTheHelperIsOnlyEverStartedNeverReplaced() {
         XCTAssertEqual(helperStartArguments(uid: 501), ["kickstart", "gui/501/com.woozy.todo-engine"], "no -k, so a running helper is left alone, and no load or bootstrap")
     }
+    #endif
 
     func testCommandZPressesTheLiveUndoOnlyWithNoTextToUndo() {
         let z = KeyInput(code: KeyCode.z, command: true)

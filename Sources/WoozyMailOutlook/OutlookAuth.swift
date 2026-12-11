@@ -77,7 +77,11 @@ public enum OutlookAuthError: Error, LocalizedError, Hashable, Sendable {
         case .needsAdminApproval(let detail):
             return "Your organisation has to approve Woozy Mail before it can read this mailbox. Only its IT can do that. (\(detail))"
         case .blockedByPolicy(let detail):
+            #if os(Windows)
+            return "Your organisation's sign-in rules blocked this. It may not allow code sign-in on this PC. (\(detail))"
+            #else
             return "Your organisation's sign-in rules blocked this. It may not allow code sign-in on this Mac. (\(detail))"
+            #endif
         case .appSetup(let text): return text
         case .wrongAccount(let expected, let actual): return "You signed in as \(actual), not \(expected)."
         case .microsoft(let text): return "Microsoft said: \(text)"
@@ -108,7 +112,7 @@ public actor OutlookAuth {
     private var revokedRefreshToken: [String: String] = [:]
 
     public init(clientID: String, tenant: String = "organizations") {
-        self.init(clientID: clientID, tenant: tenant, http: URLSessionHTTP(), store: KeychainTokenStore())
+        self.init(clientID: clientID, tenant: tenant, http: URLSessionHTTP(), store: PlatformTokenStore())
     }
 
     /// The seams: tests pass a fake HTTP sender, an in-memory store, a fake clock and a sleep that only advances it.

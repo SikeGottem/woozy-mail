@@ -1,4 +1,5 @@
 // Woozy Mail's Tasks screen, Today list and Make task on the same SQLite task database the to-do bar uses, for a Mac without Woozy Todo's Python engine: maps the screens' protocols onto WoozyTodoCore's ProjectStore, moves an old tasks.json in once, and writes a read-only tasks-export.json after each change.
+import Dispatch
 import Foundation
 import WoozyMailCore
 import WoozyTodoCore
@@ -184,6 +185,95 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
         try await writing { try $0.setDue(task: Int64(task), day: day) }
     }
 
+    public func setDueWithTime(task: Int, day: String?, dueTimeUpdate: (present: Bool, value: String?), clearsTime: Bool) async throws -> String? {
+        try await writing { try $0.setDue(task: Int64(task), day: day, dueTimeUpdate: dueTimeUpdate, clearsTime: clearsTime) }
+    }
+
+    public func setPriority(task: Int, priority: String) async throws -> String? {
+        try await writing { try $0.setPriority(task: Int64(task), priority: priority) }
+    }
+
+    public func softArchiveTask(id: Int) async throws -> String? {
+        try await writing { try $0.softArchiveTask(id: Int64(id)) }
+    }
+
+    public func addRichTask(
+        title: String,
+        projectID: Int?,
+        projectName: String?,
+        priority: String,
+        dueDate: String?,
+        dueTime: String?,
+        description: String?,
+        section: String,
+        estimatedMinutes: Int?,
+        recurring: String?
+    ) async throws -> StoreWrite<Int64> {
+        try await writing {
+            try $0.addTask(
+                title: title,
+                projectID: projectID.map(Int64.init),
+                projectName: projectName,
+                priority: priority,
+                dueDate: dueDate,
+                dueTime: dueTime,
+                description: description,
+                section: section,
+                estimatedMinutes: estimatedMinutes,
+                recurring: recurring
+            )
+        }
+    }
+
+    public func updateTask(
+        id: Int,
+        title: String? = nil,
+        status: StepStatus? = nil,
+        priority: String? = nil,
+        dueDateUpdate: (present: Bool, value: String?) = (false, nil),
+        dueTimeUpdate: (present: Bool, value: String?) = (false, nil),
+        sectionUpdate: (present: Bool, value: String?) = (false, nil),
+        projectIDUpdate: (present: Bool, value: Int?) = (false, nil),
+        isIdea: Bool? = nil,
+        descriptionUpdate: (present: Bool, value: String?) = (false, nil),
+        recurringUpdate: (present: Bool, value: String?) = (false, nil),
+        estimatedMinutesUpdate: (present: Bool, value: Int?) = (false, nil)
+    ) async throws -> String? {
+        let now = worker.now()
+        let pidUpdate = (present: projectIDUpdate.present, value: projectIDUpdate.value.map(Int64.init))
+        return try await writing {
+            try $0.updateTask(
+                id: Int64(id),
+                title: title,
+                status: status?.rawValue,
+                priority: priority,
+                dueDateUpdate: dueDateUpdate,
+                dueTimeUpdate: dueTimeUpdate,
+                sectionUpdate: sectionUpdate,
+                projectIDUpdate: pidUpdate,
+                isIdea: isIdea,
+                descriptionUpdate: descriptionUpdate,
+                recurringUpdate: recurringUpdate,
+                estimatedMinutesUpdate: estimatedMinutesUpdate,
+                now: now
+            )
+        }
+    }
+
+    public func fullTask(id: Int) async throws -> StoreFullTask? {
+        try await runOnQueue { [worker] in
+            try worker.prepare()
+            return try worker.store.fullTask(id: Int64(id))
+        }
+    }
+
+    public func allFullTasks(includeDone: Bool, projectID: Int? = nil) async throws -> [StoreFullTask] {
+        try await runOnQueue { [worker] in
+            try worker.prepare()
+            return try worker.store.allFullTasks(includeDone: includeDone, projectID: projectID.map(Int64.init))
+        }
+    }
+
     public func reorder(ids: [Int]) async throws -> String? {
         try await writing { try $0.reorder(ids: ids.map(Int64.init)) }
     }
@@ -340,8 +430,18 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
     }
 
     static func shortPath(_ file: URL) -> String {
-        let home = NSHomeDirectory()
-        return file.path.hasPrefix(home + "/") ? "~" + file.path.dropFirst(home.count) : file.path
+        let path = TodoPlatformPaths.nativePath(for: file)
+        let home = TodoPlatformPaths.homeDirectory()
+        #if os(Windows)
+        let normPath = path.replacingOccurrences(of: "/", with: "\\")
+        let normHome = home.replacingOccurrences(of: "/", with: "\\").trimmingCharacters(in: CharacterSet(charactersIn: "\\"))
+        if normPath.lowercased().hasPrefix(normHome.lowercased() + "\\") {
+            return "~" + normPath.dropFirst(normHome.count)
+        }
+        return path
+        #else
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        #endif
     }
 
     static func status(_ word: String) -> StepStatus { StepStatus(rawValue: word) ?? .todo }
@@ -374,7 +474,7 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
         while true {
             let name = round == 1 ? "tasks.imported-\(day).json" : "tasks.imported-\(day)-\(round).json"
             let url = folder.appendingPathComponent(name)
-            if !FileManager.default.fileExists(atPath: url.path) { return url }
+            if !FileManager.default.fileExists(atPath: TodoPlatformPaths.nativePath(for: url)) { return url }
             round += 1
         }
     }
@@ -423,7 +523,7 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
             if !ready {
                 if mayCreate {
                     do { try TodoDatabase(url: databaseURL).createIfMissing() } catch { throw DatabaseProjects.mail(error, path: databaseURL) }
-                } else if !FileManager.default.fileExists(atPath: databaseURL.path) {
+                } else if !FileManager.default.fileExists(atPath: TodoPlatformPaths.nativePath(for: databaseURL)) {
                     throw MailError("Your task list isn't there yet, so nothing can be shown or saved. Open the to-do bar once to make it: \(DatabaseProjects.shortPath(databaseURL))")
                 }
                 ready = true
@@ -585,7 +685,7 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
         /// can't be read is left exactly as it is, and the app goes on with the database.
         private func importOldFile() {
             let file = oldFile
-            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            guard FileManager.default.fileExists(atPath: TodoPlatformPaths.nativePath(for: file)) else { return }
             do {
                 if try store.importRecord() != nil {
                     pendingNotice = "Your old tasks.json was already moved into the shared task list, so it isn't read again."
@@ -652,8 +752,7 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
                     world.items[item.id] = item
                 }
                 world.extra = ["read_only": .bool(true), "note": .string(DatabaseProjects.exportNote)]
-                try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-                try TasksFile.encode(world).write(to: exportFile, options: .atomic)
+                try PlatformPaths.writeAtomically(TasksFile.encode(world), to: exportFile)
                 stats.exportWrites += 1
             } catch {
                 Log.note("tasks", "the read-only export couldn't be written")

@@ -649,9 +649,11 @@ public struct EngineRefreshFlag: Sendable {
     @discardableResult
     public func touch(now: Date = Date()) -> Bool {
         let manager = FileManager.default
-        guard manager.fileExists(atPath: url.deletingLastPathComponent().path) else { return false }
-        if !manager.fileExists(atPath: url.path) { return manager.createFile(atPath: url.path, contents: nil) }
-        return (try? manager.setAttributes([.modificationDate: now], ofItemAtPath: url.path)) != nil
+        let folderPath = TodoPlatformPaths.nativePath(for: url.deletingLastPathComponent())
+        let filePath = TodoPlatformPaths.nativePath(for: url)
+        guard manager.fileExists(atPath: folderPath) else { return false }
+        if !manager.fileExists(atPath: filePath) { return manager.createFile(atPath: filePath, contents: nil) }
+        return (try? manager.setAttributes([.modificationDate: now], ofItemAtPath: filePath)) != nil
     }
 }
 
@@ -674,28 +676,31 @@ public actor FilePlanSource: PlanSource {
     }
 
     /// The same rule as engine home_dir(): WOOZY_TODO_HOME wins, a database copy gets `<copy>.home`, otherwise ~/.woozy-todo.
-    public static func defaultURL(environment: [String: String] = ProcessInfo.processInfo.environment, homeDirectory: String = NSHomeDirectory()) -> URL {
+    public static func defaultURL(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                  homeDirectory: String = TodoPlatformPaths.homeDirectory()) -> URL {
         let home: String
-        if let override = environment["WOOZY_TODO_HOME"], !override.isEmpty {
-            home = (override as NSString).expandingTildeInPath
-        } else if let database = environment["WOOZY_TODO_DB"], !database.isEmpty,
-                  samePath((database as NSString).expandingTildeInPath, homeDirectory + "/.openclaw/workspace/woozy.db") == false {
-            home = URL(fileURLWithPath: (database as NSString).expandingTildeInPath).standardizedFileURL.path + ".home"
+        if let override = TodoPlatformPaths.environmentValue("WOOZY_TODO_HOME", in: environment), !override.isEmpty {
+            home = TodoPlatformPaths.expandTilde(override)
+        } else if let database = TodoPlatformPaths.environmentValue("WOOZY_TODO_DB", in: environment), !database.isEmpty,
+                  samePath(TodoPlatformPaths.expandTilde(database),
+                           TodoPlatformPaths.joining(homeDirectory, ".openclaw", "workspace", "woozy.db")) == false {
+            home = TodoPlatformPaths.nativePath(for: URL(fileURLWithPath: TodoPlatformPaths.expandTilde(database)).standardizedFileURL) + ".home"
         } else {
-            home = homeDirectory + "/.woozy-todo"
+            home = TodoPlatformPaths.joining(homeDirectory, ".woozy-todo")
         }
         return URL(fileURLWithPath: home).appendingPathComponent("state.json")
     }
 
     static func samePath(_ a: String, _ b: String) -> Bool {
-        URL(fileURLWithPath: a).resolvingSymlinksInPath().path == URL(fileURLWithPath: b).resolvingSymlinksInPath().path
+        TodoPlatformPaths.samePath(a, b)
     }
 
     /// One-shot read for the snapshot renderer, with the same rules as the poll.
     public static func readOnce(url: URL, database: URL?, now: Date) -> PlanReadout {
-        guard FileManager.default.fileExists(atPath: url.path) else { return .absent(.noFile) }
+        let nativePath = TodoPlatformPaths.nativePath(for: url)
+        guard FileManager.default.fileExists(atPath: nativePath) else { return .absent(.noFile) }
         guard let data = try? Data(contentsOf: url), let plan = try? Plan.decode(data) else {
-            let written = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            let written = (try? FileManager.default.attributesOfItem(atPath: nativePath))?[.modificationDate] as? Date
             return .absent(unreadable(writtenAt: written, now: now))
         }
         return classify(plan, database: database, now: now)
@@ -708,12 +713,12 @@ public actor FilePlanSource: PlanSource {
     }
 
     private static func classify(_ plan: Plan, database: URL?, now: Date) -> PlanReadout {
-        if let database, let written = plan.dbPath, !samePath(written, database.path) { return .absent(.otherDatabase) }
+        if let database, let written = plan.dbPath, !samePath(written, TodoPlatformPaths.nativePath(for: database)) { return .absent(.otherDatabase) }
         return PlanFreshness.classify(plan, now: now)
     }
 
     public func read(now: Date) async -> PlanReadout {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: TodoPlatformPaths.nativePath(for: url)),
               let mtime = attributes[.modificationDate] as? Date else {
             lastMTime = nil
             cached = nil
