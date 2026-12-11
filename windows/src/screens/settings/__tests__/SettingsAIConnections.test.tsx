@@ -160,6 +160,13 @@ describe('SettingsAIConnectionsCard & Two-Role Routing', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('ai-health-alert-banner')).toBeNull();
     });
+
+    // Broken Save & Test must NOT have saved/enabled openAI; fixing URL and re-testing enables it cleanly.
+    fireEvent.change(urlInput, { target: { value: 'https://api.openai.com/v1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Test' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Connected in \d+ ms/i)).toBeTruthy();
+    });
   });
 
   it('runs Google Gemini native OAuth, validates accounts.google.com origin, and cancels cleanly on Cancel/unmount (BUG-6)', async () => {

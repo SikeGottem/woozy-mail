@@ -506,7 +506,7 @@ export function AIWriterPicker({
                         onClick={() => {
                           setOpen(false);
                           if (onManageAi) onManageAi();
-                          else openSettings('writing');
+                          else openSettings('ai');
                         }}
                       />
                       <span

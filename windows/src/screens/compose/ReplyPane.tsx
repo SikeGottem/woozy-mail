@@ -1187,7 +1187,7 @@ export function ReplyPane({
               title="AI Settings"
               tone="quiet"
               size="compact"
-              onClick={() => openSettings('writing')}
+              onClick={() => openSettings('ai')}
             />
           </div>
         </InfoCard>

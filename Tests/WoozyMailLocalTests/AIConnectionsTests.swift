@@ -574,4 +574,163 @@ private final class StubFallbackEngine: BriefEngine, @unchecked Sendable {
         #expect(PreferredEngine.resolveWindowsStatus(local: .missing, claude: .missing) == .missing)
         #expect(PreferredEngine.resolveWindowsStatus(local: .failing(message: "ollama down"), claude: .missing) == .failing(message: "ollama down"))
     }
+
+    @Test func testConnectionSurfacesActionableErrorsAndSupportsReasoningAndFallbackModels() async throws {
+        // LLM-01: Network error in testConnection surfaces real diagnostic message (never opaque RetryableHTTPError error 1).
+        let offlineTransport = StubAITransport { _ in throw URLError(.cannotConnectToHost) }
+        let health = AIConnectionHealth()
+        let ollama = HTTPBriefEngine(
+            connection: AIConnection(kind: .ollama, baseURL: "http://127.0.0.1:11434", enabled: true),
+            apiKey: { nil },
+            transport: offlineTransport,
+            health: health
+        )
+        do {
+            _ = try await ollama.testConnection(recordHealth: false)
+            Issue.record("Expected MailError")
+        } catch let err as MailError {
+            #expect(err.localizedDescription.contains("Could not reach Ollama"))
+            #expect(!err.localizedDescription.contains("RetryableHTTPError"))
+        }
+        #expect(health.activeAlert == nil, "speculative test with recordHealth: false must not pollute global alert")
+        #expect(offlineTransport.requests.first?.url?.absoluteString == "http://127.0.0.1:11434/v1/chat/completions", "bare Ollama URL must normalize to /v1")
+
+        // LLM-02: Gemini 2.5 Flash testConnection disables thinking and filters out thought:true parts.
+        let geminiTransport = StubAITransport { _ in
+            (200, #"{"candidates":[{"content":{"parts":[{"text":"internal reasoning","thought":true},{"text":"OK"}]}}]}"#)
+        }
+        let gemini = HTTPBriefEngine(
+            connection: AIConnection(kind: .gemini, scannerModel: "models/gemini-2.5-flash", enabled: true),
+            apiKey: { "gem-key" },
+            transport: geminiTransport,
+            health: health
+        )
+        let gemRes = try await gemini.testConnection(recordHealth: false)
+        #expect(gemRes.reply == "OK")
+        let gemReq = try #require(geminiTransport.requests.first)
+        #expect(gemReq.url?.absoluteString.contains("/models/gemini-2.5-flash:generateContent") == true)
+        let gemBody = String(decoding: gemReq.httpBody ?? Data(), as: UTF8.self)
+        #expect(gemBody.contains("thinkingBudget"))
+        #expect(gemBody.contains("256"))
+
+        // LLM-03: OpenAI reasoning model (o3-mini) uses max_completion_tokens and omits temperature.
+        let reasoningTransport = StubAITransport { _ in
+            (200, #"{"choices":[{"message":{"content":"<think>thinking</think>OK"}}]}"#)
+        }
+        let o3 = HTTPBriefEngine(
+            connection: AIConnection(kind: .openAI, scannerModel: "o3-mini", enabled: true),
+            apiKey: { "sk-test" },
+            transport: reasoningTransport,
+            health: health
+        )
+        let o3Res = try await o3.testConnection(recordHealth: false)
+        #expect(o3Res.reply == "OK")
+        let o3Body = try #require(try JSONSerialization.jsonObject(with: reasoningTransport.requests.first!.httpBody!) as? [String: Any])
+        #expect(o3Body["max_completion_tokens"] as? Int == 256)
+        #expect(o3Body["max_tokens"] == nil)
+        #expect(o3Body["temperature"] == nil)
+
+        // LLM-03: LM Studio HTTP 400 on response_format: json_object falls back automatically without response_format.
+        let lmTransport = StubAITransport { req in
+            let body = String(decoding: req.httpBody ?? Data(), as: UTF8.self)
+            if body.contains("json_object") {
+                return (400, #"{"error":{"message":"'response_format.type' must be 'json_schema' or 'text'"}}"#)
+            }
+            let briefJSON = #"{"kind":"fyi","ask":"Test update","want":"Nothing to reply to.","task":{"title":"Check update","project":null,"priority":"low"}}"#
+            let escaped = briefJSON.replacingOccurrences(of: "\"", with: "\\\"")
+            return (200, #"{"choices":[{"message":{"content":"\#(escaped)"}}]}"#)
+        }
+        let lm = HTTPBriefEngine(
+            connection: AIConnection(id: "lm-studio", kind: .customOpenAI, baseURL: "http://127.0.0.1:1234", scannerModel: "local-model", enabled: true),
+            apiKey: { nil },
+            transport: lmTransport,
+            health: health
+        )
+        let lmBrief = try await lm.brief(for: sampleThread(), account: account, today: today)
+        #expect(lmBrief.ask == "Test update")
+        #expect(lmTransport.requests.count == 2, "should retry once without response_format")
+        // Second call remembers incompatibility and sends zero response_format on first attempt.
+        _ = try await lm.brief(for: sampleThread(), account: account, today: today)
+        #expect(lmTransport.requests.count == 3)
+
+        // Unrelated HTTP 400 (context length exceeded) must NOT strip response_format or issue a duplicate request.
+        let ctxTransport = StubAITransport { _ in
+            (400, #"{"error":{"message":"maximum context length exceeded"}}"#)
+        }
+        let oa = HTTPBriefEngine(
+            connection: AIConnection(kind: .openAI, enabled: true),
+            apiKey: { "sk-test" },
+            transport: ctxTransport,
+            health: health
+        )
+        await #expect(throws: MailError.self) {
+            _ = try await oa.brief(for: sampleThread(), account: account, today: today)
+        }
+        #expect(ctxTransport.requests.count == 1, "unrelated 400 must not retry without response_format")
+    }
+
+    @Test func urlValidationSecretScrubbingHealthClearAndAnthropic529RetryWork() async throws {
+        // LLM-06: Reject embedded credentials, query strings, fragments, and wildcard bind addresses.
+        #expect(AIConnection.validatedBaseURL("https://user:pass@api.openai.com/v1") == nil)
+        #expect(AIConnection.validatedBaseURL("https://api.openai.com/v1?api_key=sk-123") == nil)
+        #expect(AIConnection.validatedBaseURL("https://api.openai.com/v1#frag") == nil)
+        #expect(AIConnection.validatedBaseURL("http://0.0.0.0:11434/v1") == nil)
+
+        // LLM-12: Log.scrub and AIConnectionHealth redact API keys & Bearer tokens echoed in errors.
+        let leaked = "Incorrect API key provided: sk-proj-abc1234567890xyz and Bearer eyJhbGciOiJIUzI1NiJ9"
+        let scrubbedLog = Log.scrub(leaked)
+        #expect(!scrubbedLog.contains("sk-proj-abc"))
+        #expect(!scrubbedLog.contains("eyJhbGci"))
+
+        let health = AIConnectionHealth()
+        health.recordFailure(id: "openai", providerName: "OpenAI", message: leaked)
+        #expect(health.activeAlert?.connectionID == "openai")
+        #expect(health.activeAlert?.detail.contains("sk-proj-abc") == false)
+        // LLM-08 & AI-09: clear(id:) removes both states[id] AND matching activeAlert.
+        health.clear(id: "openai")
+        #expect(health.state(for: "openai") == nil)
+        #expect(health.activeAlert == nil)
+
+        // LLM-10: Anthropic HTTP 529 overloaded retries and succeeds, and Ollama string error is extracted cleanly.
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.withLock { value += 1; return value } }
+        }
+        let counter = CounterBox()
+        let retryTransport = StubAITransport { _ in
+            let n = counter.next()
+            if n == 1 {
+                return (529, #"{"error":{"type":"overloaded_error","message":"Overloaded"}}"#)
+            }
+            return (200, #"{"content":[{"type":"text","text":"Hi Priya,\n\nApproved on the $480 reprint.\n\nCheers,\nAlex"}]}"#)
+        }
+        let anthropic = HTTPBriefEngine(
+            connection: AIConnection(kind: .anthropic, enabled: true),
+            apiKey: { "sk-ant-test" },
+            transport: retryTransport,
+            retryDelay: .milliseconds(1),
+            health: health
+        )
+        let reply = try await anthropic.draft(for: sampleThread(), brief: nil, direction: "approve $480", voice: .sample)
+        #expect(reply.contains("480"))
+        #expect(retryTransport.requests.count == 2)
+
+        // Ollama string error format {"error": "model 'foo' not found"} is surfaced verbatim.
+        let ollamaErrTransport = StubAITransport { _ in
+            (404, #"{"error":"model 'foo:latest' not found"}"#)
+        }
+        let ollama404 = HTTPBriefEngine(
+            connection: AIConnection(kind: .ollama, scannerModel: "foo:latest", enabled: true),
+            apiKey: { nil },
+            transport: ollamaErrTransport,
+            health: health
+        )
+        do {
+            _ = try await ollama404.testConnection(recordHealth: false)
+            Issue.record("Expected 404 MailError")
+        } catch let err as MailError {
+            #expect(err.localizedDescription.contains("model 'foo:latest' not found"))
+        }
+    }
 }

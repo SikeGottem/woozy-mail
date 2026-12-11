@@ -46,7 +46,7 @@ export function AIHealthAlertBanner({
     if (onFixAi) {
       onFixAi();
     } else {
-      openSettings('writing');
+      openSettings('ai');
     }
   };
 

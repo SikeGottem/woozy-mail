@@ -22,12 +22,22 @@ public enum Log {
     }
 
     private static let emailRegex = try! NSRegularExpression(pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#)
+    private static let secretPatterns: [(NSRegularExpression, String)] = [
+        (try! NSRegularExpression(pattern: #"(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}"#), "Bearer <redacted>"),
+        (try! NSRegularExpression(pattern: #"\b(?:sk-ant-[A-Za-z0-9_\-]{8,}|sk-proj-[A-Za-z0-9_\-]{8,}|sk-or-v1-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{16,}|gsk_[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,}|jv_[A-Za-z0-9_\-]{10,}|ghp_[A-Za-z0-9]{20,})\b"#), "<redacted-key>"),
+        (try! NSRegularExpression(pattern: #"(?i)([?&](?:api_?key|key|access_token|refresh_token|token)=)[^&\s"'<>]+"#), "$1<redacted>"),
+        (try! NSRegularExpression(pattern: #"(?i)((?:x-api-key|x-goog-api-key|authorization)\s*[:=]\s*)[^\s,;\"']+"#), "$1<redacted>"),
+    ]
 
-    /// One line, at most 300 characters, with anything shaped like an email address replaced by "<address>".
+    /// One line, at most 300 characters, with email addresses and API keys/tokens redacted.
     public static func scrub(_ text: String) -> String {
-        let oneLine = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-        let ns = oneLine as NSString
-        let plain = emailRegex.stringByReplacingMatches(in: oneLine, range: NSRange(location: 0, length: ns.length), withTemplate: "<address>")
+        var cleaned = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+        for (regex, replacement) in secretPatterns {
+            let ns = cleaned as NSString
+            cleaned = regex.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: ns.length), withTemplate: replacement)
+        }
+        let ns = cleaned as NSString
+        let plain = emailRegex.stringByReplacingMatches(in: cleaned, range: NSRange(location: 0, length: ns.length), withTemplate: "<address>")
         return plain.count > 300 ? String(plain.prefix(300)) + "…" : plain
     }
 

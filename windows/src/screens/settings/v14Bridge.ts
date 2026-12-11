@@ -73,6 +73,7 @@ export interface AIProviderHealthState {
 }
 
 export interface AIHealthAlert {
+  readonly id?: string | null;
   readonly providerName: string;
   readonly detail: string;
   readonly fellBackToOnDevice: boolean;
@@ -745,6 +746,31 @@ export function validateAIBaseUrl(raw: string): AIBaseUrlValidation {
     if (!host) {
       return { ok: false, isLoopback: false, normalized: null, error: 'Base URL is missing a host name.' };
     }
+    if (parsed.username || parsed.password) {
+      return {
+        ok: false,
+        isLoopback: false,
+        normalized: null,
+        error: 'Endpoint URLs must not contain embedded credentials (user:pass@). Store API keys in the API Key field.',
+      };
+    }
+    if (parsed.search || parsed.hash) {
+      return {
+        ok: false,
+        isLoopback: false,
+        normalized: null,
+        error: 'Endpoint URLs must not contain query strings or fragments. Store API keys in the API Key field.',
+      };
+    }
+    const cleanHost = host.replace(/^\[|\]$/g, '');
+    if (cleanHost === '0.0.0.0' || cleanHost === '::') {
+      return {
+        ok: false,
+        isLoopback: false,
+        normalized: null,
+        error: 'Wildcard bind addresses (0.0.0.0 / ::) are not allowed. Use 127.0.0.1 or localhost.',
+      };
+    }
     const loopback = isLoopbackHost(host);
     if (protocol === 'https:') {
       return {
@@ -1233,6 +1259,7 @@ export async function rpcAIConnectionsTest(
     writerModel?: string;
     apiKey?: string;
     useWriterModel?: boolean;
+    recordHealth?: boolean;
   }
 ): Promise<AIConnectionTestResult> {
   if (params.baseUrl && params.baseUrl.trim().length > 0) {
@@ -1272,14 +1299,17 @@ export async function rpcAIConnectionsTest(
         message: errorMsg,
         updatedAt: nowIso,
       };
-      store.healthStates[params.id] = health;
-      store.activeAlert = {
-        providerName: conn?.name ?? meta.name,
-        detail: errorMsg,
-        fellBackToOnDevice: true,
-        summary: `${conn?.name ?? meta.name} failed (${errorMsg}) — fell back to built-in mode.`,
-        timestamp: nowIso,
-      };
+      if (params.recordHealth !== false) {
+        store.healthStates[params.id] = health;
+        store.activeAlert = {
+          id: params.id,
+          providerName: conn?.name ?? meta.name,
+          detail: errorMsg,
+          fellBackToOnDevice: true,
+          summary: `${conn?.name ?? meta.name} failed (${errorMsg}) — fell back to built-in mode.`,
+          timestamp: nowIso,
+        };
+      }
       notifyDemoStore(store);
       return { ok: false, id: params.id, model, latencyMs: null, reply: null, error: errorMsg, health };
     }

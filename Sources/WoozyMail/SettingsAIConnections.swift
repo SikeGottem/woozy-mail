@@ -421,6 +421,11 @@ struct SettingsAIConnectionsCard: View {
                     if !newVal {
                         if config.scanner == .connection(conn.id) { config.scanner = .automatic }
                         if config.writer == .connection(conn.id) { config.writer = .automatic }
+                        AIConnectionHealth.shared.clear(id: conn.id)
+                    } else if AIConnection.validatedBaseURL(config.connections[index].effectiveBaseURL) == nil {
+                        config.connections[index].enabled = false
+                        saveError = "Endpoint URL must use HTTPS (or http://127.0.0.1 for local servers) without embedded credentials or query strings."
+                        return
                     }
                     persistConfig()
                 }
@@ -451,6 +456,7 @@ struct SettingsAIConnectionsCard: View {
                 get: { config.connections[index].scannerModel },
                 set: { config.connections[index].scannerModel = $0 }
             ))
+            .onSubmit { persistConfig() }
             .textFieldStyle(.roundedBorder)
             .font(.system(size: 12, design: .monospaced))
         }
@@ -475,6 +481,7 @@ struct SettingsAIConnectionsCard: View {
                 get: { config.connections[index].writerModel },
                 set: { config.connections[index].writerModel = $0 }
             ))
+            .onSubmit { persistConfig() }
             .textFieldStyle(.roundedBorder)
             .font(.system(size: 12, design: .monospaced))
         }
@@ -489,6 +496,7 @@ struct SettingsAIConnectionsCard: View {
                 get: { config.connections[index].baseURL },
                 set: { config.connections[index].baseURL = $0 }
             ))
+            .onSubmit { persistConfig() }
             .textFieldStyle(.roundedBorder)
             .font(.system(size: 12, design: .monospaced))
         }
@@ -709,9 +717,14 @@ struct SettingsAIConnectionsCard: View {
 
     private func persistConfig() {
         saveError = nil
+        if let invalid = config.connections.first(where: { $0.enabled && AIConnection.validatedBaseURL($0.effectiveBaseURL) == nil }) {
+            saveError = "\(invalid.name) needs a valid HTTPS (or http://127.0.0.1) endpoint URL without credentials or query strings."
+            return
+        }
         do {
             config = try model.aiConfig.save(config)
             model.aiConfigRevision += 1
+            Task { await model.refreshAIStatusNow() }
         } catch {
             saveError = error.localizedDescription
         }
@@ -723,6 +736,8 @@ struct SettingsAIConnectionsCard: View {
             hasStoredKey = false
             apiKeyDraft = ""
             testResult = nil
+            AIConnectionHealth.shared.clear(id: id)
+            Task { await model.refreshAIStatusNow() }
         } catch {
             saveError = error.localizedDescription
         }
@@ -731,32 +746,54 @@ struct SettingsAIConnectionsCard: View {
     private func saveAndTest(at index: Int) {
         saveError = nil
         testResult = nil
-        let id = config.connections[index].id
-        let enteredKey = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !enteredKey.isEmpty {
-            do {
-                try model.aiKeys.setAPIKey(enteredKey, for: id)
-                hasStoredKey = true
-                apiKeyDraft = ""
-            } catch {
-                saveError = error.localizedDescription
-                return
-            }
+        let candidateBase = config.connections[index]
+        guard AIConnection.validatedBaseURL(candidateBase.effectiveBaseURL) != nil else {
+            saveError = "\(candidateBase.name) needs a valid HTTPS (or http://127.0.0.1) endpoint URL without credentials or query strings."
+            return
         }
-        config.connections[index].enabled = true
-        persistConfig()
-
-        let conn = config.connections[index]
+        var candidate = candidateBase
+        candidate.enabled = true
+        let id = candidate.id
+        let enteredKey = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let keyStore = model.aiKeys
-        let geminiOAuth = conn.kind == .gemini ? model.geminiOAuth : nil
+        let geminiOAuth = candidate.kind == .gemini ? model.geminiOAuth : nil
         testing = true
         Task {
-            let engine = HTTPBriefEngine(connection: conn, apiKey: { try? keyStore.apiKey(for: conn.id) }, geminiOAuth: geminiOAuth)
+            // Test the unsaved candidate (including candidate API key and writer model) BEFORE persisting to Keychain or disk.
+            let engine = HTTPBriefEngine(
+                connection: candidate,
+                apiKey: {
+                    if !enteredKey.isEmpty { return enteredKey }
+                    return try? keyStore.apiKey(for: candidate.id)
+                },
+                geminiOAuth: geminiOAuth
+            )
             do {
-                let outcome = try await engine.testConnection(useWriterModel: false)
+                let outcome = try await engine.testConnection(useWriterModel: false, recordHealth: false)
+                let scannerModel = candidate.scannerModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                let writerModel = candidate.writerModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                if candidate.kind.supportsWriting && !writerModel.isEmpty && writerModel != scannerModel {
+                    _ = try await engine.testConnection(useWriterModel: true, recordHealth: false)
+                }
                 await MainActor.run {
+                    if !enteredKey.isEmpty {
+                        do {
+                            try model.aiKeys.setAPIKey(enteredKey, for: id)
+                            hasStoredKey = true
+                            apiKeyDraft = ""
+                        } catch {
+                            testing = false
+                            saveError = error.localizedDescription
+                            return
+                        }
+                    }
+                    if let currentIdx = config.connections.firstIndex(where: { $0.id == id }) {
+                        config.connections[currentIdx].enabled = true
+                    }
+                    AIConnectionHealth.shared.recordSuccess(id: id, providerName: candidate.name, latencyMs: outcome.latencyMs)
+                    persistConfig()
                     testing = false
-                    testResult = .ok(latencyMs: outcome.latencyMs, model: conn.scannerModel)
+                    testResult = .ok(latencyMs: outcome.latencyMs, model: candidate.scannerModel)
                 }
             } catch {
                 await MainActor.run {
@@ -869,11 +906,23 @@ struct SettingsAIConnectionsCard: View {
 
     private func signOutOfGoogleGemini() {
         let auth = model.googleGeminiAuth
+        let keyStore = model.aiKeys
         Task {
             try? await auth.signOutAll()
+            let hasKey = !((try? keyStore.apiKey(for: AIProviderKind.gemini.rawValue)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             await MainActor.run {
                 geminiGoogleEmail = nil
                 testResult = nil
+                AIConnectionHealth.shared.clear(id: AIProviderKind.gemini.rawValue)
+                AIConnectionHealth.shared.clear(id: "cli:gemini")
+                if !hasKey, let idx = config.connections.firstIndex(where: { $0.kind == .gemini }) {
+                    config.connections[idx].enabled = false
+                    if config.scanner == .connection(config.connections[idx].id) { config.scanner = .automatic }
+                    if config.writer == .connection(config.connections[idx].id) { config.writer = .automatic }
+                    persistConfig()
+                } else {
+                    Task { await model.refreshAIStatusNow() }
+                }
             }
         }
     }

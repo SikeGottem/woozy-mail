@@ -557,7 +557,10 @@ public final class LocalProjectPlanner: ProjectPlanning {
         try Task.checkCancellation()
         let numbering = PlanNumbering(project)
         guard numbering.steps.contains(where: { $0.isOpen }) else { throw MailError("There are no open steps to sort.") }
-        guard await model.probeAvailability() == .ready else { throw MailError("The on-device model isn't available.") }
+        let availability = await model.probeAvailability()
+        if case .off(let reason) = availability {
+            throw MailError(reason.isEmpty ? "The local AI model isn't available." : reason)
+        }
         let prompt = ProjectPlanPrompts.order(for: project, numbering: numbering, maxCharacters: model.readingBudget)
         let raw = try await gate.run(priority: .interactive) { [model] in
             try await model.order(instructions: ProjectPlanPrompts.orderInstructions, prompt: prompt)
@@ -569,7 +572,10 @@ public final class LocalProjectPlanner: ProjectPlanning {
         try Task.checkCancellation()
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw MailError("Give the project a name first.") }
-        guard await model.probeAvailability() == .ready else { throw MailError("The on-device model isn't available.") }
+        let availability = await model.probeAvailability()
+        if case .off(let reason) = availability {
+            throw MailError(reason.isEmpty ? "The local AI model isn't available." : reason)
+        }
         let prompt = ProjectPlanPrompts.steps(name: name, goal: goal)
         let raw = try await gate.run(priority: .interactive) { [model] in
             try await model.steps(instructions: ProjectPlanPrompts.stepsInstructions, prompt: prompt)

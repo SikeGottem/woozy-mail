@@ -31,7 +31,13 @@ import Testing
         let workDir = args[2]
         #expect(workDir.contains("woozy-mail-claude-"))
         #expect(!FileManager.default.fileExists(atPath: workDir), "the scratch folder is removed after the call")
-        #expect(args.contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin"))
+        let pathArg = try #require(args.first(where: { $0.hasPrefix("PATH=") }))
+        let pathEntries = Set(pathArg.dropFirst("PATH=".count).split(separator: ":").map(String.init))
+        for requiredDir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"] {
+            #expect(pathEntries.contains(requiredDir), "PATH missing \(requiredDir)")
+        }
+        #expect(args.contains("NO_COLOR=1"))
+        #expect(!args.contains("--"), "BSD /usr/bin/env treats -- after NAME=VALUE as the executable name")
         let claudeIndex = try #require(args.firstIndex(of: Fixture.claudePath))
         let flags = Array(args[(claudeIndex + 1)...])
         #endif

@@ -25,6 +25,119 @@ enum ClaudeCallError: Error, Equatable {
     }
 }
 
+/// Platform-appropriate Settings tab path shown in user-facing AI diagnostics.
+package enum AISettingsPath {
+    #if os(Windows)
+    package static let label = "Settings → AI Connections"
+    #else
+    package static let label = "Settings → Writing"
+    #endif
+}
+
+/// Strips ANSI terminal escape codes (CSI/OSC) and `<think>` reasoning blocks from CLI/LLM text.
+package enum ANSI {
+    private static let csiPattern = try! NSRegularExpression(pattern: #"\x1B\[[0-9;?]*[ -/]*[@-~]"#)
+    private static let oscPattern = try! NSRegularExpression(pattern: #"\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)"#)
+
+    package static func strip(_ text: String) -> String {
+        guard text.contains("\u{001B}") else { return text }
+        var out = csiPattern.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        out = oscPattern.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "")
+        return out
+    }
+}
+
+/// Balanced JSON object extraction that respects JSON string literals, escapes, ANSI codes, and `<think>` reasoning blocks.
+package enum JSONObjectExtractor {
+    private static let closedThink = try! NSRegularExpression(pattern: #"(?is)<think\b[^>]*>.*?</think>"#)
+    private static let unclosedThink = try! NSRegularExpression(pattern: #"(?is)<think\b[^>]*>[\s\S]*$"#)
+    private static let fencedBlock = try! NSRegularExpression(pattern: #"(?is)```(?:json)?\s*([\s\S]*?)\s*```"#)
+    private static let trailingComma = try! NSRegularExpression(pattern: #",\s*([}\]])"#)
+
+    /// Removes closed and unclosed `<think>...</think>` blocks from model text.
+    package static func stripThinking(_ text: String) -> String {
+        guard text.localizedCaseInsensitiveContains("<think") else { return text }
+        var out = closedThink.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        out = unclosedThink.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "")
+        return out
+    }
+
+    /// Extracts all top-level balanced `{ ... }` JSON dictionary objects from `text`.
+    package static func extractAll(from raw: String, repair: Bool = false) -> [[String: Any]] {
+        let stripped = stripThinking(ANSI.strip(raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw))
+        var candidates: [String] = []
+
+        // Prefer fenced ```json ... ``` blocks first when present.
+        let ns = stripped as NSString
+        for match in fencedBlock.matches(in: stripped, range: NSRange(location: 0, length: ns.length)) where match.numberOfRanges >= 2 {
+            let block = ns.substring(with: match.range(at: 1))
+            candidates.append(contentsOf: balancedBraces(in: block))
+        }
+        candidates.append(contentsOf: balancedBraces(in: stripped))
+
+        var objects: [[String: Any]] = []
+        var seen = Set<String>()
+        for slice in candidates {
+            guard seen.insert(slice).inserted else { continue }
+            if let parsed = parseObject(slice, repair: repair) {
+                objects.append(parsed)
+            }
+        }
+        return objects
+    }
+
+    private static func balancedBraces(in text: String) -> [String] {
+        var results: [String] = []
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var startIndex: String.Index?
+
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+            } else {
+                if ch == "\"" {
+                    inString = true
+                } else if ch == "{" {
+                    if depth == 0 { startIndex = idx }
+                    depth += 1
+                } else if ch == "}", depth > 0 {
+                    depth -= 1
+                    if depth == 0, let start = startIndex {
+                        results.append(String(text[start...idx]))
+                        startIndex = nil
+                    }
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        return results
+    }
+
+    private static func parseObject(_ slice: String, repair: Bool) -> [String: Any]? {
+        if let data = slice.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return obj
+        }
+        guard repair else { return nil }
+        var fixed = slice
+            .replacingOccurrences(of: "\u{201C}", with: "\"")
+            .replacingOccurrences(of: "\u{201D}", with: "\"")
+        fixed = trailingComma.stringByReplacingMatches(in: fixed, range: NSRange(fixed.startIndex..., in: fixed), withTemplate: "$1")
+        guard let data = fixed.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+}
+
 /// Cross-platform JSON boolean helper avoiding the Windows `swift-corelibs-foundation` trap where `NSNumber(value: 0/1)` bridges as `Bool`.
 enum JSONValues {
     static func bool(_ value: Any?) -> Bool? {
@@ -113,17 +226,37 @@ enum ClaudeExecutable {
 
         if let localAppData = WindowsEnvironmentLookup.value(for: "LOCALAPPDATA", in: environment) {
             append(join(localAppData, #"Programs\\#(stem)\\#(exeName)"#))
+            append(join(localAppData, #"Programs\\#(stem)\\#(cmdName)"#))
             append(join(localAppData, #"Microsoft\WinGet\Links\\#(exeName)"#))
+            append(join(localAppData, #"Microsoft\WinGet\Links\\#(cmdName)"#))
+            append(join(localAppData, #"Volta\bin\\#(exeName)"#))
+            append(join(localAppData, #"Volta\bin\\#(cmdName)"#))
+            append(join(localAppData, #"pnpm\\#(exeName)"#))
+            append(join(localAppData, #"pnpm\\#(cmdName)"#))
+            append(join(localAppData, #"Yarn\bin\\#(exeName)"#))
+            append(join(localAppData, #"Yarn\bin\\#(cmdName)"#))
+        }
+        if let nvmSymlink = WindowsEnvironmentLookup.value(for: "NVM_SYMLINK", in: environment) {
+            append(join(nvmSymlink, exeName))
+            append(join(nvmSymlink, cmdName))
         }
         if let userProfile = WindowsEnvironmentLookup.value(for: "USERPROFILE", in: environment) {
             append(join(userProfile, #".local\bin\\#(exeName)"#))
+            append(join(userProfile, #".local\bin\\#(cmdName)"#))
             append(join(userProfile, #"scoop\shims\\#(exeName)"#))
+            append(join(userProfile, #"scoop\shims\\#(cmdName)"#))
+            append(join(userProfile, #".bun\bin\\#(exeName)"#))
+            append(join(userProfile, #".bun\bin\\#(cmdName)"#))
+            append(join(userProfile, #".cargo\bin\\#(exeName)"#))
         }
         let programData = WindowsEnvironmentLookup.value(for: "ProgramData", in: environment) ?? #"C:\ProgramData"#
         append(join(programData, #"chocolatey\bin\\#(exeName)"#))
+        append(join(programData, #"chocolatey\bin\\#(cmdName)"#))
         if let appData = WindowsEnvironmentLookup.value(for: "APPDATA", in: environment) {
             append(join(appData, #"npm\\#(exeName)"#))
             append(join(appData, #"npm\\#(cmdName)"#))
+            append(join(appData, #"fnm\aliases\default\\#(exeName)"#))
+            append(join(appData, #"fnm\aliases\default\\#(cmdName)"#))
         }
         return candidates
     }
@@ -141,7 +274,7 @@ struct ClaudeInvocation: Equatable, Sendable {
     let prefixArguments: [String]
 
     private static let cmdCliJsPattern = try! NSRegularExpression(
-        pattern: #"(?:%~?dp0[\\/]|%dp0%[\\/])(node_modules[\\/][^"'\r\n]+?\.(?:c|m)?js)"#,
+        pattern: #"(?:%~dp0[\\/]?|%dp0%[\\/])([^"'\r\n]+?\.(?:c|m)?js)"#,
         options: [.caseInsensitive]
     )
 
@@ -231,10 +364,27 @@ struct ClaudeInvocation: Equatable, Sendable {
         }
         candidates.append(#"C:\Program Files\nodejs\node.exe"#)
         candidates.append(#"C:\Program Files (x86)\nodejs\node.exe"#)
+        if let nvmSymlink = WindowsEnvironmentLookup.value(for: "NVM_SYMLINK", in: environment) {
+            let nvmSep = nvmSymlink.contains("\\") ? "\\" : (nvmSymlink.contains("/") ? "/" : sep)
+            candidates.append(join(nvmSymlink, ["node.exe"], sep: nvmSep))
+        }
         if let localAppData = WindowsEnvironmentLookup.value(for: "LOCALAPPDATA", in: environment) {
             let localSep = localAppData.contains("\\") ? "\\" : (localAppData.contains("/") ? "/" : sep)
             candidates.append(join(localAppData, ["Programs", "nodejs", "node.exe"], sep: localSep))
+            candidates.append(join(localAppData, ["Volta", "bin", "node.exe"], sep: localSep))
+            candidates.append(join(localAppData, ["Microsoft", "WinGet", "Links", "node.exe"], sep: localSep))
         }
+        if let appData = WindowsEnvironmentLookup.value(for: "APPDATA", in: environment) {
+            let appSep = appData.contains("\\") ? "\\" : (appData.contains("/") ? "/" : sep)
+            candidates.append(join(appData, ["fnm", "aliases", "default", "node.exe"], sep: appSep))
+        }
+        if let userProfile = WindowsEnvironmentLookup.value(for: "USERPROFILE", in: environment) {
+            let userSep = userProfile.contains("\\") ? "\\" : (userProfile.contains("/") ? "/" : sep)
+            candidates.append(join(userProfile, ["scoop", "shims", "node.exe"], sep: userSep))
+        }
+        let programData = WindowsEnvironmentLookup.value(for: "ProgramData", in: environment) ?? #"C:\ProgramData"#
+        let pdSep = programData.contains("\\") ? "\\" : (programData.contains("/") ? "/" : sep)
+        candidates.append(join(programData, ["chocolatey", "bin", "node.exe"], sep: pdSep))
         return candidates.first(where: fileExists)
     }
 
@@ -275,20 +425,100 @@ enum ClaudeCommand {
     }
 
     #if !os(Windows)
-    /// The only variables the CLI sees, the same set model_step.py passes.
-    static func childEnvironment(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
-        var pairs = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_AU.UTF-8", "TZ=\(LocalTime.identifier)"]
+    /// Builds a clean, allow-listed child environment for POSIX subscription CLIs.
+    /// Dynamically includes the resolved executable's directory (plus symlink realpath) and discovered `node` directory
+    /// in `PATH` so `#!/usr/bin/env node` CLIs (npm `claude`, `codex`, `gemini`) work reliably from macOS `.app` bundles.
+    static func childEnvironment(
+        _ base: [String: String] = ProcessInfo.processInfo.environment,
+        executablePath: String? = nil,
+        extraAllowedDirectoryKeys: [String] = [],
+        extraAllowedValueKeys: [String] = [],
+        extraPairs: [String] = [],
+        findNode: ([String: String]) -> String? = { Tool.find("node", environment: $0) }
+    ) -> [String] {
+        var pathDirs: [String] = []
+        var seenDirs = Set<String>()
+        func addDir(_ raw: String?) {
+            guard let raw else { return }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.hasPrefix("/") else { return }
+            let norm = trimmed.count > 1 && trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+            if seenDirs.insert(norm).inserted {
+                pathDirs.append(norm)
+            }
+        }
+
+        if let executablePath, !executablePath.isEmpty {
+            let execURL = URL(fileURLWithPath: executablePath)
+            addDir(execURL.deletingLastPathComponent().path)
+            let resolvedURL = execURL.resolvingSymlinksInPath()
+            addDir(resolvedURL.deletingLastPathComponent().path)
+        }
+        if let nodePath = findNode(base), !nodePath.isEmpty {
+            let nodeURL = URL(fileURLWithPath: nodePath)
+            addDir(nodeURL.deletingLastPathComponent().path)
+            let resolvedNode = nodeURL.resolvingSymlinksInPath()
+            addDir(resolvedNode.deletingLastPathComponent().path)
+        }
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            addDir(dir)
+        }
+
+        var pairs = [
+            "PATH=\(pathDirs.joined(separator: ":"))",
+            "LANG=en_AU.UTF-8",
+            "TZ=\(LocalTime.identifier)",
+            "NO_COLOR=1",
+            "FORCE_COLOR=0",
+        ]
         let home = base["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         pairs.append("HOME=\(home)")
         for key in ["USER", "LOGNAME", "TMPDIR"] {
             if let value = base[key], !value.isEmpty { pairs.append("\(key)=\(value)") }
         }
+        for key in extraAllowedDirectoryKeys {
+            if let value = base[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty,
+               !value.contains("\0"), !value.contains("\n"), !value.contains("\r") {
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: value, isDirectory: &isDir), isDir.boolValue {
+                    pairs.append("\(key)=\(value)")
+                }
+            }
+        }
+        for key in extraAllowedValueKeys {
+            if let value = base[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty,
+               !value.contains("\0"), !value.contains("\n"), !value.contains("\r") {
+                pairs.append("\(key)=\(value)")
+            }
+        }
+        pairs.append(contentsOf: extraPairs)
         return pairs
     }
 
-    /// Arguments for `/usr/bin/env`: clean environment, neutral directory, then the claude binary and its own arguments.
-    static func wrapped(claudePath: String, claudeArguments: [String], workingDirectory: String) -> [String] {
-        ["-i", "-C", workingDirectory] + childEnvironment() + [claudePath] + claudeArguments
+    /// Arguments for `/usr/bin/env`: clean environment, neutral directory, then the CLI binary and its own arguments.
+    /// Note: BSD/POSIX `/usr/bin/env` stops option parsing at the first `NAME=VALUE` operand, so `--` must NOT appear
+    /// after `childEnvironment(...)` or `env` tries to execute a binary literally named `--`.
+    static func wrapped(
+        claudePath: String,
+        claudeArguments: [String],
+        workingDirectory: String,
+        extraAllowedDirectoryKeys: [String] = [],
+        extraAllowedValueKeys: [String] = [],
+        extraPairs: [String] = [],
+        base: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        ["-i", "-C", workingDirectory]
+            + childEnvironment(
+                base,
+                executablePath: claudePath,
+                extraAllowedDirectoryKeys: extraAllowedDirectoryKeys,
+                extraAllowedValueKeys: extraAllowedValueKeys,
+                extraPairs: extraPairs
+            )
+            + [claudePath]
+            + claudeArguments
     }
     #endif
 
@@ -380,26 +610,52 @@ enum ClaudeOutput {
     // Same pattern as woozy-todo's triage/intake_status.py. Only ever applied to error output, never to a good answer,
     // so an email that mentions OAuth cannot flip the status.
     static let loginError = try! NSRegularExpression(
-        pattern: #"failed to authenticate|not logged in|please run /login|authentication_error|authentication_failed|oauth|invalid api key|\b401\b"#,
+        pattern: #"failed to authenticate|not logged in|please run /login|authentication_error|authentication_failed|oauth[^a-z0-9]*(?:session|token|error|expired|invalid|failed|revoked|login|sign)|invalid api key|unauthorized|\b401\b"#,
         options: [.caseInsensitive])
     static let disabledError = try! NSRegularExpression(
         pattern: #"has disabled claude subscription access|ask your admin to enable"#, options: [.caseInsensitive])
 
     static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
-        regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        let cleaned = ANSI.strip(text)
+        return regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) != nil
     }
 
     /// Sorts error output into signed out, switched off, or a plain failure.
     static func classify(_ text: String, fallback: String) -> ClaudeCallError {
-        if matches(disabledError, text) { return .disabled(short(text)) }
-        if matches(loginError, text) { return .signedOut(short(text)) }
-        let detail = short(text)
+        let cleaned = ANSI.strip(text)
+        if matches(disabledError, cleaned) { return .disabled(short(cleaned)) }
+        if matches(loginError, cleaned) { return .signedOut(short(cleaned)) }
+        let detail = conciseError(cleaned)
         return .failed(detail.isEmpty ? fallback : "\(fallback): \(detail)")
     }
 
     static func short(_ text: String) -> String {
-        let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        let cleaned = ANSI.strip(text)
+        let flat = cleaned.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return flat.count > 200 ? String(flat.prefix(200)) + "…" : flat
+    }
+
+    /// Extracts the most informative error line(s) from CLI output (skipping long startup banners).
+    static func conciseError(_ text: String) -> String {
+        let cleaned = ANSI.strip(text)
+        let lines = cleaned.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "" }
+        let joined = lines.joined(separator: " ")
+        if joined.count <= 200 { return joined }
+        if let errorLine = lines.last(where: {
+            $0.localizedCaseInsensitiveContains("error")
+                || $0.localizedCaseInsensitiveContains("failed")
+                || $0.localizedCaseInsensitiveContains("unauthorized")
+                || $0.localizedCaseInsensitiveContains("invalid")
+                || $0.localizedCaseInsensitiveContains("unexpected argument")
+                || $0.localizedCaseInsensitiveContains("not found")
+        }) {
+            return errorLine.count > 200 ? String(errorLine.prefix(200)) + "…" : errorLine
+        }
+        let tail = lines.suffix(2).joined(separator: " ")
+        return tail.count > 200 ? String(tail.prefix(200)) + "…" : tail
     }
 
     /// Why an event breaks the no-tools guarantee, or nil when it is clean. Port of model_step.py's `tool_violation`.
@@ -476,6 +732,10 @@ enum ClaudeOutput {
         guard let final else {
             throw classify(errorText(""), fallback: "Claude exited \(result.status) with no answer")
         }
-        return final["result"] as? String ?? ""
+        let output = final["result"] as? String ?? ""
+        if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !result.succeeded {
+            throw classify(errorText(""), fallback: "Claude exited \(result.status) with no answer")
+        }
+        return output
     }
 }

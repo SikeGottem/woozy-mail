@@ -215,9 +215,32 @@ public actor LiveMailService: MailService {
     /// Clears cached briefs for current inbox threads and immediately triggers a fresh scan pass with the active AI scanner.
     public func rebriefInbox() async {
         briefFailures.removeAll()
+        let status = await engine.status()
+        meta.engine = status
+        Log.attempt("store", "saveSyncMeta") { try store.saveSyncMeta(meta) }
         Log.attempt("store", "clearInboxBriefs") { try store.clearInboxBriefs() }
         publish()
-        startBriefingIfIdle()
+        if status == .ready {
+            startBriefingIfIdle()
+        }
+    }
+
+    /// Re-evaluates the active AI engine's status immediately (e.g. after saving an API key, signing into a CLI,
+    /// or changing routing) so UI compose/reply controls unlock immediately without waiting for the next mail poll.
+    public func refreshEngineStatus() async {
+        let status = await engine.status()
+        if status == .ready {
+            briefFailures.removeAll()
+        }
+        let changed = meta.engine != status
+        meta.engine = status
+        if changed {
+            Log.attempt("store", "saveSyncMeta") { try store.saveSyncMeta(meta) }
+        }
+        publish()
+        if status == .ready {
+            startBriefingIfIdle()
+        }
     }
 
     /// Fetches every account now and publishes. Returns once mail is in; briefs keep landing afterwards.
@@ -238,6 +261,27 @@ public actor LiveMailService: MailService {
     /// The facts come from the app (the calendar). How he greets and signs off to this person is read here, from the newest
     /// email he sent them that this Mac holds.
     public func draft(threadKey: String, direction: String, facts: [String]) async throws -> String {
+        try await draftWithOptions(
+            threadKey: threadKey,
+            direction: direction,
+            facts: facts,
+            voiceOverride: nil,
+            engineOverride: nil,
+            includeHistory: true,
+            voiceSampleLimit: 3
+        ).text
+    }
+
+    /// Full-control draft helper sharing SQLite-backed cross-thread history and sent-mail voice samples across macOS and Bridge callers.
+    public func draftWithOptions(
+        threadKey: String,
+        direction: String,
+        facts: [String],
+        voiceOverride: VoiceProfile?,
+        engineOverride: (any BriefEngine)?,
+        includeHistory: Bool,
+        voiceSampleLimit: Int
+    ) async throws -> (text: String, crossThreadCount: Int, voiceSamplesUsed: Int) {
         guard let thread = store.thread(key: threadKey) else { throw Self.missingThread }
         var context = DraftContext(facts: facts)
         if let email = thread.lastIncoming?.from.email {
@@ -257,10 +301,23 @@ public actor LiveMailService: MailService {
                 context.greeting = localHabits.greeting
                 context.signOff = localHabits.signOff
             }
-            context.history = store.recentHistory(with: email, excluding: threadKey, limit: 4)
+            if includeHistory {
+                context.history = store.recentHistory(with: email, excluding: threadKey, limit: 4)
+            }
         }
-        context.voiceSamples = store.recentSentSamples(limit: 3)
-        return try await engine.draft(for: thread, brief: currentBrief(for: thread), direction: direction, voice: .current, context: context)
+        if voiceSampleLimit > 0 {
+            context.voiceSamples = store.recentSentSamples(limit: voiceSampleLimit)
+        }
+        let activeEngine = engineOverride ?? engine
+        let voice = voiceOverride ?? .current
+        let text = try await activeEngine.draft(
+            for: thread,
+            brief: currentBrief(for: thread),
+            direction: direction,
+            voice: voice,
+            context: context
+        )
+        return (text, context.history.count, context.voiceSamples.count)
     }
 
     public func adjustDraft(threadKey: String, draft: String, instruction: String) async throws -> String {
@@ -493,10 +550,52 @@ public actor LiveMailService: MailService {
 
     /// Only from the compose pane's Write button.
     public func composeDraft(to: [String], subject: String, direction: String) async throws -> String {
-        let first = to.first?.lowercased() ?? ""
-        let known = first.isEmpty ? nil : store.contact(email: first)
-        let name = known?.displayName ?? ""
-        return try await engine.compose(to: name, subject: subject, direction: direction, known: known != nil, voice: .current)
+        try await composeDraftWithOptions(
+            to: to,
+            subject: subject,
+            direction: direction,
+            voiceOverride: nil,
+            engineOverride: nil
+        )
+    }
+
+    /// Full-control compose helper sharing SQLite contact lookup (`known` and display name) across macOS and Bridge callers.
+    public func composeDraftWithOptions(
+        to: [String],
+        subject: String,
+        direction: String,
+        voiceOverride: VoiceProfile?,
+        engineOverride: (any BriefEngine)?
+    ) async throws -> String {
+        let rawFirst = to.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let parsedAddress = Self.extractEmailAddress(from: rawFirst)
+        let known = parsedAddress.isEmpty ? nil : store.contact(email: parsedAddress.lowercased())
+        let fallbackName = Self.extractDisplayName(from: rawFirst)
+        let name = known?.displayName ?? fallbackName
+        let activeEngine = engineOverride ?? engine
+        let voice = voiceOverride ?? .current
+        return try await activeEngine.compose(
+            to: name,
+            subject: subject,
+            direction: direction,
+            known: known != nil,
+            voice: voice
+        )
+    }
+
+    private static func extractEmailAddress(from raw: String) -> String {
+        if let lt = raw.firstIndex(of: "<"), let gt = raw[lt...].firstIndex(of: ">") {
+            return String(raw[raw.index(after: lt)..<gt]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return raw
+    }
+
+    private static func extractDisplayName(from raw: String) -> String {
+        if let lt = raw.firstIndex(of: "<") {
+            let prefix = raw[..<lt].trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
+            if !prefix.isEmpty { return prefix }
+        }
+        return ""
     }
 
     /// How many archived threads the Archived list shows.

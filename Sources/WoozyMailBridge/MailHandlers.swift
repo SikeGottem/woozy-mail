@@ -416,8 +416,77 @@ extension BridgeServer {
         guard let direction = rawDirection?.trimmingCharacters(in: .whitespacesAndNewlines), !direction.isEmpty else {
             throw BridgeRPCError.invalidParams("Missing or invalid string parameter 'direction'.")
         }
+        let toneParam = params["tone"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let overrideObj = params["writerOverride"]?.objectValue
+        let effectiveToneID = (toneParam?.isEmpty == false) ? toneParam! : settings.writingTonePreset()
+        let (writerLabel, modelLabel) = resolveWriterSummary(override: overrideObj)
+
         guard let service = mailService else { throw BridgeRPCError.storeUnavailable("Mail service is still starting.") }
-        let text = try await service.composeDraft(to: to, subject: subject, direction: direction)
+
+        let text: String
+        if let demo = demoMailService {
+            let baseText = try await demo.composeDraft(to: to, subject: subject, direction: direction)
+            text = Self.applyDemoTone(baseText, tone: effectiveToneID)
+        } else if let live = liveMailService {
+            var voice = settings.getProfile().profile
+            if let toneParam, !toneParam.isEmpty {
+                if let starter = BridgeToneStarter.find(toneParam) {
+                    voice.style = starter.styleText
+                } else {
+                    voice.style = toneParam
+                }
+            }
+            let customEngine: (any BriefEngine)? = overrideObj != nil ? try resolveEngineForOverride(overrideObj) : nil
+            do {
+                text = try await live.composeDraftWithOptions(
+                    to: to,
+                    subject: subject,
+                    direction: direction,
+                    voiceOverride: voice,
+                    engineOverride: customEngine
+                )
+            } catch {
+                if overrideObj == nil, let routingEngine {
+                    let liveStatus = await routingEngine.status()
+                    if liveStatus != .ready {
+                        throw BridgeRPCError.engineUnavailable(error.localizedDescription, status: liveStatus)
+                    }
+                }
+                throw error
+            }
+        } else if overrideObj != nil || (toneParam != nil && !toneParam!.isEmpty) {
+            let engine = try resolveEngineForOverride(overrideObj)
+            var voice = settings.getProfile().profile
+            if let toneParam, !toneParam.isEmpty {
+                if let starter = BridgeToneStarter.find(toneParam) {
+                    voice.style = starter.styleText
+                } else {
+                    voice.style = toneParam
+                }
+            }
+            let recipient = to.first ?? ""
+            let recipientName: String = {
+                if let lt = recipient.firstIndex(of: "<") {
+                    let prefix = recipient[..<lt].trimmingCharacters(in: CharacterSet(charactersIn: " \"'\t"))
+                    if !prefix.isEmpty { return prefix }
+                    if let gt = recipient[lt...].firstIndex(of: ">") {
+                        let addr = String(recipient[recipient.index(after: lt)..<gt])
+                        return addr.split(separator: "@").first.map(String.init) ?? ""
+                    }
+                }
+                return recipient.split(separator: "@").first.map(String.init) ?? recipient
+            }()
+            text = try await engine.compose(
+                to: recipientName,
+                subject: subject,
+                direction: direction,
+                known: false,
+                voice: voice
+            )
+        } else {
+            text = try await service.composeDraft(to: to, subject: subject, direction: direction)
+        }
+
         let derivedSubject: String
         if !subject.isEmpty {
             derivedSubject = HeaderText.oneLine(subject)
@@ -434,6 +503,9 @@ extension BridgeServer {
             "draft": .string(text),
             "body": .string(text),
             "subject": .string(derivedSubject),
+            "writerUsed": .string(writerLabel),
+            "modelUsed": .optString(modelLabel),
+            "toneApplied": .string(effectiveToneID),
         ])
     }
 

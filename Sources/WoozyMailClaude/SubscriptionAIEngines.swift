@@ -79,7 +79,7 @@ public enum AISubscriptionProvider: String, CaseIterable, Hashable, Identifiable
     }
 
     public func executablePath(environment: [String: String]) -> String? {
-        executablePath(environment: environment, finder: { Tool.find($0, extra: $1) })
+        executablePath(environment: environment, finder: { Tool.find($0, extra: $1, environment: environment) })
     }
 
     func executablePath(
@@ -194,7 +194,11 @@ public enum AISubscriptionAuth {
         let result: ShellResult
         #if os(Windows)
         guard let invocation = try? ClaudeInvocation.resolveWindows(path) else { return .signedOut }
-        let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+        let env = ClaudeCommand.windowsEnvironment(
+            scratchPath: scratch.path,
+            executablePath: invocation.executable,
+            extraAllowedKeys: ["CLAUDE_CONFIG_DIR"]
+        )
         let args = invocation.prefixArguments + ["auth", "status", "--json"]
         guard let ran = try? await runner.run(
             invocation.executable,
@@ -209,22 +213,43 @@ public enum AISubscriptionAuth {
         }
         result = ran
         #else
-        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["auth", "status", "--json"], workingDirectory: scratch.path)
+        let args = ClaudeCommand.wrapped(
+            claudePath: path,
+            claudeArguments: ["auth", "status", "--json"],
+            workingDirectory: scratch.path,
+            extraAllowedDirectoryKeys: ["CLAUDE_CONFIG_DIR"]
+        )
         guard let ran = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: 12) else {
             return .signedOut
         }
         result = ran
         #endif
-        let stdout = result.stdout.hasPrefix("\u{FEFF}") ? String(result.stdout.dropFirst()) : result.stdout
-        if let start = stdout.firstIndex(of: "{"), let end = stdout.lastIndex(of: "}"), start < end,
-           let object = (try? JSONSerialization.jsonObject(with: Data(stdout[start...end].utf8))) as? [String: Any],
-           let loggedIn = JSONValues.bool(object["loggedIn"]) {
-            guard loggedIn else { return .signedOut }
-            let email = (object["email"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let sub = (object["subscriptionType"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            return .connected(detail: email ?? sub ?? "Signed in")
+        let stdout = ANSI.strip(result.stdout.hasPrefix("\u{FEFF}") ? String(result.stdout.dropFirst()) : result.stdout)
+        for object in JSONObjectExtractor.extractAll(from: stdout).reversed() {
+            if let loggedIn = JSONValues.bool(object["loggedIn"]) {
+                guard loggedIn else { return .signedOut }
+                let email = (object["email"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let sub = (object["subscriptionType"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                return .connected(detail: email ?? sub ?? "Signed in")
+            }
         }
         return .signedOut
+    }
+
+    static func codexLoggedInLine(in raw: String) -> String? {
+        let cleaned = ANSI.strip(raw)
+        let lines = cleaned.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        // Reject explicit signed-out phrases first ("Not logged in" contains "logged in"!).
+        if lines.contains(where: {
+            $0.localizedCaseInsensitiveContains("not logged in")
+                || $0.localizedCaseInsensitiveContains("logged out")
+                || $0.localizedCaseInsensitiveContains("signed out")
+        }) {
+            return nil
+        }
+        return lines.first(where: { $0.localizedCaseInsensitiveContains("logged in") })
     }
 
     private static func probeCodex(path: String, runner: CommandRunning) async -> AISubscriptionStatus {
@@ -239,7 +264,11 @@ public enum AISubscriptionAuth {
         ) else {
             return .signedOut
         }
-        let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+        let env = ClaudeCommand.windowsEnvironment(
+            scratchPath: scratch.path,
+            executablePath: invocation.executable,
+            extraAllowedKeys: ["CODEX_HOME"]
+        )
         let args = invocation.prefixArguments + ["login", "status"]
         guard let ran = try? await runner.run(
             invocation.executable,
@@ -254,34 +283,73 @@ public enum AISubscriptionAuth {
         }
         result = ran
         #else
-        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["login", "status"], workingDirectory: scratch.path)
+        let args = ClaudeCommand.wrapped(
+            claudePath: path,
+            claudeArguments: ["login", "status"],
+            workingDirectory: scratch.path,
+            extraAllowedDirectoryKeys: ["CODEX_HOME"]
+        )
         guard let ran = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: 12) else {
             return .signedOut
         }
         result = ran
         #endif
-        let combined = (result.stdout + "\n" + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
-        if result.succeeded && combined.localizedCaseInsensitiveContains("logged in") {
-            let line = combined.split(whereSeparator: \.isNewline).first.map(String.init)
+        let combined = result.stdout + "\n" + result.stderr
+        if result.succeeded, let line = codexLoggedInLine(in: combined) {
             return .connected(detail: line)
         }
         return .signedOut
     }
 
-    static func probeGeminiCredentials(homeDirectory: URL) -> AISubscriptionStatus {
-        let dir = homeDirectory.appendingPathComponent(".gemini", isDirectory: true)
+    static func probeGeminiCredentials(
+        homeDirectory: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> AISubscriptionStatus {
+        let baseHome: URL
+        if let customHome = environment["GEMINI_CLI_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customHome.isEmpty {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: customHome, isDirectory: &isDir), isDir.boolValue {
+                baseHome = URL(fileURLWithPath: customHome, isDirectory: true)
+            } else {
+                baseHome = homeDirectory
+            }
+        } else {
+            baseHome = homeDirectory
+        }
+        let dir = baseHome.appendingPathComponent(".gemini", isDirectory: true)
         let accountsFile = dir.appendingPathComponent("google_accounts.json")
         if let data = try? Data(contentsOf: accountsFile) {
             let text = String(decoding: data, as: UTF8.self)
             let cleaned = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
-            if let object = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any],
-               let active = object["active"] as? String, !active.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .connected(detail: active.trimmingCharacters(in: .whitespacesAndNewlines))
+            if let object = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any] {
+                if let active = object["active"] as? String {
+                    let trimmed = active.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        return .connected(detail: trimmed)
+                    }
+                    // Explicitly empty "active" means logged out; do not fall through to stale oauth_creds.json.
+                    return .signedOut
+                }
+                if object.keys.contains("active") {
+                    // Explicit "active": null means logged out.
+                    return .signedOut
+                }
             }
         }
         let oauthFile = dir.appendingPathComponent("oauth_creds.json")
-        if let data = try? Data(contentsOf: oauthFile), data.count > 20 {
-            return .connected(detail: "Google account")
+        if let data = try? Data(contentsOf: oauthFile) {
+            let text = String(decoding: data, as: UTF8.self)
+            let cleaned = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+            if let object = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any] {
+                let hasToken = ["refresh_token", "access_token", "id_token"].contains { key in
+                    guard let value = object[key] as? String else { return false }
+                    return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                if hasToken {
+                    return .connected(detail: "Google account")
+                }
+            }
         }
         return .signedOut
     }
@@ -475,6 +543,11 @@ public final class CodexCLIEngine: BriefEngine {
         self.now = now
     }
 
+    /// Clears cached auth/failure state so Refresh or sign-in immediately unlocks Codex CLI.
+    public func resetStatusCache() async {
+        await state.resetStatusCache()
+    }
+
     public func status() async -> EngineStatus {
         guard let path = installedPath() else { return .missing }
         #if os(Windows)
@@ -510,7 +583,11 @@ public final class CodexCLIEngine: BriefEngine {
         ) else {
             return .unknown
         }
-        let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+        let env = ClaudeCommand.windowsEnvironment(
+            scratchPath: scratch.path,
+            executablePath: invocation.executable,
+            extraAllowedKeys: ["CODEX_HOME"]
+        )
         let args = invocation.prefixArguments + ["login", "status"]
         guard let ran = try? await runner.run(
             invocation.executable,
@@ -525,17 +602,28 @@ public final class CodexCLIEngine: BriefEngine {
         }
         result = ran
         #else
-        let args = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["login", "status"], workingDirectory: scratch.path)
+        let args = ClaudeCommand.wrapped(
+            claudePath: path,
+            claudeArguments: ["login", "status"],
+            workingDirectory: scratch.path,
+            extraAllowedDirectoryKeys: ["CODEX_HOME"]
+        )
         guard let ran = try? await runner.run(ClaudeCommand.envPath, args, stdin: nil, environment: nil, timeout: Self.probeTimeout) else {
             return .unknown
         }
         result = ran
         #endif
-        let text = result.stdout + "\n" + result.stderr
-        if result.succeeded && text.localizedCaseInsensitiveContains("logged in") {
-            return .signedIn(fingerprint: text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let text = ANSI.strip(result.stdout + "\n" + result.stderr)
+        if result.succeeded, let line = AISubscriptionAuth.codexLoggedInLine(in: text) {
+            return .signedIn(fingerprint: line)
         }
-        return .signedOut
+        if text.localizedCaseInsensitiveContains("not logged in")
+            || text.localizedCaseInsensitiveContains("logged out")
+            || text.localizedCaseInsensitiveContains("signed out")
+            || ClaudeOutput.matches(ClaudeOutput.loginError, text) {
+            return .signedOut
+        }
+        return .unknown
     }
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
@@ -545,14 +633,16 @@ public final class CodexCLIEngine: BriefEngine {
         let input = Prompts.briefInput(payload, account: account, today: today)
 
         var lastProblem = "ChatGPT's brief could not be read."
+        var lastCallFailure: String?
         for attempt in 0..<Self.attempts {
             try Task.checkCancellation()
             let text: String
             do {
                 text = try await call(model: briefModel, system: Prompts.briefSystem, input: input, priority: .background)
-            } catch {
-                if error is CancellationError || Task.isCancelled { throw error }
-                lastProblem = error.localizedDescription
+                lastCallFailure = nil
+            } catch let error as RetryableCallError {
+                lastProblem = error.message
+                lastCallFailure = error.message
                 if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
@@ -564,6 +654,9 @@ public final class CodexCLIEngine: BriefEngine {
                 )
             }
             lastProblem = "ChatGPT's brief was not in the expected shape."
+        }
+        if let lastCallFailure {
+            await state.recordFailure(lastCallFailure, now: now())
         }
         throw MailError(lastProblem)
     }
@@ -601,20 +694,24 @@ public final class CodexCLIEngine: BriefEngine {
         guard !direction.isEmpty else { throw MailError("Say what the email should say first.") }
         let subject = String(subject.prefix(200))
         let input = Prompts.composeInput(to: String(name.prefix(100)), subject: subject, direction: direction, known: known, voice: voice)
-        let sources = direction + "\n" + subject
+        let sources = [direction, subject, name].joined(separator: "\n")
         return try await generateText(model: draftModel, system: Prompts.composeSystem, input: input, sources: sources, label: "ChatGPT's email")
     }
 
+    private struct RetryableCallError: Error { let message: String }
+
     private func generateText(model: String, system: String, input: String, sources: String, label: String) async throws -> String {
         var lastProblem = "\(label) could not be read."
+        var lastCallFailure: String?
         for attempt in 0..<Self.attempts {
             try Task.checkCancellation()
             let raw: String
             do {
                 raw = try await call(model: model, system: system, input: input, priority: .interactive)
-            } catch {
-                if error is CancellationError || Task.isCancelled { throw error }
-                lastProblem = error.localizedDescription
+                lastCallFailure = nil
+            } catch let error as RetryableCallError {
+                lastProblem = error.message
+                lastCallFailure = error.message
                 if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
@@ -626,7 +723,33 @@ public final class CodexCLIEngine: BriefEngine {
             case .unsupported(let word): lastProblem = "\(label) said \"\(word)\", which isn't in the email or your direction. Try again or write it yourself."
             }
         }
+        if let lastCallFailure {
+            await state.recordFailure(lastCallFailure, now: now())
+        }
         throw MailError(lastProblem)
+    }
+
+    /// Inspects Codex `--json` JSONL events and fails closed if any shell, MCP, web search, file, or tool event ran.
+    static func toolViolation(in stdout: String) -> String? {
+        let forbiddenTypes: Set<String> = [
+            "command_execution", "mcp_tool_call", "web_search", "file_change",
+            "tool_call", "function_call", "tool_use", "local_shell_call", "shell_call"
+        ]
+        let cleaned = ANSI.strip(stdout.hasPrefix("\u{FEFF}") ? String(stdout.dropFirst()) : stdout)
+        for line in cleaned.split(whereSeparator: \.isNewline) {
+            guard let data = line.data(using: .utf8),
+                  let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+            if let eventType = (event["type"] as? String)?.lowercased(),
+               forbiddenTypes.contains(eventType) || eventType.contains("tool_call") || eventType.contains("command_execution") {
+                return "the CLI emitted a tool event (\(eventType))"
+            }
+            if let item = event["item"] as? [String: Any],
+               let itemType = (item["type"] as? String)?.lowercased(),
+               forbiddenTypes.contains(itemType) || itemType.contains("tool") || itemType.contains("command") || itemType.contains("shell") {
+                return "the model invoked a tool (\(itemType))"
+            }
+        }
+        return nil
     }
 
     private func call(model: String, system: String, input: String, priority: CallPriority) async throws -> String {
@@ -639,6 +762,9 @@ public final class CodexCLIEngine: BriefEngine {
         if let blocked = await state.openCircuitMessage(now: now()) { throw MailError(blocked) }
 
         return try await gate.run(priority: priority) { [self] in
+            if let blocked = await self.state.openCircuitMessage(now: self.now()) {
+                throw MailError(blocked)
+            }
             let who = VoiceProfile.current
             let combined = """
             SYSTEM INSTRUCTIONS (follow strictly; do not run tools or commands; reply with only the requested output):
@@ -652,7 +778,15 @@ public final class CodexCLIEngine: BriefEngine {
             let outURL = scratch.url.appendingPathComponent("reply.txt")
             let outPath = outURL.nativeFilePath
             let codexArgs = [
+                "--no-daemon",
                 "exec",
+                "--color", "never",
+                "--json",
+                "--disable", "shell_tool",
+                "--disable", "unified_exec",
+                "--disable", "apps",
+                "-c", "mcp_servers={}",
+                "-c", "web_search=\"disabled\"",
                 "--ephemeral",
                 "--skip-git-repo-check",
                 "--ignore-user-config",
@@ -664,45 +798,81 @@ public final class CodexCLIEngine: BriefEngine {
                 "-",
             ]
             let result: ShellResult
-            #if os(Windows)
-            let invocation: ClaudeInvocation
             do {
-                invocation = try ClaudeInvocation.resolveWindows(
-                    path,
-                    toolDisplayName: "ChatGPT (Codex CLI)",
-                    defaultScriptPaths: AISubscriptionProvider.codex.defaultWindowsScriptPaths
+                #if os(Windows)
+                let invocation: ClaudeInvocation
+                do {
+                    invocation = try ClaudeInvocation.resolveWindows(
+                        path,
+                        toolDisplayName: "ChatGPT (Codex CLI)",
+                        defaultScriptPaths: AISubscriptionProvider.codex.defaultWindowsScriptPaths
+                    )
+                } catch let error as ClaudeCallError {
+                    throw MailError(error.message)
+                }
+                let env = ClaudeCommand.windowsEnvironment(
+                    scratchPath: scratch.path,
+                    executablePath: invocation.executable,
+                    extraAllowedKeys: ["CODEX_HOME"]
                 )
-            } catch let error as ClaudeCallError {
-                throw MailError(error.message)
+                result = try await runner.run(
+                    invocation.executable,
+                    invocation.prefixArguments + codexArgs,
+                    stdin: combined,
+                    environment: env,
+                    replaceEnvironment: true,
+                    workingDirectory: scratch.url,
+                    timeout: callTimeout
+                )
+                #else
+                let wrapped = ClaudeCommand.wrapped(
+                    claudePath: path,
+                    claudeArguments: codexArgs,
+                    workingDirectory: scratch.path,
+                    extraAllowedDirectoryKeys: ["CODEX_HOME"]
+                )
+                result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
+                #endif
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as CommandTimedOut {
+                let message = "codex took longer than \(error.seconds) seconds."
+                await state.recordFailure(message, now: now())
+                throw MailError(message)
+            } catch let error as MailError {
+                throw error
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                throw RetryableCallError(message: msg)
             }
-            let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
-            result = try await runner.run(
-                invocation.executable,
-                invocation.prefixArguments + codexArgs,
-                stdin: combined,
-                environment: env,
-                replaceEnvironment: true,
-                workingDirectory: scratch.url,
-                timeout: callTimeout
-            )
-            #else
-            let wrapped = ClaudeCommand.wrapped(claudePath: path, claudeArguments: codexArgs, workingDirectory: scratch.path)
-            result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
-            #endif
+
+            if let violation = Self.toolViolation(in: result.stdout) {
+                let message = "ChatGPT's answer was thrown away: \(violation)."
+                await state.recordFailure(message, now: now())
+                throw MailError(message)
+            }
+
             let rawOutput = (try? String(contentsOf: outURL, encoding: .utf8)) ?? ""
-            let cleanedOutput = rawOutput.hasPrefix("\u{FEFF}") ? String(rawOutput.dropFirst()) : rawOutput
+            let cleanedOutput = ANSI.strip(rawOutput.hasPrefix("\u{FEFF}") ? String(rawOutput.dropFirst()) : rawOutput)
             let outputText = cleanedOutput.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.succeeded && !outputText.isEmpty {
                 await state.recordSuccess(now: now())
                 return outputText
             }
-            let errText = ClaudeOutput.short(result.stderr + " " + result.stdout)
-            if ClaudeOutput.matches(ClaudeOutput.loginError, errText) {
-                await state.recordSignedOut(now: now())
-                throw MailError("ChatGPT is signed out. Sign in from Settings → Writing.")
+            let fullErr = ANSI.strip(result.stderr + "\n" + result.stdout)
+            if fullErr.localizedCaseInsensitiveContains("unexpected argument") {
+                let message = "Your Codex CLI version is out of date. Run npm install -g @openai/codex@latest and try again."
+                await state.recordFailure(message, now: now())
+                throw MailError(message)
             }
-            await state.recordFailure(errText, now: now())
-            throw MailError(errText.isEmpty ? "ChatGPT did not return an answer." : errText)
+            if ClaudeOutput.matches(ClaudeOutput.loginError, fullErr) {
+                await state.recordSignedOut(now: now())
+                await state.startFingerprintRefresh { [self] in await self.probe(path) }
+                throw MailError("ChatGPT is signed out. Sign in from \(AISettingsPath.label).")
+            }
+            let errText = ClaudeOutput.conciseError(fullErr)
+            throw RetryableCallError(message: errText.isEmpty ? "ChatGPT did not return an answer." : errText)
         }
     }
 }
@@ -716,6 +886,23 @@ public final class GeminiCLIEngine: BriefEngine {
     public static let defaultDraftModel = "gemini-2.5-flash"
     public static let signInCommand = "gemini"
     static let attempts = 2
+
+    private static let zeroToolSettingsJSON = #"""
+    {
+      "tools": {
+        "core": [],
+        "exclude": [
+          "read_file", "write_file", "replace", "edit", "run_shell_command", "shell",
+          "glob", "grep_search", "search_file_content", "list_directory", "ls",
+          "web_fetch", "google_web_search", "save_memory", "write_todos", "read_many_files"
+        ]
+      },
+      "mcpServers": {},
+      "hooks": {},
+      "approvalMode": "default",
+      "autoAccept": false
+    }
+    """#
 
     private let runner: CommandRunning
     private let findPath: @Sendable () -> String?
@@ -745,6 +932,11 @@ public final class GeminiCLIEngine: BriefEngine {
         self.retryDelay = .milliseconds(150)
         self.now = now
         self.homeDirectory = homeDirectory
+    }
+
+    /// Clears cached auth/failure state so Refresh or sign-in immediately unlocks Gemini CLI.
+    public func resetStatusCache() async {
+        await state.resetStatusCache()
     }
 
     public func status() async -> EngineStatus {
@@ -784,14 +976,16 @@ public final class GeminiCLIEngine: BriefEngine {
         let input = Prompts.briefInput(payload, account: account, today: today)
 
         var lastProblem = "Gemini's brief could not be read."
+        var lastCallFailure: String?
         for attempt in 0..<Self.attempts {
             try Task.checkCancellation()
             let text: String
             do {
                 text = try await call(model: briefModel, system: Prompts.briefSystem, input: input, priority: .background)
-            } catch {
-                if error is CancellationError || Task.isCancelled { throw error }
-                lastProblem = error.localizedDescription
+                lastCallFailure = nil
+            } catch let error as RetryableCallError {
+                lastProblem = error.message
+                lastCallFailure = error.message
                 if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
@@ -803,6 +997,9 @@ public final class GeminiCLIEngine: BriefEngine {
                 )
             }
             lastProblem = "Gemini's brief was not in the expected shape."
+        }
+        if let lastCallFailure {
+            await state.recordFailure(lastCallFailure, now: now())
         }
         throw MailError(lastProblem)
     }
@@ -840,20 +1037,31 @@ public final class GeminiCLIEngine: BriefEngine {
         guard !direction.isEmpty else { throw MailError("Say what the email should say first.") }
         let subject = String(subject.prefix(200))
         let input = Prompts.composeInput(to: String(name.prefix(100)), subject: subject, direction: direction, known: known, voice: voice)
-        let sources = direction + "\n" + subject
+        let sources = [direction, subject, name].joined(separator: "\n")
         return try await generateText(model: draftModel, system: Prompts.composeSystem, input: input, sources: sources, label: "Gemini's email")
+    }
+
+    private struct RetryableCallError: Error { let message: String }
+
+    enum EnvelopeResult: Equatable {
+        case response(String)
+        case toolViolation(String)
+        case apiError(String)
+        case invalid
     }
 
     private func generateText(model: String, system: String, input: String, sources: String, label: String) async throws -> String {
         var lastProblem = "\(label) could not be read."
+        var lastCallFailure: String?
         for attempt in 0..<Self.attempts {
             try Task.checkCancellation()
             let raw: String
             do {
                 raw = try await call(model: model, system: system, input: input, priority: .interactive)
-            } catch {
-                if error is CancellationError || Task.isCancelled { throw error }
-                lastProblem = error.localizedDescription
+                lastCallFailure = nil
+            } catch let error as RetryableCallError {
+                lastProblem = error.message
+                lastCallFailure = error.message
                 if attempt + 1 < Self.attempts { try await Task.sleep(for: retryDelay) }
                 continue
             }
@@ -864,6 +1072,9 @@ public final class GeminiCLIEngine: BriefEngine {
             case .placeholder(let blank): lastProblem = "\(label) had a blank to fill in (\(blank)). Try again or write it yourself."
             case .unsupported(let word): lastProblem = "\(label) said \"\(word)\", which isn't in the email or your direction. Try again or write it yourself."
             }
+        }
+        if let lastCallFailure {
+            await state.recordFailure(lastCallFailure, now: now())
         }
         throw MailError(lastProblem)
     }
@@ -878,6 +1089,9 @@ public final class GeminiCLIEngine: BriefEngine {
         if let blocked = await state.openCircuitMessage(now: now()) { throw MailError(blocked) }
 
         return try await gate.run(priority: priority) { [self] in
+            if let blocked = await self.state.openCircuitMessage(now: self.now()) {
+                throw MailError(blocked)
+            }
             let who = VoiceProfile.current
             let combined = """
             SYSTEM INSTRUCTIONS (follow strictly; do not call any tools; output only the requested answer):
@@ -888,84 +1102,162 @@ public final class GeminiCLIEngine: BriefEngine {
             """
             let scratch = try ScratchDirectory.make()
             defer { scratch.remove() }
+            // Write strict zero-tool system and workspace settings inside the scratch folder (fail closed if writing fails)
+            // so user YOLO mode, MCP servers, hooks, and built-in file/shell/web tools cannot run on untrusted email text.
+            let projectGeminiDir = scratch.url.appendingPathComponent(".gemini", isDirectory: true)
+            let projectSettingsURL = projectGeminiDir.appendingPathComponent("settings.json")
+            let systemSettingsURL = scratch.url.appendingPathComponent("gemini-system-settings.json")
+            let settingsData = Data(Self.zeroToolSettingsJSON.utf8)
+            do {
+                try FileManager.default.createDirectory(at: projectGeminiDir, withIntermediateDirectories: true)
+                try PlatformPaths.writeAtomically(settingsData, to: projectSettingsURL, privatePermissions: true)
+                try PlatformPaths.writeAtomically(settingsData, to: systemSettingsURL, privatePermissions: true)
+            } catch {
+                throw MailError("Could not create isolated zero-tool settings for Gemini CLI: \(error.localizedDescription)")
+            }
+
             let geminiArgs = [
                 "-m", model,
                 "-o", "json",
+                "--approval-mode", "default",
+                "-e", "none",
                 "--allowed-mcp-server-names", "",
                 "--allowed-tools", "",
             ]
             let result: ShellResult
-            #if os(Windows)
-            let invocation: ClaudeInvocation
             do {
-                invocation = try ClaudeInvocation.resolveWindows(
-                    path,
-                    toolDisplayName: "Gemini CLI",
-                    defaultScriptPaths: AISubscriptionProvider.gemini.defaultWindowsScriptPaths
+                #if os(Windows)
+                let invocation: ClaudeInvocation
+                do {
+                    invocation = try ClaudeInvocation.resolveWindows(
+                        path,
+                        toolDisplayName: "Gemini CLI",
+                        defaultScriptPaths: AISubscriptionProvider.gemini.defaultWindowsScriptPaths
+                    )
+                } catch let error as ClaudeCallError {
+                    throw MailError(error.message)
+                }
+                // Subscription mode: allow Workspace project ID & custom CLI home, never forward API keys.
+                var env = ClaudeCommand.windowsEnvironment(
+                    scratchPath: scratch.path,
+                    executablePath: invocation.executable,
+                    extraAllowedKeys: ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID", "GEMINI_CLI_HOME"]
                 )
-            } catch let error as ClaudeCallError {
-                throw MailError(error.message)
+                env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = systemSettingsURL.nativeFilePath
+                result = try await runner.run(
+                    invocation.executable,
+                    invocation.prefixArguments + geminiArgs,
+                    stdin: combined,
+                    environment: env,
+                    replaceEnvironment: true,
+                    workingDirectory: scratch.url,
+                    timeout: callTimeout
+                )
+                #else
+                let wrapped = ClaudeCommand.wrapped(
+                    claudePath: path,
+                    claudeArguments: geminiArgs,
+                    workingDirectory: scratch.path,
+                    extraAllowedDirectoryKeys: ["GEMINI_CLI_HOME"],
+                    extraAllowedValueKeys: ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID"],
+                    extraPairs: ["GEMINI_CLI_SYSTEM_SETTINGS_PATH=\(systemSettingsURL.path)"]
+                )
+                result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
+                #endif
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as CommandTimedOut {
+                let message = "gemini took longer than \(error.seconds) seconds."
+                await state.recordFailure(message, now: now())
+                throw MailError(message)
+            } catch let error as MailError {
+                throw error
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                throw RetryableCallError(message: msg)
             }
-            let env = ClaudeCommand.windowsEnvironment(
-                scratchPath: scratch.path,
-                executablePath: invocation.executable,
-                extraAllowedKeys: ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID", "GEMINI_API_KEY", "GOOGLE_API_KEY"]
-            )
-            result = try await runner.run(
-                invocation.executable,
-                invocation.prefixArguments + geminiArgs,
-                stdin: combined,
-                environment: env,
-                replaceEnvironment: true,
-                workingDirectory: scratch.url,
-                timeout: callTimeout
-            )
-            #else
-            // Include /usr/local/bin and /opt/homebrew/bin in PATH because gemini CLI is a node script,
-            // and forward Google Cloud project / Gemini env vars so Workspace accounts don't fail with ProjectIdRequiredError.
-            var envPairs = ClaudeCommand.childEnvironment().filter { !$0.hasPrefix("PATH=") }
-            envPairs.insert("PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", at: 0)
-            let procEnv = ProcessInfo.processInfo.environment
-            for key in ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID", "GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-                if let value = procEnv[key], !value.isEmpty {
-                    envPairs.append("\(key)=\(value)")
-                }
-            }
-            let wrapped = ["-i", "-C", scratch.path] + envPairs + [path] + geminiArgs
-            result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
-            #endif
 
-            if result.succeeded {
-                if let parsed = Self.extractResponse(from: result.stdout), !parsed.isEmpty {
-                    await state.recordSuccess(now: now())
-                    return parsed
+            switch Self.parseEnvelope(from: result.stdout) {
+            case .toolViolation(let why):
+                let message = "Gemini's answer was thrown away: \(why)."
+                await state.recordFailure(message, now: now())
+                throw MailError(message)
+            case .response(let text) where result.succeeded && !text.isEmpty:
+                await state.recordSuccess(now: now())
+                return text
+            case .apiError(let detail):
+                let fullErr = ANSI.strip(detail + "\n" + result.stderr)
+                if fullErr.localizedCaseInsensitiveContains("ProjectIdRequiredError")
+                    || fullErr.localizedCaseInsensitiveContains("GOOGLE_CLOUD_PROJECT") {
+                    let message = "Gemini CLI needs GOOGLE_CLOUD_PROJECT for Workspace accounts. Connect Google Gemini directly in \(AISettingsPath.label) instead."
+                    await state.recordFailure(message, now: now())
+                    throw MailError(message)
                 }
+                if ClaudeOutput.matches(ClaudeOutput.loginError, fullErr) {
+                    await state.recordSignedOut(now: now())
+                    await state.startFingerprintRefresh { [self] in await self.probe() }
+                    throw MailError("Gemini is signed out. Sign in from \(AISettingsPath.label).")
+                }
+                throw RetryableCallError(message: ClaudeOutput.conciseError(fullErr))
+            default:
+                break
             }
-            let errText = ClaudeOutput.short(result.stderr + " " + result.stdout)
-            if errText.localizedCaseInsensitiveContains("ProjectIdRequiredError")
-                || errText.localizedCaseInsensitiveContains("GOOGLE_CLOUD_PROJECT") {
-                let message = "Gemini CLI needs GOOGLE_CLOUD_PROJECT for Workspace accounts. Connect a free Google Gemini API key in Settings → Writing instead."
+
+            let fullErr = ANSI.strip(result.stderr + "\n" + result.stdout)
+            if fullErr.localizedCaseInsensitiveContains("ProjectIdRequiredError")
+                || fullErr.localizedCaseInsensitiveContains("GOOGLE_CLOUD_PROJECT") {
+                let message = "Gemini CLI needs GOOGLE_CLOUD_PROJECT for Workspace accounts. Connect Google Gemini directly in \(AISettingsPath.label) instead."
                 await state.recordFailure(message, now: now())
                 throw MailError(message)
             }
-            if ClaudeOutput.matches(ClaudeOutput.loginError, errText) {
+            if ClaudeOutput.matches(ClaudeOutput.loginError, fullErr) {
                 await state.recordSignedOut(now: now())
-                throw MailError("Gemini is signed out. Sign in from Settings → Writing.")
+                await state.startFingerprintRefresh { [self] in await self.probe() }
+                throw MailError("Gemini is signed out. Sign in from \(AISettingsPath.label).")
             }
-            await state.recordFailure(errText, now: now())
-            throw MailError(errText.isEmpty ? "Gemini did not return an answer." : errText)
+            let errText = ClaudeOutput.conciseError(fullErr)
+            throw RetryableCallError(message: errText.isEmpty ? "Gemini did not return an answer." : errText)
         }
     }
 
-    static func extractResponse(from stdout: String) -> String? {
-        let cleaned = stdout.hasPrefix("\u{FEFF}") ? String(stdout.dropFirst()) : stdout
-        if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}"), start < end,
-           let data = cleaned[start...end].data(using: .utf8),
-           let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let response = object["response"] as? String {
-            return response.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func parseEnvelope(from stdout: String) -> EnvelopeResult {
+        let objects = JSONObjectExtractor.extractAll(from: stdout)
+        // Prefer the last envelope object that looks like Gemini `-o json` output.
+        for object in objects.reversed() {
+            if let stats = object["stats"] as? [String: Any],
+               let tools = stats["tools"] as? [String: Any] {
+                if let totalCalls = tools["totalCalls"] as? Int, totalCalls > 0 {
+                    return .toolViolation("the CLI executed \(totalCalls) tool call(s)")
+                }
+                if let totalCalls = tools["totalCalls"] as? Double, totalCalls > 0 {
+                    return .toolViolation("the CLI executed \(Int(totalCalls)) tool call(s)")
+                }
+                if let byName = tools["byName"] as? [String: Any], !byName.isEmpty {
+                    return .toolViolation("the CLI invoked tools: \(byName.keys.sorted().joined(separator: ", "))")
+                }
+            }
+            if let errorObj = object["error"] as? [String: Any] {
+                let message = (errorObj["message"] as? String)
+                    ?? (errorObj["type"] as? String)
+                    ?? "Gemini CLI returned an error."
+                return .apiError(message)
+            }
+            if let errorText = object["error"] as? String, !errorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .apiError(errorText)
+            }
+            if let response = object["response"] as? String {
+                let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? .invalid : .response(trimmed)
+            }
         }
-        let plain = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        return plain.isEmpty ? nil : plain
+        return .invalid
+    }
+
+    static func extractResponse(from stdout: String) -> String? {
+        if case .response(let text) = parseEnvelope(from: stdout) {
+            return text
+        }
+        return nil
     }
 }

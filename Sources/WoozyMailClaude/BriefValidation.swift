@@ -95,11 +95,16 @@ package enum BriefValidator {
     static let dayPattern = Text.regex(#"^\d{4}-\d{2}-\d{2}$"#)
     static let timePattern = Text.regex(#"^([01]?\d|2[0-3]):([0-5]\d)$"#)
 
-    /// The first JSON object in the model's text, ignoring code fences or chatter around it.
+    /// The best JSON object in the model's text, ignoring `<think>` blocks, ANSI codes, code fences, or chatter with braces around it.
     package static func jsonObject(in text: String) -> [String: Any]? {
-        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end else { return nil }
-        let slice = String(text[start...end])
-        return (try? JSONSerialization.jsonObject(with: Data(slice.utf8))) as? [String: Any]
+        let objects = JSONObjectExtractor.extractAll(from: text, repair: true)
+        if let briefLike = objects.first(where: { $0["kind"] != nil && $0["ask"] != nil }) {
+            return briefLike
+        }
+        if let eventLike = objects.first(where: { $0["title"] != nil && $0["quote"] != nil }) {
+            return eventLike
+        }
+        return objects.first
     }
 
     package static func validate(_ text: String, payload: ThreadPayload, today: Date, repairDates: Bool = false) -> ValidatedBrief? {
@@ -122,12 +127,23 @@ package enum BriefValidator {
             want = "Nothing to reply to."
         }
 
-        guard let taskObject = object["task"] as? [String: Any] else { return nil }
-        let title = Text.clamp(Text.plainLine(taskObject["title"]), words: 16, characters: 100)
-        guard !title.isEmpty else { return nil }
-        let projectText = Text.clamp(Text.plainLine(taskObject["project"]), words: 5, characters: 40)
-        let priority = (taskObject["priority"] as? String).flatMap { TaskPriority(rawValue: $0.lowercased()) } ?? .medium
-        let task = SuggestedTask(title: title, project: projectText.isEmpty ? nil : projectText, priority: priority)
+        let task: SuggestedTask
+        if let taskObject = object["task"] as? [String: Any] {
+            let title = Text.clamp(Text.plainLine(taskObject["title"]), words: 16, characters: 100)
+            if !title.isEmpty {
+                let projectText = Text.clamp(Text.plainLine(taskObject["project"]), words: 5, characters: 40)
+                let priority = (taskObject["priority"] as? String).flatMap { TaskPriority(rawValue: $0.lowercased()) } ?? .medium
+                task = SuggestedTask(title: title, project: projectText.isEmpty ? nil : projectText, priority: priority)
+            } else if kind == .fyi {
+                task = SuggestedTask(title: ask, project: nil, priority: .low)
+            } else {
+                return nil
+            }
+        } else if kind == .fyi {
+            task = SuggestedTask(title: ask, project: nil, priority: .low)
+        } else {
+            return nil
+        }
 
         let label = (object["label"] as? String).flatMap { BriefLabel(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
         let importance = (object["importance"] as? String).flatMap { BriefImportance(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }

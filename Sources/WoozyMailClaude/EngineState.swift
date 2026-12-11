@@ -140,6 +140,19 @@ actor EngineState {
 
     func store(_ status: EngineStatus, now: Date) { cached = (status, now) }
 
+    /// Clears all cached status, login-failure lockout, and circuit-breaker failure state so a manual Refresh
+    /// or fresh sign-in immediately unlocks the engine instead of waiting up to 15 minutes.
+    func resetStatusCache() {
+        cached = nil
+        loginFailure = nil
+        failuresInARow = 0
+        lastFailure = nil
+        lastFailureAt = nil
+        switchedOff = false
+        fingerprintTask?.cancel()
+        fingerprintTask = nil
+    }
+
     func recordSuccess(now: Date) {
         failuresInARow = 0
         lastFailure = nil
@@ -305,14 +318,18 @@ enum AuthProbe: Equatable {
     case unknown
 
     static func read(_ result: ShellResult) -> AuthProbe {
-        let stdout = result.stdout.hasPrefix("\u{FEFF}") ? String(result.stdout.dropFirst()) : result.stdout
-        if let start = stdout.firstIndex(of: "{"), let end = stdout.lastIndex(of: "}"), start < end,
-           let object = (try? JSONSerialization.jsonObject(with: Data(stdout[start...end].utf8))) as? [String: Any],
-           let loggedIn = JSONValues.bool(object["loggedIn"]) {
-            guard loggedIn else { return .signedOut }
-            let method = object["authMethod"].map { "\($0)" } ?? ""
-            let expires = object["loginExpiresAt"].map { "\($0)" } ?? ""
-            return .signedIn(fingerprint: "\(method)|\(expires)")
+        let stdout = ANSI.strip(result.stdout.hasPrefix("\u{FEFF}") ? String(result.stdout.dropFirst()) : result.stdout)
+        for object in JSONObjectExtractor.extractAll(from: stdout).reversed() {
+            if let loggedIn = JSONValues.bool(object["loggedIn"]) {
+                guard loggedIn else { return .signedOut }
+                let method = object["authMethod"].map { "\($0)" } ?? ""
+                let expires = object["loginExpiresAt"].map { "\($0)" } ?? ""
+                let email = (object["email"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let account = (object["accountUuid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let extras = [email, account].compactMap { $0 }
+                let fingerprint = ([method, expires] + extras).joined(separator: "|")
+                return .signedIn(fingerprint: fingerprint)
+            }
         }
         if !result.succeeded, ClaudeOutput.matches(ClaudeOutput.loginError, stdout + " " + result.stderr) {
             return .signedOut

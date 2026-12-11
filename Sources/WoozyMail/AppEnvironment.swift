@@ -327,6 +327,8 @@ final class LaunchingMailService: DueWakingMailService, @unchecked Sendable {
     let googleGeminiAuth: GoogleAuth
     /// Lightweight OAuth token bridge for `HTTPBriefEngine` & `RoutingEngine`.
     let geminiOAuth: GeminiOAuthSession
+    /// Resets live CLI engine status caches and HTTP circuit breakers when the user refreshes or saves AI settings.
+    private let resetAICaches: @Sendable () async -> Void
 
     convenience init(home: URL = MailHome.url()) {
         let writer = WriterChoice()
@@ -334,6 +336,26 @@ final class LaunchingMailService: DueWakingMailService, @unchecked Sendable {
         let aiKeys: AIKeyStore = KeychainAIKeyStore()
         let googleGeminiAuth = MailAccounts.googleGeminiAuth(home: home)
         let geminiOAuth = MailAccounts.geminiOAuthSession(auth: googleGeminiAuth)
+        let claudeCLI = ClaudeCLIEngine()
+        let codexCLI = CodexCLIEngine()
+        let geminiCLI = GeminiCLIEngine()
+        let gemConn = aiConfig.current.connection(id: AIProviderKind.gemini.rawValue)
+            .map { var c = $0; c.enabled = true; return c }
+            ?? AIConnection(kind: .gemini, enabled: true)
+        let oauthGemini = HTTPBriefEngine(
+            connection: gemConn,
+            apiKey: { try? aiKeys.apiKey(for: AIProviderKind.gemini.rawValue) },
+            geminiOAuth: geminiOAuth
+        )
+        let hybridGemini = HybridGeminiEngine(oauth: oauthGemini, cli: geminiCLI)
+        let preferred = PreferredEngine(
+            local: LocalModelEngine(),
+            claude: claudeCLI,
+            codex: codexCLI,
+            gemini: hybridGemini,
+            writer: writer
+        )
+        let routingEngine = RoutingEngine(fallback: preferred, configStore: aiConfig, keyStore: aiKeys, geminiOAuth: geminiOAuth)
         self.init(home: home,
                   discover: { await MailAccounts.discover(home: home, whenGogFails: $0) },
                   makeProviders: { MailAccounts.providers(for: $0, home: home) },
@@ -342,26 +364,17 @@ final class LaunchingMailService: DueWakingMailService, @unchecked Sendable {
                   aiKeys: aiKeys,
                   googleGeminiAuth: googleGeminiAuth,
                   geminiOAuth: geminiOAuth,
+                  resetAICaches: {
+                      await claudeCLI.resetStatusCache()
+                      await codexCLI.resetStatusCache()
+                      await geminiCLI.resetStatusCache()
+                      oauthGemini.resetCircuit()
+                      routingEngine.resetCircuits()
+                  },
                   build: { providers in
-                      // Built-in Apple Intelligence + subscription engines (Gemini prefers native Google OAuth, falling back to Gemini CLI),
-                      // wrapped by RoutingEngine so any configured fast/cheap API or Google Gemini OAuth handles scanning & replies immediately.
-                      let oauthGemini = HTTPBriefEngine(
-                          connection: AIConnection(kind: .gemini, enabled: true),
-                          apiKey: { try? aiKeys.apiKey(for: AIProviderKind.gemini.rawValue) },
-                          geminiOAuth: geminiOAuth
-                      )
-                      let hybridGemini = HybridGeminiEngine(oauth: oauthGemini, cli: GeminiCLIEngine())
-                      let preferred = PreferredEngine(
-                          local: LocalModelEngine(),
-                          claude: ClaudeCLIEngine(),
-                          codex: CodexCLIEngine(),
-                          gemini: hybridGemini,
-                          writer: writer
-                      )
-                      let engine = RoutingEngine(fallback: preferred, configStore: aiConfig, keyStore: aiKeys, geminiOAuth: geminiOAuth)
                       let todo = await TasksBackend.todoBridge()
                       let calendarBridge = HybridCalendarBridge(auth: MailAccounts.googleAuth(home: home))
-                      return LiveMailService(providers: providers, engine: engine, todo: todo,
+                      return LiveMailService(providers: providers, engine: routingEngine, todo: todo,
                                              calendar: calendarBridge, pages: EventPageReader(), storePath: MailHome.storePath(home: home))
                   })
     }
@@ -370,12 +383,14 @@ final class LaunchingMailService: DueWakingMailService, @unchecked Sendable {
     init(home: URL, discover: @escaping Discover, makeProviders: @escaping MakeProviders, writer: WriterChoice = WriterChoice(),
          aiConfig: AIConfigStore = AIConfigStore(), aiKeys: AIKeyStore = InMemoryAIKeyStore(),
          googleGeminiAuth: GoogleAuth? = nil, geminiOAuth: GeminiOAuthSession? = nil,
+         resetAICaches: @escaping @Sendable () async -> Void = {},
          build: @escaping @Sendable ([MailProvider]) async -> LiveMailService) {
         self.discover = discover
         self.makeProviders = makeProviders
         self.writer = writer
         self.aiConfig = aiConfig
         self.aiKeys = aiKeys
+        self.resetAICaches = resetAICaches
         let resolvedGeminiAuth = googleGeminiAuth ?? GoogleAuth(resolveClient: { nil }, scopes: GoogleAuth.geminiScopes, http: RefusingGoogleHTTP(), store: InMemoryGoogleTokenStore())
         self.googleGeminiAuth = resolvedGeminiAuth
         self.geminiOAuth = geminiOAuth ?? MailAccounts.geminiOAuthSession(auth: resolvedGeminiAuth, tokenStore: InMemoryGoogleTokenStore())
@@ -457,7 +472,14 @@ final class LaunchingMailService: DueWakingMailService, @unchecked Sendable {
 
     func refreshNow() async { await live.refreshNow() }
     func wakeDue() async { await live.wakeDue() }
-    func rebriefInbox() async { await live.rebriefInbox() }
+    func rebriefInbox() async {
+        await resetAICaches()
+        await live.rebriefInbox()
+    }
+    func refreshEngineStatus() async {
+        await resetAICaches()
+        await live.refreshEngineStatus()
+    }
     func draft(threadKey: String, direction: String) async throws -> String { try await live.draft(threadKey: threadKey, direction: direction) }
     func draft(threadKey: String, direction: String, facts: [String]) async throws -> String {
         try await live.draft(threadKey: threadKey, direction: direction, facts: facts)

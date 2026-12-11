@@ -165,6 +165,10 @@ public actor BridgeServer {
     let aiKeys: AIKeyStore
     let aiHealth: AIConnectionHealth
     var routingEngine: RoutingEngine?
+    var claudeCLIEngine: ClaudeCLIEngine?
+    var codexCLIEngine: CodexCLIEngine?
+    var geminiCLIEngine: GeminiCLIEngine?
+    var aiHealthObserver: NSObjectProtocol?
     var googleAuthInstance: GoogleAuth?
     var googleGeminiAuthInstance: GoogleAuth?
     let cachedGeminiOAuthEmail = LockedOptionalString()
@@ -342,6 +346,19 @@ public actor BridgeServer {
     public func start() async {
         writerChoice.provider = settings.draftWriterProvider()
 
+        if !config.isDemo, aiHealthObserver == nil {
+            let weakBox = WeakBridgeServerRef(self)
+            aiHealthObserver = NotificationCenter.default.addObserver(
+                forName: AIConnectionHealth.didChangeNotification,
+                object: nil,
+                queue: nil
+            ) { _ in
+                Task {
+                    await weakBox.get()?.emitAIHealthChanged()
+                }
+            }
+        }
+
         if config.isDemo {
             if let cal = demoCalendarSource {
                 self.calendarsList = (try? await cal.calendars()) ?? []
@@ -404,18 +421,30 @@ public actor BridgeServer {
 
         let gemSession = geminiOAuthSession()
         let keyStore = self.aiKeys
+        let gemConn = aiConfig.current.connection(id: AIProviderKind.gemini.rawValue)
+            .map { var c = $0; c.enabled = true; return c }
+            ?? AIConnection(kind: .gemini, enabled: true)
         let oauthGemini = HTTPBriefEngine(
-            connection: AIConnection(kind: .gemini, enabled: true),
+            connection: gemConn,
             apiKey: { try? keyStore.apiKey(for: AIProviderKind.gemini.rawValue) },
-            geminiOAuth: gemSession
+            geminiOAuth: gemSession,
+            health: aiHealth
         )
-        let hybridGemini = BridgeHybridGeminiEngine(oauth: oauthGemini, cli: GeminiCLIEngine())
+        let claudeCLI = ClaudeCLIEngine(findClaudePath: { ClaudeCLIEngine.defaultClaudePath(environment: env) })
+        let codexCLI = CodexCLIEngine()
+        let geminiCLI = GeminiCLIEngine()
+        self.claudeCLIEngine = claudeCLI
+        self.codexCLIEngine = codexCLI
+        self.geminiCLIEngine = geminiCLI
+        let hybridGemini = BridgeHybridGeminiEngine(oauth: oauthGemini, cli: geminiCLI)
+        let localEngine: any BriefEngine = makeLocalEngine(environment: env, homeDir: home)
         let preferred = PreferredEngine(
-            local: LocalModelEngine(environment: env, homeDir: home),
-            claude: ClaudeCLIEngine(findClaudePath: { ClaudeCLIEngine.defaultClaudePath(environment: env) }),
-            codex: CodexCLIEngine(),
+            local: localEngine,
+            claude: claudeCLI,
+            codex: codexCLI,
             gemini: hybridGemini,
-            writer: writerChoice
+            writer: writerChoice,
+            health: aiHealth
         )
         let routing = RoutingEngine(
             fallback: preferred,
@@ -466,9 +495,28 @@ public actor BridgeServer {
         emitStatusChanged()
     }
 
+    /// Resolves the local-only engine: on Windows/non-Apple platforms, honors enabled loopback connections
+    /// (Ollama / LM Studio) configured in `ai-connections.json` before falling back to `local-ai.json` / default 11434.
+    func makeLocalEngine(environment: [String: String], homeDir: URL) -> any BriefEngine {
+        #if canImport(FoundationModels)
+        return LocalModelEngine(environment: environment, homeDir: homeDir)
+        #else
+        return BridgeLocalConnectionFallbackEngine(
+            configStore: aiConfig,
+            keyStore: aiKeys,
+            health: aiHealth,
+            fallbackLocal: LocalModelEngine(environment: environment, homeDir: homeDir)
+        )
+        #endif
+    }
+
     /// Gracefully shuts down timers, flushes local persistence, and waits up to 5s for any in-flight sends.
     public func shutdown() async {
         isShutDown = true
+        if let observer = aiHealthObserver {
+            NotificationCenter.default.removeObserver(observer)
+            aiHealthObserver = nil
+        }
         liveBootstrapTask?.cancel()
         mailWatchTask?.cancel()
         mailDebounceTask?.cancel()

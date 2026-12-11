@@ -673,7 +673,7 @@ export interface AIConnectionPreset {
   symbolName: string;
   supportsWriting: boolean;
   requiresApiKey: boolean;
-  authMode: 'apiKey' | 'googleOAuth' | 'none';
+  authMode: 'apiKey' | 'googleOAuth' | 'googleOAuthOrApiKey' | 'none';
   recommendedRole: 'scanner' | 'writer' | 'both';
   isLocal: boolean;
   defaultBaseUrl: string;
@@ -757,6 +757,8 @@ export interface AIConnectionTestParams {
   writerModel?: string;
   apiKey?: string;
   useWriterModel?: boolean;
+  recordHealth?: boolean;
+  verifyWriterModel?: boolean;
 }
 
 export interface AIConnectionTestResult {
@@ -779,7 +781,7 @@ export interface GeminiOAuthStartResult {
 
 export interface GeminiOAuthStatusResult {
   sessionId: string | null;
-  status: GmailOAuthStatus;
+  status: GmailOAuthStatus | 'connected';
   authUrl: string | null;
   email: string | null;
   signedIn: boolean;

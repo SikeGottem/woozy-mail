@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import WoozyMailClaude
 import WoozyMailCore
 import WoozyMailGmail
+import WoozyMailLocal
 
 struct AIWriterPicker: View {
     @Bindable var model: AppModel
@@ -306,12 +307,13 @@ struct AIWriterPicker: View {
     private func shortConnectionLabel(_ detail: String?) -> String {
         guard let detail, !detail.isEmpty else { return "Connected" }
         if detail.count > 22 { return "Connected" }
-        return "Connected"
+        return detail
     }
 
     private func probeAll() async {
         probing = true
         defer { probing = false }
+        await model.refreshAIStatusNow()
         async let claude = AISubscriptionAuth.probe(.claude)
         async let codex = AISubscriptionAuth.probe(.codex)
         async let nativeGeminiEmail = model.googleGeminiAuth.primarySignedInEmail()
@@ -452,6 +454,9 @@ struct AIWriterPicker: View {
                     geminiOAuthURL = nil
                     statuses[.gemini] = .connected(detail: email)
                     NSApp?.activate(ignoringOtherApps: true)
+                    AIConnectionHealth.shared.clear(id: AIProviderKind.gemini.rawValue)
+                    AIConnectionHealth.shared.clear(id: "cli:gemini")
+                    Task { await model.refreshAIStatusNow() }
                     model.showToast("Connected Google Gemini (\(email)).")
                 }
             } catch is CancellationError, GoogleAuthError.cancelled {

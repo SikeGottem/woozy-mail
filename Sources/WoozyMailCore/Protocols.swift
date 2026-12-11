@@ -250,10 +250,13 @@ public protocol MailService: AnyObject, Sendable {
     func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async
     /// Clears cached briefs for current inbox threads and immediately rescans them with the active AI scanner.
     func rebriefInbox() async
+    /// Re-evaluates the active AI engine's status immediately (e.g. after AI settings or credentials change) and publishes an updated snapshot.
+    func refreshEngineStatus() async
 }
 
 public extension MailService {
     func rebriefInbox() async {}
+    func refreshEngineStatus() async {}
     /// A service that keeps no reminders (stand-ins in tests) says so in plain words.
     func setFollowUp(_ followUp: FollowUp) async throws {
         throw MailError("Reminders can't be kept here right now.")

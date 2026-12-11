@@ -2043,8 +2043,16 @@ export function WritingTab({ onNavigateTab }: SettingsTabNavCallbacks = {}): Rea
 
   useEffect(() => {
     void loadWritingBridgeData();
-    const unsub = subscribeDemoV14Store(bridge, () => void loadWritingBridgeData());
-    return unsub;
+    const unsubDemo = subscribeDemoV14Store(bridge, () => void loadWritingBridgeData());
+    const unsubBridge = bridge.onAny((n) => {
+      if (n.method === 'ai.configChanged' || n.method === 'ai.healthChanged' || n.method === 'settings.updated') {
+        void loadWritingBridgeData();
+      }
+    });
+    return () => {
+      unsubDemo();
+      unsubBridge();
+    };
   }, [bridge, loadWritingBridgeData]);
 
   // BUG-7 FIX: Auto-update untouched casual & formal sign-offs as fullName changes

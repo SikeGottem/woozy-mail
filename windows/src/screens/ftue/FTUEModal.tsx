@@ -214,6 +214,11 @@ export function FTUEModal({
         setAiSummaryLabel('Plain mail (configure anytime)');
         return;
       }
+      if (enabled.length === 0 && connectedSubs.length > 0) {
+        const selected = connectedSubs.find((s) => s.selected) ?? connectedSubs[0];
+        setAiSummaryLabel(`Subscription: ${selected.displayName}${selected.detail ? ` (${selected.detail})` : ''}`);
+        return;
+      }
       const scanConn =
         list.routing.scanner.kind === 'connection'
           ? enabled.find((c) => c.id === list.routing.scanner.connectionId)

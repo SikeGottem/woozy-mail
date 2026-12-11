@@ -249,7 +249,7 @@ export function SettingsAIConnectionsCard({
   useEffect(() => {
     if (!activeCard) return;
     setNameDraft(activeCard.name);
-    setEnabledDraft(activeCard.enabled || activeCard.id === 'lm-studio');
+    setEnabledDraft(activeCard.enabled);
     setBaseUrlDraft(activeCard.baseUrl || activeCard.defaultBaseUrl);
     setScannerModelDraft(activeCard.scannerModel);
     setWriterModelDraft(activeCard.writerModel);
@@ -349,17 +349,69 @@ export function SettingsAIConnectionsCard({
 
     const keyToSend = apiKeyDraft.trim();
     const isLmStudio = activeCard.id === 'lm-studio';
+    const normalizedUrl = check.normalized ?? activeCard.defaultBaseUrl;
+    const resolvedScanner = scannerModelDraft.trim() || activeCard.scannerModel;
+    const resolvedWriter = activeCard.supportsWriting
+      ? writerModelDraft.trim() || activeCard.writerModel
+      : resolvedScanner;
+
     setSaving(true);
     try {
+      if (andTest) {
+        // Test unsaved candidate parameters BEFORE persisting keys or enabling the connection.
+        setTesting(true);
+        try {
+          const testRes = await rpcAIConnectionsTest(bridge, {
+            id: activeCard.id,
+            kind: activeCard.kind,
+            baseUrl: normalizedUrl,
+            scannerModel: resolvedScanner,
+            writerModel: resolvedWriter,
+            ...(keyToSend ? { apiKey: keyToSend } : {}),
+            recordHealth: true,
+          });
+          if (!testRes.ok) {
+            await loadAll();
+            onHealthOrConfigChanged?.();
+            setTestOutcome({
+              ok: false,
+              text: testRes.error ?? 'Connection test failed.',
+            });
+            return;
+          }
+          await rpcAIConnectionsSave(bridge, {
+            id: activeCard.id,
+            kind: isLmStudio ? 'lm-studio' : activeCard.kind,
+            name: nameDraft.trim() || activeCard.name,
+            baseUrl: normalizedUrl,
+            scannerModel: resolvedScanner,
+            writerModel: resolvedWriter,
+            enabled: true,
+            ...(keyToSend ? { apiKey: keyToSend } : {}),
+          });
+          setEnabledDraft(true);
+          // SECURITY.md: wipe transient API key from React state immediately after handing to bridge!
+          setApiKeyDraft('');
+          await loadAll();
+          onHealthOrConfigChanged?.();
+          const ms = testRes.latencyMs !== null ? ` in ${testRes.latencyMs} ms` : '';
+          setTestOutcome({
+            ok: true,
+            text: `Connected${ms} · ${testRes.model}${testRes.reply ? ` (${testRes.reply})` : ''}`,
+          });
+        } finally {
+          setTesting(false);
+        }
+        return;
+      }
+
       await rpcAIConnectionsSave(bridge, {
         id: activeCard.id,
         kind: isLmStudio ? 'lm-studio' : activeCard.kind,
         name: nameDraft.trim() || activeCard.name,
-        baseUrl: check.normalized ?? activeCard.defaultBaseUrl,
-        scannerModel: scannerModelDraft.trim() || activeCard.scannerModel,
-        writerModel: activeCard.supportsWriting
-          ? writerModelDraft.trim() || activeCard.writerModel
-          : activeCard.scannerModel,
+        baseUrl: normalizedUrl,
+        scannerModel: resolvedScanner,
+        writerModel: resolvedWriter,
         enabled: enabledDraft,
         ...(keyToSend ? { apiKey: keyToSend } : {}),
       });
@@ -367,41 +419,52 @@ export function SettingsAIConnectionsCard({
       setApiKeyDraft('');
       await loadAll();
       onHealthOrConfigChanged?.();
-
-      if (andTest) {
-        setTesting(true);
-        try {
-          const testRes = await rpcAIConnectionsTest(bridge, {
-            id: activeCard.id,
-            kind: activeCard.kind,
-            baseUrl: check.normalized ?? activeCard.defaultBaseUrl,
-            scannerModel: scannerModelDraft.trim() || activeCard.scannerModel,
-            writerModel: writerModelDraft.trim() || activeCard.writerModel,
-          });
-          await loadAll();
-          onHealthOrConfigChanged?.();
-          if (testRes.ok) {
-            const ms = testRes.latencyMs !== null ? ` in ${testRes.latencyMs} ms` : '';
-            setTestOutcome({
-              ok: true,
-              text: `Connected${ms} · ${testRes.model}${testRes.reply ? ` (${testRes.reply})` : ''}`,
-            });
-          } else {
-            setTestOutcome({
-              ok: false,
-              text: testRes.error ?? 'Connection test failed.',
-            });
-          }
-        } finally {
-          setTesting(false);
-        }
-      } else {
-        pushToast({ text: `Saved ${nameDraft.trim() || activeCard.name}`, tone: 'done' });
-      }
+      pushToast({ text: `Saved ${nameDraft.trim() || activeCard.name}`, tone: 'done' });
     } catch (err) {
       setEditorError(err instanceof Error ? err.message : 'Could not save AI connection.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRetestAlertedProvider = async (): Promise<void> => {
+    const alert = healthData?.activeAlert;
+    if (!alert) return;
+    const targetCard =
+      (alert.id ? providerCards.find((c) => c.id.toLowerCase() === alert.id?.toLowerCase()) : undefined) ??
+      providerCards.find((c) => c.name.toLowerCase() === alert.providerName.toLowerCase());
+    if (!targetCard) return;
+    setSelectedId(targetCard.id);
+    setTesting(true);
+    setTestOutcome(null);
+    setEditorError(null);
+    try {
+      const testRes = await rpcAIConnectionsTest(bridge, {
+        id: targetCard.id,
+        kind: targetCard.kind,
+        baseUrl: targetCard.effectiveBaseUrl,
+        scannerModel: targetCard.scannerModel,
+        writerModel: targetCard.writerModel,
+        recordHealth: true,
+      });
+      await loadAll();
+      onHealthOrConfigChanged?.();
+      if (testRes.ok) {
+        const ms = testRes.latencyMs !== null ? ` in ${testRes.latencyMs} ms` : '';
+        setTestOutcome({
+          ok: true,
+          text: `Connected${ms} · ${testRes.model}${testRes.reply ? ` (${testRes.reply})` : ''}`,
+        });
+      } else {
+        setTestOutcome({
+          ok: false,
+          text: testRes.error ?? 'Connection test failed.',
+        });
+      }
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Could not test AI connection.');
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -604,7 +667,7 @@ export function SettingsAIConnectionsCard({
   };
 
   const handleDismissHealthAlert = async (): Promise<void> => {
-    await rpcAIHealthDismiss(bridge);
+    await rpcAIHealthDismiss(bridge, healthData?.activeAlert?.id ?? undefined);
     await loadAll();
     onHealthOrConfigChanged?.();
   };
@@ -655,7 +718,7 @@ export function SettingsAIConnectionsCard({
             <TextButton
               title="Test again"
               tone="accent"
-              onClick={() => void handleSave(true)}
+              onClick={() => void handleRetestAlertedProvider()}
             />
             <TextButton
               title="Dismiss"

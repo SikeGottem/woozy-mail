@@ -251,6 +251,7 @@ export function FTUEVoiceAIStep({
             if (unmountedRef.current || geminiSessionRef.current !== sessionId) return;
             if (st.status === 'completed' || st.status === 'connected') {
               geminiSessionRef.current = null;
+              await rpcAIRoutingSet(bridge, { scanner: 'gemini', writer: 'gemini' }).catch(() => {});
               setBusy(false);
               setGeminiWaiting(false);
               setGeminiAuthUrl(null);
@@ -375,36 +376,34 @@ export function FTUEVoiceAIStep({
     setBusy(true);
     setAiStatus(null);
     try {
-      // Save key in Windows Credential Manager with enabled: false until test succeeds (FTUE-09).
+      // Test the candidate key BEFORE persisting to Credential Manager or pinning routing!
+      const test = await rpcAIConnectionsTest(bridge, {
+        id: kind,
+        kind,
+        apiKey: key,
+        recordHealth: false,
+      });
+      if (!test.ok) {
+        setAiStatus({ ok: false, text: test.error ?? 'Connection test failed.' });
+        return;
+      }
       await rpcAIConnectionsSave(bridge, {
         id: kind,
         kind,
-        enabled: false,
+        enabled: true,
         apiKey: key,
       });
       setApiKeyInput(''); // SECURITY.md: wipe transient key immediately!
-      const test = await rpcAIConnectionsTest(bridge, { id: kind, kind });
-      if (test.ok) {
-        await rpcAIConnectionsSave(bridge, {
-          id: kind,
-          kind,
-          enabled: true,
-        });
-        await rpcAIRoutingSet(bridge, {
-          scanner: kind,
-          ...(kind !== 'jev' ? { writer: kind } : {}),
-        });
-        setAiStatus({
-          ok: true,
-          text: `Connected ${kind.toUpperCase()} in ${test.latencyMs ?? 120} ms${kind === 'jev' ? ' (assigned as Fast Scanner — pair a writer anytime)' : ' (Scanner + Writer ready)'}.`,
-        });
-        void refreshConnectedAi();
-        onAiConfigured?.();
-      } else {
-        setAiStatus({ ok: false, text: test.error ?? 'Connection test failed.' });
-        void refreshConnectedAi();
-        onAiConfigured?.();
-      }
+      await rpcAIRoutingSet(bridge, {
+        scanner: kind,
+        ...(kind !== 'jev' ? { writer: kind } : {}),
+      });
+      setAiStatus({
+        ok: true,
+        text: `Connected ${kind.toUpperCase()} in ${test.latencyMs ?? 120} ms${kind === 'jev' ? ' (assigned as Fast Scanner — pair a writer anytime)' : ' (Scanner + Writer ready)'}.`,
+      });
+      void refreshConnectedAi();
+      onAiConfigured?.();
     } catch (err) {
       setAiStatus({
         ok: false,
@@ -424,39 +423,32 @@ export function FTUEVoiceAIStep({
     setAiStatus(null);
     try {
       const id = isLm ? 'lm-studio' : 'ollama';
-      await rpcAIConnectionsSave(bridge, {
-        id,
-        kind: isLm ? 'lm-studio' : 'ollama',
-        baseUrl,
-        enabled: false,
-      });
       const test = await rpcAIConnectionsTest(bridge, {
         id,
         kind: isLm ? 'customOpenAI' : 'ollama',
         baseUrl,
+        recordHealth: false,
       });
-      if (test.ok) {
-        await rpcAIConnectionsSave(bridge, {
-          id,
-          kind: isLm ? 'lm-studio' : 'ollama',
-          baseUrl,
-          enabled: true,
-        });
-        await rpcAIRoutingSet(bridge, { scanner: id, writer: id });
-        setAiStatus({
-          ok: true,
-          text: `Connected ${isLm ? 'LM Studio' : 'Ollama'} locally in ${test.latencyMs ?? 90} ms ($0 Local).`,
-        });
-        void refreshConnectedAi();
-        onAiConfigured?.();
-      } else {
+      if (!test.ok) {
         setAiStatus({
           ok: false,
           text: test.error ?? 'Could not reach local server. Start Ollama or LM Studio and test again.',
         });
-        void refreshConnectedAi();
-        onAiConfigured?.();
+        return;
       }
+      await rpcAIConnectionsSave(bridge, {
+        id,
+        kind: isLm ? 'lm-studio' : 'ollama',
+        baseUrl,
+        enabled: true,
+      });
+      await rpcAIRoutingSet(bridge, { scanner: id, writer: id });
+      setAiStatus({
+        ok: true,
+        text: `Connected ${isLm ? 'LM Studio' : 'Ollama'} locally in ${test.latencyMs ?? 90} ms ($0 Local).`,
+      });
+      void refreshConnectedAi();
+      onAiConfigured?.();
     } catch (err) {
       setAiStatus({
         ok: false,

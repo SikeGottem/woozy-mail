@@ -1857,6 +1857,13 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       : client.on('ai.configChanged', (ev) => {
           if (!active) return;
           setAiRoutingState(ev.routing);
+          if (ev.routing?.draftWriter) {
+            setPreferences((prev) =>
+              prev.draftWriter === ev.routing.draftWriter
+                ? prev
+                : { ...prev, draftWriter: ev.routing.draftWriter }
+            );
+          }
           void Promise.all([
             client.ai.connections.list().catch(() => null),
             client.ai.health.get().catch(() => null),

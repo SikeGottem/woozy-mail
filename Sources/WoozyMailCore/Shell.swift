@@ -318,12 +318,22 @@ enum WindowsToolSearch {
                 dirs.append(WindowsEnvironment.joinWindowsPath(localAppData, "Programs\\\(toolStem)"))
                 dirs.append(WindowsEnvironment.joinWindowsPath(localAppData, toolStem))
             }
+            dirs.append(WindowsEnvironment.joinWindowsPath(localAppData, "Volta\\bin"))
+            dirs.append(WindowsEnvironment.joinWindowsPath(localAppData, "pnpm"))
+            dirs.append(WindowsEnvironment.joinWindowsPath(localAppData, "Yarn\\bin"))
+        }
+        if let nvmSymlink = PlatformPaths.environmentValue("NVM_SYMLINK", in: environment, caseInsensitive: true),
+           !nvmSymlink.isEmpty {
+            dirs.append(nvmSymlink)
         }
         if !userProfile.isEmpty {
             dirs.append(WindowsEnvironment.joinWindowsPath(userProfile, "scoop\\shims"))
+            dirs.append(WindowsEnvironment.joinWindowsPath(userProfile, ".bun\\bin"))
+            dirs.append(WindowsEnvironment.joinWindowsPath(userProfile, ".cargo\\bin"))
         }
         if !appData.isEmpty {
             dirs.append(WindowsEnvironment.joinWindowsPath(appData, "npm"))
+            dirs.append(WindowsEnvironment.joinWindowsPath(appData, "fnm\\aliases\\default"))
         }
         dirs.append("C:\\ProgramData\\chocolatey\\bin")
         dirs += pathValue
@@ -382,7 +392,7 @@ enum WindowsToolSearch {
 /// prefers a sibling `.exe`, unwraps npm JS shims directly to `node.exe <script>`, and refuses shell metacharacters otherwise.
 enum WindowsBatchDefense {
     private static let npmScriptRegex = try! NSRegularExpression(
-        pattern: #""%(?:~?dp0)%[\\/]([^"\r\n]+\.(?:c|m)?js)""#,
+        pattern: #""(?:%~dp0[\\/]?|%dp0%[\\/])([^"\r\n]+\.(?:c|m)?js)""#,
         options: [.caseInsensitive]
     )
     private static let unsafeCmdCharacters: CharacterSet = {
@@ -442,7 +452,12 @@ enum WindowsBatchDefense {
               match.numberOfRanges >= 2 else { return nil }
         let relativeRaw = ns.substring(with: match.range(at: 1))
         let relative = relativeRaw.replacingOccurrences(of: "/", with: "\\")
-        guard !relative.isEmpty, !relative.hasPrefix("\\") else { return nil }
+        let components = relative.split(separator: "\\", omittingEmptySubsequences: false).map(String.init)
+        guard !relative.isEmpty,
+              !relative.hasPrefix("\\"),
+              !components.contains(".."),
+              !components.contains("."),
+              !components.contains(where: \.isEmpty) else { return nil }
 
         let parent = parentWindowsDirectory(of: shimPath)
         guard !parent.isEmpty else { return nil }
@@ -557,10 +572,9 @@ final class ProcessSession: @unchecked Sendable {
             process.environment = environment ?? [:]
         } else {
             var env = ProcessInfo.processInfo.environment
-            // A GUI app gets a bare PATH; these are where gog, claude and python live.
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            let extra = ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin", "/usr/bin", "/bin"]
-            env["PATH"] = (extra + [env["PATH"] ?? ""]).joined(separator: ":")
+            // A GUI app gets a bare PATH; include Homebrew, version managers, and user bins without trailing empty entries.
+            let extra = Tool.searchDirectories(environment: env)
+            env["PATH"] = extra.joined(separator: ":")
             env["TZ"] = LocalTime.identifier
             for (key, value) in environment ?? [:] { env[key] = value }
             process.environment = env
@@ -1057,11 +1071,23 @@ final class ProcessSession: @unchecked Sendable {
             return
         }
 
+        // Resolve bare tool names explicitly via WindowsToolSearch BEFORE batch defense so bare-name `.cmd`/`.bat` shims
+        // are always unwrapped or refused and CreateProcessW never falls back to searching CWD.
+        let candidateExecutable: String
+        if executable.contains("\\") || executable.contains("/") || FileManager.default.fileExists(atPath: executable) {
+            candidateExecutable = executable
+        } else if let found = Tool.find(executable) {
+            candidateExecutable = found
+        } else {
+            failStart(MailError("Could not start \(executable): executable not found."))
+            return
+        }
+
         let resolvedExecutable: String
         let resolvedArguments: [String]
         do {
             let resolved = try WindowsBatchDefense.resolve(
-                executable: executable,
+                executable: candidateExecutable,
                 arguments: arguments,
                 readText: { path in
                     guard let size = PlatformPaths.fileSize(atPath: path), size <= 16_384,
@@ -1074,6 +1100,10 @@ final class ProcessSession: @unchecked Sendable {
                 },
                 findNode: { Tool.find("node") }
             )
+            guard !WindowsBatchDefense.isBatchScript(resolved.executable) else {
+                let name = URL(fileURLWithPath: resolved.executable).lastPathComponent
+                throw MailError("Refused to run Windows batch script '\(name)' because batch wrappers invoke cmd.exe.")
+            }
             resolvedExecutable = resolved.executable
             resolvedArguments = resolved.arguments
         } catch {
@@ -1081,7 +1111,6 @@ final class ProcessSession: @unchecked Sendable {
             return
         }
 
-        // Resolve bare tool names explicitly via WindowsToolSearch so CreateProcessW never falls back to searching CWD.
         let appPath: String
         if resolvedExecutable.contains("\\") || resolvedExecutable.contains("/") || FileManager.default.fileExists(atPath: resolvedExecutable) {
             appPath = resolvedExecutable
@@ -1604,9 +1633,8 @@ final class ProcessSession: @unchecked Sendable {
             process.environment = environment ?? [:]
         } else {
             var env = ProcessInfo.processInfo.environment
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            let extra = ["/usr/local/bin", home + "/.local/bin", "/usr/bin", "/bin"]
-            env["PATH"] = (extra + [env["PATH"] ?? ""]).joined(separator: ":")
+            let extra = Tool.searchDirectories(environment: env)
+            env["PATH"] = extra.joined(separator: ":")
             env["TZ"] = LocalTime.identifier
             for (key, value) in environment ?? [:] { env[key] = value }
             process.environment = env
@@ -1705,6 +1733,7 @@ final class ProcessSession: @unchecked Sendable {
 
     private func startWriterThread(pipe: Pipe, data: Data, worker: PipeWorkerState) {
         let handle = pipe.fileHandleForWriting
+        _ = signal(SIGPIPE, SIG_IGN)
         Thread.detachNewThread {
             defer {
                 _ = pipe
@@ -1971,16 +2000,97 @@ struct UTF8StreamDecoder {
 }
 
 public enum Tool {
+    #if !os(Windows)
+    /// Ordered, deduplicated POSIX search directories covering GUI `.app` minimal launchd PATH, Homebrew, user bins,
+    /// and modern Node/JS/Rust version managers (nvm, fnm, volta, asdf, mise, bun, pnpm, yarn, npm-global, cargo).
+    public static func searchDirectories(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: String? = nil,
+        listDirectory: (String) -> [String] = { (try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? [] }
+    ) -> [String] {
+        let home = homeDirectory
+            ?? environment["HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? FileManager.default.homeDirectoryForCurrentUser.path
+
+        var dirs: [String] = []
+        var seen = Set<String>()
+        func append(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let normalized = trimmed.count > 1 && trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+            if seen.insert(normalized).inserted {
+                dirs.append(normalized)
+            }
+        }
+
+        // Standard GUI & user bins first, then parent PATH, then version managers.
+        append("/opt/homebrew/bin")
+        append("/usr/local/bin")
+        append(home + "/.local/bin")
+        append(home + "/.claude/local")
+
+        if let pathEnv = environment["PATH"], !pathEnv.isEmpty {
+            for entry in pathEnv.split(separator: ":", omittingEmptySubsequences: true) {
+                append(String(entry))
+            }
+        }
+
+        // Version managers & package managers (nvm sorted by highest semver first).
+        let nvmRoot = home + "/.nvm/versions/node"
+        let nvmVersions = listDirectory(nvmRoot)
+            .filter { !$0.hasPrefix(".") }
+            .sorted { lhs, rhs in semverTuple(lhs) > semverTuple(rhs) }
+        for version in nvmVersions {
+            append("\(nvmRoot)/\(version)/bin")
+        }
+
+        append(home + "/Library/Application Support/fnm/aliases/default/bin")
+        append(home + "/.fnm/aliases/default/bin")
+        append(home + "/.local/share/fnm/aliases/default/bin")
+        append(home + "/.volta/bin")
+        append(home + "/.asdf/shims")
+        append(home + "/.local/share/mise/shims")
+        append(home + "/.bun/bin")
+        append(home + "/.npm-global/bin")
+        append(home + "/.npm-packages/bin")
+        append(home + "/Library/pnpm")
+        append(home + "/.local/share/pnpm")
+        append(home + "/.yarn/bin")
+        append(home + "/.cargo/bin")
+        append("/opt/local/bin")
+        append(home + "/.nix-profile/bin")
+        append("/usr/bin")
+        append("/bin")
+        return dirs
+    }
+
+    private static func semverTuple(_ raw: String) -> (Int, Int, Int) {
+        let stripped = raw.hasPrefix("v") || raw.hasPrefix("V") ? String(raw.dropFirst()) : raw
+        let parts = stripped.split(separator: ".").map { part -> Int in
+            let digits = part.prefix(while: \.isNumber)
+            return Int(digits) ?? 0
+        }
+        return (
+            parts.indices.contains(0) ? parts[0] : 0,
+            parts.indices.contains(1) ? parts[1] : 0,
+            parts.indices.contains(2) ? parts[2] : 0
+        )
+    }
+    #endif
+
     /// The first of these paths that exists and is executable, or nil.
-    public static func find(_ name: String, extra: [String] = []) -> String? {
+    public static func find(
+        _ name: String,
+        extra: [String] = [],
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
         #if os(Windows)
-        let env = ProcessInfo.processInfo.environment
         let fm = FileManager.default
         let appDir = Bundle.main.executableURL?.deletingLastPathComponent().nativeFilePath
         return WindowsToolSearch.find(
             name,
             extra: extra,
-            environment: env,
+            environment: environment,
             appDirectory: appDir,
             isExecutableFile: { candidate in
                 var isDir: ObjCBool = false
@@ -1999,9 +2109,21 @@ public enum Tool {
             }
         )
         #else
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = extra + ["/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)", home + "/.local/bin/\(name)", "/usr/bin/\(name)"]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        let fm = FileManager.default
+        let isRunnableFile: (String) -> Bool = { path in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: path, isDirectory: &isDir)
+                && !isDir.boolValue
+                && fm.isExecutableFile(atPath: path)
+        }
+        for candidate in extra where !candidate.isEmpty {
+            if isRunnableFile(candidate) { return candidate }
+        }
+        for dir in searchDirectories(environment: environment) {
+            let candidate = dir + "/" + name
+            if isRunnableFile(candidate) { return candidate }
+        }
+        return nil
         #endif
     }
 }

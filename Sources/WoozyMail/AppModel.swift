@@ -691,8 +691,16 @@ final class AppModel {
     }
 
     func dismissAIHealthAlert() {
+        if let id = aiHealthAlert?.connectionID {
+            AIConnectionHealth.shared.clear(id: id)
+        }
         AIConnectionHealth.shared.dismissAlert()
         aiHealthAlert = nil
+    }
+
+    func refreshAIStatusNow() async {
+        await service.refreshEngineStatus()
+        syncAIHealth()
     }
 
     func rebriefInboxNow() async {
