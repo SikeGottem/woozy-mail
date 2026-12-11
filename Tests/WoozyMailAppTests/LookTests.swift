@@ -167,7 +167,10 @@ import Testing
 
     @Test func moodPresetsApplyCleanlyAndMatch() {
         let model = AppModel(service: SampleMailService(now: snapshotNow, draftDelay: .zero), clock: { snapshotNow })
-        #expect(Theme.all.count == 15)
+        #expect(Theme.all.count == 20)
+        for category in ThemeCategory.allCases {
+            #expect(Theme.all.contains { $0.category == category }, "Each category has themes: \(category)")
+        }
         for mood in AppearanceMood.all {
             mood.apply(to: model)
             #expect(mood.matches(model), "\(mood.name) should match immediately after applying")

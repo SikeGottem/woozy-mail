@@ -10,8 +10,8 @@ import Testing
     private typealias RGBA = Contrast.RGBA
     private let white = Contrast.RGBA(1, 1, 1)
 
-    private func ratio(_ text: Color, on ground: Color) -> Double {
-        Contrast.ratio(RGBA(text), on: RGBA(ground).over(white))
+    private nonisolated func ratio(_ text: Color, on ground: Color) -> Double {
+        Contrast.ratio(RGBA(text), on: RGBA(ground).over(Contrast.RGBA(1, 1, 1)))
     }
 
     @Test func nothingPickedLeavesEveryThemeAsItIs() {
@@ -34,7 +34,8 @@ import Testing
         #expect(!ink.askedDark, "the picks are still kept under light")
     }
 
-    @Test func wordsStayReadableWhateverIsPicked() {
+    @Test nonisolated func wordsStayReadableWhateverIsPicked() {
+        let white = Contrast.RGBA(1, 1, 1)
         // Every theme, both appearances, against awkward picks: text the same as the panels, a mid grey, clashing surfaces.
         let picks = [
             ThemeColours(panels: "#000000", text: "#000000"),

@@ -428,18 +428,32 @@ struct WritingSettings: View {
 
 struct AppearanceSettings: View {
     @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingsSection(title: "Live preview") {
+            SettingsSection(title: "Studio preview") {
                 AppearanceLivePreview(model: model)
                 MoodPresetStrip(model: model)
             }
-            SettingsSection(title: "Theme") {
+            SettingsSection(title: "Themes") {
                 ThemePicker(model: model)
-                SettingRow(label: "Accent colour", note: "One colour for every theme, made readable where it needs to be.") {
-                    // The swatch strip sits cleanly aligned with the label.
+            }
+            SettingsSection(title: "Accent colour") {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    Text("One accent colour for every theme, adjusted automatically to stay readable.")
+                        .type(.small)
+                        .foregroundStyle(ink.secondary)
                     AccentRow(model: model)
+                }
+                .padding(Space.m)
+                .background {
+                    RoundedRectangle(cornerRadius: max(ink.radius.card, 8), style: .continuous)
+                        .fill(ink.wash.opacity(0.55))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: max(ink.radius.card, 8), style: .continuous)
+                        .strokeBorder(ink.rule, lineWidth: ink.hairline)
                 }
                 .id(AccentRow.id)
             }
@@ -463,19 +477,18 @@ struct AppearanceSettings: View {
     }
 }
 
-/// Colours of your own on the theme worn: background, panels, text and accent, kept for that theme in the appearance on show.
+/// Colours of your own on the theme worn: background, panels, text and accent, laid out as a crisp 2×2 visual card grid.
 struct ThemeColourSettings: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
 
     var body: some View {
         SettingsSection(title: "\(model.theme.name)'s colours") {
-            Text("Yours for \(model.theme.name) in \(ink.askedDark ? "dark" : "light"). Words are moved lighter or darker only as far as they need to stay readable.")
-                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(ThemeColours.Role.allCases, id: \.self) { role in
-                SettingRow(label: role.title) {
-                    ThemeColourRow(model: model, role: role)
-                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+            Text("Customise \(model.theme.name) in \(ink.askedDark ? "dark" : "light"). Text is nudged lighter or darker only as far as needed to stay readable.")
+                .type(.small).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)], spacing: Space.m) {
+                ForEach(ThemeColours.Role.allCases, id: \.self) { role in
+                    ThemeColourCard(model: model, role: role)
                 }
             }
             ThemeColoursReset(model: model)
@@ -483,14 +496,14 @@ struct ThemeColourSettings: View {
     }
 }
 
-/// The Look: light or dark, surface, selection, shadow depth, list dividers, font, text size, corners and contrast, laid
-/// over whichever theme is worn. A row the theme decides for itself (`MailInk.fixes`) shows the theme's choice, greyed, and
-/// one plain line under the heading says why, so nothing is offered that would do nothing.
+/// The Look: 100% visual tactile pickers for appearance, surface, selection, depth, corners, font, text size, list dividers
+/// and contrast, laid cleanly over whichever theme is worn.
 struct LookSettings: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
     @Environment(\.colorSchemeContrast) private var systemContrast
     @Environment(\.forceIncreaseContrast) private var forcedContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let prefs = model.preferences
@@ -499,40 +512,53 @@ struct LookSettings: View {
         let ownShapes = ink.fixes(.corners)
         let ownSurface = ink.fixes(.surface)
         let ownSelection = ink.fixes(.selection)
-        // The Mac's Increase Contrast is on for every app: this switch can't take it away.
         let macContrast = systemContrast == .increased || forcedContrast
+
         SettingsSection(title: "Look & Craft") {
-            if let fixed = Self.fixedLine(name: name, dark: darkTheme, shapes: ownShapes,
-                                          blocks: ownSurface || ownSelection, macContrast: macContrast) {
-                Text(fixed).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            SettingRow(label: "Appearance", enabled: !darkTheme) {
-                ChoiceMenu(darkTheme ? .dark : prefs.appearance, label: "Appearance") { prefs.appearance = $0 }
-            }
-            SettingRow(label: "Surface", enabled: !ownSurface) {
-                ChoiceMenu(ownSurface ? .theme : prefs.surface, label: "Surface") { prefs.surface = $0 }
-            }
-            SettingRow(label: "Selection", enabled: !ownSelection) {
-                ChoiceMenu(ownSelection ? .theme : prefs.selection, label: "Selection") { prefs.selection = $0 }
-            }
-            SettingRow(label: "Depth") {
-                ChoiceMenu(prefs.depth, label: "Depth") { prefs.depth = $0 }
-            }
-            SettingRow(label: "List dividers") {
-                ChoiceMenu(prefs.dividers, label: "List dividers") { prefs.dividers = $0 }
-            }
-            SettingRow(label: "Font") {
-                ChoiceMenu(prefs.font, label: "Font") { prefs.font = $0 }
-            }
-            SettingRow(label: "Text size") {
-                ChoiceMenu(prefs.textSize, label: "Text size") { prefs.textSize = $0 }
-            }
-            SettingRow(label: "Corners", enabled: !ownShapes) {
-                ChoiceMenu(ownShapes ? .theme : prefs.corners, label: "Corners") { prefs.corners = $0 }
-            }
-            SettingRow(label: "Increase contrast", enabled: !macContrast) {
-                SwitchToggle(title: "Firmer edges and darker words", on: macContrast || prefs.increaseContrast,
-                             help: "For this app only") { prefs.increaseContrast.toggle() }
+            VStack(alignment: .leading, spacing: Space.l) {
+                VisualControlGroup(title: "Appearance", fixedNote: darkTheme ? "Always dark in \(name)" : nil, enabled: !darkTheme) {
+                    AppearanceVisualPicker(selection: darkTheme ? .dark : prefs.appearance) { choice in
+                        withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.appearance = choice }
+                    }
+                }
+                VisualControlGroup(title: "Surface", fixedNote: ownSurface ? "Set by \(name)" : nil, enabled: !ownSurface) {
+                    SurfaceVisualPicker(selection: ownSurface ? .theme : prefs.surface) { choice in
+                        withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.surface = choice }
+                    }
+                }
+                VisualControlGroup(title: "Selection", fixedNote: ownSelection ? "Set by \(name)" : nil, enabled: !ownSelection) {
+                    SelectionVisualPicker(selection: ownSelection ? .theme : prefs.selection) { choice in
+                        withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.selection = choice }
+                    }
+                }
+                VisualControlGroup(title: "Depth") {
+                    DepthVisualPicker(selection: prefs.depth) { choice in
+                        withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.depth = choice }
+                    }
+                }
+                VisualControlGroup(title: "Corners", fixedNote: ownShapes ? "Square shapes in \(name)" : nil, enabled: !ownShapes) {
+                    CornersVisualPicker(selection: ownShapes ? .theme : prefs.corners) { choice in
+                        withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.corners = choice }
+                    }
+                }
+                VisualControlGroup(title: "Font") {
+                    FontVisualPicker(selection: prefs.font) { choice in
+                        withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.font = choice }
+                    }
+                }
+                VisualControlGroup(title: "Text size") {
+                    TextSizeVisualPicker(selection: prefs.textSize) { choice in
+                        withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.textSize = choice }
+                    }
+                }
+                VisualControlGroup(title: "List dividers") {
+                    DividersVisualPicker(selection: prefs.dividers) { choice in
+                        withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.dividers = choice }
+                    }
+                }
+                ContrastVisualCard(on: macContrast || prefs.increaseContrast, macForced: macContrast) {
+                    withAnimation(Moves.snappy(reduce: reduceMotion)) { prefs.increaseContrast.toggle() }
+                }
             }
         }
     }

@@ -210,9 +210,14 @@ struct AppearanceMood: Identifiable, Sendable {
             font: .theme, corners: .round, surface: .glass, selection: .bar, depth: .soft, dividers: .hidden
         ),
         AppearanceMood(
-            id: "arctic", name: "Arctic Frost", subtitle: "Glacial depth",
-            themeID: "nordic", swatch: 0x2362AD,
-            font: .theme, corners: .soft, surface: .glass, selection: .wash, depth: .elevated, dividers: .shown
+            id: "swiss", name: "Swiss Modern", subtitle: "Bauhaus & signal red",
+            themeID: "swiss", swatch: 0xCC2416,
+            font: .theme, corners: .theme, surface: .theme, selection: .bar, depth: .theme, dividers: .shown
+        ),
+        AppearanceMood(
+            id: "atelier", name: "Parisian Atelier", subtitle: "Ivory & antique gold",
+            themeID: "atelier", swatch: 0x825617,
+            font: .theme, corners: .theme, surface: .theme, selection: .bar, depth: .flat, dividers: .shown
         ),
         AppearanceMood(
             id: "reading", name: "Warm Reading", subtitle: "Book paper & serif",
@@ -220,8 +225,8 @@ struct AppearanceMood: Identifiable, Sendable {
             font: .serif, corners: .soft, surface: .solid, selection: .bar, depth: .flat, dividers: .shown
         ),
         AppearanceMood(
-            id: "oled", name: "Midnight OLED", subtitle: "Obsidian aurora",
-            themeID: "midnight", swatch: 0x2570E6,
+            id: "synth", name: "Synthwave Neon", subtitle: "Ultraviolet glow",
+            themeID: "synthwave", swatch: 0xCC22A8,
             font: .theme, corners: .soft, surface: .glass, selection: .bar, depth: .elevated, dividers: .hidden
         ),
     ]
@@ -343,8 +348,8 @@ struct ThemePicker: View {
                 Spacer(minLength: 0)
             }
 
-            // A grid, so any number of themes wraps to more rows at one tile size.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 156), spacing: Space.m, alignment: .top)], alignment: .leading, spacing: Space.m) {
+            // A balanced 4-column grid that keeps every tile crisp and aligned inside Settings.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 164), spacing: Space.m, alignment: .top)], alignment: .leading, spacing: Space.m) {
                 ForEach(visibleThemes) { theme in
                     ThemeTile(theme: theme, on: theme.id == model.themeID) {
                         withAnimation(Moves.snappy(reduce: reduceMotion)) {
@@ -533,6 +538,82 @@ private struct AccentSwatchDot: View {
 
 // MARK: - Per-Theme Custom Colours
 
+/// One compact visual colour card for customising a single role (Background, Panels, Text, Accent) on the active theme.
+struct ThemeColourCard: View {
+    @Bindable var model: AppModel
+    var role: ThemeColours.Role
+    @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
+    @State private var hovering = false
+
+    var body: some View {
+        let hex = model.colours(dark: ink.askedDark)[role]
+        let shape = RoundedRectangle(cornerRadius: max(ink.radius.card * 0.85, 6), style: .continuous)
+        HStack(spacing: Space.m) {
+            RoundedRectangle(cornerRadius: max(ink.radius.compact, 4), style: .continuous)
+                .fill(shown)
+                .frame(width: 28, height: 28)
+                .overlay {
+                    RoundedRectangle(cornerRadius: max(ink.radius.compact, 4), style: .continuous)
+                        .strokeBorder(ink.rule, lineWidth: 1)
+                }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(role.title)
+                    .type(.note, .semibold)
+                    .foregroundStyle(ink.primary)
+                Text(hex ?? AccentColour.hex(Contrast.RGBA(shown)))
+                    .type(.small)
+                    .monospaced()
+                    .foregroundStyle(hex != nil ? ink.accentText : ink.secondary)
+            }
+            Spacer(minLength: 4)
+            if hex != nil {
+                Button {
+                    model.setThemeColour(role, nil, dark: ink.askedDark)
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(ink.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(ink.wash))
+                }
+                .buttonStyle(.plain)
+                .help("Back to \(model.theme.name)'s own \(role.title.lowercased())")
+                .accessibilityLabel("Reset \(role.title.lowercased())")
+            }
+            if !isSnapshot {
+                ColorPicker(role.title, selection: picked, supportsOpacity: false)
+                    .labelsHidden()
+                    .help("Pick any colour for \(model.theme.name)'s \(role.title.lowercased()).")
+            }
+        }
+        .padding(.horizontal, Space.m)
+        .padding(.vertical, 9)
+        .background {
+            shape.fill(hovering ? ink.hover : ink.wash.opacity(0.55))
+        }
+        .overlay {
+            shape.strokeBorder(hex != nil ? ink.choiceMark.opacity(0.65) : ink.rule, lineWidth: ink.hairline)
+        }
+        .onHover { hovering = $0 }
+        .animation(Moves.hover, value: hovering)
+    }
+
+    private var shown: Color {
+        if let picked = AccentColour.parse(model.colours(dark: ink.askedDark)[role]) { return picked.color }
+        switch role {
+        case .background: return ink.style.flood?.block ?? ink.ground.base
+        case .panels: return ink.paper
+        case .text: return ink.primary
+        case .accent: return ink.accent
+        }
+    }
+
+    private var picked: Binding<Color> {
+        Binding(get: { shown }, set: { model.setThemeColour(role, AccentColour.hex(Contrast.RGBA($0)), dark: ink.askedDark) })
+    }
+}
+
 /// The colours of your own on the theme worn: a well for each of background, panels, text and accent, kept for this theme
 /// in the appearance on show, each with a live hex badge and a way back to the theme's own.
 struct ThemeColourRow: View {
@@ -675,23 +756,36 @@ private struct ThemePreview: View {
         if ink.style.cards == .ruled { ruled } else { filled }
     }
 
-    /// A ruled style's own preview: thin capital lines on its ground, a hairline, and its one accent dot.
+    /// A ruled style's own preview: crisp lines on its ground, optional head rule, hairline dividers, and its accent mark.
     private var ruled: some View {
         ZStack(alignment: .topLeading) {
             GroundFill()
             VStack(alignment: .leading, spacing: 3) {
-                Rectangle().fill(ink.primary).frame(width: 48, height: 1.5)
-                Rectangle().fill(ink.primary).frame(width: 32, height: 1.5).padding(.leading, 14)
-                Rectangle().fill(ink.primary).frame(width: 40, height: 1.5).padding(.leading, 6)
-                Rectangle().fill(ink.rule).frame(height: 0.5).padding(.top, 6)
-                Rectangle().fill(ink.secondary).frame(width: 26, height: 1)
-                Rectangle().fill(ink.rule).frame(height: 0.5)
+                if ink.style.headRule > 0 {
+                    Rectangle().fill(ink.primary).frame(height: min(ink.style.headRule, 1.5))
+                }
+                Rectangle().fill(ink.primary).frame(width: 50, height: 1.5)
+                Rectangle().fill(ink.primary).frame(width: 34, height: 1.5).padding(.leading, 12)
+                Rectangle().fill(ink.rule).frame(height: 0.75).padding(.top, 5)
+                HStack(spacing: 4) {
+                    if ink.style.selection == .bar {
+                        Rectangle().fill(ink.accent).frame(width: 2, height: 9)
+                    }
+                    Rectangle().fill(ink.secondary).frame(width: 30, height: 1.5)
+                }
+                Rectangle().fill(ink.rule).frame(height: 0.75)
             }
-            .padding(.top, 13)
-            .padding(.horizontal, 8)
-            Circle().fill(ink.accent).frame(width: 14, height: 14)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(8)
+            .padding(.top, 11)
+            .padding(.horizontal, 9)
+            Group {
+                if ink.mark.square {
+                    Rectangle().fill(ink.accent).frame(width: 12, height: 12)
+                } else {
+                    Circle().fill(ink.accent).frame(width: 13, height: 13)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(8)
         }
         .accessibilityHidden(true)
     }
@@ -717,12 +811,19 @@ private struct ThemePreview: View {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .floodPane()
 
-                let shape = RoundedRectangle(cornerRadius: max(ink.radius.sheet / 2.5, 2), style: .continuous)
+                let corner = ink.radius.sheet == 0 ? CGFloat(0) : max(ink.radius.sheet / 2.5, 2)
+                let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
                 VStack(alignment: .leading, spacing: 4) {
                     Capsule().fill(ink.primary).frame(width: 42, height: 4)
                     Capsule().fill(ink.secondary.opacity(0.7)).frame(width: 54, height: 3)
-                    RoundedRectangle(cornerRadius: 3, style: .continuous).fill(ink.card).frame(height: 13)
-                    Capsule().fill(ink.accent).frame(width: 24, height: 7)
+                    RoundedRectangle(cornerRadius: corner > 0 ? 3 : 0, style: .continuous).fill(ink.card).frame(height: 13)
+                        .overlay {
+                            if let outline = ink.style.outline {
+                                RoundedRectangle(cornerRadius: corner > 0 ? 3 : 0, style: .continuous)
+                                    .strokeBorder(outline.colour, lineWidth: 0.75)
+                            }
+                        }
+                    RoundedRectangle(cornerRadius: corner > 0 ? 3.5 : 0, style: .continuous).fill(ink.accent).frame(width: 24, height: 7)
                 }
                 .padding(7)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -733,7 +834,12 @@ private struct ThemePreview: View {
                         shape.fill(ink.paper)
                     }
                 }
-                .overlay(shape.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
+                .overlay(shape.strokeBorder(ink.sheet.edge, lineWidth: min(ink.sheet.edgeWidth, 1.5)))
+                .background {
+                    if let hard = ink.style.hardShadow {
+                        shape.fill(hard.colour).offset(x: hard.offset, y: hard.offset)
+                    }
+                }
                 .padding([.top, .trailing, .bottom], 6)
             }
         }

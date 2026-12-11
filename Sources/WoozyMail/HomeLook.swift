@@ -161,6 +161,9 @@ struct HomeLook: Equatable {
         case Theme.midnight.id:
             // Pitch obsidian-cobalt.
             tone = hex(0x142038)
+        case Theme.synthwave.id:
+            // Deep ultraviolet-magenta twilight.
+            tone = hex(0x2D1242)
         default:
             // Classic: a deep ink navy from its accent's hue.
             let (h, s, _) = hsl(RGBA(ink.accent))

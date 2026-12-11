@@ -183,7 +183,7 @@ import WoozyMailCore
     }
 
     @Test(arguments: Theme.all.map(\.id))
-    func everyThemesWordsClearFourAndAHalfToOneOnEveryGround(_ id: String) {
+    nonisolated func everyThemesWordsClearFourAndAHalfToOneOnEveryGround(_ id: String) {
         let theme = Theme.named(id)
         for dark in [false, true] {
             for ic in [false, true] {
@@ -197,7 +197,7 @@ import WoozyMailCore
     }
 
     @Test(arguments: Theme.all.map(\.id))
-    func increaseContrastNeverWeakensAnEdge(_ id: String) {
+    nonisolated func increaseContrastNeverWeakensAnEdge(_ id: String) {
         let theme = Theme.named(id)
         for dark in [false, true] {
             let plain = theme.ink(dark: dark, increaseContrast: false, installed: { _ in false })

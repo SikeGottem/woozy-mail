@@ -4,14 +4,15 @@ import SwiftUI
 
 /// Broad visual families for filtering themes in Appearance settings.
 enum ThemeCategory: String, CaseIterable, Identifiable, Sendable {
-    case glass, editorial, minimal
+    case glass, editorial, retro, minimal
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .glass: "Glass & Glow"
-        case .editorial: "Editorial & Print"
+        case .glass: "Glass"
+        case .editorial: "Editorial"
+        case .retro: "Retro & Bold"
         case .minimal: "Clean & Dark"
         }
     }
@@ -48,8 +49,9 @@ struct Theme: Identifiable, Sendable {
     }
 
     private static func defaultCategory(id: String, alwaysDark: Bool) -> ThemeCategory {
-        if ["bento", "amber-glass", "matcha", "nordic", "sakura", "dusk"].contains(id) { return .glass }
-        if ["noir", "editorial", "riso", "neubrutal", "parchment"].contains(id) { return .editorial }
+        if ["bento", "amber-glass", "matcha", "nordic", "sakura", "dusk", "synthwave"].contains(id) { return .glass }
+        if ["noir", "editorial", "parchment", "atelier", "swiss"].contains(id) { return .editorial }
+        if ["riso", "neubrutal", "blueprint", "amber-crt"].contains(id) { return .retro }
         if alwaysDark { return .minimal }
         return .minimal
     }
@@ -58,6 +60,7 @@ struct Theme: Identifiable, Sendable {
     static let all: [Theme] = [
         .classic, .bento, .graphite, .amberGlass, .noir, .editorial, .riso, .terminal, .neubrutal,
         .matcha, .nordic, .sakura, .dusk, .parchment, .midnight,
+        .blueprint, .atelier, .synthwave, .swiss, .amberCRT,
     ]
 
     static func named(_ id: String?) -> Theme { all.first { $0.id == id } ?? .classic }

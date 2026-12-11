@@ -8,7 +8,7 @@ import WoozyMailCore
 @MainActor
 @Suite struct AccentColourTests {
     /// Pure yellow, near-white, near-black, mid grey, saturated red, hot pink, lime and deep purple.
-    static let spread = ["#FFFF00", "#FAFAFA", "#0A0A0A", "#808080", "#FF0000", "#FF2D95", "#C6F21B", "#4B1C8C"]
+    nonisolated static let spread = ["#FFFF00", "#FAFAFA", "#0A0A0A", "#808080", "#FF0000", "#FF2D95", "#C6F21B", "#4B1C8C"]
 
     private func model(defaults: UserDefaults? = nil) -> AppModel {
         AppModel(service: SampleMailService(now: snapshotNow, draftDelay: .zero), clock: { snapshotNow }, defaults: defaults)
@@ -42,7 +42,7 @@ import WoozyMailCore
     /// Every colour in the spread, plus each theme's own accent, on every theme in light, dark and both with Increase
     /// Contrast: the fill, the ink on it, the words and the toast's doing-word all meet their floors on every surface.
     @Test(arguments: Theme.all.map(\.id))
-    func everyPickedColourStaysReadable(_ id: String) {
+    nonisolated func everyPickedColourStaysReadable(_ id: String) {
         let theme = Theme.named(id)
         for dark in [false, true] {
             for ic in [false, true] {
@@ -101,7 +101,7 @@ import WoozyMailCore
     }
 
     @Test(arguments: Theme.all.map(\.id))
-    func statusColoursNeverChange(_ id: String) {
+    nonisolated func statusColoursNeverChange(_ id: String) {
         let theme = Theme.named(id)
         for dark in [false, true] {
             let own = theme.ink(dark: dark, increaseContrast: false)

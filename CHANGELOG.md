@@ -1,6 +1,21 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.10.0
+
+100% visual Appearance customization and five new architectural signature themes (20 total).
+
+### 100% Visual Look & Craft Controls
+- **No more text dropdowns in Appearance.** Every Look & Craft control — **Appearance** (*Match Mac / Light / Dark* mini windows), **Surface** (*Solid / Frosted glass / Crisp ruled* mini panes), **Selection** (*Soft fill / Accent bar / Inverted* row previews), **Depth** (*Flat / Soft / Deep* shadow cards), **Corners** (*Square / Soft / Round* corner shapes), **Font** (*Aa* rendered in each actual typeface), **Text size** (*Aa* at each actual scale), **List dividers** (*Hairlines / None* mini lists), and **Increase contrast** — is now an interactive visual card picker so you see every option before clicking it.
+- **Cleaner Appearance tab layout.** Grouped Studio preview and quick moods at the top, balanced the 4-column theme grid with a new *Retro & Bold* category, framed the accent swatch palette cleanly, and turned per-theme custom colours (*Background*, *Panels*, *Text*, *Accent*) into a compact 2×2 visual colour-card grid.
+
+### Five Distinctive New Signature Themes (20 Total)
+- **Blueprint:** Architectural drafting sheet with Prussian cobalt paper, luminous cyan drafting hairlines, monospaced technical type, lined controls, and crisp square geometry (plus crisp engineering vellum in light mode).
+- **Atelier:** Luxury gallery stationery with warm ivory alabaster (or obsidian velvet in dark), Baskerville serif display titles, small-caps labels, burnished antique gold accents, lined controls, and a primary accent dot button.
+- **Synthwave:** Retro-futurist ultraviolet midnight with a neon magenta and electric-cyan horizon wash, smoked violet glass sheets, glowing rims, and bold geometric typography (always dark).
+- **Swiss:** International Typographic Style modernism with Helvetica Neue display type, signal vermilion accents, crisp structural outlines, tight hard offset shadows, hairline row rules, and sharp corners.
+- **Amber CRT:** Vintage 1980s warm-amber phosphor monitor with Menlo monospaced type, glowing amber ink on deep charcoal, ruled cards, square pixels, and subtle CRT grain (always dark).
+
 ## 0.9.0
 
 A major visuals and customization overhaul across Settings › Appearance and the entire app.

@@ -272,7 +272,6 @@ private func event(_ title: String, _ start: Date) -> CalendarEvent { event(titl
 
 // MARK: - Contrast
 
-@MainActor
 @Suite struct HomeContrast {
     static let accents: [String?] = [nil, "#C2410C", "#FFFF00", "#F5F5F5", "#101010", "#FF2D95", "#7CFC00"]
 
