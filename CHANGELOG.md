@@ -1,6 +1,10 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.14.2
+
+- **Deterministic promo auto-fold guardrail:** Any email classified as `promo` + `low` importance is now clamped to `fyi` (no reply suggestions) and automatically folded into *Everything else* (unless starred), even when a small local scanner mistakenly tags `kind: needsYou`.
+
 ## 0.14.1
 
 One-click **Continue with Google** sign-in for Google Gemini AI — no API key pasting or CLI/Terminal setup needed.
