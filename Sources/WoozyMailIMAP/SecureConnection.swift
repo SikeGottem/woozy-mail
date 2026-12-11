@@ -1,7 +1,11 @@
 // One TCP connection to a mail server that is always secured with TLS (from the start, or by a required STARTTLS), checked against the system trust store, with timeouts and line reading.
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 import WoozyMailCore
+
+#if canImport(Security)
 
 /// How a server's certificate is judged. The app only ever uses `system`: the macOS trust store and the host name it dialled.
 /// There is no "accept anyway". Tests build their own policy through `@testable`, trusting only the throwaway certificate they made.
@@ -339,20 +343,23 @@ final class SecureConnection: @unchecked Sendable {
         return MailError("Lost the connection to \(host).", noAnswer: true)
     }
 }
+#endif
 
 /// Reads one line out of a buffer that grows read by read, dropping the start of a line that runs past `maxLength`.
 /// The last `keep` bytes always stay: a line's end may be a literal marker like "{12345}" split across two reads, and if
 /// its "{" were dropped the n bytes after it would be read as protocol lines, which a sender could fill with fake answers.
-struct OverlongLine {
+public struct OverlongLine {
     /// Longer than any CR LF or literal marker ("{" + ten digits + "+}" is 13 bytes).
-    static let keep = 32
+    public static let keep = 32
     private static let crlf = Data([13, 10])
-    private(set) var skipped = 0
-    private(set) var truncated = false
+    public private(set) var skipped = 0
+    public private(set) var truncated = false
     private var scanOffset = 0
 
+    public init() {}
+
     /// The line, without its CR LF, when the buffer holds its end; else nil after trimming an overlong start.
-    mutating func take(from buffer: inout Data, maxLength: Int) -> (line: Data, truncated: Bool)? {
+    public mutating func take(from buffer: inout Data, maxLength: Int) -> (line: Data, truncated: Bool)? {
         var offset = 0
         let result = take(from: &buffer, offset: &offset, maxLength: maxLength)
         if offset > 0 {
@@ -386,6 +393,7 @@ struct OverlongLine {
     }
 }
 
+#if canImport(Security)
 /// Synchronises a single stream continuation with its cancellable watchdog timer and task cancellation handler.
 private final class BoundState<T>: @unchecked Sendable {
     private let lock = NSLock()
@@ -459,3 +467,4 @@ private final class TrustChecker: NSObject, URLSessionTaskDelegate, @unchecked S
         }
     }
 }
+#endif

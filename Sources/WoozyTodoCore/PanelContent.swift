@@ -1,5 +1,8 @@
 // Pure merge of the database snapshot and the engine plan into what the panel says: next up, attention, rows, reasons, status lines.
 import Foundation
+#if canImport(ucrt)
+import ucrt
+#endif
 
 // MARK: - Clock and wording
 

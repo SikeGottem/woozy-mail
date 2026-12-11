@@ -1,5 +1,8 @@
 // The sticky note's pure logic: a note file (atomic writes, the engine's lock), merging an outside change into his edit, which lines look like tasks, and a task's own sticky from task_logs.
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 // MARK: - The file
 
@@ -17,7 +20,7 @@ public struct StickyFile: Sendable {
 
     /// Next to state.json, by the same rule: WOOZY_TODO_HOME, a database copy's own home, or ~/.woozy-todo.
     public static func defaultURL(environment: [String: String] = ProcessInfo.processInfo.environment,
-                                  homeDirectory: String = NSHomeDirectory()) -> URL {
+                                  homeDirectory: String = TodoPlatformPaths.homeDirectory()) -> URL {
         FilePlanSource.defaultURL(environment: environment, homeDirectory: homeDirectory).deletingLastPathComponent().appendingPathComponent(fileName)
     }
 
@@ -30,15 +33,40 @@ public struct StickyFile: Sendable {
 
     /// Nil when there is no file.
     public func stamp() -> Stamp? {
+        let nativePath = TodoPlatformPaths.nativePath(for: url)
+        #if os(Windows)
+        let created: HANDLE? = nativePath.withCString(encodedAs: UTF16.self) { wide in
+            CreateFileW(
+                wide,
+                DWORD(FILE_READ_ATTRIBUTES),
+                DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                nil,
+                DWORD(OPEN_EXISTING),
+                DWORD(FILE_ATTRIBUTE_NORMAL),
+                nil
+            )
+        }
+        guard let handle = created, handle != INVALID_HANDLE_VALUE else { return nil }
+        defer { _ = CloseHandle(handle) }
+        var info = BY_HANDLE_FILE_INFORMATION()
+        guard GetFileInformationByHandle(handle, &info) else { return nil }
+        let inode = (UInt64(info.nFileIndexHigh) << 32) | UInt64(info.nFileIndexLow)
+        let size = (Int64(info.nFileSizeHigh) << 32) | Int64(info.nFileSizeLow)
+        let ticks = (UInt64(info.ftLastWriteTime.dwHighDateTime) << 32) | UInt64(info.ftLastWriteTime.dwLowDateTime)
+        let unix100ns = Int64(bitPattern: ticks) - 116_444_736_000_000_000
+        let modified = TimeInterval(unix100ns) / 10_000_000.0
+        return Stamp(inode: inode, size: size, modified: modified)
+        #else
         var info = stat()
-        guard stat(url.path, &info) == 0 else { return nil }
+        guard stat(nativePath, &info) == 0 else { return nil }
         let modified = TimeInterval(info.st_mtimespec.tv_sec) + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000
         return Stamp(inode: UInt64(info.st_ino), size: Int64(info.st_size), modified: modified)
+        #endif
     }
 
     /// The note's text, or nil with no file. Bytes that aren't UTF-8 are read leniently rather than dropped.
     public func read() -> String? {
-        guard let data = FileManager.default.contents(atPath: url.path) else { return nil }
+        guard let data = FileManager.default.contents(atPath: TodoPlatformPaths.nativePath(for: url)) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -49,10 +77,24 @@ public struct StickyFile: Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temp = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         try Data(text.utf8).write(to: temp)
+        #if os(Windows)
+        let tempPath = TodoPlatformPaths.nativePath(for: temp)
+        let targetPath = TodoPlatformPaths.nativePath(for: url)
+        let moved = tempPath.withCString(encodedAs: UTF16.self) { fromWide in
+            targetPath.withCString(encodedAs: UTF16.self) { toWide in
+                MoveFileExW(fromWide, toWide, DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            }
+        }
+        guard moved else {
+            try? FileManager.default.removeItem(at: temp)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        #else
         guard rename(temp.path, url.path) == 0 else {
             unlink(temp.path)
             throw CocoaError(.fileWriteUnknown)
         }
+        #endif
     }
 
     /// The engine's own lock for this file: `flock` on `sticky.lock` in the same home (engine/core.py `_file_lock("sticky")`), which
@@ -63,6 +105,30 @@ public struct StickyFile: Sendable {
     /// Runs `body` holding the sticky lock, waiting up to `timeout` for it. Held only for a read-merge-write, never while he types.
     public func withLock<T>(timeout: TimeInterval = 2, _ body: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: lockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(Windows)
+        let lockPath = TodoPlatformPaths.nativePath(for: lockURL)
+        let created: HANDLE? = lockPath.withCString(encodedAs: UTF16.self) { wide in
+            CreateFileW(
+                wide,
+                DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE),
+                DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE),
+                nil,
+                DWORD(OPEN_ALWAYS),
+                DWORD(FILE_ATTRIBUTE_NORMAL),
+                nil
+            )
+        }
+        guard let handle = created, handle != INVALID_HANDLE_VALUE else { throw CocoaError(.fileWriteNoPermission) }
+        defer { _ = CloseHandle(handle) }
+        var overlapped = OVERLAPPED()
+        let giveUp = Date().addingTimeInterval(timeout)
+        while !LockFileEx(handle, DWORD(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY), 0, 1, 0, &overlapped) {
+            guard Date() < giveUp else { throw LockBusy() }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        defer { _ = UnlockFileEx(handle, 0, 1, 0, &overlapped) }
+        return try body()
+        #else
         let descriptor = open(lockURL.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw CocoaError(.fileWriteNoPermission) }
         defer { close(descriptor) }
@@ -73,6 +139,7 @@ public struct StickyFile: Sendable {
         }
         defer { flock(descriptor, LOCK_UN) }
         return try body()
+        #endif
     }
 
     /// The panel's save. Inside the lock: read the file as it is now, merge his text into it (`StickyMerge.merge` against `base`, what

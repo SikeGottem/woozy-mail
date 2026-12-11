@@ -52,6 +52,25 @@ struct BodyHTMLTests {
         #expect(BodyHTML.hasWebPictures(BodyHTML.withoutWebPictures(page)))
     }
 
+    @Test func documentStripsNoscriptUnquotedHandlersAndUnsafeUrlSchemes() {
+        let hostile = """
+        <noscript><img src="https://track.example/no.gif"></noscript>
+        <img src="https://cdn.example/pic.png" onerror=alert(1) onclick="steal()" onmouseover='evil()'>
+        <a href="javascript:alert(2)">Bad JS</a>
+        <a href='vbscript:msgbox(1)'>Bad VBS</a>
+        <a href="data:text/html,<script>alert(3)</script>">Bad Data</a>
+        <a xlink:href=javascript:void(0)>Bad XLink</a>
+        """
+        let doc = BodyHTML.document(for: hostile)
+        #expect(!doc.localizedCaseInsensitiveContains("<noscript"))
+        #expect(!doc.localizedCaseInsensitiveContains("onerror"))
+        #expect(!doc.localizedCaseInsensitiveContains("onclick"))
+        #expect(!doc.localizedCaseInsensitiveContains("onmouseover"))
+        #expect(!doc.localizedCaseInsensitiveContains("javascript:"))
+        #expect(!doc.localizedCaseInsensitiveContains("vbscript:"))
+        #expect(!doc.localizedCaseInsensitiveContains("data:text/html"))
+    }
+
     @Test func draftContextHabitsFindsNewestMatchingGreetingAndSignOff() {
         let earlier = MailMessage(
             id: "m1", threadID: "t1",

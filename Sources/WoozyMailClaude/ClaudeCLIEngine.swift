@@ -14,10 +14,34 @@ public final class ClaudeCLIEngine: BriefEngine {
     static let attempts = 2
     static let probeTimeout: TimeInterval = 20
 
-    /// `WOOZY_MAIL_CLAUDE` if set, else the first `claude` on the usual paths (including ~/.local/bin).
+    /// `WOOZY_MAIL_CLAUDE` if set, else the first `claude` on the usual paths (including Windows install locations and ~/.local/bin).
     public static func defaultClaudePath() -> String? {
-        if let override = ProcessInfo.processInfo.environment["WOOZY_MAIL_CLAUDE"], !override.isEmpty { return override }
-        return Tool.find("claude")
+        defaultClaudePath(environment: ProcessInfo.processInfo.environment)
+    }
+
+    public static func defaultClaudePath(environment: [String: String]) -> String? {
+        defaultClaudePath(environment: environment, finder: { Tool.find($0, extra: $1) })
+    }
+
+    static func defaultClaudePath(
+        environment: [String: String],
+        finder: (String, [String]) -> String?
+    ) -> String? {
+        #if os(Windows)
+        if let override = WindowsEnvironmentLookup.value(for: "WOOZY_MAIL_CLAUDE", in: environment)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return override
+        }
+        if let found = finder("claude", ClaudeExecutable.windowsCandidates(environment: environment)),
+           ClaudeExecutable.isValidWindowsPath(found) {
+            return found
+        }
+        return nil
+        #else
+        if let override = environment["WOOZY_MAIL_CLAUDE"], !override.isEmpty { return override }
+        return finder("claude", [])
+        #endif
     }
 
     private let runner: CommandRunning
@@ -68,22 +92,55 @@ public final class ClaudeCLIEngine: BriefEngine {
 
     public func status() async -> EngineStatus {
         guard let path = installedPath() else { return .missing }
+        #if os(Windows)
+        do {
+            _ = try ClaudeInvocation.resolveWindows(path)
+        } catch let error as ClaudeCallError {
+            return .failing(message: error.message)
+        } catch {
+            return .failing(message: error.localizedDescription)
+        }
+        #endif
         return await state.resolveStatus(now: now) { [self] in await self.probe(path) }
     }
 
     private func installedPath() -> String? {
-        guard let path = findClaudePath(), FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        guard let path = findClaudePath() else { return nil }
+        #if os(Windows)
+        guard ClaudeExecutable.isValidWindowsPath(path) else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else { return nil }
         return path
+        #else
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        #endif
     }
 
     /// `claude auth status --json`: reads the local login, costs no tokens.
     private func probe(_ path: String) async -> AuthProbe {
         guard let scratch = try? ScratchDirectory.make() else { return .unknown }
         defer { scratch.remove() }
+        #if os(Windows)
+        guard let invocation = try? ClaudeInvocation.resolveWindows(path) else { return .unknown }
+        let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+        let arguments = invocation.prefixArguments + ["auth", "status", "--json"]
+        guard let result = try? await runner.run(
+            invocation.executable,
+            arguments,
+            stdin: nil,
+            environment: env,
+            replaceEnvironment: true,
+            workingDirectory: scratch.url,
+            timeout: Self.probeTimeout
+        ) else {
+            return .unknown
+        }
+        #else
         let arguments = ClaudeCommand.wrapped(claudePath: path, claudeArguments: ["auth", "status", "--json"], workingDirectory: scratch.path)
         guard let result = try? await runner.run(ClaudeCommand.envPath, arguments, stdin: nil, environment: nil, timeout: Self.probeTimeout) else {
             return .unknown
         }
+        #endif
         return AuthProbe.read(result)
     }
 
@@ -255,7 +312,11 @@ public final class ClaudeCLIEngine: BriefEngine {
 
     private func call(model: String, system: String, input: String, priority: CallPriority) async throws -> String {
         try Task.checkCancellation()
+        #if os(Windows)
+        guard let path = installedPath() else { throw MailError("Claude isn't installed on this PC.") }
+        #else
         guard let path = installedPath() else { throw MailError("Claude isn't installed on this Mac.") }
+        #endif
         if let blocked = await state.openCircuitMessage(now: now()) {
             throw MailError(blocked)
         }
@@ -297,10 +358,34 @@ public final class ClaudeCLIEngine: BriefEngine {
         let scratch: ScratchDirectory
         do { scratch = try ScratchDirectory.make() } catch let error as ClaudeCallError { return .failure(error) }
         defer { scratch.remove() }
+        let result: ShellResult
+        #if os(Windows)
+        let invocation: ClaudeInvocation
+        do { invocation = try ClaudeInvocation.resolveWindows(path) } catch let error as ClaudeCallError { return .failure(error) }
+        let env = ClaudeCommand.windowsEnvironment(scratchPath: scratch.path, executablePath: invocation.executable)
+        let arguments = invocation.prefixArguments + ClaudeCommand.cliFlags(model: model, systemPrompt: system)
+        do {
+            result = try await runner.run(
+                invocation.executable,
+                arguments,
+                stdin: input,
+                environment: env,
+                replaceEnvironment: true,
+                workingDirectory: scratch.url,
+                timeout: callTimeout
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as CommandTimedOut {
+            return .failure(.timedOut(error.errorDescription ?? "claude took longer than \(error.seconds) seconds."))
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            return .failure(.failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
+        }
+        #else
         let arguments = ClaudeCommand.wrapped(
             claudePath: path, claudeArguments: ClaudeCommand.cliFlags(model: model, systemPrompt: system),
             workingDirectory: scratch.path)
-        let result: ShellResult
         do {
             result = try await runner.run(ClaudeCommand.envPath, arguments, stdin: input, environment: nil, timeout: callTimeout)
         } catch is CancellationError {
@@ -311,6 +396,7 @@ public final class ClaudeCLIEngine: BriefEngine {
             if Task.isCancelled { throw CancellationError() }
             return .failure(.failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
         }
+        #endif
         do {
             return .success(try ClaudeOutput.text(from: result))
         } catch let error as ClaudeCallError {

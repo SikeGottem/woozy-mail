@@ -1,5 +1,4 @@
 // The local SQLite cache behind the inbox: threads, Claude's briefs, thread-to-task links, snoozes, follow-up reminders and sync facts, stored as versioned JSON blobs.
-import CryptoKit
 import Foundation
 import WoozyMailCore
 
@@ -22,7 +21,8 @@ final class MailStore {
     /// Threads known to be stored as `in_inbox = 1, searched = 0` with identical stripped content, so unchanged polls skip JSON encoding and writes.
     private var storedInboxThreads: [String: MailThread] = [:]
     /// Per-account digest of HTML blobs already persisted in `html_bodies`, so unchanged polls skip re-binding up to 1.5MB blobs.
-    private var storedHTMLDigests: [String: [String: SHA256.Digest]] = [:]
+    private var storedHTMLDigests: [String: [String: ContentDigest]] = [:]
+    private let ftsEnabled = SQLiteConnection.supportsFTS5
     private var ftsReady = false
     private var contactsReady = false
 
@@ -30,6 +30,10 @@ final class MailStore {
     private struct Envelope<Value: Codable>: Codable {
         var v: Int
         var value: Value
+    }
+
+    convenience init(url: URL) throws {
+        try self.init(path: PortablePath.fileSystemPath(for: url))
     }
 
     init(path: String) throws {
@@ -58,7 +62,6 @@ final class MailStore {
             CREATE TABLE IF NOT EXISTS snoozes (
                 thread_key TEXT PRIMARY KEY, until REAL NOT NULL, snoozed_at REAL NOT NULL, woke INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS follow_ups (thread_key TEXT PRIMARY KEY, due REAL NOT NULL, since REAL NOT NULL);
-            CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(content, tokenize = 'unicode61 remove_diacritics 2');
             CREATE TABLE IF NOT EXISTS contacts (
                 account_id TEXT NOT NULL, email TEXT NOT NULL, name TEXT, raw_email TEXT NOT NULL,
                 last_date REAL NOT NULL, is_bulk INTEGER NOT NULL DEFAULT 0, has_incoming INTEGER NOT NULL DEFAULT 0,
@@ -69,6 +72,9 @@ final class MailStore {
                 PRIMARY KEY (account_id, recipient));
             CREATE INDEX IF NOT EXISTS sent_habits_recipient ON sent_habits (recipient, message_date DESC);
             """)
+            if ftsEnabled {
+                try db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS threads_fts USING fts5(content, tokenize = 'unicode61 remove_diacritics 2');")
+            }
             // Threads first seen in a search (or the Sent list) are kept to open and answer, but they never left the inbox, so the
             // Archived list leaves them out. Added to caches made before search existed.
             let columns = try db.rows("PRAGMA table_info(threads)") { $0.text(1) ?? "" }
@@ -143,7 +149,7 @@ final class MailStore {
     private func upsertHTMLBodies(threadKey: String, accountID: String, bodies: [(messageID: String, html: String)]) throws {
         for (messageID, html) in bodies {
             let cacheKey = "\(threadKey)#\(messageID)"
-            let digest = SHA256.hash(data: Data(html.utf8))
+            let digest = ContentDigest.sha256(html)
             if storedHTMLDigests[accountID]?[cacheKey] == digest { continue }
             try db.run("""
             INSERT INTO html_bodies (thread_key, message_id, account_id, html) VALUES (?, ?, ?, ?)
@@ -312,7 +318,9 @@ final class MailStore {
             try db.run("DELETE FROM briefs WHERE thread_key IN (\(keys))", [.text(accountID)])
             try db.run("DELETE FROM snoozes WHERE thread_key IN (\(keys))", [.text(accountID)])
             try db.run("DELETE FROM follow_ups WHERE thread_key IN (\(keys))", [.text(accountID)])
-            try db.run("DELETE FROM threads_fts WHERE rowid IN (SELECT rowid FROM threads WHERE account_id = ?)", [.text(accountID)])
+            if ftsEnabled {
+                try db.run("DELETE FROM threads_fts WHERE rowid IN (SELECT rowid FROM threads WHERE account_id = ?)", [.text(accountID)])
+            }
             try db.run("DELETE FROM contacts WHERE account_id = ?", [.text(accountID)])
             try db.run("DELETE FROM sent_habits WHERE account_id = ?", [.text(accountID)])
             try db.run("DELETE FROM html_bodies WHERE account_id = ?", [.text(accountID)])
@@ -465,7 +473,7 @@ final class MailStore {
     }
 
     private func indexThreadMetadata(_ thread: MailThread) throws {
-        if ftsReady, let rowid = try db.rows("SELECT rowid FROM threads WHERE key = ?", [.text(thread.key)], { $0.int(0) }).first {
+        if ftsEnabled, ftsReady, let rowid = try db.rows("SELECT rowid FROM threads WHERE key = ?", [.text(thread.key)], { $0.int(0) }).first {
             try db.run("DELETE FROM threads_fts WHERE rowid = ?", [.int(rowid)])
             try db.run("INSERT INTO threads_fts (rowid, content) VALUES (?, ?)", [.int(rowid), .text(Self.searchText(for: thread))])
         }
@@ -475,7 +483,7 @@ final class MailStore {
     }
 
     private func ensureFTSIndexed() throws {
-        guard !ftsReady else { return }
+        guard ftsEnabled, !ftsReady else { return }
         if try metaThrowing("fts_indexed") == "1" {
             ftsReady = true
             return
@@ -498,7 +506,7 @@ final class MailStore {
             try ensureFTSIndexed()
             var values: [SQLValue] = []
             let sql: String
-            if let match = Self.ftsMatchQuery(for: terms) {
+            if ftsEnabled, let match = Self.ftsMatchQuery(for: terms) {
                 var query = "SELECT t.json, t.in_inbox FROM threads_fts f JOIN threads t ON t.rowid = f.rowid WHERE threads_fts MATCH ?"
                 values.append(.text(match))
                 if !accounts.isEmpty {

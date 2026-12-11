@@ -24,11 +24,28 @@ public struct PreferredEngine: BriefEngine {
         return await claude.status() == .ready
     }
 
-    /// Ready when either can read mail. Otherwise the on-device model's reason, since it is the one expected to be there.
+    /// Ready when either can read mail. On macOS, falls back to the on-device model's reason when neither is ready.
+    /// On Windows, surfaces Claude's signed-out or failing state when no local server is running, or `.missing` for plain-mail mode.
     public func status() async -> EngineStatus {
         let own = await local.status()
         if own == .ready { return .ready }
-        return await claude.status() == .ready ? .ready : own
+        let claudeStatus = await claude.status()
+        #if os(Windows)
+        return Self.resolveWindowsStatus(local: own, claude: claudeStatus)
+        #else
+        return claudeStatus == .ready ? .ready : own
+        #endif
+    }
+
+    /// Windows status routing: ready if either engine is ready, else surface Claude's actionable signed-out/failing state
+    /// rather than masking it behind an unconfigured local server, else fall back to the local status (`.failing` or `.missing`).
+    static func resolveWindowsStatus(local: EngineStatus, claude: EngineStatus) -> EngineStatus {
+        if local == .ready { return .ready }
+        switch claude {
+        case .ready: return .ready
+        case .signedOut, .failing: return claude
+        case .missing: return local
+        }
     }
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
@@ -60,9 +77,15 @@ public struct PreferredEngine: BriefEngine {
             }
         }
         guard await local.status() == .ready else {
+            #if os(Windows)
+            throw MailError(writer.onDeviceOnly
+                ? "The local AI model on this PC can't draft a reply right now, and Settings keeps Claude from writing."
+                : "Nothing on this PC can draft a reply right now. Write it yourself, or sign in to Claude.")
+            #else
             throw MailError(writer.onDeviceOnly
                 ? "The model on this Mac can't draft a reply right now, and Settings keeps Claude from writing."
                 : "Nothing on this Mac can draft a reply right now. Write it yourself, or sign in to Claude.")
+            #endif
         }
         return try await local.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
     }
@@ -77,7 +100,11 @@ public struct PreferredEngine: BriefEngine {
             }
         }
         guard await local.status() == .ready else {
+            #if os(Windows)
+            throw MailError("Nothing on this PC can change the reply right now. You can still edit it yourself.")
+            #else
             throw MailError("Nothing on this Mac can change the reply right now. You can still edit it yourself.")
+            #endif
         }
         return try await local.adjust(draft: draft, instruction: instruction, for: thread, voice: voice)
     }

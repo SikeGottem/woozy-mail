@@ -278,6 +278,7 @@ final class StickyLockRaceTests: XCTestCase {
         XCTAssertEqual(try file.commit(base: "", mine: "typed", timeout: 5), "typed")
     }
 
+    #if !os(Windows)
     /// The real engine's kind of lock, from another process: Python's fcntl.flock on the same sticky.lock, as engine/core.py takes it.
     func testAPythonFlockHolderMakesThePanelSaveWaitAndMerge() throws {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { throw XCTSkip("no python3") }
@@ -310,4 +311,5 @@ final class StickyLockRaceTests: XCTestCase {
         XCTAssertEqual(Set(saved.components(separatedBy: "\n")).intersection(["his line", "from the agent"]).count, 2)
         XCTAssertEqual(file.read(), saved)
     }
+    #endif
 }

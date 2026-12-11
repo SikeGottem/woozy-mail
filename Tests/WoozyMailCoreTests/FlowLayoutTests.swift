@@ -1,5 +1,7 @@
 // Tests the left-to-right flow: columns, stages, outside cards, pass-throughs, order stability, and that placed wires never cross a card, run along an unrelated wire or end on one.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 import Testing
 import WoozyMailCore

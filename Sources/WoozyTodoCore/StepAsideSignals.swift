@@ -1,5 +1,10 @@
 // The step-aside signals that read context rather than speed: a drag from elsewhere, scrolling on the pill, clicks beside it, a misclick, resting on it over a window in use; plus the learned bias. Pure, no AppKit.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 /// What the app knows around one look, beyond the cursor itself.

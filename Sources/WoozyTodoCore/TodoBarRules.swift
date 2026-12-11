@@ -5,7 +5,11 @@ public enum TodoBar {
     /// The embedded helper's bundle id. Its preferences live in this domain, apart from any stand-alone install's.
     public static let bundleID = "com.woozy.todo-panel"
     /// The helper's executable name, the same in every build of Woozy Todo, embedded or stand-alone.
+    #if os(Windows)
+    public static let executableName = "WoozyTodo.exe"
+    #else
     public static let executableName = "WoozyTodo"
+    #endif
     /// The launch agent a stand-alone install (its own repo's install.sh) puts in ~/Library/LaunchAgents. Its label happens to equal
     /// `bundleID`, but a launchd label and a bundle id are separate names and never meet.
     public static let standaloneAgentLabel = "com.woozy.todo-panel"
@@ -15,8 +19,11 @@ public enum TodoBar {
     public static let launchRecordKey = "todoBarLaunched"
 
     /// The stand-alone agent's plist, if a stand-alone Woozy Todo is installed for this user.
-    public static func standaloneAgentURL(homeDirectory: String = NSHomeDirectory()) -> URL {
-        URL(fileURLWithPath: homeDirectory).appendingPathComponent("Library/LaunchAgents/\(standaloneAgentLabel).plist")
+    public static func standaloneAgentURL(homeDirectory: String = TodoPlatformPaths.homeDirectory()) -> URL {
+        URL(fileURLWithPath: homeDirectory)
+            .appendingPathComponent("Library")
+            .appendingPathComponent("LaunchAgents")
+            .appendingPathComponent("\(standaloneAgentLabel).plist")
     }
 }
 
@@ -35,7 +42,14 @@ public struct RunningApp: Equatable, Sendable {
     }
 
     /// A Woozy Todo panel that isn't the embedded one: the stand-alone app, under whatever bundle id it was built with.
-    public var isStandalonePanel: Bool { executableName == TodoBar.executableName && bundleID != TodoBar.bundleID }
+    public var isStandalonePanel: Bool {
+        #if os(Windows)
+        guard let name = executableName?.lowercased(), bundleID != TodoBar.bundleID else { return false }
+        return name == "woozytodo.exe" || name == "woozytodo"
+        #else
+        return executableName == TodoBar.executableName && bundleID != TodoBar.bundleID
+        #endif
+    }
     public var isEmbeddedPanel: Bool { bundleID == TodoBar.bundleID }
 }
 
@@ -136,5 +150,5 @@ public func todoBarNeedsReplacing(running: RunningApp, record: TodoBarLaunchReco
 }
 
 private func samePlace(_ a: String, _ b: String) -> Bool {
-    URL(fileURLWithPath: a).standardizedFileURL.path == URL(fileURLWithPath: b).standardizedFileURL.path
+    TodoPlatformPaths.samePath(a, b)
 }

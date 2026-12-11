@@ -1,5 +1,10 @@
 // Tests the pill's step-aside reading on synthetic cursor traces: pass-throughs step, reaches stay, every hold, the chase lock, edge clamping and the trip home.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(ucrt)
+import ucrt
+#endif
 import XCTest
 @testable import WoozyTodoCore
 

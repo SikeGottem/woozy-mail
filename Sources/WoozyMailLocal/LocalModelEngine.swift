@@ -14,6 +14,9 @@ private struct NamedModel: LocalModel {
     private func named(_ text: String) -> String { VoiceProfile.current.fill(text) }
     func availability() -> LocalAvailability { inner.availability() }
     func freshAvailability() -> LocalAvailability { inner.freshAvailability() }
+    func probeAvailability() async -> LocalAvailability { await inner.probeAvailability() }
+    func ensureAvailability() async -> LocalAvailability { await inner.ensureAvailability() }
+    var isUnconfigured: Bool { inner.isUnconfigured }
     var readingBudget: Int { inner.readingBudget }
     func brief(instructions: String, prompt: String) async throws -> [String: Any] {
         try await inner.brief(instructions: named(instructions), prompt: named(prompt))
@@ -36,7 +39,51 @@ public final class LocalModelEngine: BriefEngine {
     private let busyRetryDelay: Duration
     private let refinementBudget: Duration
 
-    public convenience init() { self.init(model: AppleLocalModel(), gate: .shared, now: { Date() }) }
+    public convenience init() {
+        self.init(environment: ProcessInfo.processInfo.environment, homeDir: nil, configURL: nil)
+    }
+
+    public convenience init(
+        environment: [String: String],
+        homeDir: URL? = nil,
+        configURL: URL? = nil
+    ) {
+        #if canImport(FoundationModels)
+        self.init(model: AppleLocalModel(), gate: .shared, now: { Date() })
+        #else
+        let resolvedConfigURL = configURL ?? LocalAIConfig.defaultConfigURL(environment: environment, homeDir: homeDir)
+        self.init(
+            model: OpenAICompatibleLocalModel.configuredOrUnavailable(environment: environment, configURL: resolvedConfigURL),
+            gate: .shared,
+            now: { Date() }
+        )
+        #endif
+    }
+
+    /// Single source of truth for whether local AI is enabled/supported in the given environment and home directory.
+    public static func supportsLocalAI(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDir: URL? = nil
+    ) -> Bool {
+        let envURL = PlatformPaths.environmentValue("WOOZY_LOCAL_AI_URL", in: environment)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let envURL, ["off", "none", "disabled"].contains(envURL.lowercased()) {
+            return false
+        }
+        #if canImport(FoundationModels)
+        if let envURL, !envURL.isEmpty {
+            let allowRemote = PlatformPaths.environmentValue("WOOZY_LOCAL_AI_ALLOW_REMOTE", in: environment).map {
+                ["1", "true", "yes"].contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            } ?? false
+            if case .failure = LocalAIEndpointPolicy.validate(envURL, allowRemote: allowRemote) {
+                return false
+            }
+        }
+        return true
+        #else
+        return LocalAIConfig.isOpenAICompatibleEnabled(environment: environment, homeDir: homeDir)
+        #endif
+    }
 
     init(
         model: LocalModel,
@@ -69,9 +116,10 @@ public final class LocalModelEngine: BriefEngine {
 
     public func status() async -> EngineStatus {
         if let failing = await state.failingStatus(now: now()) { return failing }
-        switch model.freshAvailability() {
+        switch await model.probeAvailability() {
         case .ready: return .ready
-        case .off(let why): return .failing(message: why)
+        case .off(let why):
+            return model.isUnconfigured ? .missing : .failing(message: why)
         }
     }
 
@@ -101,7 +149,7 @@ public final class LocalModelEngine: BriefEngine {
         try Task.checkCancellation()
         guard let newest = thread.lastIncoming ?? thread.lastMessage else { throw MailError("This thread has no messages.") }
         if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
-        switch model.availability() {
+        switch await model.ensureAvailability() {
         case .ready: break
         case .off(let why): throw MailError(why)
         }
@@ -299,7 +347,7 @@ public final class LocalModelEngine: BriefEngine {
     public func event(in page: EventPage, today: Date) async throws -> BriefEvent? {
         try Task.checkCancellation()
         if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
-        guard model.availability() == .ready else { throw MailError("The on-device model isn't available to read that page.") }
+        guard await model.ensureAvailability() == .ready else { throw MailError("The on-device model isn't available to read that page.") }
         var limit = min(model.readingBudget, 6_000)
         var lastProblem = "The on-device model couldn't read that page."
         for attempt in 0..<2 {
@@ -358,7 +406,7 @@ public final class LocalModelEngine: BriefEngine {
     public func event(for thread: MailThread, account: MailAccount, today: Date) async throws -> BriefEvent? {
         try Task.checkCancellation()
         if case .failing = await state.failingStatus(now: now()) { return nil }
-        guard model.availability() == .ready else { return nil }
+        guard await model.ensureAvailability() == .ready else { return nil }
         var budget = model.readingBudget
         var lastProblem = "The on-device model couldn't read this one."
         for attempt in 0..<2 {
@@ -466,7 +514,7 @@ public final class LocalModelEngine: BriefEngine {
         guard !direction.isEmpty else { throw MailError("Pick or type what the reply should say.") }
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
         if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
-        switch model.availability() {
+        switch await model.ensureAvailability() {
         case .ready: break
         case .off(let why): throw MailError(why)
         }
@@ -647,7 +695,7 @@ extension LocalModelEngine {
         let direction = String(direction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
         guard !direction.isEmpty else { throw MailError("Say what the email should say first.") }
         if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
-        guard model.availability() == .ready else { throw MailError("The on-device model isn't available to write that.") }
+        guard await model.ensureAvailability() == .ready else { throw MailError("The on-device model isn't available to write that.") }
         let started = ContinuousClock.now
         let first = name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
         let subject = String(subject.prefix(200))
@@ -763,7 +811,7 @@ extension LocalModelEngine {
         guard !instruction.isEmpty else { throw MailError("Say what to change first.") }
         guard !old.isEmpty else { throw MailError("There is no reply to change yet.") }
         if case .failing(let msg) = await state.failingStatus(now: now()) { throw MailError(msg) }
-        guard model.availability() == .ready else { throw MailError("The on-device model isn't available to change the reply. You can still edit it yourself.") }
+        guard await model.ensureAvailability() == .ready else { throw MailError("The on-device model isn't available to change the reply. You can still edit it yourself.") }
         var budget = max(model.readingBudget / 3, 900)
         var newest = thread
         newest.messages = thread.lastIncoming.map { [$0] } ?? []

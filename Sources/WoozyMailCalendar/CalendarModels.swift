@@ -1,5 +1,9 @@
 // The calendar data types the calendar view is built on, and the CalendarSource protocol that supplies them.
 import Foundation
+#if os(Windows)
+import CWinSecurity
+import WinSDK
+#endif
 import WoozyMailCore
 
 /// One of the user's Google calendars.
@@ -247,6 +251,9 @@ public struct CalendarCacheFile: Sendable {
         try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Written privately under a temporary name first, then renamed over the real file, so a reader never sees half a file.
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        #if os(Windows)
+        try Self.writePrivatelyWindows(data, temporary: temporary, destination: url)
+        #else
         guard manager.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw MailError("Couldn't save the calendar to this Mac.")
         }
@@ -261,5 +268,132 @@ public struct CalendarCacheFile: Sendable {
             try? manager.removeItem(at: temporary)
             throw error
         }
+        #endif
     }
+
+    #if os(Windows)
+    /// Writes `data` to a sibling temp file with a protected owner-only DACL (`SE_DACL_PROTECTED`, matching POSIX 0600)
+    /// and atomically replaces `destination` via `MoveFileExW`.
+    private static func writePrivatelyWindows(_ data: Data, temporary: URL, destination: URL) throws {
+        let tempPath = nativePath(of: temporary)
+        let destPath = nativePath(of: destination)
+        let tempW: [WCHAR] = Array(tempPath.utf16) + [0]
+        let destW: [WCHAR] = Array(destPath.utf16) + [0]
+
+        let sddl = currentUserSIDString().map { "D:P(A;;FA;;;\($0))(A;;FA;;;SY)" } ?? "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
+        let sddlW: [WCHAR] = Array(sddl.utf16) + [0]
+        var securityDescriptor: PSECURITY_DESCRIPTOR?
+        let sdOK: Bool = sddlW.withUnsafeBufferPointer { ptr in
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(ptr.baseAddress, DWORD(SDDL_REVISION_1), &securityDescriptor, nil)
+        }
+        guard sdOK, let sd = securityDescriptor else {
+            throw MailError("Couldn't save the calendar to this PC.")
+        }
+        defer { LocalFree(sd) }
+
+        var attrs = SECURITY_ATTRIBUTES()
+        attrs.nLength = DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size)
+        attrs.lpSecurityDescriptor = sd
+        attrs.bInheritHandle = false
+
+        let invalidHandle = HANDLE(bitPattern: -1)
+        let genericWrite: DWORD = 0x4000_0000 // GENERIC_WRITE
+        let handle: HANDLE? = tempW.withUnsafeBufferPointer { ptr in
+            CreateFileW(ptr.baseAddress, genericWrite, 0, &attrs, DWORD(CREATE_NEW), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+        }
+        guard let handle, handle != invalidHandle else {
+            throw MailError("Couldn't save the calendar to this PC.")
+        }
+
+        var handleOpen = true
+        var writeSucceeded = false
+        defer {
+            if handleOpen { _ = CloseHandle(handle) }
+            if !writeSucceeded {
+                tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
+            }
+        }
+
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                let remaining = raw.count - offset
+                let chunkSize = DWORD(min(remaining, Int(DWORD.max)))
+                var written: DWORD = 0
+                let ok = WriteFile(handle, base.advanced(by: offset), chunkSize, &written, nil)
+                guard ok, written > 0 else {
+                    throw MailError("Couldn't save the calendar to this PC.")
+                }
+                offset += Int(written)
+            }
+        }
+        guard FlushFileBuffers(handle) else {
+            throw MailError("Couldn't save the calendar to this PC.")
+        }
+        handleOpen = false
+        guard CloseHandle(handle) else {
+            throw MailError("Couldn't save the calendar to this PC.")
+        }
+
+        let moveFlags = DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        let retryMs: [DWORD] = [10, 25, 50]
+        var moved = false
+        for attempt in 0...retryMs.count {
+            moved = tempW.withUnsafeBufferPointer { src in
+                destW.withUnsafeBufferPointer { dst in
+                    MoveFileExW(src.baseAddress, dst.baseAddress, moveFlags)
+                }
+            }
+            if moved { break }
+            let code = GetLastError()
+            if (code == DWORD(ERROR_ACCESS_DENIED) || code == DWORD(ERROR_SHARING_VIOLATION)), attempt < retryMs.count {
+                Sleep(retryMs[attempt])
+                continue
+            }
+            break
+        }
+        guard moved else {
+            throw MailError("Couldn't save the calendar to this PC.")
+        }
+        writeSucceeded = true
+    }
+
+    private static func currentUserSIDString() -> String? {
+        var token: HANDLE?
+        guard OpenProcessToken(GetCurrentProcess(), DWORD(TOKEN_QUERY), &token), let token else { return nil }
+        defer { CloseHandle(token) }
+        var needed: DWORD = 0
+        _ = GetTokenInformation(token, TokenUser, nil, 0, &needed)
+        guard needed > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(needed))
+        let ok: Bool = buffer.withUnsafeMutableBytes { raw in
+            GetTokenInformation(token, TokenUser, raw.baseAddress, needed, &needed)
+        }
+        guard ok else { return nil }
+        return buffer.withUnsafeBytes { raw -> String? in
+            guard raw.count >= MemoryLayout<TOKEN_USER>.size else { return nil }
+            let tokenUser = raw.loadUnaligned(as: TOKEN_USER.self)
+            var sidText: LPWSTR?
+            guard ConvertSidToStringSidW(tokenUser.User.Sid, &sidText), let sidText else { return nil }
+            defer { LocalFree(sidText) }
+            return String(decodingCString: sidText, as: UTF16.self)
+        }
+    }
+
+    private static func nativePath(of url: URL) -> String {
+        url.withUnsafeFileSystemRepresentation { ptr in
+            let raw = ptr.map { String(cString: $0) } ?? url.path
+            var path = raw
+            if path.count >= 3, path.first == "/" {
+                let second = path[path.index(after: path.startIndex)]
+                let third = path[path.index(path.startIndex, offsetBy: 2)]
+                if second.isASCII && second.isLetter && third == ":" {
+                    path.removeFirst()
+                }
+            }
+            return path.replacingOccurrences(of: "/", with: "\\")
+        }
+    }
+    #endif
 }

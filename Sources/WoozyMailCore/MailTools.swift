@@ -109,21 +109,55 @@ public enum AttachmentCheck {
 
 public enum AttachmentNames {
     static let limit = 120
+    private static let windowsForbidden = CharacterSet(charactersIn: "<>\"|?*")
+    private static let windowsReservedNames: Set<String> = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ]
 
-    /// A file name the sender chose, made safe to write: no folders, no hidden-file dot at the front, no control characters, and
-    /// at most 120 characters with the extension kept. Never empty.
+    /// A file name the sender chose, made safe to write on both macOS and Windows: no folders, no hidden-file dot at the front,
+    /// no trailing dots or spaces, no control or Windows-forbidden characters, no DOS reserved device names, and at most
+    /// 120 characters with the extension kept. Never empty.
     public static func safe(_ name: String) -> String {
         let last = name.split(whereSeparator: { "/\\:".contains($0) }).last.map(String.init) ?? ""
-        var cleaned = String(last.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.map(Character.init))
+        var cleaned = String(last.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !windowsForbidden.contains($0)
+        }.map(Character.init))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        while let tail = cleaned.last, tail == "." || tail == " " { cleaned.removeLast() }
         cleaned = cleaned.trimmingCharacters(in: .whitespaces)
         if cleaned.isEmpty { return "attachment" }
+
+        let stemBeforeFirstDot = String(cleaned.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        if windowsReservedNames.contains(stemBeforeFirstDot.uppercased()) {
+            cleaned = "_" + cleaned
+        }
+
         guard cleaned.count > limit else { return cleaned }
-        let ext = (cleaned as NSString).pathExtension
-        let keep = ext.isEmpty || ext.count > 10 ? "" : "." + ext
-        let stem = ext.isEmpty || ext.count > 10 ? cleaned : (cleaned as NSString).deletingPathExtension
-        return String(stem.prefix(limit - keep.count)) + keep
+        let ext: String
+        let stem: String
+        if let dot = cleaned.lastIndex(of: "."), dot != cleaned.startIndex, dot != cleaned.index(before: cleaned.endIndex) {
+            let candidateExt = String(cleaned[cleaned.index(after: dot)...])
+            if candidateExt.count <= 10 {
+                ext = candidateExt
+                stem = String(cleaned[..<dot])
+            } else {
+                ext = ""
+                stem = cleaned
+            }
+        } else {
+            ext = ""
+            stem = cleaned
+        }
+        let keep = ext.isEmpty ? "" : "." + ext
+        var prefix = String(stem.prefix(max(1, limit - keep.count)))
+        if keep.isEmpty {
+            while let tail = prefix.last, tail == "." || tail == " " { prefix.removeLast() }
+        }
+        let result = prefix + keep
+        return result.isEmpty ? "attachment" : result
     }
 
     /// "240 KB", "1.2 MB", "900 bytes".

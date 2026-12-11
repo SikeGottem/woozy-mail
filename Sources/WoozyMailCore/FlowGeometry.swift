@@ -1,5 +1,7 @@
 // Places a FlowLayout on a sheet, across (left to right) or down (top to bottom): card frames and ports, each level lined up with what it joins, and every wire as a right-angled polyline through its own channel in the gaps between levels.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 /// Which way a flow runs: across, left to right (columns are depth), or down, top to bottom (rows are depth).

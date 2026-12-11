@@ -94,7 +94,7 @@ package enum BriefValidator {
     static let timePattern = Text.regex(#"^([01]?\d|2[0-3]):([0-5]\d)$"#)
 
     /// The first JSON object in the model's text, ignoring code fences or chatter around it.
-    static func jsonObject(in text: String) -> [String: Any]? {
+    package static func jsonObject(in text: String) -> [String: Any]? {
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end else { return nil }
         let slice = String(text[start...end])
         return (try? JSONSerialization.jsonObject(with: Data(slice.utf8))) as? [String: Any]

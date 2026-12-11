@@ -290,15 +290,16 @@ enum AuthProbe: Equatable {
     case unknown
 
     static func read(_ result: ShellResult) -> AuthProbe {
-        if let start = result.stdout.firstIndex(of: "{"), let end = result.stdout.lastIndex(of: "}"), start < end,
-           let object = (try? JSONSerialization.jsonObject(with: Data(result.stdout[start...end].utf8))) as? [String: Any],
+        let stdout = result.stdout.hasPrefix("\u{FEFF}") ? String(result.stdout.dropFirst()) : result.stdout
+        if let start = stdout.firstIndex(of: "{"), let end = stdout.lastIndex(of: "}"), start < end,
+           let object = (try? JSONSerialization.jsonObject(with: Data(stdout[start...end].utf8))) as? [String: Any],
            let loggedIn = object["loggedIn"] as? Bool {
             guard loggedIn else { return .signedOut }
             let method = object["authMethod"].map { "\($0)" } ?? ""
             let expires = object["loginExpiresAt"].map { "\($0)" } ?? ""
             return .signedIn(fingerprint: "\(method)|\(expires)")
         }
-        if !result.succeeded, ClaudeOutput.matches(ClaudeOutput.loginError, result.stdout + " " + result.stderr) {
+        if !result.succeeded, ClaudeOutput.matches(ClaudeOutput.loginError, stdout + " " + result.stderr) {
             return .signedOut
         }
         return .unknown

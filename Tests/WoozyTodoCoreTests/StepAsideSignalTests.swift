@@ -1,5 +1,10 @@
 // Tests the v2 step-aside signals (drag from elsewhere, scroll on the pill, clicks beside it, a misclick, a realistic fast pass, a rest) each beside its nearest "he wants the pill" case, the learning bounds, and replays of real logged passes.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(ucrt)
+import ucrt
+#endif
 import XCTest
 @testable import WoozyTodoCore
 

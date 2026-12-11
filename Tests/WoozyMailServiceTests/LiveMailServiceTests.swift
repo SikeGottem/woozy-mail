@@ -550,7 +550,7 @@ struct LiveMailServiceTests {
     func unusableStorePath() async {
         let blocker = tempStore().deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: blocker.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: blocker.path, contents: Data("not a folder".utf8))
+        FileManager.default.createFile(atPath: PortablePath.fileSystemPath(for: blocker), contents: Data("not a folder".utf8))
         let harness = Harness(store: blocker.appendingPathComponent("mail.db"))
         let service = harness.service([FakeProvider(personal, [thread("a", [message("a1", thread: "a", at: 1)])])])
         #expect(service.storeProblem != nil)

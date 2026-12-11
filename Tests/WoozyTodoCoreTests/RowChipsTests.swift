@@ -1,5 +1,7 @@
 // Tests what a one-line row says beside its title: every date chip branch, project colours, the Later groups, the working card's state against the pill, and the fit rule.
+#if canImport(AppKit)
 import AppKit
+#endif
 import XCTest
 @testable import WoozyTodoCore
 
@@ -91,6 +93,7 @@ final class RowChipsTests: XCTestCase {
         XCTAssertEqual(chip("2026-11-16", recurring: "")?.repeats, false)
     }
 
+    #if canImport(AppKit)
     func testEveryChipFitsItsColumn() {
         var texts: [String] = []
         for offset in -3...400 {
@@ -111,6 +114,7 @@ final class RowChipsTests: XCTestCase {
             XCTAssertLessThanOrEqual(width, 96, text)
         }
     }
+    #endif
 
     func testRowsCarryTheirChipFromStoredFields() {
         let now = at(14, 30)

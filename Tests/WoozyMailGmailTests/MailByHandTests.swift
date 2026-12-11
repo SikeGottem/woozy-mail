@@ -163,14 +163,19 @@ struct MailByHandProviderTests {
 
     @Test func filesGoAsOneAttachFlagEachOnBothSendPaths() async throws {
         let files = [URL(fileURLWithPath: "/tmp/a b.pdf"), URL(fileURLWithPath: "/tmp/--to=x.png")]
+        #if os(Windows)
+        let expectedAttach = files.map { "--attach=\(GmailGogProvider.nativePath(for: $0))" }
+        #else
+        let expectedAttach = ["--attach=/tmp/a b.pdf", "--attach=/tmp/--to=x.png"]
+        #endif
         let runner = Self.replyRunner()
         _ = try await provider(runner).sendReply(threadID: "t5", body: "Hi", replyAll: true, attachments: files)
-        #expect(runner.calls.last?.arguments.suffix(2 + Self.tail.count) == ["--attach=/tmp/a b.pdf", "--attach=/tmp/--to=x.png"] + Self.tail)
+        #expect(Array(runner.calls.last?.arguments.suffix(2 + Self.tail.count) ?? []) == expectedAttach + Self.tail)
 
         let fresh = FakeRunner { _ in ok("{\"id\": \"m9\"}") }
         _ = try await provider(fresh).sendNew(to: ["a@x.example"], cc: [], bcc: ["b@y.example", "c@z.example"], subject: "Files", body: "Hello", attachments: files)
-        #expect(fresh.calls.last?.arguments == ["gmail", "send", "--to=a@x.example", "--bcc=b@y.example,c@z.example", "--subject=Files", "--body-file=-",
-                                                "--attach=/tmp/a b.pdf", "--attach=/tmp/--to=x.png"] + Self.tail)
+        #expect(fresh.calls.last?.arguments == ["gmail", "send", "--to=a@x.example", "--bcc=b@y.example,c@z.example", "--subject=Files", "--body-file=-"]
+            + expectedAttach + Self.tail)
     }
 }
 

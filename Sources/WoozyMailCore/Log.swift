@@ -124,12 +124,13 @@ public final class LogFile: Sendable {
         let payload = Data((line + "\n").utf8)
         state.withLock { state in
             let manager = FileManager.default
+            let filePath = url.nativeFilePath
             if !state.directoryReady {
                 try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 state.directoryReady = true
             }
             if state.handle == nil {
-                if let size = (try? manager.attributesOfItem(atPath: url.path))?[.size] as? Int {
+                if let size = PlatformPaths.fileSize(atPath: filePath, using: manager) {
                     if size > maxBytes {
                         rotate(using: manager)
                         state.currentBytes = 0
@@ -139,8 +140,12 @@ public final class LogFile: Sendable {
                 } else {
                     state.currentBytes = 0
                 }
-                if !manager.fileExists(atPath: url.path) {
-                    manager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                if !manager.fileExists(atPath: filePath) {
+                    #if os(Windows)
+                    manager.createFile(atPath: filePath, contents: nil, attributes: nil)
+                    #else
+                    manager.createFile(atPath: filePath, contents: nil, attributes: [.posixPermissions: 0o600])
+                    #endif
                 }
                 guard let opened = try? FileHandle(forWritingTo: url) else { return }
                 _ = try? opened.seekToEnd()
@@ -149,7 +154,11 @@ public final class LogFile: Sendable {
                 try? state.handle?.close()
                 state.handle = nil
                 rotate(using: manager)
-                manager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                #if os(Windows)
+                manager.createFile(atPath: filePath, contents: nil, attributes: nil)
+                #else
+                manager.createFile(atPath: filePath, contents: nil, attributes: [.posixPermissions: 0o600])
+                #endif
                 state.currentBytes = 0
                 guard let opened = try? FileHandle(forWritingTo: url) else { return }
                 state.handle = opened

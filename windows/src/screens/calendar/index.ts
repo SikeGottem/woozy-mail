@@ -1,0 +1,52 @@
+// Barrel export for the complete Woozy Mail Windows Calendar screen and subviews.
+export { CalendarScreen } from './CalendarScreen';
+export type { CalendarScreenProps } from './CalendarScreen';
+
+export { CalendarSidebar } from './CalendarSidebar';
+export type { CalendarSidebarProps } from './CalendarSidebar';
+
+export { TimeGridView } from './TimeGridView';
+export type { TimeGridViewProps } from './TimeGridView';
+
+export { MonthGridView } from './MonthGridView';
+export type { MonthGridViewProps } from './MonthGridView';
+
+export { EventFormCard } from './EventFormCard';
+export type { EventFormCardProps } from './EventFormCard';
+
+export { FreeTimesModal } from './FreeTimesModal';
+export type { FreeTimesModalProps } from './FreeTimesModal';
+
+export {
+  ALL_DAY_ROW_HEIGHT,
+  CALENDAR_TASK_DND_MIME,
+  canEditEvent,
+  computeEventLook,
+  EVENT_CARD_LABEL_WIDTH,
+  EVENT_CARD_WIDTH,
+  formatClock,
+  formatDayWell,
+  formatDurationWords,
+  formatEventTimeWords,
+  formatPeriodTitle,
+  formatShortTimeRange,
+  getAllDaySpanDays,
+  getSafeExternalUrl,
+  getVisibleSpanDays,
+  HOUR_HEIGHT,
+  isAnchorShowingToday,
+  openSafeExternalUrl,
+  parseTypedClockInput,
+  placeCardBeside,
+  PRIMARY_GUTTER_WIDTH,
+  resolveEventFaceStyle,
+  SECOND_GUTTER_WIDTH,
+} from './calendarHelpers';
+export type {
+  EventLookSpec,
+  PlacementEdge,
+  PlacementResult,
+  RectBox,
+  ResolvedEventFaceStyle,
+  TaskDragPayload,
+} from './calendarHelpers';

@@ -1,5 +1,10 @@
 // Reads the cursor's recent motion to tell a pointer passing through the pill from one coming for it, and keeps the step-aside state: when to step, how far, when to come home. The other signals (drags, scrolls, clicks, misclicks, rests) are in StepAsideSignals.swift. Pure, no AppKit.
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(ucrt)
+import ucrt
+#endif
 import Foundation
 
 /// One cursor position in AppKit screen coordinates (y up), with its time in seconds on any monotonic clock.

@@ -27,10 +27,21 @@ public struct OutlookSettings: Hashable, Sendable {
 }
 
 public enum OutlookAccounts {
-    /// `$WOOZY_MAIL_HOME`, else `~/.woozy-mail`.
+    /// `$WOOZY_MAIL_HOME`, else `~/.woozy-mail` (or `%USERPROFILE%\.woozy-mail` on Windows).
     public static func home(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
-        if let custom = environment["WOOZY_MAIL_HOME"], !custom.isEmpty { return URL(fileURLWithPath: custom, isDirectory: true) }
-        return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(".woozy-mail", isDirectory: true)
+        if let custom = envValue("WOOZY_MAIL_HOME", in: environment), !custom.isEmpty {
+            return URL(fileURLWithPath: custom, isDirectory: true)
+        }
+        #if os(Windows)
+        if let profile = envValue("USERPROFILE", in: environment), !profile.isEmpty {
+            return URL(fileURLWithPath: profile, isDirectory: true).appendingPathComponent(".woozy-mail", isDirectory: true)
+        }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".woozy-mail", isDirectory: true)
+    }
+
+    static func envValue(_ name: String, in environment: [String: String]) -> String? {
+        PlatformPaths.environmentValue(name, in: environment)
     }
 
     public static func file(home: URL) -> URL { home.appendingPathComponent("accounts.json") }
@@ -60,7 +71,7 @@ public enum OutlookAccounts {
         let accounts = (outlook["accounts"] as? [[String: Any]] ?? []).compactMap { entry -> OutlookSettings.Account? in
             guard let email = entry["email"] as? String else { return nil }
             return OutlookSettings.Account(email: email, label: entry["label"] as? String ?? "Outlook",
-                                           colorIndex: (entry["colorIndex"] as? NSNumber)?.intValue)
+                                           colorIndex: jsonInt(entry["colorIndex"]))
         }
         return OutlookSettings(clientID: outlook["clientID"] as? String ?? "",
                                tenant: (outlook["tenant"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "organizations",
@@ -140,8 +151,37 @@ public enum OutlookAccounts {
         try save(settings, home: home)
     }
 
+    private static func jsonInt(_ value: Any?) -> Int? {
+        #if canImport(CoreFoundation) && !os(Windows)
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.intValue }
+        return nil
+        #else
+        if value is Bool { return nil }
+        if let i = value as? Int { return i }
+        if let d = value as? Double, d.isFinite { return Int(d) }
+        if let number = value as? NSNumber { return number.intValue }
+        return nil
+        #endif
+    }
+
+    private static func nativePath(of url: URL) -> String {
+        #if os(Windows)
+        return url.withUnsafeFileSystemRepresentation { ptr in
+            if let ptr { return String(cString: ptr) }
+            let raw = url.path
+            if raw.count >= 3, raw.first == "/", raw.dropFirst().first?.isASCII == true,
+               raw.dropFirst().first?.isLetter == true, raw.dropFirst(2).first == ":" {
+                return String(raw.dropFirst())
+            }
+            return raw
+        }
+        #else
+        return url.path
+        #endif
+    }
+
     private static func readRoot(_ url: URL) throws -> [String: Any] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        guard FileManager.default.fileExists(atPath: nativePath(of: url)) else { return [:] }
         let data = try Data(contentsOf: url)
         if data.isEmpty { return [:] }
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {

@@ -195,7 +195,12 @@ public enum TasksFile {
 
     /// " (line 4)" when the parser says where it stopped.
     private static func position(_ error: Error) -> String {
-        let text = String(describing: (error as NSError).userInfo[NSDebugDescriptionErrorKey] ?? "")
+        #if canImport(Darwin)
+        let debugKey = NSDebugDescriptionErrorKey
+        #else
+        let debugKey = "NSDebugDescription"
+        #endif
+        let text = String(describing: (error as NSError).userInfo[debugKey] ?? "")
             + String(describing: (error as? DecodingError).map { "\($0)" } ?? "")
         if let range = text.range(of: #"line (\d+)"#, options: .regularExpression) { return " (\(text[range]))" }
         return ""

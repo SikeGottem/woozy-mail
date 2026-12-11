@@ -1,6 +1,10 @@
 // Tests the project store under two writers (Woozy Mail and the to-do bar on one SQLite file) in WAL and rollback-journal modes, a held write lock, and Undo of a new project. Every database is new in a temp folder.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import XCTest
 @testable import WoozyTodoCore
 
@@ -19,7 +23,7 @@ final class ProjectStoreTests: XCTestCase {
 
     private func journalMode(_ mode: String) {
         var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, "PRAGMA journal_mode=\(mode)", nil, nil, nil), SQLITE_OK)
     }
@@ -68,7 +72,7 @@ final class ProjectStoreTests: XCTestCase {
     func testAWriteWaitsOutTheOtherWritersLock() throws {
         let mail = ProjectStore(database: TodoDatabase(url: url))
         var other: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(other) }
         XCTAssertEqual(sqlite3_exec(other, "BEGIN IMMEDIATE; INSERT INTO tasks (title, status) VALUES ('Held by the bar', 'todo');", nil, nil, nil), SQLITE_OK)
         let released = expectation(description: "released")
@@ -88,7 +92,7 @@ final class ProjectStoreTests: XCTestCase {
     func testALockHeldTooLongRefusesTheWholeWrite() throws {
         let mail = ProjectStore(database: TodoDatabase(url: url, busyTimeoutMilliseconds: 100))
         var other: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(other) }
         XCTAssertEqual(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
         XCTAssertThrowsError(try mail.addStep(projectID: nil, title: "Water the plants", after: [], idea: false)) {
@@ -154,7 +158,7 @@ final class ProjectStoreTests: XCTestCase {
 
     private func exec(_ sql: String) {
         var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
     }

@@ -1,0 +1,834 @@
+// Crisp 5/6-row MonthGridView with themed dot+title event rows, all-day bars, +N more overflow popover, day-switch header clicks, and quick slot creation.
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { EmptyState, FloatingCard, IconButton, TextButton } from '../../components/ui';
+import {
+  calendarMark,
+  eventEdge,
+  isSquareMark,
+  loudFill,
+  rgbaToCss,
+  withAlpha,
+} from '../../theme/contrast';
+import { resolveRoleTypography } from '../../theme/themes';
+import { useInk } from '../../theme/ThemeProvider';
+import { SPACE, STROKE } from '../../theme/types';
+import type { CalendarEvent, CalendarItem, Preferences } from '../../types/models';
+import { getSpanDays } from '../../utils/calendarLayout';
+import { formatIsoDate, startOfLocalDay } from '../../utils/dateParser';
+import {
+  computeEventLook,
+  eventOccursOnDay,
+  formatClock,
+  formatEventTimeWords,
+  getCalendarColorRgba,
+  getWeekdayShortNames,
+  isSameLocalDay,
+  LONG_WEEKDAYS,
+  placeCardBeside,
+  resolveEventFaceStyle,
+  SHORT_MONTHS,
+  type RectBox,
+} from './calendarHelpers';
+
+export interface MonthGridViewProps {
+  readonly anchorDate: Date;
+  readonly now: Date;
+  readonly calendars: readonly CalendarItem[];
+  readonly events: readonly CalendarEvent[];
+  readonly preferences: Preferences;
+  readonly selectedEventId: string | null;
+  readonly sheetRef: React.RefObject<HTMLDivElement | null>;
+  readonly onHeaderBottomChange: (bottomPx: number) => void;
+  readonly onShowDay: (day: Date) => void;
+  readonly onCreateOnDay: (day: Date, anchor: RectBox) => void;
+  readonly onEventClick: (event: CalendarEvent, anchor: RectBox) => void;
+  readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
+  readonly onOpenNewDefault: () => void;
+}
+
+export function MonthGridView({
+  anchorDate,
+  now,
+  calendars,
+  events,
+  preferences,
+  selectedEventId,
+  sheetRef,
+  onHeaderBottomChange,
+  onShowDay,
+  onCreateOnDay,
+  onEventClick,
+  onEventContextMenu,
+  onOpenNewDefault,
+}: MonthGridViewProps): React.ReactElement {
+  const ink = useInk();
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const [gridHeight, setGridHeight] = useState(540);
+  const [overflowDay, setOverflowDay] = useState<{
+    day: Date;
+    anchor: RectBox;
+  } | null>(null);
+
+  const today = useMemo(() => startOfLocalDay(now), [now]);
+  const weekdayNames = useMemo(
+    () => getWeekdayShortNames(preferences.weekStart),
+    [preferences.weekStart]
+  );
+
+  // Build 5 or 6 week rows (drop 6th row when it belongs wholly to the next month)
+  const { days, rowCount } = useMemo(() => {
+    const all42 = getSpanDays(anchorDate, 'month', { weekStart: preferences.weekStart });
+    const monthIndex = anchorDate.getMonth();
+    const lastRowHasMonthDay = all42.slice(35, 42).some((d) => d.getMonth() === monthIndex);
+    const trimmed = lastRowHasMonthDay ? all42 : all42.slice(0, 35);
+    return { days: trimmed, rowCount: trimmed.length / 7 };
+  }, [anchorDate, preferences.weekStart]);
+
+  // Measure header bottom and grid height for crisp dynamic row overflow calculation
+  useLayoutEffect(() => {
+    const measure = (): void => {
+      if (headerRef.current && sheetRef.current) {
+        const hRect = headerRef.current.getBoundingClientRect();
+        const sRect = sheetRef.current.getBoundingClientRect();
+        onHeaderBottomChange(Math.max(0, hRect.bottom - sRect.top));
+      }
+      if (gridRef.current) {
+        const h = gridRef.current.getBoundingClientRect().height;
+        if (h > 0) setGridHeight(h);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    if (headerRef.current) ro.observe(headerRef.current);
+    if (gridRef.current) ro.observe(gridRef.current);
+    return () => ro.disconnect();
+  }, [sheetRef, onHeaderBottomChange, rowCount]);
+
+  // Close overflow popover on month change or Esc
+  useEffect(() => {
+    setOverflowDay(null);
+  }, [anchorDate]);
+
+  useEffect(() => {
+    if (!overflowDay) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOverflowDay(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [overflowDay]);
+
+  const toSheetRect = (rect: DOMRect): RectBox => {
+    const sheetEl = sheetRef.current;
+    if (!sheetEl) {
+      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    }
+    const s = sheetEl.getBoundingClientRect();
+    return {
+      left: rect.left - s.left,
+      top: rect.top - s.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  };
+
+  // Pre-group sorted agenda events per day (all-day first, then chronological timed events)
+  const eventsByDayIso = useMemo(() => {
+    const map = new Map<string, CalendarEvent[]>();
+    for (const day of days) {
+      const iso = formatIsoDate(day);
+      const dayEvents = events
+        .filter((ev) => eventOccursOnDay(ev, day))
+        .sort((a, b) => {
+          if (a.isAllDay !== b.isAllDay) return a.isAllDay ? -1 : 1;
+          const diff = Date.parse(a.start) - Date.parse(b.start);
+          if (diff !== 0) return diff;
+          return a.title.localeCompare(b.title);
+        });
+      map.set(iso, dayEvents);
+    }
+    return map;
+  }, [days, events]);
+
+  const hasAnyMonthEvent = useMemo(() => {
+    for (const list of eventsByDayIso.values()) {
+      if (list.length > 0) return true;
+    }
+    return false;
+  }, [eventsByDayIso]);
+
+  const rowHeight = gridHeight / Math.max(rowCount, 5);
+  // Reserve 32px for day number + 18px for "+N more" line, 20px per event row, capped 1..4
+  const maxRowsPerCell = Math.max(1, Math.min(4, Math.floor((rowHeight - 50) / 20)));
+
+  const noteTypo = resolveRoleTypography(ink, 'note', 400, 'label');
+  const squareMarks = isSquareMark(ink);
+
+  // Overflow popover placement
+  const overflowPlacement = useMemo(() => {
+    if (!overflowDay) return null;
+    const sheetRect = sheetRef.current?.getBoundingClientRect();
+    const container: RectBox = {
+      left: 0,
+      top: 56,
+      width: sheetRect?.width ?? 900,
+      height: Math.max(300, (sheetRect?.height ?? 650) - 56),
+    };
+    return placeCardBeside(overflowDay.anchor, container, { width: 276, height: 280 }, 6, 12);
+  }, [overflowDay, sheetRef]);
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        flex: 1,
+        minHeight: 0,
+        position: 'relative',
+        overflow: 'hidden',
+      }}
+    >
+      {/* Weekday Header Row */}
+      <div
+        ref={headerRef}
+        aria-hidden="true"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+          paddingLeft: SPACE.m,
+          paddingRight: SPACE.m,
+          paddingBottom: SPACE.s,
+          flexShrink: 0,
+        }}
+      >
+        {weekdayNames.map((name) => (
+          <div
+            key={name}
+            style={{
+              paddingLeft: SPACE.s,
+            }}
+          >
+            <span
+              className="woozy-role-label"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 26,
+                fontFamily: noteTypo.fontFamily,
+                fontSize: noteTypo.fontSizePx,
+                fontWeight: noteTypo.fontWeight,
+                letterSpacing: noteTypo.letterSpacingPx,
+                lineHeight: noteTypo.lineHeightCss,
+                color: rgbaToCss(ink.secondary),
+              }}
+            >
+              {name}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {/* Empty month quiet prompt */}
+      {!hasAnyMonthEvent && (
+        <div style={{ paddingLeft: SPACE.m + SPACE.s, paddingBottom: SPACE.s, flexShrink: 0 }}>
+          <EmptyState
+            title="Nothing scheduled this month."
+            actionTitle="New event"
+            onAction={onOpenNewDefault}
+          />
+        </div>
+      )}
+
+      {/* 5/6-Row Month Grid */}
+      <div
+        ref={gridRef}
+        role="grid"
+        aria-label="Month calendar"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: 'grid',
+          gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+          gridTemplateRows: `repeat(${rowCount}, minmax(0, 1fr))`,
+          marginLeft: SPACE.m,
+          marginRight: SPACE.m,
+          marginBottom: SPACE.m,
+          overflow: 'hidden',
+        }}
+      >
+        {days.map((day, idx) => {
+          const iso = formatIsoDate(day);
+          const colIdx = idx % 7;
+          const isToday = isSameLocalDay(day, today);
+          const inMonth = day.getMonth() === anchorDate.getMonth();
+          const isFocused = isSameLocalDay(day, anchorDate);
+          const dayEvents = eventsByDayIso.get(iso) ?? [];
+          const hasOverflow = dayEvents.length > maxRowsPerCell;
+          const shownEvents = hasOverflow
+            ? dayEvents.slice(0, maxRowsPerCell)
+            : dayEvents;
+          const hiddenCount = dayEvents.length - shownEvents.length;
+
+          return (
+            <MonthDayCell
+              key={iso}
+              day={day}
+              iso={iso}
+              hasLeftBorder={colIdx > 0}
+              isToday={isToday}
+              inMonth={inMonth}
+              isFocused={isFocused}
+              squareMarks={squareMarks}
+              shownEvents={shownEvents}
+              hiddenCount={hiddenCount}
+              totalCount={dayEvents.length}
+              calendars={calendars}
+              now={now}
+              clock={preferences.clock}
+              selectedEventId={selectedEventId}
+              onShowDay={() => onShowDay(day)}
+              onCreateOnDay={(rect) => onCreateOnDay(day, toSheetRect(rect))}
+              onEventClick={(ev, rect) => {
+                setOverflowDay(null);
+                onEventClick(ev, toSheetRect(rect));
+              }}
+              onEventContextMenu={onEventContextMenu}
+              onOpenOverflow={(rect) =>
+                setOverflowDay({ day, anchor: toSheetRect(rect) })
+              }
+            />
+          );
+        })}
+      </div>
+
+      {/* +N more Overflow Popover */}
+      {overflowDay && overflowPlacement && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setOverflowDay(null)}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 34,
+            }}
+          />
+          <div
+            style={{
+              position: 'absolute',
+              left: overflowPlacement.x,
+              top: overflowPlacement.y,
+              zIndex: 36,
+            }}
+          >
+            <MonthOverflowPopover
+              day={overflowDay.day}
+              events={eventsByDayIso.get(formatIsoDate(overflowDay.day)) ?? []}
+              calendars={calendars}
+              now={now}
+              clock={preferences.clock}
+              selectedEventId={selectedEventId}
+              maxHeight={overflowPlacement.maxHeight}
+              onClose={() => setOverflowDay(null)}
+              onShowDay={() => {
+                const target = overflowDay.day;
+                setOverflowDay(null);
+                onShowDay(target);
+              }}
+              onCreateOnDay={() => {
+                const target = overflowDay.day;
+                const anchor = overflowDay.anchor;
+                setOverflowDay(null);
+                onCreateOnDay(target, anchor);
+              }}
+              onEventClick={(ev, rect) => {
+                setOverflowDay(null);
+                onEventClick(ev, toSheetRect(rect));
+              }}
+              onEventContextMenu={onEventContextMenu}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// MARK: - Month Cell & Event Line Subcomponents
+
+interface MonthDayCellProps {
+  readonly day: Date;
+  readonly iso: string;
+  readonly hasLeftBorder: boolean;
+  readonly isToday: boolean;
+  readonly inMonth: boolean;
+  readonly isFocused: boolean;
+  readonly squareMarks: boolean;
+  readonly shownEvents: readonly CalendarEvent[];
+  readonly hiddenCount: number;
+  readonly totalCount: number;
+  readonly calendars: readonly CalendarItem[];
+  readonly now: Date;
+  readonly clock: Preferences['clock'];
+  readonly selectedEventId: string | null;
+  readonly onShowDay: () => void;
+  readonly onCreateOnDay: (rect: DOMRect) => void;
+  readonly onEventClick: (event: CalendarEvent, rect: DOMRect) => void;
+  readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
+  readonly onOpenOverflow: (rect: DOMRect) => void;
+}
+
+function MonthDayCell({
+  day,
+  iso,
+  hasLeftBorder,
+  isToday,
+  inMonth,
+  isFocused,
+  squareMarks,
+  shownEvents,
+  hiddenCount,
+  totalCount,
+  calendars,
+  now,
+  clock,
+  selectedEventId,
+  onShowDay,
+  onCreateOnDay,
+  onEventClick,
+  onEventContextMenu,
+  onOpenOverflow,
+}: MonthDayCellProps): React.ReactElement {
+  const ink = useInk();
+  const [hoverDayNum, setHoverDayNum] = useState(false);
+  const [hoverMore, setHoverMore] = useState(false);
+
+  const numTypo = resolveRoleTypography(ink, 'note', isToday ? 600 : 400, 'body');
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+  const outline = ink.style.outline;
+
+  return (
+    <div
+      role="gridcell"
+      data-testid={`month-cell-${iso}`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onCreateOnDay(e.currentTarget.getBoundingClientRect());
+        }
+      }}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'stretch',
+        gap: SPACE.hair,
+        padding: `${SPACE.xs}px ${SPACE.hair}px ${SPACE.xs}px ${SPACE.hair}px`,
+        borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
+        borderLeft: hasLeftBorder ? `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}` : 'none',
+        minWidth: 0,
+        minHeight: 0,
+        overflow: 'hidden',
+        cursor: 'pointer',
+      }}
+    >
+      {/* Day Number Button (switches to Day view) */}
+      <div style={{ paddingLeft: SPACE.s - SPACE.hair, flexShrink: 0 }}>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onShowDay();
+          }}
+          onMouseEnter={() => setHoverDayNum(true)}
+          onMouseLeave={() => setHoverDayNum(false)}
+          title="Show this day"
+          aria-label={`${LONG_WEEKDAYS[day.getDay()]} ${day.getDate()} ${SHORT_MONTHS[day.getMonth()]}${isToday ? ', today' : ''}, ${totalCount === 1 ? '1 event' : `${totalCount} events`}`}
+          className="woozy-focusable woozy-tabular-nums"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 26,
+            height: 26,
+            padding: 0,
+            borderRadius: squareMarks ? 0 : '9999px',
+            border:
+              isToday && ink.style.loud !== null && outline
+                ? `${Math.min(outline.width, 1.5)}px solid ${rgbaToCss(outline.colour)}`
+                : 'none',
+            backgroundColor: isToday
+              ? rgbaToCss(ink.accent)
+              : isFocused && !isToday
+                ? rgbaToCss(ink.wash)
+                : hoverDayNum
+                  ? rgbaToCss(ink.hover)
+                  : 'transparent',
+            fontFamily: numTypo.fontFamily,
+            fontSize: numTypo.fontSizePx,
+            fontWeight: numTypo.fontWeight,
+            lineHeight: 1,
+            color: isToday
+              ? rgbaToCss(ink.onAccent)
+              : !inMonth
+                ? rgbaToCss(ink.secondary)
+                : rgbaToCss(ink.primary),
+            cursor: 'pointer',
+            transition: 'background-color 120ms ease-out',
+          }}
+        >
+          {day.getDate()}
+        </button>
+      </div>
+
+      {/* Event Lines */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.hair, minWidth: 0 }}>
+        {shownEvents.map((ev) => (
+          <MonthEventLine
+            key={ev.id}
+            event={ev}
+            calendars={calendars}
+            now={now}
+            clock={clock}
+            open={selectedEventId === ev.id}
+            squareMarks={squareMarks}
+            onClick={(rect) => onEventClick(ev, rect)}
+            onContextMenu={(cx, cy) => onEventContextMenu(ev, cx, cy)}
+          />
+        ))}
+      </div>
+
+      {/* +N more Overflow Button */}
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          data-testid={`month-more-${iso}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenOverflow(e.currentTarget.getBoundingClientRect());
+          }}
+          onMouseEnter={() => setHoverMore(true)}
+          onMouseLeave={() => setHoverMore(false)}
+          title={`Show all ${totalCount} events on ${day.getDate()} ${SHORT_MONTHS[day.getMonth()]}`}
+          className="woozy-focusable"
+          style={{
+            alignSelf: 'flex-start',
+            border: 'none',
+            borderRadius: ink.radius.compact,
+            backgroundColor: hoverMore ? rgbaToCss(ink.hover) : 'transparent',
+            padding: '1px 6px',
+            fontFamily: smallTypo.fontFamily,
+            fontSize: smallTypo.fontSizePx,
+            fontWeight: 500,
+            lineHeight: smallTypo.lineHeightCss,
+            color: rgbaToCss(ink.secondary),
+            cursor: 'pointer',
+            transition: 'background-color 120ms ease-out',
+          }}
+        >
+          +{hiddenCount} more
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface MonthEventLineProps {
+  readonly event: CalendarEvent;
+  readonly calendars: readonly CalendarItem[];
+  readonly now: Date;
+  readonly clock: Preferences['clock'];
+  readonly open: boolean;
+  readonly squareMarks: boolean;
+  readonly showTime?: boolean;
+  readonly onClick: (rect: DOMRect) => void;
+  readonly onContextMenu: (clientX: number, clientY: number) => void;
+}
+
+function MonthEventLine({
+  event,
+  calendars,
+  now,
+  clock,
+  open,
+  squareMarks,
+  showTime = false,
+  onClick,
+  onContextMenu,
+}: MonthEventLineProps): React.ReactElement {
+  const ink = useInk();
+  const [hovering, setHovering] = useState(false);
+  const color = getCalendarColorRgba(event.calendarId, calendars);
+  const past = Date.parse(event.end) <= now.getTime();
+  const smallMedTypo = resolveRoleTypography(ink, 'small', 500, 'body');
+  const tinyTypo = resolveRoleTypography(ink, 'tiny', 400, 'body');
+
+  if (event.isAllDay) {
+    const face = resolveEventFaceStyle({
+      ink,
+      event,
+      color,
+      past,
+      open,
+      hovering,
+    });
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClick(e.currentTarget.getBoundingClientRect());
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onContextMenu(e.clientX, e.clientY);
+        }}
+        onMouseEnter={() => setHovering(true)}
+        onMouseLeave={() => setHovering(false)}
+        title={`${event.title}, ${formatEventTimeWords(event, now, clock)}`}
+        className="woozy-focusable"
+        style={{
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          width: '100%',
+          padding: '1.5px 5px',
+          paddingLeft: face.isRuledLeadingBar ? 7 : 5,
+          cursor: 'pointer',
+          textAlign: 'left',
+          overflow: 'hidden',
+          ...face.containerStyle,
+        }}
+      >
+        {face.isRuledLeadingBar && (
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 2,
+              backgroundColor: face.leadingBarColor,
+            }}
+          />
+        )}
+        <span
+          style={{
+            fontFamily: smallMedTypo.fontFamily,
+            fontSize: smallMedTypo.fontSizePx,
+            fontWeight: smallMedTypo.fontWeight,
+            lineHeight: smallMedTypo.lineHeightCss,
+            color: face.titleColor,
+            textDecoration: face.look.struck ? 'line-through' : 'none',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {event.title}
+        </span>
+      </button>
+    );
+  }
+
+  // Timed event: colored dot + title (with optional time in overflow popover)
+  const look = computeEventLook(event, ink.isDark, past);
+  const marked = calendarMark(ink, color);
+  const isLoud = ink.style.loud !== null;
+  const dotFill = look.dashed
+    ? 'transparent'
+    : rgbaToCss(isLoud ? loudFill(ink, marked) : marked);
+  const dotBorder = rgbaToCss(isLoud ? eventEdge(ink, marked) : marked);
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick(e.currentTarget.getBoundingClientRect());
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onContextMenu(e.clientX, e.clientY);
+      }}
+      onMouseEnter={() => setHovering(true)}
+      onMouseLeave={() => setHovering(false)}
+      title={`${event.title}, ${formatEventTimeWords(event, now, clock)}`}
+      className="woozy-focusable"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 5,
+        width: '100%',
+        padding: '1.5px 5px',
+        border: open
+          ? `${STROKE.focus}px solid ${rgbaToCss(eventEdge(ink, marked))}`
+          : '1px solid transparent',
+        borderRadius: ink.radius.compact,
+        backgroundColor: hovering ? rgbaToCss(ink.hover) : 'transparent',
+        cursor: 'pointer',
+        textAlign: 'left',
+        minWidth: 0,
+        transition: 'background-color 120ms ease-out',
+      }}
+    >
+      <span
+        aria-hidden="true"
+        style={{
+          width: 7,
+          height: 7,
+          borderRadius: squareMarks ? 0 : '9999px',
+          backgroundColor: dotFill,
+          border: `${STROKE.outline}px solid ${dotBorder}`,
+          flexShrink: 0,
+        }}
+      />
+      <span
+        style={{
+          flex: 1,
+          minWidth: 0,
+          fontFamily: smallMedTypo.fontFamily,
+          fontSize: smallMedTypo.fontSizePx,
+          fontWeight: smallMedTypo.fontWeight,
+          lineHeight: smallMedTypo.lineHeightCss,
+          color: rgbaToCss(past ? withAlpha(ink.primary, 0.72) : ink.primary),
+          textDecoration: look.struck ? 'line-through' : 'none',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+        }}
+      >
+        {event.title}
+      </span>
+      {showTime && (
+        <span
+          className="woozy-tabular-nums"
+          style={{
+            flexShrink: 0,
+            fontFamily: tinyTypo.fontFamily,
+            fontSize: tinyTypo.fontSizePx,
+            lineHeight: tinyTypo.lineHeightCss,
+            color: rgbaToCss(ink.secondary),
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {formatClock(new Date(event.start), clock, { compact: true })}
+        </span>
+      )}
+    </button>
+  );
+}
+
+// MARK: - Month Overflow Popover
+
+interface MonthOverflowPopoverProps {
+  readonly day: Date;
+  readonly events: readonly CalendarEvent[];
+  readonly calendars: readonly CalendarItem[];
+  readonly now: Date;
+  readonly clock: Preferences['clock'];
+  readonly selectedEventId: string | null;
+  readonly maxHeight: number;
+  readonly onClose: () => void;
+  readonly onShowDay: () => void;
+  readonly onCreateOnDay: () => void;
+  readonly onEventClick: (event: CalendarEvent, rect: DOMRect) => void;
+  readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
+}
+
+function MonthOverflowPopover({
+  day,
+  events,
+  calendars,
+  now,
+  clock,
+  selectedEventId,
+  maxHeight,
+  onClose,
+  onShowDay,
+  onCreateOnDay,
+  onEventClick,
+  onEventContextMenu,
+}: MonthOverflowPopoverProps): React.ReactElement {
+  const ink = useInk();
+  const titleTypo = resolveRoleTypography(ink, 'body', 600, 'display');
+  const squareMarks = isSquareMark(ink);
+
+  return (
+    <FloatingCard
+      width={276}
+      role="dialog"
+      aria-label={`Events on ${LONG_WEEKDAYS[day.getDay()]} ${day.getDate()} ${SHORT_MONTHS[day.getMonth()]}`}
+      style={{
+        maxHeight,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: SPACE.s,
+        padding: SPACE.m,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+        <span
+          style={{
+            flex: 1,
+            fontFamily: titleTypo.fontFamily,
+            fontSize: titleTypo.fontSizePx,
+            fontWeight: titleTypo.fontWeight,
+            lineHeight: titleTypo.lineHeightCss,
+            color: rgbaToCss(ink.primary),
+          }}
+        >
+          {LONG_WEEKDAYS[day.getDay()]} {day.getDate()} {SHORT_MONTHS[day.getMonth()]}
+        </span>
+        <IconButton icon="xmark" label="Close" help="Close, Esc" size="compact" onClick={onClose} />
+      </div>
+
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: SPACE.xs,
+        }}
+      >
+        {events.map((ev) => (
+          <MonthEventLine
+            key={ev.id}
+            event={ev}
+            calendars={calendars}
+            now={now}
+            clock={clock}
+            open={selectedEventId === ev.id}
+            squareMarks={squareMarks}
+            showTime
+            onClick={(rect) => onEventClick(ev, rect)}
+            onContextMenu={(cx, cy) => onEventContextMenu(ev, cx, cy)}
+          />
+        ))}
+      </div>
+
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: SPACE.l,
+          paddingTop: SPACE.xs,
+          borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
+        }}
+      >
+        <TextButton title="Show day" tone="accent" onClick={onShowDay} />
+        <TextButton title="New event" tone="quiet" onClick={onCreateOnDay} />
+      </div>
+    </FloatingCard>
+  );
+}

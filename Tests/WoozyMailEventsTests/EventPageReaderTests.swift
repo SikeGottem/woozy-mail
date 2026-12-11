@@ -1,5 +1,8 @@
 // Tests for the event page reader's fetch rules through a fake fetcher: redirects, content types, the size cap, the deadline, errors and the page it returns.
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 import WoozyMailCore
 @testable import WoozyMailEvents

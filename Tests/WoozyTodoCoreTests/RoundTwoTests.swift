@@ -1,5 +1,9 @@
 // Tests the round-2 panel rules: all-day wording, one order, plan-only issues, Today's reasons, cutting between words, deadlines, questions, intake lines, WAL reads and labels.
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import XCTest
 @testable import WoozyTodoCore
 
@@ -376,33 +380,40 @@ final class ReadOnlyWALTests: XCTestCase {
     /// A WAL database whose last connection has closed, which takes its sidecars with it. SQLite then refuses a plain read-only open.
     private func walDatabaseWithNoSidecars() throws -> URL {
         let copy = try TestDB.makeCopy()
+        let copyPath = TodoPlatformPaths.nativePath(for: copy)
         var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(copy.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(copyPath, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_exec(db, "PRAGMA journal_mode=WAL; INSERT INTO tasks (title, status, priority, section, context) VALUES ('From WAL', 'todo', 'medium', 'today', 't');", nil, nil, nil), SQLITE_OK)
         // Python's SQLite removes both as the last connection closes, and that's the engine. The system SQLite here keeps them, so this finishes the job.
         XCTAssertEqual(sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil), SQLITE_OK)
         sqlite3_close(db)
-        try? FileManager.default.removeItem(atPath: copy.path + "-wal")
-        try? FileManager.default.removeItem(atPath: copy.path + "-shm")
+        try? FileManager.default.removeItem(atPath: copyPath + "-wal")
+        try? FileManager.default.removeItem(atPath: copyPath + "-shm")
         addTeardownBlock { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
         return copy
     }
 
     func testAWALDatabaseWithNoSidecarsStillReads() throws {
         let copy = try walDatabaseWithNoSidecars()
+        let copyPath = TodoPlatformPaths.nativePath(for: copy)
         // First, that this is the failure in question: a plain read-only open really can't read it.
         var plain: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(copy.path, &plain, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(copyPath, &plain, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_exec(plain, "SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil) & 0xff, SQLITE_CANTOPEN)
         sqlite3_close(plain)
         let snapshot = try TodoDatabase(url: copy).loadSnapshot()
         XCTAssertTrue(snapshot.today.contains { $0.title == "From WAL" })
-        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path + "-shm"), "reading never creates a file beside the database")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyPath + "-shm"), "reading never creates a file beside the database")
     }
 
     func testAPathThatNeedsEscapingStillReads() throws {
         let plain = try walDatabaseWithNoSidecars()
-        let folder = plain.deletingLastPathComponent().appendingPathComponent("with space & #hash?")
+        #if os(Windows)
+        let folderName = "with space & #hash"
+        #else
+        let folderName = "with space & #hash?"
+        #endif
+        let folder = plain.deletingLastPathComponent().appendingPathComponent(folderName)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let moved = folder.appendingPathComponent("woozy.db")
         try FileManager.default.copyItem(at: plain, to: moved)
@@ -412,12 +423,13 @@ final class ReadOnlyWALTests: XCTestCase {
     func testRowsStillInAWALAreRead() throws {
         // A live writer with rows not yet in the main file. Reading this as immutable would hide them, so it has to take the normal path.
         let copy = try TestDB.makeCopy()
+        let copyPath = TodoPlatformPaths.nativePath(for: copy)
         addTeardownBlock { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
         var writer: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(copy.path, &writer, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(copyPath, &writer, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(writer) }
         XCTAssertEqual(sqlite3_exec(writer, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO tasks (title, status, priority, section, context) VALUES ('Only in WAL', 'todo', 'medium', 'today', 't');", nil, nil, nil), SQLITE_OK)
-        let wal = try FileManager.default.attributesOfItem(atPath: copy.path + "-wal")[.size] as? NSNumber
+        let wal = try FileManager.default.attributesOfItem(atPath: copyPath + "-wal")[.size] as? NSNumber
         XCTAssertGreaterThan(wal?.intValue ?? 0, 0)
         XCTAssertTrue(try TodoDatabase(url: copy).loadSnapshot().today.contains { $0.title == "Only in WAL" })
     }

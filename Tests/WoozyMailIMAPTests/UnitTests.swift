@@ -307,7 +307,10 @@ struct PasswordStoreTests {
     }
 
     @Test func theKeychainStoreUsesTheAppsOwnServiceName() {
-        // Only the name is checked: the tests never touch the real Keychain.
+        // Only the name is checked: the tests never touch the real Keychain or Credential Manager.
+        #if canImport(Security)
         #expect(KeychainPasswordStore().service == "Woozy Mail IMAP")
+        #endif
+        #expect(PlatformPasswordStore().service == "Woozy Mail IMAP")
     }
 }

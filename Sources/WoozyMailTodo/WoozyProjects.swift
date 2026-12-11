@@ -158,8 +158,29 @@ extension WoozyTodoBridge: ProjectSource {
     // MARK: - Parsing
 
     static func int(_ value: Any?) -> Int? {
+        #if canImport(CoreFoundation) && !os(Windows)
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.intValue }
+        #else
+        if value is Bool { return nil }
+        if let int = value as? Int { return int }
+        if let int64 = value as? Int64 { return Int(int64) }
+        if let double = value as? Double, double.isFinite { return Int(double) }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode != "B" && typeCode != "c" { return number.intValue }
+            return nil
+        }
+        #endif
         return (value as? String).flatMap { Int($0) }
+    }
+
+    static func bool(_ value: Any?) -> Bool {
+        if let flag = value as? Bool { return flag }
+        if let int = value as? Int { return int != 0 }
+        if let int64 = value as? Int64 { return int64 != 0 }
+        if let double = value as? Double { return double != 0 }
+        if let number = value as? NSNumber { return number.boolValue }
+        return false
     }
 
     static func text(_ value: Any?) -> String? {
@@ -188,7 +209,7 @@ extension WoozyTodoBridge: ProjectSource {
             return ProjectStep(id: id, title: title, status: state, priority: text(row["priority"]) ?? "medium",
                                dueDate: text(row["due_date"]), dueTime: text(row["due_time"]), sortOrder: int(row["sort_order"]) ?? 0,
                                after: (row["after"] as? [Any] ?? []).compactMap { int($0) },
-                               isIdea: (row["is_idea"] as? NSNumber)?.boolValue ?? false, projectID: int(row["project_id"]))
+                               isIdea: bool(row["is_idea"]), projectID: int(row["project_id"]))
         }
     }
 }

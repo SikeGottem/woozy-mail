@@ -7,6 +7,7 @@ struct RecordedCall: Sendable {
     var executable: String
     var arguments: [String]
     var stdin: String?
+    var environment: [String: String]?
     var timeout: TimeInterval
     var isProbe: Bool { arguments.contains("auth") && arguments.contains("status") }
 }
@@ -36,7 +37,7 @@ final class FakeClaude: CommandRunning, @unchecked Sendable {
     func setAnswers(_ results: [ShellResult]) { lock.withLock { answers = results } }
 
     func run(_ executable: String, _ arguments: [String], stdin: String?, environment: [String: String]?, timeout: TimeInterval) async throws -> ShellResult {
-        let call = RecordedCall(executable: executable, arguments: arguments, stdin: stdin, timeout: timeout)
+        let call = RecordedCall(executable: executable, arguments: arguments, stdin: stdin, environment: environment, timeout: timeout)
         let answer: ShellResult = lock.withLock {
             _calls.append(call)
             if call.isProbe { return probeAnswer }
@@ -126,7 +127,11 @@ enum Fixture {
     /// Thursday 26 November 2026, 10:00 in Sydney.
     static let today = ISO8601DateFormatter().date(from: "2026-11-25T23:00:00Z")!
     /// A path that exists and is executable; the fake runner never actually runs it.
+    #if os(Windows)
+    static let claudePath = ProcessInfo.processInfo.arguments[0]
+    #else
     static let claudePath = "/usr/bin/true"
+    #endif
 
     static func thread(_ bodies: [String], subject: String = "December posts", from: MailAddress = MailAddress(name: "Nadia Quarrington", email: "nadia@juniper.example"),
                        dates: [Date]? = nil) -> MailThread {

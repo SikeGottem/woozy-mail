@@ -1,5 +1,9 @@
 // Reads and writes the "imap" part of accounts.json (server settings only, never a password) and turns it into mail accounts.
 import Foundation
+#if os(Windows)
+import CWinSecurity
+import WinSDK
+#endif
 import WoozyMailCore
 
 /// How a connection is secured. There is deliberately no plain-text case: a server that will not do TLS is refused.
@@ -116,9 +120,12 @@ public enum IMAPAccounts {
         try writePrivately(data, to: url)
     }
 
-    /// Writes `data` to a new 0600 file beside `url` and swaps it in, so the contents are never readable by others, even briefly.
+    /// Writes `data` to a new private file beside `url` and swaps it in, so the contents are never readable by others, even briefly.
     static func writePrivately(_ data: Data, to url: URL) throws {
         let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        #if os(Windows)
+        try writePrivatelyWindows(data, temp: temp, destination: url)
+        #else
         // open(2) with the mode given at creation: no moment where the file exists with wider permissions.
         let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
         guard fd >= 0 else { throw MailError("Couldn't write accounts.json.") }
@@ -140,10 +147,118 @@ public enum IMAPAccounts {
             throw error
         }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        #endif
     }
 
+    #if os(Windows)
+    private static func nativePath(_ url: URL) -> String {
+        url.withUnsafeFileSystemRepresentation { ptr in
+            guard let ptr else { return url.path }
+            var s = String(cString: ptr)
+            if s.count >= 3, s.first == "/" {
+                let second = s[s.index(after: s.startIndex)]
+                let third = s[s.index(s.startIndex, offsetBy: 2)]
+                if second.isLetter && third == ":" { s.removeFirst() }
+            }
+            return s.replacingOccurrences(of: "/", with: "\\")
+        }
+    }
+
+    private static func currentUserSIDString() -> String? {
+        var token: HANDLE? = nil
+        guard OpenProcessToken(GetCurrentProcess(), DWORD(TOKEN_QUERY), &token), let token else { return nil }
+        defer { CloseHandle(token) }
+        var needed: DWORD = 0
+        _ = GetTokenInformation(token, TokenUser, nil, 0, &needed)
+        guard needed > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(needed))
+        let ok: Bool = buffer.withUnsafeMutableBytes { raw in
+            GetTokenInformation(token, TokenUser, raw.baseAddress, needed, &needed)
+        }
+        guard ok else { return nil }
+        return buffer.withUnsafeBytes { raw -> String? in
+            guard raw.count >= MemoryLayout<TOKEN_USER>.size else { return nil }
+            let tokenUser = raw.loadUnaligned(as: TOKEN_USER.self)
+            guard let sid = tokenUser.User.Sid else { return nil }
+            var sidStrPtr: UnsafeMutablePointer<WCHAR>? = nil
+            guard ConvertSidToStringSidW(sid, &sidStrPtr), let sidStrPtr else { return nil }
+            defer { LocalFree(sidStrPtr) }
+            return String(decodingCString: sidStrPtr, as: UTF16.self)
+        }
+    }
+
+    private static func writePrivatelyWindows(_ data: Data, temp: URL, destination: URL) throws {
+        let sddl: String
+        if let userSID = currentUserSIDString() {
+            // Protected DACL: Full Access for current user and SYSTEM only; no inherited ACEs from parent directory.
+            sddl = "D:P(A;;FA;;;\(userSID))(A;;FA;;;SY)"
+        } else {
+            sddl = "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
+        }
+        var sd: UnsafeMutableRawPointer? = nil
+        let sdOK: Bool = sddl.withCString(encodedAs: UTF16.self) { sddlPtr in
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(sddlPtr, DWORD(SDDL_REVISION_1), &sd, nil)
+        }
+        guard sdOK, let sd else { throw MailError("Couldn't write accounts.json.") }
+        defer { LocalFree(sd) }
+
+        var sa = SECURITY_ATTRIBUTES()
+        sa.nLength = DWORD(MemoryLayout<SECURITY_ATTRIBUTES>.size)
+        sa.lpSecurityDescriptor = sd
+        sa.bInheritHandle = false
+
+        let tempW: [WCHAR] = Array(nativePath(temp).utf16) + [0]
+        let destW: [WCHAR] = Array(nativePath(destination).utf16) + [0]
+
+        let created: HANDLE? = tempW.withUnsafeBufferPointer { ptr in
+            CreateFileW(
+                ptr.baseAddress,
+                DWORD(GENERIC_WRITE),
+                0,
+                &sa,
+                DWORD(CREATE_NEW),
+                DWORD(FILE_ATTRIBUTE_NORMAL),
+                nil
+            )
+        }
+        guard let handle = created, handle != INVALID_HANDLE_VALUE else { throw MailError("Couldn't write accounts.json.") }
+
+        var writeOK = true
+        if !data.isEmpty {
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { writeOK = false; return }
+                var offset = 0
+                while offset < raw.count {
+                    let chunk = min(raw.count - offset, 64 * 1024)
+                    var written: DWORD = 0
+                    let ok = WriteFile(handle, base.advanced(by: offset), DWORD(chunk), &written, nil)
+                    if !ok || written == 0 { writeOK = false; return }
+                    offset += Int(written)
+                }
+            }
+        }
+        if writeOK { _ = FlushFileBuffers(handle) }
+        CloseHandle(handle)
+
+        guard writeOK else {
+            tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
+            throw MailError("Couldn't write accounts.json.")
+        }
+
+        let moved: Bool = tempW.withUnsafeBufferPointer { srcPtr in
+            destW.withUnsafeBufferPointer { dstPtr in
+                MoveFileExW(srcPtr.baseAddress, dstPtr.baseAddress, DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            }
+        }
+        guard moved else {
+            tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
+            throw MailError("Couldn't write accounts.json.")
+        }
+    }
+    #endif
+
     private static func readRoot(_ url: URL) throws -> [String: Any] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        guard FileManager.default.fileExists(atPath: url.nativeFilePath) else { return [:] }
         let data = try Data(contentsOf: url)
         if data.isEmpty { return [:] }
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {

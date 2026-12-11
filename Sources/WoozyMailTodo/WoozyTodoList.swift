@@ -6,8 +6,13 @@ import WoozyTodoCore
 extension WoozyTodoBridge: TaskListSource {
     /// The file the engine rewrites after every change and every poll. WOOZY_TODO_HOME moves it, as it does for the engine.
     public static func stateFile(environment: [String: String]) -> String {
-        let home = environment["WOOZY_TODO_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath } ?? NSHomeDirectory() + "/.woozy-todo"
-        return (home as NSString).appendingPathComponent("state.json")
+        let home: String
+        if let override = TodoPlatformPaths.environmentValue("WOOZY_TODO_HOME", in: environment), !override.isEmpty {
+            home = TodoPlatformPaths.expandTilde(override)
+        } else {
+            home = TodoPlatformPaths.joining(TodoPlatformPaths.homeDirectory(environment: environment), ".woozy-todo")
+        }
+        return TodoPlatformPaths.joining(home, "state.json")
     }
 
     var stateFile: String {
@@ -28,14 +33,14 @@ extension WoozyTodoBridge: TaskListSource {
         }
         let lane = (plan["lanes"] as? [String: Any])?["today"] as? [[String: Any]] ?? []
         let tasks = lane.compactMap { row -> TodoItem? in
-            guard (row["kind"] as? String ?? "task") == "task", let id = (row["id"] as? NSNumber)?.intValue else { return nil }
+            guard (row["kind"] as? String ?? "task") == "task", let id = Self.int(row["id"]) else { return nil }
             let title = (row["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { return nil }
             func text(_ key: String) -> String? { (row[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
             return TodoItem(id: id, title: title, dueDate: text("due_date"), dueTime: text("due_time"),
-                            minutesLate: (row["minutes_late"] as? NSNumber)?.intValue, project: text("project"),
+                            minutesLate: Self.int(row["minutes_late"]), project: text("project"),
                             inProgress: row["status"] as? String == "in_progress", section: text("section"),
-                            estimatedMinutes: (row["estimated_minutes"] as? NSNumber).map(\.intValue).flatMap { $0 > 0 ? $0 : nil })
+                            estimatedMinutes: Self.int(row["estimated_minutes"]).flatMap { $0 > 0 ? $0 : nil })
         }
         return TodoDay(tasks: tasks, asOf: (plan["generated_at"] as? String).flatMap(time))
     }
@@ -58,7 +63,7 @@ extension WoozyTodoBridge: TaskListSource {
 
     public func add(title: String) async throws -> CreatedTask {
         let result = try await call(Self.quickAddArguments(title: title), timeout: 60)
-        guard let row = result["task"] as? [String: Any], let id = (row["id"] as? NSNumber)?.intValue else {
+        guard let row = result["task"] as? [String: Any], let id = Self.int(row["id"]) else {
             throw MailError("Woozy Todo saved nothing it could report back. Check its list before trying again.")
         }
         stateCache.invalidate()

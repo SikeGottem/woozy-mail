@@ -13,8 +13,19 @@ import Testing
         _ = try await Fixture.engine(fake).brief(for: thread, account: Fixture.account, today: Fixture.today)
 
         let call = try #require(fake.modelCalls.first)
-        #expect(call.executable == "/usr/bin/env")
         let args = call.arguments
+        #if os(Windows)
+        #expect(call.executable == Fixture.claudePath)
+        let env = try #require(call.environment)
+        #expect(env["OS"] == "Windows_NT")
+        #expect(env["ANTHROPIC_API_KEY"] == nil)
+        #expect(env["NODE_TLS_REJECT_UNAUTHORIZED"] == nil)
+        let workDir = try #require(env["TEMP"])
+        #expect(workDir.contains("woozy-mail-claude-"))
+        #expect(!FileManager.default.fileExists(atPath: workDir), "the scratch folder is removed after the call")
+        let flags = args
+        #else
+        #expect(call.executable == "/usr/bin/env")
         // Clean environment and a neutral working folder, then the claude binary.
         #expect(Array(args.prefix(2)) == ["-i", "-C"])
         let workDir = args[2]
@@ -23,6 +34,7 @@ import Testing
         #expect(args.contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin"))
         let claudeIndex = try #require(args.firstIndex(of: Fixture.claudePath))
         let flags = Array(args[(claudeIndex + 1)...])
+        #endif
         // The same flags as woozy-todo's model_step.py.
         let tools = try #require(flags.firstIndex(of: "--tools"))
         #expect(flags[tools + 1] == "")

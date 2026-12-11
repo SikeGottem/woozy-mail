@@ -1,5 +1,8 @@
 // Reading internet mail: headers, RFC 2047 encoded words, addresses, dates, base64 and quoted-printable, and character sets.
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 import WoozyMailCore
 
 /// A message's headers, unfolded, in order. Names compare without case.
@@ -35,7 +38,7 @@ struct MailHeaders: Sendable, Hashable {
     }
 }
 
-enum MIME {
+public enum MIME {
     // MARK: Encoded words
 
     private static let encodedWordRegex = try! NSRegularExpression(pattern: #"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?="#)
@@ -48,7 +51,7 @@ enum MIME {
     }
 
     /// Decodes RFC 2047 encoded words ("=?UTF-8?B?...?=") in a header value; whitespace between two adjacent words is dropped.
-    static func decodeWords(_ value: String) -> String {
+    public static func decodeWords(_ value: String) -> String {
         guard value.contains("=?") else { return value }
         let ns = value as NSString
         let matches = encodedWordRegex.matches(in: value, range: NSRange(location: 0, length: ns.length))
@@ -80,7 +83,7 @@ enum MIME {
 
     // MARK: Transfer encodings and character sets
 
-    static func quotedPrintable(_ data: Data, underscoreIsSpace: Bool = false) -> Data {
+    public static func quotedPrintable(_ data: Data, underscoreIsSpace: Bool = false) -> Data {
         let b = [UInt8](data)
         var out: [UInt8] = []
         out.reserveCapacity(b.count)
@@ -109,7 +112,7 @@ enum MIME {
         return Data(out)
     }
 
-    static func base64(_ data: Data) -> Data {
+    public static func base64(_ data: Data) -> Data {
         if let decoded = Data(base64Encoded: data, options: .ignoreUnknownCharacters) { return decoded }
         // Handle unpadded base64 without allocating an intermediate String copy.
         var padded = data
@@ -140,19 +143,85 @@ enum MIME {
             case "windows-1252", "cp1252": return .windowsCP1252
             case "iso-8859-2": return .isoLatin2
             case "utf-16": return .utf16
+            case "utf-16le": return .utf16LittleEndian
+            case "utf-16be": return .utf16BigEndian
             case "shift_jis": return .shiftJIS
             case "iso-2022-jp": return .iso2022JP
             case "euc-jp": return .japaneseEUC
             default:
+                #if canImport(CoreFoundation) && !os(Windows)
                 let cf = CFStringConvertIANACharSetNameToEncoding(name as CFString)
                 guard cf != kCFStringEncodingInvalidId else { return nil }
                 return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
+                #else
+                return nil
+                #endif
             }
         }()
         if let encoding, let text = String(data: data, encoding: encoding) { return text }
+        #if os(Windows)
+        if let text = decodeWindowsCodePage(data, charset: name) { return text }
+        #endif
         if let text = String(data: data, encoding: .utf8) { return text }
         return String(data: data, encoding: .isoLatin1) ?? ""
     }
+
+    #if os(Windows)
+    private static func windowsCodePage(for charset: String) -> UINT? {
+        switch charset {
+        case "windows-1250", "cp1250": 1250
+        case "windows-1251", "cp1251": 1251
+        case "windows-1252", "cp1252": 1252
+        case "windows-1253", "cp1253": 1253
+        case "windows-1254", "cp1254": 1254
+        case "windows-1255", "cp1255": 1255
+        case "windows-1256", "cp1256": 1256
+        case "windows-1257", "cp1257": 1257
+        case "windows-1258", "cp1258": 1258
+        case "iso-8859-1", "latin1", "iso8859-1": 28591
+        case "iso-8859-2", "latin2", "iso8859-2": 28592
+        case "iso-8859-3", "iso8859-3": 28593
+        case "iso-8859-4", "iso8859-4": 28594
+        case "iso-8859-5", "iso8859-5": 28595
+        case "iso-8859-6", "iso8859-6": 28596
+        case "iso-8859-7", "iso8859-7": 28597
+        case "iso-8859-8", "iso8859-8": 28598
+        case "iso-8859-9", "iso8859-9": 28599
+        case "iso-8859-15", "latin9", "iso8859-15": 28605
+        case "koi8-r": 20866
+        case "koi8-u": 21866
+        case "shift_jis", "shift-jis", "sjis", "cp932", "windows-31j": 932
+        case "gb2312", "gbk", "cp936": 936
+        case "gb18030": 54936
+        case "euc-kr": 51949
+        case "ks_c_5601-1987", "cp949": 949
+        case "big5", "cp950": 950
+        case "iso-2022-jp": 50220
+        case "euc-jp": 51932
+        case "macintosh", "macroman": 10000
+        case "ibm850", "cp850": 850
+        case "ibm437", "cp437": 437
+        default: nil
+        }
+    }
+
+    private static func decodeWindowsCodePage(_ data: Data, charset: String) -> String? {
+        guard let codePage = windowsCodePage(for: charset) else { return nil }
+        if data.isEmpty { return "" }
+        guard data.count <= Int(Int32.max) else { return nil }
+        return data.withUnsafeBytes { raw -> String? in
+            guard let src = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return nil }
+            let needed = MultiByteToWideChar(codePage, 0, src, Int32(data.count), nil, 0)
+            guard needed > 0 else { return nil }
+            var wide = [WCHAR](repeating: 0, count: Int(needed))
+            let written = wide.withUnsafeMutableBufferPointer { dst in
+                MultiByteToWideChar(codePage, 0, src, Int32(data.count), dst.baseAddress, needed)
+            }
+            guard written > 0 else { return nil }
+            return String(decoding: wide.prefix(Int(written)), as: UTF16.self)
+        }
+    }
+    #endif
 
     // MARK: Addresses
 

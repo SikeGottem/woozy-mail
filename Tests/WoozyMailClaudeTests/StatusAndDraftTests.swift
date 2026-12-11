@@ -20,7 +20,11 @@ import Testing
         let out = FakeClaude([], probe: FakeClaude.probe(loggedIn: false))
         #expect(await Fixture.engine(out).status() == signedOut)
         let probe = try #require(out.probeCalls.first)
+        #if os(Windows)
+        #expect(probe.executable == Fixture.claudePath)
+        #else
         #expect(probe.executable == "/usr/bin/env")
+        #endif
         #expect(Array(probe.arguments.suffix(3)) == ["auth", "status", "--json"])
 
         let ready = FakeClaude([])

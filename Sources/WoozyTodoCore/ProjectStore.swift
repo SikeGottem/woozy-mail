@@ -1,6 +1,10 @@
 // Projects, steps and their links on the task database, for Woozy Mail's Tasks screen, Today list and Make task: reads, writes that each run in one transaction with task_logs rows and return a change id, and Undo from before/after row images kept in memory.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 
 /// A refusal in one plain sentence, the same words Woozy Mail's own store used. Nothing was written.
 public struct ProjectStoreError: LocalizedError, Equatable, Sendable {
@@ -35,6 +39,23 @@ public struct StoreStep: Equatable, Sendable {
     public var isIdea: Bool
     public var projectID: Int64?
     public var description: String?
+}
+
+/// Complete hydrated task record matching every field needed by the bridge's `TodoTask` wire schema.
+public struct StoreFullTask: Equatable, Sendable {
+    public var id: Int64
+    public var title: String
+    public var status: String
+    public var priority: String
+    public var dueDate: String?
+    public var dueTime: String?
+    public var projectID: Int64?
+    public var projectName: String?
+    public var section: String?
+    public var estimatedMinutes: Int?
+    public var recurring: String?
+    public var description: String?
+    public var stickyNote: String?
 }
 
 public struct StoreExternalStep: Equatable, Sendable {
@@ -207,6 +228,87 @@ public final class ProjectStore: @unchecked Sendable {
     /// The bar's Today lane, worked out by the bar's own Today query, so the two lists can't disagree.
     public func today(now: Date = Date()) throws -> [TodoTask] {
         try SQLiteConnection.retryingBusy(budgetMilliseconds: database.busyTimeoutMilliseconds) { try database.loadTodayTasks(now: now) }
+    }
+
+    /// Reads one hydrated task record (all bridge TodoTask fields including project name and sticky note), or nil if absent.
+    public func fullTask(id: Int64) throws -> StoreFullTask? {
+        try reading { connection in
+            let stickies = try database.taskStickies(connection)
+            return try connection.rows(
+                """
+                SELECT t.id, t.title, t.status, t.priority, t.due_date, t.due_time, t.project_id, p.name,
+                       t.section, t.estimated_minutes, t.recurring, t.description
+                FROM tasks t
+                LEFT JOIN projects p ON p.id = t.project_id
+                WHERE t.id = ?
+                """,
+                [.int(id)]
+            ) { row in
+                let taskID = row.int(0)
+                return StoreFullTask(
+                    id: taskID,
+                    title: row.text(1) ?? "",
+                    status: row.text(2) ?? "todo",
+                    priority: row.text(3) ?? "medium",
+                    dueDate: row.text(4),
+                    dueTime: row.text(5),
+                    projectID: row.isNull(6) ? nil : row.int(6),
+                    projectName: row.text(7),
+                    section: row.text(8),
+                    estimatedMinutes: row.isNull(9) ? nil : Int(row.int(9)),
+                    recurring: row.text(10),
+                    description: row.text(11),
+                    stickyNote: stickies[taskID]
+                )
+            }.first
+        }
+    }
+
+    /// Reads all tasks with full bridge metadata, optionally filtering completed/skipped tasks or by project.
+    public func allFullTasks(includeDone: Bool, projectID: Int64? = nil) throws -> [StoreFullTask] {
+        try reading { connection in
+            let stickies = try database.taskStickies(connection)
+            var clauses: [String] = []
+            var values: [SQLValue] = []
+            if !includeDone {
+                clauses.append("t.status IN ('todo', 'in_progress')")
+            } else {
+                clauses.append("t.status != 'skipped'")
+            }
+            if let projectID {
+                clauses.append("t.project_id = ?")
+                values.append(.int(projectID))
+            }
+            let whereClause = clauses.isEmpty ? "1" : clauses.joined(separator: " AND ")
+            return try connection.rows(
+                """
+                SELECT t.id, t.title, t.status, t.priority, t.due_date, t.due_time, t.project_id, p.name,
+                       t.section, t.estimated_minutes, t.recurring, t.description
+                FROM tasks t
+                LEFT JOIN projects p ON p.id = t.project_id
+                WHERE \(whereClause)
+                ORDER BY COALESCE(t.due_date, '9999-99-99'), COALESCE(t.sort_order, 0), t.id
+                """,
+                values
+            ) { row in
+                let taskID = row.int(0)
+                return StoreFullTask(
+                    id: taskID,
+                    title: row.text(1) ?? "",
+                    status: row.text(2) ?? "todo",
+                    priority: row.text(3) ?? "medium",
+                    dueDate: row.text(4),
+                    dueTime: row.text(5),
+                    projectID: row.isNull(6) ? nil : row.int(6),
+                    projectName: row.text(7),
+                    section: row.text(8),
+                    estimatedMinutes: row.isNull(9) ? nil : Int(row.int(9)),
+                    recurring: row.text(10),
+                    description: row.text(11),
+                    stickyNote: stickies[taskID]
+                )
+            }
+        }
     }
 
     // MARK: Writing projects
@@ -431,10 +533,9 @@ public final class ProjectStore: @unchecked Sendable {
         }.changeID
     }
 
-    /// A task's due day (`yyyy-MM-dd`), or none with nil, which clears the time as well. Setting a day leaves the time alone. A
-    /// repeating task keeps a date: the engine's refusal, in the same words. Unchanged is no change. `section`, when given, moves it
-    /// in the same change (Woozy Mail's catch-up takes a task pinned to Today off it when its day moves on), so one Undo puts both back.
-    public func setDue(task: Int64, day: String?, section: String? = nil, clearsTime: Bool = false) throws -> String? {
+    /// A task's due day (`yyyy-MM-dd`), or none with nil, which clears the time as well. Setting a day leaves the time alone unless `dueTimeUpdate` or `clearsTime` says otherwise.
+    public func setDue(task: Int64, day: String?, dueTimeUpdate: (present: Bool, value: String?) = (false, nil),
+                       section: String? = nil, clearsTime: Bool = false) throws -> String? {
         try write { connection, change in
             if let day, !Self.isDay(day) { throw ProjectStoreError("A due date must be a real day, like 2026-12-09.") }
             if let section, !Self.writableSections.contains(section) { throw ProjectStoreError("That isn't a section the list has.") }
@@ -445,12 +546,20 @@ public final class ProjectStore: @unchecked Sendable {
                 throw ProjectStoreError("A repeating task needs a due date. Pick another day, or stop the repeat first.")
             }
             let moves = section != nil && section != row.section
-            let dropsTime = (day == nil || clearsTime) && row.time != nil
-            guard (row.due ?? "") != (day ?? "") || dropsTime || moves else { return }
+            let targetTime: String?
+            if day == nil || clearsTime {
+                targetTime = nil
+            } else if dueTimeUpdate.present {
+                targetTime = dueTimeUpdate.value
+            } else {
+                targetTime = row.time
+            }
+            let timeChanges = targetTime != row.time
+            guard (row.due ?? "") != (day ?? "") || timeChanges || moves else { return }
             try change.task(task)
             if let day {
-                try connection.run("UPDATE tasks SET due_date = ?, updated_at = datetime('now') WHERE id = ?", [.text(day), .int(task)])
-                if dropsTime { try connection.run("UPDATE tasks SET due_time = NULL WHERE id = ?", [.int(task)]) }
+                try connection.run("UPDATE tasks SET due_date = ?, due_time = ?, updated_at = datetime('now') WHERE id = ?",
+                                   [.text(day), SQLValue(targetTime), .int(task)])
             } else {
                 try connection.run("UPDATE tasks SET due_date = NULL, due_time = NULL, updated_at = datetime('now') WHERE id = ?", [.int(task)])
             }
@@ -460,6 +569,184 @@ public final class ProjectStore: @unchecked Sendable {
             try database.writeLog(connection, taskID: task, action: "metadata_updated", from: row.status, to: row.status,
                                   note: day.map { "Due date set to \($0) in Woozy Mail by explicit user action." }
                                       ?? "Due date cleared in Woozy Mail by explicit user action.")
+        }.changeID
+    }
+
+    /// Valid task priority values in SQLite.
+    static let validPriorities: Set<String> = ["critical", "high", "medium", "low"]
+
+    /// Explicitly soft-archives a task (`status = 'skipped'`) with full Undo recording; never deletes the row.
+    public func softArchiveTask(id: Int64) throws -> String? {
+        try write { connection, change in
+            guard let current = try database.taskStatus(connection, taskID: id) else { throw Self.noTask }
+            guard current != "skipped" else { return }
+            try change.task(id)
+            try connection.run("UPDATE tasks SET status = 'skipped', updated_at = datetime('now') WHERE id = ?", [.int(id)])
+            try database.writeLog(connection, taskID: id, action: "soft_archived", from: current, to: "skipped",
+                                  note: "Soft-archived from Woozy Mail by explicit user action.")
+        }.changeID
+    }
+
+    /// Updates a task's priority in one undoable transaction.
+    public func setPriority(task: Int64, priority: String) throws -> String? {
+        guard Self.validPriorities.contains(priority) else {
+            throw ProjectStoreError("Priority must be critical, high, medium, or low.")
+        }
+        return try write { connection, change in
+            guard let row = try connection.rows("SELECT priority, status FROM tasks WHERE id = ?", [.int(task)], {
+                (priority: $0.text(0) ?? "medium", status: $0.text(1) ?? "todo")
+            }).first else { throw Self.noTask }
+            guard row.priority != priority else { return }
+            try change.task(task)
+            try connection.run("UPDATE tasks SET priority = ?, updated_at = datetime('now') WHERE id = ?", [.text(priority), .int(task)])
+            try database.writeLog(connection, taskID: task, action: "metadata_updated", from: row.status, to: row.status,
+                                  note: "Priority set to \(priority) from Woozy Mail by explicit user action.")
+        }.changeID
+    }
+
+    /// Updates one or more rich fields on an existing task in a single undoable transaction.
+    public func updateTask(
+        id: Int64,
+        title: String? = nil,
+        status: String? = nil,
+        priority: String? = nil,
+        dueDateUpdate: (present: Bool, value: String?) = (false, nil),
+        dueTimeUpdate: (present: Bool, value: String?) = (false, nil),
+        sectionUpdate: (present: Bool, value: String?) = (false, nil),
+        projectIDUpdate: (present: Bool, value: Int64?) = (false, nil),
+        isIdea: Bool? = nil,
+        descriptionUpdate: (present: Bool, value: String?) = (false, nil),
+        recurringUpdate: (present: Bool, value: String?) = (false, nil),
+        estimatedMinutesUpdate: (present: Bool, value: Int?) = (false, nil),
+        now: Date = Date()
+    ) throws -> String? {
+        if let priority, !Self.validPriorities.contains(priority) {
+            throw ProjectStoreError("Priority must be critical, high, medium, or low.")
+        }
+        if let status {
+            guard status != "skipped" else { throw ProjectStoreError("Skipping a step isn't something Woozy Mail does.") }
+            guard ["todo", "in_progress", "done"].contains(status) else { throw ProjectStoreError("A step is to do, doing now or done.") }
+        }
+        if dueDateUpdate.present, let day = dueDateUpdate.value, !Self.isDay(day) {
+            throw ProjectStoreError("A due date must be a real day, like 2026-12-09.")
+        }
+        if sectionUpdate.present, let sec = sectionUpdate.value, !Self.writableSections.contains(sec) {
+            throw ProjectStoreError("That isn't a section the list has.")
+        }
+
+        return try write { connection, change in
+            let existingRows = try connection.rows(
+                "SELECT title, status, priority, due_date, due_time, section, project_id, description, recurring, estimated_minutes FROM tasks WHERE id = ?",
+                [.int(id)]
+            ) { (
+                title: $0.text(0) ?? "",
+                status: $0.text(1) ?? "todo",
+                priority: $0.text(2) ?? "medium",
+                dueDate: $0.text(3),
+                dueTime: $0.text(4),
+                section: $0.text(5),
+                projectID: $0.isNull(6) ? nil : $0.int(6),
+                description: $0.text(7),
+                recurring: $0.text(8),
+                estimatedMinutes: $0.isNull(9) ? nil : Int($0.int(9))
+            ) }
+            guard let row = existingRows.first else { throw Self.noTask }
+
+            if let projectID = projectIDUpdate.value { try Self.requireProject(connection, projectID) }
+
+            var sets: [String] = []
+            var values: [SQLValue] = []
+
+            if let title {
+                let clean = TodoDatabase.cleanTitle(title)
+                guard !clean.isEmpty else { throw ProjectStoreError("A task needs a title.") }
+                if clean != row.title { sets.append("title = ?"); values.append(.text(clean)) }
+            }
+            if let priority, priority != row.priority {
+                sets.append("priority = ?"); values.append(.text(priority))
+            }
+
+            let effectiveDueDate = dueDateUpdate.present ? dueDateUpdate.value : row.dueDate
+            let effectiveRecurring = recurringUpdate.present ? recurringUpdate.value : row.recurring
+            if dueDateUpdate.present, effectiveDueDate == nil,
+               let rep = effectiveRecurring?.trimmingCharacters(in: .whitespaces), !rep.isEmpty {
+                throw ProjectStoreError("A repeating task needs a due date. Pick another day, or stop the repeat first.")
+            }
+            if dueDateUpdate.present, effectiveDueDate != row.dueDate {
+                sets.append("due_date = ?"); values.append(SQLValue(effectiveDueDate))
+                if effectiveDueDate == nil && !dueTimeUpdate.present && row.dueTime != nil {
+                    sets.append("due_time = NULL")
+                }
+            }
+            if dueTimeUpdate.present {
+                let nextTime = effectiveDueDate == nil ? nil : dueTimeUpdate.value
+                if nextTime != row.dueTime {
+                    sets.append("due_time = ?"); values.append(SQLValue(nextTime))
+                }
+            }
+            var targetSection = sectionUpdate.present ? sectionUpdate.value : row.section
+            let targetProjectID = projectIDUpdate.present ? projectIDUpdate.value : row.projectID
+            if projectIDUpdate.present, targetProjectID == nil, targetSection == "someday" {
+                targetSection = "this_week"
+            }
+            if let isIdea {
+                targetSection = isIdea ? "someday" : (targetSection == "someday" ? "this_week" : targetSection)
+            }
+            if targetSection != row.section {
+                sets.append("section = ?"); values.append(SQLValue(targetSection))
+            }
+            if projectIDUpdate.present, targetProjectID != row.projectID {
+                sets.append("project_id = ?"); values.append(targetProjectID.map { .int($0) } ?? .null)
+            }
+            if descriptionUpdate.present, descriptionUpdate.value != row.description {
+                sets.append("description = ?"); values.append(SQLValue(descriptionUpdate.value))
+            }
+            if recurringUpdate.present, recurringUpdate.value != row.recurring {
+                sets.append("recurring = ?"); values.append(SQLValue(recurringUpdate.value))
+            }
+            if estimatedMinutesUpdate.present, estimatedMinutesUpdate.value != row.estimatedMinutes {
+                sets.append("estimated_minutes = ?")
+                values.append(estimatedMinutesUpdate.value.map { .int(Int64($0)) } ?? .null)
+            }
+
+            let statusChanges = status != nil && status != row.status
+            guard !sets.isEmpty || statusChanges else { return }
+
+            try change.task(id)
+            if !sets.isEmpty {
+                try connection.run("UPDATE tasks SET \(sets.joined(separator: ", ")), updated_at = datetime('now') WHERE id = ?", values + [.int(id)])
+            }
+            if let status, status != row.status {
+                if status == "done" {
+                    if Self.openStatuses.contains(row.status) {
+                        let children = try database.openSubtasks(connection, of: id)
+                        for child in children { try change.task(child.id) }
+                        let highest = try Self.highestTaskID(connection)
+                        try database.markDone(connection, taskID: id, from: row.status, note: "Completed from Woozy Mail by explicit user action.")
+                        for child in children {
+                            try database.markDone(connection, taskID: child.id, from: child.previousStatus,
+                                                  note: "Completed with its parent #\(id) from Woozy Mail by explicit user action.")
+                        }
+                        try database.rollOver(connection, taskID: id, now: now)
+                        for child in children { try database.rollOver(connection, taskID: child.id, now: now) }
+                        for made in try connection.rows("SELECT id FROM tasks WHERE id > ?", [.int(highest)], { $0.int(0) }) { change.newTask(made, repeat: true) }
+                    } else {
+                        try database.markDone(connection, taskID: id, from: row.status, note: "Marked done from Woozy Mail by explicit user action.")
+                    }
+                } else {
+                    let reopened = row.status == "done" || row.status == "skipped"
+                    try connection.run(
+                        reopened ? "UPDATE tasks SET status = ?, completed_at = NULL, completed_by = NULL, updated_at = datetime('now') WHERE id = ?"
+                            : "UPDATE tasks SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                        [.text(status), .int(id)]
+                    )
+                    try database.writeLog(connection, taskID: id, action: reopened ? "uncompleted" : "status_changed", from: row.status, to: status,
+                                          note: "Set to \(status == "in_progress" ? "doing now" : "to do") from Woozy Mail by explicit user action.")
+                }
+            } else {
+                try database.writeLog(connection, taskID: id, action: "metadata_updated", from: row.status, to: row.status,
+                                      note: "Updated task fields from Woozy Mail by explicit user action.")
+            }
         }.changeID
     }
 
@@ -529,20 +816,33 @@ public final class ProjectStore: @unchecked Sendable {
         return StoreWrite(value: made.value, changeID: made.changeID)
     }
 
-    /// An email's Make task. The project is found by name, ignoring case; with no such project the task is in none.
-    public func addTask(title rawTitle: String, projectName: String?, priority: String, dueDate: String?, dueTime: String?,
-                        description: String?, section: String) throws -> StoreWrite<Int64> {
+    /// An email's Make task or bridge `tasks.add`. The project is found by id or name (ignoring case); with no such project the task is in none.
+    public func addTask(title rawTitle: String, projectID explicitProjectID: Int64? = nil, projectName: String?, priority: String,
+                        dueDate: String?, dueTime: String?, description: String?, section: String,
+                        estimatedMinutes: Int? = nil, recurring: String? = nil) throws -> StoreWrite<Int64> {
         let made = try write { connection, change -> Int64 in
             let title = TodoDatabase.cleanTitle(rawTitle)
             guard !title.isEmpty else { throw ProjectStoreError("A task needs a title.") }
-            var projectID: Int64?
-            if let name = projectName?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+            var projectID: Int64? = explicitProjectID
+            if let pid = projectID {
+                try Self.requireProject(connection, pid)
+            } else if let name = projectName?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
                 projectID = try connection.rows("SELECT id FROM projects WHERE lower(name) = lower(?) ORDER BY id LIMIT 1", [.text(name)]) { $0.int(0) }.first
             }
             let id = try insertTask(connection, change: change, title: title, projectID: projectID, section: section,
-                                    note: "Made from an email in Woozy Mail by explicit user action.")
-            try connection.run("UPDATE tasks SET priority = ?, due_date = ?, due_time = ?, description = ? WHERE id = ?",
-                               [.text(priority), SQLValue(dueDate), SQLValue(dueDate == nil ? nil : dueTime), SQLValue(description), .int(id)])
+                                    note: "Made from Woozy Mail by explicit user action.")
+            try connection.run(
+                "UPDATE tasks SET priority = ?, due_date = ?, due_time = ?, description = ?, estimated_minutes = ?, recurring = ? WHERE id = ?",
+                [
+                    .text(priority),
+                    SQLValue(dueDate),
+                    SQLValue(dueDate == nil ? nil : dueTime),
+                    SQLValue(description),
+                    estimatedMinutes.map { .int(Int64($0)) } ?? .null,
+                    SQLValue(recurring),
+                    .int(id),
+                ]
+            )
             return id
         }
         return StoreWrite(value: made.value, changeID: made.changeID)
@@ -863,7 +1163,8 @@ public final class ProjectStore: @unchecked Sendable {
         try connection.rows("SELECT * FROM \(table) WHERE id = ?", [.int(id)]) { row -> RowImage in
             var image: RowImage = [:]
             for column in 0..<sqlite3_column_count(row.statement) {
-                let name = String(cString: sqlite3_column_name(row.statement, column))
+                guard let rawName = sqlite3_column_name(row.statement, column) else { continue }
+                let name = String(cString: rawName)
                 switch sqlite3_column_type(row.statement, column) {
                 case SQLITE_NULL: image[name] = .null
                 case SQLITE_INTEGER: image[name] = .int(row.int(column))

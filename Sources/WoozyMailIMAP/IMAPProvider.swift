@@ -32,8 +32,8 @@ public struct IMAPProvider: MailProvider {
     static let sentWindow = 150
     static let batchSize = 12
 
-    /// The app's provider: the system trust store, the Keychain password, nothing else.
-    public init(settings: IMAPAccountSettings, passwords: PasswordStore = KeychainPasswordStore()) {
+    /// The app's provider: the system trust store, the platform password store, nothing else.
+    public init(settings: IMAPAccountSettings, passwords: PasswordStore = PlatformPasswordStore()) {
         self.init(settings: settings, passwords: passwords, trust: .system)
     }
 
@@ -412,7 +412,7 @@ public struct IMAPProvider: MailProvider {
         guard let ref = AttachmentRef(token: attachmentID) else { throw MailError("Couldn't find that file.") }
         let folder = files.appendingPathComponent(AttachmentNames.safe(String(ref.location.uid)) + "-" + Self.shortHash(attachmentID), isDirectory: true)
         let file = folder.appendingPathComponent(AttachmentNames.safe(name))
-        if FileManager.default.fileExists(atPath: file.path) { return file }
+        if FileManager.default.fileExists(atPath: file.nativeFilePath) { return file }
         let data: Data = try await mapped("get the file") {
             try await session.perform(userInitiated: true) { client in
                 let info = try await client.open(ref.location.mailbox, readOnly: true)
@@ -443,9 +443,23 @@ public struct IMAPProvider: MailProvider {
         }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try data.write(to: file, options: .atomic)
-            // Marked as downloaded, so opening it goes through Gatekeeper like any file from the internet.
-            try Quarantine.mark(file)
+            let temp = folder.appendingPathComponent(".\(UUID().uuidString).part")
+            defer { try? FileManager.default.removeItem(at: temp) }
+            try data.write(to: temp)
+            // Marked as downloaded before moving into place, so no un-quarantined file ever lands at `file`.
+            try Quarantine.mark(temp)
+            do {
+                try FileManager.default.linkItem(at: temp, to: file)
+            } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: file.nativeFilePath) {
+                return file
+            } catch {
+                if FileManager.default.fileExists(atPath: file.nativeFilePath) { return file }
+                do {
+                    try FileManager.default.moveItem(at: temp, to: file)
+                } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: file.nativeFilePath) {
+                    return file
+                }
+            }
         } catch {
             try? FileManager.default.removeItem(at: file)
             throw MailError("Couldn't save the file: \(error.localizedDescription)")
@@ -640,7 +654,11 @@ public struct IMAPProvider: MailProvider {
         let sentCopy = message.bcc.isEmpty ? bytes : message.bytes(includingBcc: true)
         let stored: String?
         do { stored = try passwords.password(for: settings.email) } catch {
+            #if os(Windows)
+            throw SendFailure.notSent("Couldn't read the password for \(settings.email) from Windows Credential Manager.")
+            #else
             throw SendFailure.notSent("Couldn't read the password for \(settings.email) from the Keychain.")
+            #endif
         }
         guard let stored, !stored.isEmpty else {
             throw SendFailure.notSent("There's no password saved for \(settings.email). Add the account again in Mail Accounts.")

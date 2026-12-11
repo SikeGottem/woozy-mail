@@ -11,7 +11,7 @@ public struct GogCalendarBridge: CalendarBridge {
     let runner: CommandRunning
     let gog: String?
 
-    public init(runner: CommandRunning = ProcessRunner(), gogPath: String? = Tool.find("gog")) {
+    public init(runner: CommandRunning = ProcessRunner(), gogPath: String? = GogCalendarLocator.findGog()) {
         self.runner = runner
         self.gog = gogPath
     }

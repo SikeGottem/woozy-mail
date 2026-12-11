@@ -1,6 +1,10 @@
 // Tests lane queries, no limit on Today, accept, dismiss, complete, undo, add, audit logs and locking on temp DB copies.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import XCTest
 @testable import WoozyTodoCore
 
@@ -119,7 +123,7 @@ final class LaneTests: CopyTestCase {
         TestDB.exec(url, "PRAGMA journal_mode=DELETE")
         XCTAssertEqual(TestDB.scalar(url, "PRAGMA journal_mode"), "delete")
         var other: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(TodoPlatformPaths.nativePath(for: url), &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(other) }
         XCTAssertEqual(sqlite3_exec(other, "BEGIN EXCLUSIVE", nil, nil, nil), SQLITE_OK)
         defer { sqlite3_exec(other, "ROLLBACK", nil, nil, nil) }

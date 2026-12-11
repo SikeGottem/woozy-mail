@@ -17,7 +17,11 @@ public enum GmailAddProblem: Error, LocalizedError, Hashable, Sendable {
 
     public var errorDescription: String? {
         switch self {
+        #if os(Windows)
+        case .gogMissing: "gog isn't installed on this PC, so Gmail can't be added yet."
+        #else
         case .gogMissing: "gog isn't installed on this Mac, so Gmail can't be added yet."
+        #endif
         case .noCredentials: "gog has no Google sign-in key yet, so Gmail can't be added yet."
         case .badAddress: "That doesn't look like an email address."
         case .cancelled: "Stopped. Nothing was added."
@@ -48,7 +52,7 @@ public struct GmailSignIn: Sendable {
     let gogPath: String?
 
     /// `gogPath` nil means gog isn't installed.
-    public init(runner: CommandStreaming = ProcessRunner(), gogPath: String? = Tool.find("gog")) {
+    public init(runner: CommandStreaming = ProcessRunner(), gogPath: String? = GmailAccounts.resolveGogPath()) {
         self.runner = runner
         self.gogPath = gogPath
     }
@@ -126,7 +130,11 @@ public struct GmailSignIn: Sendable {
             return .gog("the browser's answer didn't match this sign-in. Start again.")
         }
         if lower.contains("keyring") && lower.contains("non-interactive") {
+            #if os(Windows)
+            return .gog("gog wants its keyring password, which it can only ask for in PowerShell or Command Prompt. Run the command there instead.")
+            #else
             return .gog("gog wants its keyring password, which it can only ask for in Terminal. Run the command there instead.")
+            #endif
         }
         let lines = (stderr.isEmpty ? stdout : stderr).split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }

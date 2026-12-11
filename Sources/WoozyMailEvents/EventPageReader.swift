@@ -1,5 +1,12 @@
 // Fetches one web page an email links to, on the user's click, checking every address and redirect first, and reads the event it states, its title and its visible words.
+import Dispatch
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if os(Windows)
+import WinSDK
+#endif
 import WoozyMailCore
 
 /// The live event page reader. The link came in an email, so the address and everything the page sends back are treated as
@@ -115,11 +122,15 @@ public struct EventPageReader: EventPageReading {
     /// limit can end partway through a character, so up to three trailing bytes are let go before UTF-8 is given up on.
     static func decode(_ body: Data, charset: String?) -> String {
         if let charset, charset != "utf-8", charset != "utf8" {
+            #if canImport(CoreFoundation) && !os(Windows)
             let encoding = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
             if encoding != kCFStringEncodingInvalidId {
                 let named = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(encoding))
                 if let text = String(data: body, encoding: named) { return text }
             }
+            #else
+            if let text = decodeWithPortableCharset(body, charset: charset) { return text }
+            #endif
         }
         for trim in 0...3 where body.count >= trim {
             if let text = String(data: body.dropLast(trim), encoding: .utf8) { return text }
@@ -127,6 +138,95 @@ public struct EventPageReader: EventPageReading {
         if charset == nil, let text = String(data: body, encoding: .windowsCP1252) { return text }
         return String(decoding: body, as: UTF8.self)
     }
+
+    /// Cross-platform IANA charset decoding used on Windows (and non-CoreFoundation platforms), mapping standard encodings
+    /// to `String.Encoding` and falling back to Win32 `MultiByteToWideChar` code pages on Windows.
+    static func decodeWithPortableCharset(_ body: Data, charset: String) -> String? {
+        let key = charset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let encoding = portableStringEncoding(for: key), let text = String(data: body, encoding: encoding) {
+            return text
+        }
+        #if os(Windows)
+        if let codePage = windowsCodePage(for: key), let text = decodeWithWindowsCodePage(body, codePage: codePage) {
+            return text
+        }
+        #endif
+        return nil
+    }
+
+    static func portableStringEncoding(for charset: String) -> String.Encoding? {
+        switch charset {
+        case "us-ascii", "ascii": return .ascii
+        case "iso-8859-1", "iso_8859-1", "latin1", "latin-1", "l1": return .isoLatin1
+        case "iso-8859-2", "iso_8859-2", "latin2", "latin-2", "l2": return .isoLatin2
+        case "windows-1250", "cp1250": return .windowsCP1250
+        case "windows-1251", "cp1251": return .windowsCP1251
+        case "windows-1252", "cp1252", "x-cp1252": return .windowsCP1252
+        case "windows-1253", "cp1253": return .windowsCP1253
+        case "windows-1254", "cp1254": return .windowsCP1254
+        case "utf-16", "utf16": return .utf16
+        case "utf-16le", "utf16le": return .utf16LittleEndian
+        case "utf-16be", "utf16be": return .utf16BigEndian
+        case "shift_jis", "shift-jis", "sjis", "cp932", "ms_kanji", "x-sjis": return .shiftJIS
+        case "euc-jp", "eucjp": return .japaneseEUC
+        case "iso-2022-jp": return .iso2022JP
+        case "macintosh", "macroman", "x-mac-roman": return .macOSRoman
+        default: return nil
+        }
+    }
+
+    static func windowsCodePage(for charset: String) -> UInt32? {
+        switch charset {
+        case "windows-1250", "cp1250": return 1250
+        case "windows-1251", "cp1251": return 1251
+        case "windows-1252", "cp1252": return 1252
+        case "windows-1253", "cp1253": return 1253
+        case "windows-1254", "cp1254": return 1254
+        case "windows-1255", "cp1255": return 1255
+        case "windows-1256", "cp1256": return 1256
+        case "windows-1257", "cp1257": return 1257
+        case "windows-1258", "cp1258": return 1258
+        case "iso-8859-1", "iso_8859-1", "latin1": return 28591
+        case "iso-8859-2", "iso_8859-2", "latin2": return 28592
+        case "iso-8859-3", "iso_8859-3": return 28593
+        case "iso-8859-4", "iso_8859-4": return 28594
+        case "iso-8859-5", "iso_8859-5": return 28595
+        case "iso-8859-6", "iso_8859-6": return 28596
+        case "iso-8859-7", "iso_8859-7": return 28597
+        case "iso-8859-8", "iso_8859-8": return 28598
+        case "iso-8859-9", "iso_8859-9": return 28599
+        case "iso-8859-15", "iso_8859-15", "latin9": return 28605
+        case "koi8-r": return 20866
+        case "koi8-u": return 21866
+        case "shift_jis", "shift-jis", "sjis", "cp932": return 932
+        case "gb2312", "gbk", "cp936": return 936
+        case "gb18030": return 54936
+        case "euc-kr", "ks_c_5601-1987": return 51949
+        case "big5": return 950
+        case "iso-2022-jp": return 50220
+        case "euc-jp": return 51932
+        case "macintosh", "macroman": return 10000
+        default: return nil
+        }
+    }
+
+    #if os(Windows)
+    private static func decodeWithWindowsCodePage(_ body: Data, codePage: UInt32) -> String? {
+        guard !body.isEmpty else { return "" }
+        return body.withUnsafeBytes { raw -> String? in
+            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return nil }
+            let byteCount = Int32(clamping: raw.count)
+            let needed = MultiByteToWideChar(UINT(codePage), 0, ptr, byteCount, nil, 0)
+            guard needed > 0 else { return nil }
+            var wide = [WCHAR](repeating: 0, count: Int(needed))
+            let written = wide.withUnsafeMutableBufferPointer { buf in
+                MultiByteToWideChar(UINT(codePage), 0, ptr, byteCount, buf.baseAddress, needed)
+            }
+            guard written > 0 else { return nil }
+            return String(decoding: wide.prefix(Int(written)), as: UTF16.self)
+        }
+    }
+    #endif
 }
 
 // MARK: Deadline

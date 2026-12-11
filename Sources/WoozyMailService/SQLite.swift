@@ -1,7 +1,42 @@
 // Thin SQLite3 wrapper for the mail cache: creates the file, WAL journal, busy timeout, bound parameters and BEGIN IMMEDIATE transactions.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import WoozyMailCore
+
+/// Converts file URLs and path strings into native OS paths safe for SQLite and `FileManager` on Windows and macOS.
+enum PortablePath {
+    /// Native filesystem path for `url`. On Windows uses `withUnsafeFileSystemRepresentation` to avoid `URL.path`'s leading `/` before drive letters.
+    static func fileSystemPath(for url: URL) -> String {
+        #if os(Windows)
+        let raw = url.withUnsafeFileSystemRepresentation { ptr -> String in
+            if let ptr { return String(cString: ptr) }
+            return url.path
+        }
+        return normalizeWindowsDrivePath(raw)
+        #else
+        return url.path
+        #endif
+    }
+
+    /// Strips a leading `/` before a Windows drive letter (e.g. `"/C:/Users/..."` -> `"C:/Users/..."`), leaving UNC and POSIX paths untouched.
+    static func normalizeWindowsDrivePath(_ path: String) -> String {
+        let bytes = Array(path.utf8)
+        guard bytes.count >= 3,
+              bytes[0] == UInt8(ascii: "/"),
+              (bytes[1] >= UInt8(ascii: "A") && bytes[1] <= UInt8(ascii: "Z")) ||
+              (bytes[1] >= UInt8(ascii: "a") && bytes[1] <= UInt8(ascii: "z")),
+              bytes[2] == UInt8(ascii: ":"),
+              bytes.count == 3 || bytes[3] == UInt8(ascii: "/") || bytes[3] == UInt8(ascii: "\\")
+        else {
+            return path
+        }
+        return String(path.dropFirst())
+    }
+}
 
 enum SQLValue {
     case null
@@ -28,22 +63,35 @@ struct SQLRow {
 
 final class SQLiteConnection {
     private static let maxCachedStatements = 64
+    private static let sqliteTransient = unsafeBitCast(OpaquePointer(bitPattern: -1), to: sqlite3_destructor_type.self)
+    static var supportsFTS5: Bool { sqlite3_compileoption_used("ENABLE_FTS5") != 0 }
 
     private var handle: OpaquePointer?
     private var statementCache: [String: OpaquePointer] = [:]
     private var cacheOrder: [String] = []
     private var inTransaction = false
 
+    /// Opens (creating when missing) the database at `url`, using the platform's native filesystem path.
+    convenience init(url: URL, busyTimeoutMilliseconds: Int32 = 3000) throws {
+        try self.init(path: PortablePath.fileSystemPath(for: url), busyTimeoutMilliseconds: busyTimeoutMilliseconds)
+    }
+
     /// Opens (creating when missing) the database at `path`. Pass ":memory:" for a throwaway store.
     init(path: String, busyTimeoutMilliseconds: Int32 = 3000) throws {
-        if path != ":memory:" {
-            let folder = URL(fileURLWithPath: path).deletingLastPathComponent()
+        let openPath: String
+        #if os(Windows)
+        openPath = path == ":memory:" || path.isEmpty ? path : PortablePath.normalizeWindowsDrivePath(path)
+        #else
+        openPath = path
+        #endif
+        if openPath != ":memory:", !openPath.isEmpty {
+            let folder = URL(fileURLWithPath: openPath).deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        let code = sqlite3_open_v2(path, &handle, flags, nil)
+        let code = sqlite3_open_v2(openPath, &handle, flags, nil)
         guard code == SQLITE_OK, handle != nil else {
-            let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "code \(code)"
+            let message = handle.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "code \(code)"
             sqlite3_close_v2(handle)
             handle = nil
             throw MailError("Could not open the mail cache: \(message)")
@@ -51,7 +99,7 @@ final class SQLiteConnection {
         sqlite3_extended_result_codes(handle, 1)
         do {
             try execute("PRAGMA busy_timeout=\(busyTimeoutMilliseconds)")
-            if path != ":memory:" { try execute("PRAGMA journal_mode=WAL") }
+            if openPath != ":memory:", !openPath.isEmpty { try execute("PRAGMA journal_mode=WAL") }
             try execute("PRAGMA synchronous=NORMAL")
             try execute("PRAGMA temp_store=MEMORY")
             try execute("PRAGMA cache_size=-8000")
@@ -136,7 +184,6 @@ final class SQLiteConnection {
             }
             statement = compiled
         }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for (offset, value) in values.enumerated() {
             let index = Int32(offset + 1)
             let bound: Int32
@@ -144,7 +191,7 @@ final class SQLiteConnection {
             case .null: bound = sqlite3_bind_null(statement, index)
             case .int(let number): bound = sqlite3_bind_int64(statement, index, number)
             case .double(let number): bound = sqlite3_bind_double(statement, index, number)
-            case .text(let string): bound = sqlite3_bind_text(statement, index, string, -1, transient)
+            case .text(let string): bound = sqlite3_bind_text(statement, index, string, -1, Self.sqliteTransient)
             }
             guard bound == SQLITE_OK else {
                 sqlite3_finalize(statement)
@@ -180,7 +227,7 @@ final class SQLiteConnection {
     private func failure(_ code: Int32) -> MailError {
         let primary = code & 0xff
         if primary == SQLITE_BUSY || primary == SQLITE_LOCKED { return MailError("The mail cache is busy.") }
-        let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "code \(code)"
+        let message = handle.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "code \(code)"
         return MailError("Mail cache error: \(message)")
     }
 }

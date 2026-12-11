@@ -1,6 +1,7 @@
 // Writes Make task results to Woozy Todo by running its engine (woozyctl add-task / complete-task) with an argument array, and reads its project names.
 import Foundation
 import WoozyMailCore
+import WoozyTodoCore
 
 /// Woozy Todo through `woozyctl`, the same engine its panel and every Claude session use. Never touches its database directly.
 public struct WoozyTodoBridge: TodoBridge {
@@ -18,7 +19,7 @@ public struct WoozyTodoBridge: TodoBridge {
     let readLimiter: WoozyTodoConcurrencyLimiter
 
     public init(runner: CommandRunning = ProcessRunner(), environment: [String: String] = [:], woozyctlPath: String? = nil,
-                python: String = "/usr/bin/python3", now: @escaping @Sendable () -> Date = { Date() }) {
+                python: String = EngineCommands.defaultPython(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.runner = runner
         self.environment = environment
         self.woozyctl = woozyctlPath ?? Self.defaultWoozyctl()
@@ -30,21 +31,30 @@ public struct WoozyTodoBridge: TodoBridge {
 
     /// WOOZY_TODO_ENGINE names the engine folder; otherwise the checkout Woozy Todo's own panel and launch agent use.
     public static func defaultWoozyctl(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
-        if let folder = environment["WOOZY_TODO_ENGINE"], !folder.isEmpty {
-            return ((folder as NSString).expandingTildeInPath as NSString).appendingPathComponent("woozyctl")
+        if let folder = TodoPlatformPaths.environmentValue("WOOZY_TODO_ENGINE", in: environment), !folder.isEmpty {
+            return TodoPlatformPaths.joining(TodoPlatformPaths.expandTilde(folder), "woozyctl")
         }
-        return NSHomeDirectory() + "/Developer/woozy-todo/engine/woozyctl"
+        return TodoPlatformPaths.joining(TodoPlatformPaths.homeDirectory(environment: environment), "Developer", "woozy-todo", "engine", "woozyctl")
     }
 
     /// Read-only: the engine is there and `list-tasks` answers.
     public func isAvailable() async -> Bool {
+        #if os(Windows)
+        var woozyIsDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: woozyctl, isDirectory: &woozyIsDir), !woozyIsDir.boolValue else { return false }
+        if python.contains("\\") || python.contains("/") {
+            var pyIsDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: python, isDirectory: &pyIsDir), !pyIsDir.boolValue else { return false }
+        }
+        #else
         guard FileManager.default.fileExists(atPath: woozyctl), FileManager.default.isExecutableFile(atPath: python) else { return false }
+        #endif
         return (try? await call(["list-tasks"], timeout: 20)) != nil
     }
 
     public func addTask(_ task: NewTask) async throws -> CreatedTask {
         let result = try await call(Self.addTaskArguments(task, today: LocalTime.dayString(now())), timeout: 60)
-        guard let row = result["task"] as? [String: Any], let id = (row["id"] as? NSNumber)?.intValue else {
+        guard let row = result["task"] as? [String: Any], let id = Self.int(row["id"]) else {
             throw MailError("Woozy Todo saved nothing it could report back. Check the panel before trying again.")
         }
         return CreatedTask(id: id, title: row["title"] as? String ?? task.title, changeID: result["change_id"] as? String)
@@ -169,9 +179,9 @@ final class StateFileCache: @unchecked Sendable {
             lock.withLock { cached = nil }
             throw MailError("Woozy Todo's list wasn't found. Open Woozy Todo once so it writes it.")
         }
-        let size = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+        let size = TodoPlatformPaths.fileSize(in: attrs) ?? -1
         let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
-        let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        let inode = TodoPlatformPaths.fileIndex(atPath: path) ?? (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
         if let hit: TodoDay = lock.withLock({
             guard let entry = cached,
                   entry.path == path,

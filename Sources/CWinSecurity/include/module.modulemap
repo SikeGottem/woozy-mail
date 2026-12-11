@@ -1,0 +1,4 @@
+module CWinSecurity {
+    header "CWinSecurity.h"
+    export *
+}

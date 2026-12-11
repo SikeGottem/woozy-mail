@@ -1,6 +1,13 @@
 // Thin SQLite3 wrapper: one connection per call, busy timeout, bound parameters, BEGIN IMMEDIATE transactions, and the WAL read fallback core.connect_read uses.
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
+#if os(Windows)
+import WinSDK
+#endif
 
 public enum TodoError: LocalizedError, Equatable {
     case unavailable
@@ -57,11 +64,19 @@ struct SQLRow {
 }
 
 final class SQLiteConnection {
+    #if os(Windows)
+    private struct FileIdentity: Hashable {
+        let path: String
+        let volumeSerial: UInt32
+        let fileIndex: UInt64
+    }
+    #else
     private struct FileIdentity: Hashable {
         let path: String
         let dev: dev_t
         let ino: ino_t
     }
+    #endif
 
     private struct SchemaCacheKey: Hashable {
         let file: FileIdentity
@@ -117,11 +132,12 @@ final class SQLiteConnection {
 
     init(url: URL, readOnly: Bool, busyTimeoutMilliseconds: Int32 = 3000) throws {
         self.busyTimeoutMilliseconds = busyTimeoutMilliseconds
-        guard FileManager.default.fileExists(atPath: url.path) else { throw TodoError.unavailable }
+        let nativePath = TodoPlatformPaths.nativePath(for: url)
+        guard FileManager.default.fileExists(atPath: nativePath) else { throw TodoError.unavailable }
         let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX
-        let identity = Self.fileIdentity(for: url.path)
+        let identity = Self.fileIdentity(for: nativePath)
         do {
-            try open(url.path, flags: flags, readOnly: readOnly, identity: identity, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
+            try open(nativePath, flags: flags, readOnly: readOnly, identity: identity, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
         } catch {
             // SQLite can't open a WAL database read-only once its last connection has removed -wal and -shm, and nothing else
             // would ever make the read work again. With no WAL the main file is complete, so immutable is accurate.
@@ -169,14 +185,35 @@ final class SQLiteConnection {
     }
 
     private static func fileIdentity(for path: String) -> FileIdentity? {
+        #if os(Windows)
+        let created: HANDLE? = path.withCString(encodedAs: UTF16.self) { wide in
+            CreateFileW(
+                wide,
+                DWORD(FILE_READ_ATTRIBUTES),
+                DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                nil,
+                DWORD(OPEN_EXISTING),
+                DWORD(FILE_FLAG_BACKUP_SEMANTICS),
+                nil
+            )
+        }
+        guard let handle = created, handle != INVALID_HANDLE_VALUE else { return nil }
+        defer { _ = CloseHandle(handle) }
+        var info = BY_HANDLE_FILE_INFORMATION()
+        guard GetFileInformationByHandle(handle, &info) else { return nil }
+        let index = (UInt64(info.nFileIndexHigh) << 32) | UInt64(info.nFileIndexLow)
+        return FileIdentity(path: path.lowercased(), volumeSerial: info.dwVolumeSerialNumber, fileIndex: index)
+        #else
         var info = stat()
         guard stat(path, &info) == 0 else { return nil }
         return FileIdentity(path: path, dev: info.st_dev, ino: info.st_ino)
+        #endif
     }
 
     private static func walIsMissingOrEmpty(_ url: URL) -> Bool {
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path + "-wal"))?[.size] as? NSNumber
-        return (size?.int64Value ?? 0) == 0
+        let walPath = TodoPlatformPaths.nativePath(for: url) + "-wal"
+        let size = TodoPlatformPaths.fileSize(atPath: walPath) ?? 0
+        return size == 0
     }
 
     deinit {
@@ -267,7 +304,7 @@ final class SQLiteConnection {
             }
             statement = compiled
         }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let transient = unsafeBitCast(OpaquePointer(bitPattern: -1), to: sqlite3_destructor_type.self)
         for (offset, value) in values.enumerated() {
             let index = Int32(offset + 1)
             let bound: Int32

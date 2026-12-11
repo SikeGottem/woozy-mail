@@ -1,7 +1,15 @@
 // Tests for Wave 1 WoozyTodoCore performance & stability fixes (TP-01, TP-05, TP-06, TP-07, TP-08, TP-11).
+#if canImport(Darwin)
 import Darwin
+#elseif os(Windows)
+import WinSDK
+#endif
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import XCTest
 @testable import WoozyTodoCore
 
@@ -22,7 +30,7 @@ final class Wave1PerformanceTests: XCTestCase {
 
     private func rawExec(_ sql: String) {
         var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open_v2(TodoPlatformPaths.nativePath(for: dbURL), &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(db)))
     }
@@ -297,6 +305,7 @@ final class Wave1PerformanceTests: XCTestCase {
 
     // MARK: - TP-11: EngineCommands timeout kills stubborn child + grandchild cleanly
 
+    #if !os(Windows)
     func testEngineCommandsTimeoutTerminatesStubbornChildAndGrandchild() async throws {
         let pidsFile = folder.appendingPathComponent("pids.json")
         let script = folder.appendingPathComponent("stubborn-woozyctl")
@@ -339,4 +348,5 @@ final class Wave1PerformanceTests: XCTestCase {
             XCTFail("Expected stubborn script to record its PIDs before timing out")
         }
     }
+    #endif
 }

@@ -1,0 +1,42 @@
+{
+  "name": "woozy-mail-windows",
+  "version": "0.10.0",
+  "private": true,
+  "description": "Woozy Mail for Windows — keyboard-first calm mail, calendar, and tasks desktop app",
+  "author": "Woozy Mail",
+  "license": "UNLICENSED",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --target=node20 --external:electron --outdir=dist-electron --sourcemap",
+    "build": "npm run build:renderer && npm run build:electron",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.app.json",
+    "test": "vitest run",
+    "verify:package-inputs": "node electron/checkPackageInputs.mjs --require-bridge",
+    "verify:icons": "node electron/checkPackageInputs.mjs",
+    "package:win": "npm run build && npm run verify:package-inputs && electron-builder --win --publish never",
+    "package:dir": "npm run build && npm run verify:package-inputs && electron-builder --win --dir --publish never",
+    "start:electron": "npm run build:electron && node electron/launchElectron.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "vitest": "^3.0.5"
+  }
+}
