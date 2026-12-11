@@ -1,6 +1,25 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.9.0
+
+A major visuals and customization overhaul across Settings › Appearance and the entire app.
+
+### Six New Handcrafted Themes (15 Total)
+- **Matcha:** Frosted rice-paper glass over a soft sage wash with forest green ink (and deep cypress glass in dark mode).
+- **Nordic:** Crisp Scandinavian frost glass over glacial mist with steel-blue accents (and quiet fjord twilight in dark mode).
+- **Sakura:** Frosted blossom glass over rose-quartz petals with deep plum ink and berry-rose accents.
+- **Dusk:** Luminous twilight glass over coral and lavender with sunset-coral accents (and midnight violet in dark mode).
+- **Parchment:** Eye-strain-free warm book-cream paper and deep teal accents in light mode, paired with a solarized ocean-teal inkwell in dark mode.
+- **Midnight:** Pitch-deep OLED obsidian surfaces with a subtle cobalt aurora glow and crisp smoked-silver glass sheets (always dark).
+
+### Redesigned Appearance Settings & Craft Controls
+- **Live Interactive Preview:** A real-time mini workspace at the top of Settings › Appearance that immediately reflects your active theme, accent, custom colours, surface, selection style, shadows, dividers, font, text size, and corners, alongside a live 8-dot palette ribbon.
+- **One-Click Aesthetic Moods:** Five curated starting presets (*Clean Studio*, *Botanical Glass*, *Arctic Frost*, *Warm Reading*, *Midnight OLED*) that pair a theme with matching surface, selection, shadow depth, corner, and typography choices.
+- **Theme Category Filters & Richer Tiles:** Browse all 15 themes by *All*, *Glass & Glow*, *Editorial & Print*, and *Clean & Dark* with active checkmark badges, dark-only moon badges, dot accents, and hover lift.
+- **Curated Accent Swatch Palette & Hex Tags:** Pick from 10 tactile accent swatches alongside the macOS colour wheel with live hex readouts across both global accent and per-theme custom colour pickers.
+- **Four New Look & Craft Controls:** Fine-tune **Surface** (*Solid paper*, *Frosted glass*, *Crisp ruled*), **Selection** (*Soft fill*, *Accent bar*, *Inverted block*), **Depth** (*Flat*, *Soft shadows*, *Deep shadows*), and **List dividers** (*Hairlines between rows*, *No dividers*) on top of any theme — all mathematically verified to hold WCAG 4.5:1 text contrast.
+
 ## 0.8.6
 
 - **Tighter Project sheets & smoother Compose/Reading motion.** Fixed the New/Edit Project sheet so it hugs its real height instead of stretching into blank whitespace; added smooth hover highlights and spring choreography to Compose recipient suggestions, Cc/Bcc rows, attachments, and folded email thread expansion; and updated email switching to respect Reduce Motion.

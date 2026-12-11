@@ -78,7 +78,7 @@ private func waitFor(_ condition: () -> Bool) async -> Bool {
         #expect(Set(keys.map(\.page)).isSubset(of: Set(SettingsPage.allCases)))
         #expect(!keys.contains { $0.page == .shortcuts })
         // Appearance holds only the Look: the theme, accent and Home's picture are kept elsewhere and never reset with it.
-        #expect(keys.filter { $0.page == .appearance } == [.appearance, .font, .textSize, .corners, .increaseContrast])
+        #expect(keys.filter { $0.page == .appearance } == [.appearance, .font, .textSize, .corners, .surface, .selection, .depth, .dividers, .increaseContrast])
     }
 
     @Test func aChoiceIsKeptAndReadBackByTheNextLaunch() {

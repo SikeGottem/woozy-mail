@@ -319,12 +319,67 @@ enum LookCorners: String, PreferenceChoice, Sendable {
     }
 }
 
+/// How sheets and cards feel: the theme's own, solid opaque paper, frosted glass over an ambient wash, or crisp ruled hairlines.
+enum LookSurface: String, PreferenceChoice, Sendable {
+    case theme, solid, glass, ruled
+    var title: String {
+        switch self {
+        case .theme: "The theme's own"
+        case .solid: "Solid paper"
+        case .glass: "Frosted glass"
+        case .ruled: "Crisp ruled"
+        }
+    }
+}
+
+/// How the active row in lists is marked: the theme's own, a soft raised fill, a leading accent bar, or a bold inverted block.
+enum LookSelection: String, PreferenceChoice, Sendable {
+    case theme, wash, bar, inverted
+    var title: String {
+        switch self {
+        case .theme: "The theme's own"
+        case .wash: "Soft fill"
+        case .bar: "Accent bar"
+        case .inverted: "Inverted block"
+        }
+    }
+}
+
+/// Shadow depth across sheets, cards and floating menus: the theme's own, flat, gentle soft shadows, or deep elevated shadows.
+enum LookDepth: String, PreferenceChoice, Sendable {
+    case theme, flat, soft, elevated
+    var title: String {
+        switch self {
+        case .theme: "The theme's own"
+        case .flat: "Flat"
+        case .soft: "Soft shadows"
+        case .elevated: "Deep shadows"
+        }
+    }
+}
+
+/// Hairline dividers between rows in the mail list: the theme's own, always shown, or hidden.
+enum LookDividers: String, PreferenceChoice, Sendable {
+    case theme, shown, hidden
+    var title: String {
+        switch self {
+        case .theme: "The theme's own"
+        case .shown: "Hairlines between rows"
+        case .hidden: "No dividers"
+        }
+    }
+}
+
 /// The Look choices as one value, for the environment the ink is made in.
 struct LookChoices: Equatable, Sendable {
     var appearance: LookAppearance = .system
     var font: LookFont = .theme
     var textSize: LookTextSize = .standard
     var corners: LookCorners = .theme
+    var surface: LookSurface = .theme
+    var selection: LookSelection = .theme
+    var depth: LookDepth = .theme
+    var dividers: LookDividers = .theme
     var increaseContrast = false
 
     /// Every default: each theme as it is drawn.
@@ -395,6 +450,10 @@ final class Preferences {
         case font = "prefs.look.font"
         case textSize = "prefs.look.textSize"
         case corners = "prefs.look.corners"
+        case surface = "prefs.look.surface"
+        case selection = "prefs.look.selection"
+        case depth = "prefs.look.depth"
+        case dividers = "prefs.look.dividers"
         case increaseContrast = "prefs.look.increaseContrast"
 
         var page: SettingsPage {
@@ -410,7 +469,7 @@ final class Preferences {
             case .draftsAhead, .draftWriter: .writing
             case .weekStart, .calendarOpensOn, .eventLength, .newEventHour, .dayStartsHour, .showsWeekends, .newEventCalendar, .secondTimeZone: .calendar
             case .tasksOpenOn, .treeDirection, .tableSort: .tasks
-            case .appearance, .font, .textSize, .corners, .increaseContrast: .appearance
+            case .appearance, .font, .textSize, .corners, .surface, .selection, .depth, .dividers, .increaseContrast: .appearance
             }
         }
 
@@ -461,6 +520,10 @@ final class Preferences {
             case .font: LookFont.theme.preference
             case .textSize: LookTextSize.standard.preference
             case .corners: LookCorners.theme.preference
+            case .surface: LookSurface.theme.preference
+            case .selection: LookSelection.theme.preference
+            case .depth: LookDepth.theme.preference
+            case .dividers: LookDividers.theme.preference
             case .increaseContrast: false.preference
             }
         }
@@ -596,6 +659,10 @@ final class Preferences {
         case .font: access(keyPath: \.font)
         case .textSize: access(keyPath: \.textSize)
         case .corners: access(keyPath: \.corners)
+        case .surface: access(keyPath: \.surface)
+        case .selection: access(keyPath: \.selection)
+        case .depth: access(keyPath: \.depth)
+        case .dividers: access(keyPath: \.dividers)
         case .increaseContrast: access(keyPath: \.increaseContrast)
         }
     }
@@ -652,6 +719,10 @@ final class Preferences {
         case .font: withMutation(keyPath: \.font, body)
         case .textSize: withMutation(keyPath: \.textSize, body)
         case .corners: withMutation(keyPath: \.corners, body)
+        case .surface: withMutation(keyPath: \.surface, body)
+        case .selection: withMutation(keyPath: \.selection, body)
+        case .depth: withMutation(keyPath: \.depth, body)
+        case .dividers: withMutation(keyPath: \.dividers, body)
         case .increaseContrast: withMutation(keyPath: \.increaseContrast, body)
         }
     }
@@ -754,20 +825,32 @@ final class Preferences {
     var font: LookFont { get { value(.font) } set { set(.font, newValue) } }
     var textSize: LookTextSize { get { value(.textSize) } set { set(.textSize, newValue) } }
     var corners: LookCorners { get { value(.corners) } set { set(.corners, newValue) } }
+    var surface: LookSurface { get { value(.surface) } set { set(.surface, newValue) } }
+    var selection: LookSelection { get { value(.selection) } set { set(.selection, newValue) } }
+    var depth: LookDepth { get { value(.depth) } set { set(.depth, newValue) } }
+    var dividers: LookDividers { get { value(.dividers) } set { set(.dividers, newValue) } }
     /// Firmer edges and darker notes, as the Mac's Increase Contrast does, for this app only.
     var increaseContrast: Bool { get { value(.increaseContrast) } set { set(.increaseContrast, newValue) } }
 
     /// The Look as one value, for the environment the ink is made in.
     var look: LookChoices {
-        LookChoices(appearance: appearance, font: font, textSize: textSize, corners: corners, increaseContrast: increaseContrast)
+        LookChoices(
+            appearance: appearance, font: font, textSize: textSize, corners: corners,
+            surface: surface, selection: selection, depth: depth, dividers: dividers,
+            increaseContrast: increaseContrast
+        )
     }
 
-    /// `WOOZY_MAIL_LOOK=serif,large,square,dark,contrast`: pictures wearing Look choices, by their kept names. "system" is the font.
+    /// `WOOZY_MAIL_LOOK=serif,large,square,dark,contrast,glass,bar,elevated,shown`: pictures wearing Look choices, by their kept names. "system" is the font.
     func wearLook(_ words: String?) {
         for word in (words ?? "").split(separator: ",").map({ String($0).trimmingCharacters(in: .whitespaces) }) {
             if let font = LookFont(rawValue: word) { self.font = font }
             if let size = LookTextSize(rawValue: word) { textSize = size }
             if let corners = LookCorners(rawValue: word) { self.corners = corners }
+            if let surface = LookSurface(rawValue: word) { self.surface = surface }
+            if let selection = LookSelection(rawValue: word) { self.selection = selection }
+            if let depth = LookDepth(rawValue: word) { self.depth = depth }
+            if let dividers = LookDividers(rawValue: word) { self.dividers = dividers }
             if let appearance = LookAppearance(rawValue: word), appearance != .system { self.appearance = appearance }
             if word == "contrast" { increaseContrast = true }
         }

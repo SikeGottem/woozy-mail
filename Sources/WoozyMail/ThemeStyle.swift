@@ -306,7 +306,13 @@ struct RowSurface: ViewModifier {
             content.background(alignment: .leading) {
                 ZStack(alignment: .leading) {
                     shape.fill(open ? ink.selection : (marked ? ink.wash : (hovering ? ink.hover : .clear)))
-                    if open { Rectangle().fill(ink.primary).frame(width: 2) }
+                    if open {
+                        if ink.radius.compact > 0 {
+                            Capsule().fill(ink.choiceMark).frame(width: 2.5).padding(.vertical, 3)
+                        } else {
+                            Rectangle().fill(ink.choiceMark).frame(width: 2)
+                        }
+                    }
                 }
             }
         }

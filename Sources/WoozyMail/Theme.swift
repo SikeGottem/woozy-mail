@@ -2,6 +2,21 @@
 import AppKit
 import SwiftUI
 
+/// Broad visual families for filtering themes in Appearance settings.
+enum ThemeCategory: String, CaseIterable, Identifiable, Sendable {
+    case glass, editorial, minimal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .glass: "Glass & Glow"
+        case .editorial: "Editorial & Print"
+        case .minimal: "Clean & Dark"
+        }
+    }
+}
+
 /// One look for the whole app. A theme changes colours, the window's ground, corner radii, shadows and the type face; it never
 /// changes layout, words or behaviour. Adding one is one file with one `static let` value, plus a line in `Theme.all`.
 struct Theme: Identifiable, Sendable {
@@ -15,21 +30,35 @@ struct Theme: Identifiable, Sendable {
     let font: ThemeFont?
     /// True for a theme that is dark whatever the system says; otherwise light and dark follow the system.
     var alwaysDark = false
+    /// Broad visual family shown as filter pills in Appearance settings.
+    var category: ThemeCategory
     /// Builds every colour and token for one appearance. `face` is the type face as it resolved on this Mac.
     let makeInk: @Sendable (_ dark: Bool, _ increaseContrast: Bool, _ face: TypeFace) -> MailInk
 
     init(id: String, name: String, summary: String, font: ThemeFont?, alwaysDark: Bool = false,
+         category: ThemeCategory? = nil,
          makeInk: @escaping @Sendable (_ dark: Bool, _ increaseContrast: Bool, _ face: TypeFace) -> MailInk) {
         self.id = id
         self.name = name
         self.summary = summary
         self.font = font
         self.alwaysDark = alwaysDark
+        self.category = category ?? Self.defaultCategory(id: id, alwaysDark: alwaysDark)
         self.makeInk = makeInk
     }
 
+    private static func defaultCategory(id: String, alwaysDark: Bool) -> ThemeCategory {
+        if ["bento", "amber-glass", "matcha", "nordic", "sakura", "dusk"].contains(id) { return .glass }
+        if ["noir", "editorial", "riso", "neubrutal", "parchment"].contains(id) { return .editorial }
+        if alwaysDark { return .minimal }
+        return .minimal
+    }
+
     /// Every theme, in the order Settings shows them. Classic first: it is the default.
-    static let all: [Theme] = [.classic, .bento, .graphite, .amberGlass, .noir, .editorial, .riso, .terminal, .neubrutal]
+    static let all: [Theme] = [
+        .classic, .bento, .graphite, .amberGlass, .noir, .editorial, .riso, .terminal, .neubrutal,
+        .matcha, .nordic, .sakura, .dusk, .parchment, .midnight,
+    ]
 
     static func named(_ id: String?) -> Theme { all.first { $0.id == id } ?? .classic }
 
@@ -222,23 +251,26 @@ struct ThemeWindowAppearance: NSViewRepresentable {
 
 /// A Look row a theme can decide for itself.
 enum LookPart: Sendable {
-    case appearance, corners
+    case appearance, corners, surface, selection
 }
 
 extension MailInk {
     /// True when this ink's theme decides a part itself: a theme that is always dark, or one that draws its own square shapes
-    /// (dots, switches and marks square whatever the radii, so other corners would only half apply). Settings shows that row
-    /// as the theme's, and `wearing` leaves it alone, so the row and what is drawn always agree.
+    /// (dots, switches and marks square whatever the radii, so other corners would only half apply), or printed/loud blocks
+    /// whose surface and selection are structural. Settings shows that row as the theme's, and `wearing` leaves it alone, so
+    /// the row and what is drawn always agree.
     func fixes(_ part: LookPart) -> Bool {
         switch part {
         case .appearance: Theme.named(themeID).alwaysDark
         case .corners: style.squareShapes
+        case .surface: style.flood != nil || style.loud != nil
+        case .selection: style.flood != nil || style.loud != nil
         }
     }
 
     /// This ink with Settings' Look laid over it: another face for every role, every size scaled (drawn and measured alike),
-    /// other corners where the theme doesn't fix them. The standard Look returns it unchanged. Light or dark and contrast are
-    /// chosen before the ink is made (`Inked`).
+    /// other corners, surface treatment, row selection, elevation depth and list dividers where the theme doesn't fix them.
+    /// The standard Look returns it unchanged. Light or dark and contrast are chosen before the ink is made (`Inked`).
     func wearing(_ look: LookChoices) -> MailInk {
         guard look != .standard else { return self }
         var ink = self
@@ -250,6 +282,115 @@ extension MailInk {
         }
         ink.face.sizeScale = CGFloat(look.textSize.scale)
         if !fixes(.corners), let radius = look.corners.radius { ink.radius = radius }
+
+        // Surface treatment: solid opaque paper, frosted glass over a subtle ambient wash, or crisp architectural rules.
+        if !fixes(.surface) {
+            switch look.surface {
+            case .theme:
+                break
+            case .solid:
+                ink.sheet.glass = nil
+                if case .wash(let base, _) = ink.ground { ink.ground = .flat(base) }
+                ink.style.cards = .filled
+            case .glass:
+                ink.style.cards = .filled
+                if !ink.increaseContrast, ink.sheet.glass == nil {
+                    let base = Contrast.RGBA(ink.ground.base).over(.init(1, 1, 1))
+                    let accent = Contrast.RGBA(ink.accent).over(base)
+                    // Keep the glow luminous in light mode (never darker than `base`) and deep in dark mode so
+                    // every word colour that already reads on `base` keeps >= 4.5:1 across the frosted wash.
+                    let mix = ink.isDark ? 0.10 : 0.06
+                    let lift: Double = ink.isDark ? -0.01 : 0.025
+                    let tintA = Contrast.RGBA(
+                        min(1, max(0, base.r + (accent.r - base.r) * mix + lift)),
+                        min(1, max(0, base.g + (accent.g - base.g) * mix + lift)),
+                        min(1, max(0, base.b + (accent.b - base.b) * mix + lift))
+                    )
+                    let tintB = Contrast.RGBA(
+                        min(1, max(0, base.r + (ink.isDark ? 0.015 : 0.02))),
+                        min(1, max(0, base.g + (ink.isDark ? 0.010 : 0.02))),
+                        min(1, max(0, base.b + (ink.isDark ? 0.025 : 0.03)))
+                    )
+                    if case .flat = ink.ground {
+                        ink.ground = .wash(base: ink.ground.base, stops: [
+                            WashStop(color: tintA.color, center: .topLeading, size: CGSize(width: 0.85, height: 0.7)),
+                            WashStop(color: tintB.color, center: .bottomTrailing, size: CGSize(width: 0.8, height: 0.7)),
+                        ])
+                    }
+                    ink.sheet.glass = ink.paper.opacity(ink.isDark ? 0.72 : 0.68)
+                    ink.sheet.edge = ink.isDark ? .white.opacity(0.14) : .white.opacity(0.84)
+                    ink.sheet.edgeWidth = 0.8
+                }
+            case .ruled:
+                ink.sheet.glass = nil
+                if case .wash(let base, _) = ink.ground { ink.ground = .flat(base) }
+                ink.style.cards = .ruled
+                ink.sheet.shadows = []
+                ink.objectShadows = []
+            }
+        }
+
+        // Row and chip selection style.
+        if !fixes(.selection) {
+            switch look.selection {
+            case .theme:
+                break
+            case .wash:
+                ink.style.selection = .wash
+                ink.style.knockout = false
+            case .bar:
+                ink.style.selection = .bar
+                ink.style.knockout = false
+            case .inverted:
+                ink.style.selection = .inverted
+                ink.style.knockout = true
+            }
+        }
+
+        // Shadow depth across sheets, rows, floating cards and modals.
+        switch look.depth {
+        case .theme:
+            break
+        case .flat:
+            ink.sheet.shadows = []
+            ink.objectShadows = []
+            ink.style.hardShadow = nil
+            ink.floatingShadows = [ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.32 : 0.08), radius: 6, y: 2)]
+            ink.modalShadows = [ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.42 : 0.12), radius: 12, y: 4)]
+        case .soft:
+            ink.style.hardShadow = nil
+            ink.sheet.shadows = [ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.30 : 0.07), radius: 14, y: 5)]
+            ink.objectShadows = [ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.32 : 0.08), radius: 6, y: 2)]
+            ink.floatingShadows = [
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.48 : 0.14), radius: 18, y: 7),
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.24 : 0.05), radius: 2, y: 1),
+            ]
+            ink.modalShadows = [
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.56 : 0.20), radius: 28, y: 14),
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.26 : 0.05), radius: 3, y: 2),
+            ]
+        case .elevated:
+            ink.style.hardShadow = nil
+            ink.sheet.shadows = [ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.48 : 0.13), radius: 28, y: 14)]
+            ink.objectShadows = [ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.52 : 0.16), radius: 12, y: 6)]
+            ink.floatingShadows = [
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.24 : 0.05), radius: 2, y: 2),
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.58 : 0.18), radius: 20, y: 14, inset: 8),
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.52 : 0.18), radius: 34, y: 28, inset: 22),
+            ]
+            ink.modalShadows = [
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.68 : 0.26), radius: 38, y: 20),
+                ShadowLayer(color: ink.shadow.opacity(ink.isDark ? 0.36 : 0.09), radius: 6, y: 3),
+            ]
+        }
+
+        // Hairlines between mail list rows.
+        switch look.dividers {
+        case .theme: break
+        case .shown: ink.style.rowRules = true
+        case .hidden: ink.style.rowRules = false
+        }
+
         return ink
     }
 }

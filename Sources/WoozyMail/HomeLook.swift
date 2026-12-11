@@ -143,6 +143,24 @@ struct HomeLook: Equatable {
         case Theme.amberGlass.id:
             // A warm umber.
             tone = light ? hex(0x5A3A24) : hex(0x3E2818)
+        case Theme.matcha.id:
+            // Deep forest matcha.
+            tone = light ? hex(0x234430) : hex(0x183022)
+        case Theme.nordic.id:
+            // Deep arctic fjord slate.
+            tone = light ? hex(0x213954) : hex(0x16273B)
+        case Theme.sakura.id:
+            // Velvety plum-berry.
+            tone = light ? hex(0x522139) : hex(0x381628)
+        case Theme.dusk.id:
+            // Rich twilight indigo.
+            tone = light ? hex(0x342554) : hex(0x23193B)
+        case Theme.parchment.id:
+            // Deep inkwell teal.
+            tone = light ? hex(0x163B42) : hex(0x102C33)
+        case Theme.midnight.id:
+            // Pitch obsidian-cobalt.
+            tone = hex(0x142038)
         default:
             // Classic: a deep ink navy from its accent's hue.
             let (h, s, _) = hsl(RGBA(ink.accent))

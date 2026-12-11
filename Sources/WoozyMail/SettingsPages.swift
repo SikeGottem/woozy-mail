@@ -431,17 +431,20 @@ struct AppearanceSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            SettingsSection(title: "Live preview") {
+                AppearanceLivePreview(model: model)
+                MoodPresetStrip(model: model)
+            }
             SettingsSection(title: "Theme") {
                 ThemePicker(model: model)
                 SettingRow(label: "Accent colour", note: "One colour for every theme, made readable where it needs to be.") {
-                    // The swatch has no words: its middle sits level with the label's.
+                    // The swatch strip sits cleanly aligned with the label.
                     AccentRow(model: model)
-                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
                 }
                 .id(AccentRow.id)
             }
-            ThemeColourSettings(model: model)
             LookSettings(model: model)
+            ThemeColourSettings(model: model)
             // Only where there is a folder to keep a picture in: never in the demo.
             if model.homePictures != nil, model.showsHome {
                 SettingsSection(title: "Home") {
@@ -480,10 +483,9 @@ struct ThemeColourSettings: View {
     }
 }
 
-/// The Look: light or dark, the face, the text size, the corners and contrast, laid over whichever theme is worn. A row the theme
-/// decides for itself (`MailInk.fixes`) shows the theme's choice, greyed, and one plain line under the heading says why, so nothing
-/// is offered that would do nothing. (The line sits under the heading, not under the rows: a note under a row here pulled the
-/// accent row up onto the theme names in pictures.)
+/// The Look: light or dark, surface, selection, shadow depth, list dividers, font, text size, corners and contrast, laid
+/// over whichever theme is worn. A row the theme decides for itself (`MailInk.fixes`) shows the theme's choice, greyed, and
+/// one plain line under the heading says why, so nothing is offered that would do nothing.
 struct LookSettings: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
@@ -495,14 +497,29 @@ struct LookSettings: View {
         let name = model.theme.name
         let darkTheme = ink.fixes(.appearance)
         let ownShapes = ink.fixes(.corners)
+        let ownSurface = ink.fixes(.surface)
+        let ownSelection = ink.fixes(.selection)
         // The Mac's Increase Contrast is on for every app: this switch can't take it away.
         let macContrast = systemContrast == .increased || forcedContrast
-        SettingsSection(title: "Look") {
-            if let fixed = Self.fixedLine(name: name, dark: darkTheme, shapes: ownShapes, macContrast: macContrast) {
+        SettingsSection(title: "Look & Craft") {
+            if let fixed = Self.fixedLine(name: name, dark: darkTheme, shapes: ownShapes,
+                                          blocks: ownSurface || ownSelection, macContrast: macContrast) {
                 Text(fixed).type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
             SettingRow(label: "Appearance", enabled: !darkTheme) {
                 ChoiceMenu(darkTheme ? .dark : prefs.appearance, label: "Appearance") { prefs.appearance = $0 }
+            }
+            SettingRow(label: "Surface", enabled: !ownSurface) {
+                ChoiceMenu(ownSurface ? .theme : prefs.surface, label: "Surface") { prefs.surface = $0 }
+            }
+            SettingRow(label: "Selection", enabled: !ownSelection) {
+                ChoiceMenu(ownSelection ? .theme : prefs.selection, label: "Selection") { prefs.selection = $0 }
+            }
+            SettingRow(label: "Depth") {
+                ChoiceMenu(prefs.depth, label: "Depth") { prefs.depth = $0 }
+            }
+            SettingRow(label: "List dividers") {
+                ChoiceMenu(prefs.dividers, label: "List dividers") { prefs.dividers = $0 }
             }
             SettingRow(label: "Font") {
                 ChoiceMenu(prefs.font, label: "Font") { prefs.font = $0 }
@@ -519,14 +536,14 @@ struct LookSettings: View {
             }
         }
     }
+
     /// The one plain line saying which rows are decided elsewhere (by the theme, or the Mac's Increase Contrast), or nil.
-    static func fixedLine(name: String, dark: Bool, shapes: Bool, macContrast: Bool) -> String? {
-        let theme: String? = switch (dark, shapes) {
-        case (true, true): "\(name) is always dark and draws its own shapes."
-        case (true, false): "\(name) is always dark."
-        case (false, true): "\(name) draws its own shapes."
-        case (false, false): nil
-        }
+    static func fixedLine(name: String, dark: Bool, shapes: Bool, blocks: Bool = false, macContrast: Bool) -> String? {
+        var traits: [String] = []
+        if dark { traits.append("is always dark") }
+        if shapes { traits.append("draws its own shapes") }
+        if blocks { traits.append("prints its own surfaces") }
+        let theme: String? = traits.isEmpty ? nil : "\(name) \(traits.joined(separator: " and "))."
         let mac: String? = macContrast ? "Increase contrast is on for every app in the Mac's Accessibility settings." : nil
         let words = [theme, mac].compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: " ")
