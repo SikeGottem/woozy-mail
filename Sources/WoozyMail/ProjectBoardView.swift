@@ -40,6 +40,7 @@ private struct BoardColumnView: View {
     var model: ProjectsModel
     var column: ProjectsModel.BoardColumn
     @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
     @State private var targeted = false
 
     /// Ideas are off the tree, so they are in no column (the prototype's board leaves them out).
@@ -56,7 +57,13 @@ private struct BoardColumnView: View {
             .padding(.leading, Edge.hang)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            ForEach(rows) { row in BoardCard(model: model, row: row) }
+            if isSnapshot {
+                ForEach(rows) { row in BoardCard(model: model, row: row) }
+            } else {
+                LazyVStack(alignment: .leading, spacing: Space.s) {
+                    ForEach(rows) { row in BoardCard(model: model, row: row) }
+                }
+            }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, minHeight: 220, alignment: .topLeading)
@@ -93,11 +100,8 @@ private struct BoardCard: View {
             }
             .type(.note)
             .foregroundStyle(ink.secondary)
-            if row.standing == .waiting {
-                let names = model.waitingOn(step)
-                if !names.isEmpty {
-                    Text("After " + names.joined(separator: ", ")).type(.note).foregroundStyle(ink.secondary).lineLimit(2)
-                }
+            if row.standing == .waiting, !row.waitingOnNames.isEmpty {
+                Text("After " + row.waitingOnNames.joined(separator: ", ")).type(.note).foregroundStyle(ink.secondary).lineLimit(2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

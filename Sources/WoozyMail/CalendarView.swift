@@ -503,19 +503,22 @@ struct WeekSheet: View {
     /// on show has an all-day event.
     private var dayHeader: some View {
         let today = LocalTime.calendar.startOfDay(for: calendar.now)
+        let days = calendar.days
+        let daySet = Set(days)
         // The day after the ones on show is drawn too, off the edge, for a sideways scroll; its all-day events take room only
         // once a scroll brings it in, or when a day on show has some anyway.
-        let shownHaveAllDay = calendar.days.contains { !calendar.allDay(on: $0).isEmpty } || calendar.form?.isAllDay == true
+        let shownHaveAllDay = days.contains { !calendar.allDay(on: $0).isEmpty } || calendar.allDaySlot != nil
         return HStack(alignment: .top, spacing: 0) {
             Color.clear.frame(width: Self.gutter, height: 1)
             dayStrip { day in
+                let isShown = daySet.contains(day)
                 VStack(alignment: .leading, spacing: Space.xs) {
                     DayName(calendar: calendar, day: day, isToday: day == today, focused: day == calendar.focusDay)
-                    if shownHaveAllDay || calendar.scrollFraction != 0 || calendar.days.contains(day) {
+                    if shownHaveAllDay || calendar.scrollFraction != 0 || isShown {
                         AllDayStack(model: model, day: day).padding(.horizontal, 2)
                     }
                     // Always there under a day on show: a click makes an all-day event on that day.
-                    if calendar.days.contains(day) { AllDayAdd(calendar: calendar, day: day).padding(.horizontal, 2) }
+                    if isShown { AllDayAdd(calendar: calendar, day: day).padding(.horizontal, 2) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -727,14 +730,15 @@ private struct DayColumn: View {
                 EmptyTime(calendar: calendar, day: day, isToday: isToday, columnWidth: geometry.size.width)
                 // Laid out with room kept for a new event the form is filling in; its ghost is drawn in that room.
                 let laidOut = calendar.laidOut(on: day)
+                let slots = Lanes.slots(for: laidOut, in: geometry.size.width)
                 // A stack of their own, so a later event lies over the one it overlaps but never over the ghosts or the now line.
                 ZStack(alignment: .topLeading) {
                     ForEach(laidOut.filter { $0.id != CalendarModel.formSlotID }) { placed in
-                        let lane = Lanes.slot(placed, among: laidOut, in: geometry.size.width)
+                        let lane = slots[placed.id] ?? Lanes.slot(placed, among: laidOut, in: geometry.size.width)
                         let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
                         let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 18)
                         // Faded while it is being dragged, or while the form changes it (its ghost shows the new times on top).
-                        let faded = calendar.moving?.event.id == placed.event.id || calendar.editingID == placed.event.id
+                        let faded = calendar.movingEventID == placed.event.id || calendar.editingID == placed.event.id
                         EventBlock(model: model, event: placed.event, height: height, wide: wide,
                                    cascaded: lane.liesOver,
                                    columnWidth: geometry.size.width)
@@ -749,12 +753,7 @@ private struct DayColumn: View {
                 FormGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
                 SuggestedSlot(model: model, day: day, columnWidth: geometry.size.width)
                 TaskDropGhost(tasks: model.tasks, day: day, columnWidth: geometry.size.width, hourHeight: hour, color: calendar.homeColor)
-                if let move = calendar.moving, LocalTime.calendar.isDate(move.start, inSameDayAs: day) {
-                    Ghost(title: move.event.title, range: shortRange(move.start, move.end), color: calendar.color(of: move.event),
-                          height: ghostHeight(move.start, move.end, on: day))
-                        .frame(width: geometry.size.width - 4)
-                        .offset(x: 2, y: CGFloat(CalendarModel.wallHours(of: move.start, on: day)) * hour)
-                }
+                MoveGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
                 if isToday {
                     let y = CGFloat(CalendarModel.wallHours(of: calendar.now, on: day)) * hour
                     HStack(spacing: 0) {
@@ -817,7 +816,7 @@ private struct EmptyTime: View {
                     }
                 }
                 .help("Click or drag to add an event")
-            if let minutes = hoverMinutes, calendar.sketch == nil, calendar.moving == nil {
+            if let minutes = hoverMinutes, !calendar.isDragging {
                 HoverLine(minutes: minutes, day: day).offset(y: CGFloat(minutes) / 60 * hour)
             }
         }
@@ -838,6 +837,22 @@ private struct SketchGhost: View {
                   height: ghostHeight(sketch.start, sketch.end, on: day))
                 .frame(width: slot.width)
                 .offset(x: slot.x, y: CGFloat(CalendarModel.wallHours(of: sketch.start, on: day)) * WeekSheet.hourHeight)
+        }
+    }
+}
+
+/// Where a dragged or resized event would land, kept in its own view so dragging never rebuilds the day columns.
+private struct MoveGhost: View {
+    var calendar: CalendarModel
+    var day: Date
+    var columnWidth: CGFloat
+
+    var body: some View {
+        if let move = calendar.moving, LocalTime.calendar.isDate(move.start, inSameDayAs: day) {
+            Ghost(title: move.event.title, range: shortRange(move.start, move.end), color: calendar.color(of: move.event),
+                  height: ghostHeight(move.start, move.end, on: day))
+                .frame(width: columnWidth - 4)
+                .offset(x: 2, y: CGFloat(CalendarModel.wallHours(of: move.start, on: day)) * WeekSheet.hourHeight)
         }
     }
 }
@@ -911,6 +926,80 @@ enum Lanes {
         var liesOver: Bool
         /// The block's place in the stack: in a cascade the later start is higher.
         var layer: Double
+    }
+
+    /// Computes slots for every placed event on a day in one pass (O(K log K)), evaluating overlap runs, cascade eligibility
+    /// and cascade depths once per run instead of per event.
+    static func slots(for placed: [CalendarModel.Placed], in width: CGFloat, inset: CGFloat = 2) -> [String: Slot] {
+        guard !placed.isEmpty else { return [:] }
+        let sorted = placed.sorted(by: earlier)
+        var result: [String: Slot] = [:]
+        result.reserveCapacity(sorted.count)
+        let room = max(width - 2 * inset, 0)
+        let deepest = max(Int((room - minimum - 2) / step), 0)
+
+        func finishRun(_ run: [CalendarModel.Placed]) {
+            guard !run.isEmpty else { return }
+            let runCascades = cascadesSorted(run)
+            guard runCascades else {
+                for event in run {
+                    let lane = frame(column: event.column, of: event.columns, in: width, inset: inset)
+                    result[event.id] = Slot(x: lane.x, width: lane.width, liesOver: false, layer: Double(event.column))
+                }
+                return
+            }
+            var depths = Array(repeating: 0, count: run.count)
+            var active: [(start: Date, end: Date, depth: Int)] = []
+            for i in run.indices {
+                let event = run[i]
+                active.removeAll { $0.end <= event.start }
+                var d = 0
+                for prev in active where prev.start < event.end {
+                    if prev.depth + 1 > d { d = prev.depth + 1 }
+                }
+                depths[i] = d
+                active.append((event.start, event.end, d))
+            }
+            for (rank, event) in run.enumerated() {
+                if squeezed(event.columns, in: width, inset: inset) {
+                    let depth = min(depths[rank], deepest)
+                    let lane = frame(column: depth, of: event.columns, in: width, inset: inset, cascade: true)
+                    result[event.id] = Slot(x: lane.x, width: lane.width, liesOver: depths[rank] > 0, layer: Double(rank))
+                } else {
+                    let lane = frame(column: event.column, of: event.columns, in: width, inset: inset)
+                    result[event.id] = Slot(x: lane.x, width: lane.width, liesOver: false, layer: Double(event.column))
+                }
+            }
+        }
+
+        var currentRun: [CalendarModel.Placed] = []
+        var runMaxEnd = Date.distantPast
+        for event in sorted {
+            if !currentRun.isEmpty, event.start >= runMaxEnd {
+                finishRun(currentRun)
+                currentRun.removeAll(keepingCapacity: true)
+                runMaxEnd = Date.distantPast
+            }
+            currentRun.append(event)
+            if event.end > runMaxEnd { runMaxEnd = event.end }
+        }
+        finishRun(currentRun)
+        return result
+    }
+
+    private static func cascadesSorted(_ sortedRun: [CalendarModel.Placed]) -> Bool {
+        for i in sortedRun.indices {
+            let one = sortedRun[i]
+            var j = i + 1
+            while j < sortedRun.count {
+                let other = sortedRun[j]
+                if other.start >= one.end { break }
+                if other.start.timeIntervalSince(one.start) >= cascadeGap { break }
+                if overlap(one, other) { return false }
+                j += 1
+            }
+        }
+        return true
     }
 
     /// Where `placed` goes among the events of its day, in a column `width` wide.
@@ -1235,25 +1324,23 @@ struct EventBlockFace: View {
     /// A later event lying over an earlier one in a cascade: a paper edge sets it apart from the block under it.
     var cascaded = false
     @Environment(\.ink) private var pageInk
-    /// Printed in a theme's inks (Riso), or nil for its calendar's tint.
-    private var printed: InkBlock? {
-        pageInk.eventBlock(color, share: EventLook.of(event, dark: pageInk.isDark, past: past).fill / EventLook.tint(dark: pageInk.isDark))
-    }
-    private var ink: MailInk { pageInk.printing(printed) }
 
     var body: some View {
-        let look = EventLook.of(event, dark: ink.isDark, past: past)
+        let baseLook = EventLook.of(event, dark: pageInk.isDark, past: past)
+        let printed = pageInk.eventBlock(color, share: baseLook.fill / EventLook.tint(dark: pageInk.isDark))
+        let ink = pageInk.printing(printed)
+        let look = ink.isDark == pageInk.isDark ? baseLook : EventLook.of(event, dark: ink.isDark, past: past)
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         let range = shortRange(event.start, event.end)
         let mark = printed?.mark ?? color
         ViewThatFits(in: .vertical) {
             if wide {
-                words(look, lines: 3, details: [[range, event.location].compactMap { $0 }.joined(separator: ", ")])
+                words(look, ink: ink, lines: 3, details: [[range, event.location].compactMap { $0 }.joined(separator: ", ")])
             } else {
-                words(look, lines: 3, details: [range])
+                words(look, ink: ink, lines: 3, details: [range])
             }
-            words(look, lines: 3, details: [])
-            words(look, lines: 1, details: [])
+            words(look, ink: ink, lines: 3, details: [])
+            words(look, ink: ink, lines: 1, details: [])
         }
         .padding(.horizontal, 6)
         .padding(.vertical, height > 26 ? Space.xs : 1)
@@ -1275,7 +1362,7 @@ struct EventBlockFace: View {
         .hardShadow(ink, shape: shape, on: ink.eventStands(look.fill))
     }
 
-    private func words(_ look: EventLook, lines: Int, details: [String]) -> some View {
+    private func words(_ look: EventLook, ink: MailInk, lines: Int, details: [String]) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                 if event.meetingURL != nil {
@@ -1307,8 +1394,10 @@ private struct EventBlock: View {
         let calendar = model.calendar
         let look = EventLook.of(event, dark: false)
         let changeable = calendar.canChange(event)
+        let open = calendar.selected?.id == event.id
+        let needsAnchor = open || calendar.editingID == event.id
         EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < calendar.now,
-                       open: calendar.selected?.id == event.id, hovering: hovering, wide: wide, cascaded: cascaded)
+                       open: open, hovering: hovering, wide: wide, cascaded: cascaded)
             .overlay(alignment: .bottom) {
                 if changeable {
                     // The bottom edge: drag it to change the length.
@@ -1320,7 +1409,11 @@ private struct EventBlock: View {
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous))
-            .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
+            .background {
+                if needsAnchor {
+                    Color.clear.anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
+                }
+            }
             .onHover { hovering = $0 }
             .onTapGesture { calendar.open(event) }
             .gesture(drag(.move), isEnabled: changeable)
@@ -1349,18 +1442,19 @@ private struct EventChip: View {
     var day: Date
     @Environment(\.ink) private var pageInk
     @State private var hovering = false
-    /// Printed in a theme's inks (Riso), or nil for its calendar's tint.
-    private var printed: InkBlock? {
-        pageInk.eventBlock(model.calendar.color(of: event),
-                           share: EventLook.of(event, dark: pageInk.isDark, past: event.end <= model.calendar.now).fill / EventLook.tint(dark: pageInk.isDark))
-    }
-    private var ink: MailInk { pageInk.printing(printed) }
 
     var body: some View {
         let calendar = model.calendar
-        let color = printed?.mark ?? calendar.color(of: event)
+        let eventColor = calendar.color(of: event)
+        let eventNow = calendar.now
+        let baseLook = EventLook.of(event, dark: pageInk.isDark, past: event.end <= eventNow)
+        let printed = pageInk.eventBlock(eventColor, share: baseLook.fill / EventLook.tint(dark: pageInk.isDark))
+        let ink = pageInk.printing(printed)
+        let color = printed?.mark ?? eventColor
         let open = calendar.selected?.id == event.id
-        let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
+        let editing = calendar.editingID == event.id
+        let needsAnchor = open || editing
+        let look = ink.isDark == pageInk.isDark ? baseLook : EventLook.of(event, dark: ink.isDark, past: event.end <= eventNow)
         // An event over several days is one bar: square and unlined where it carries on, titled on its first day on show.
         let ends = runEnds(start: event.start, end: event.end, day: day, firstShown: calendar.days.first)
         let shape = RunShape(openLeading: ends.leading, openTrailing: ends.trailing, radius: ink.radius.compact)
@@ -1396,10 +1490,14 @@ private struct EventChip: View {
         .padding(.trailing, ends.trailing ? -2 : 0)
         .buttonStyle(RowPressStyle(radius: ink.radius.compact))
         // Faded while the form changes it: the form's ghost chip shows it as it will be.
-        .opacity(calendar.editingID == event.id ? 0.35 : 1)
+        .opacity(editing ? 0.35 : 1)
         .onHover { hovering = $0 }
-        .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
-        .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")
+        .background {
+            if needsAnchor {
+                Color.clear.anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
+            }
+        }
+        .help("\(event.title), \(eventTimeWords(event, now: eventNow))")
         .eventMenu(model, event)
         .accessibilityLabel("\(event.title), all day\(look.spoken.map { ", \($0)" } ?? "")")
     }

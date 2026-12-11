@@ -210,8 +210,18 @@ final class AppModel {
         /// what led (the open email's actions, or the emails) still leads.
         static func grouped(_ items: [CommandItem]) -> [CommandItem] {
             var order: [Group] = []
-            for item in items where !order.contains(item.group) { order.append(item.group) }
-            return order.flatMap { group in items.filter { $0.group == group } }
+            var buckets: [Group: [CommandItem]] = [:]
+            for item in items {
+                let g = item.group
+                if buckets[g] == nil { order.append(g) }
+                buckets[g, default: []].append(item)
+            }
+            var out: [CommandItem] = []
+            out.reserveCapacity(items.count)
+            for g in order {
+                if let groupItems = buckets[g] { out.append(contentsOf: groupItems) }
+            }
+            return out
         }
     }
 
@@ -279,12 +289,14 @@ final class AppModel {
     /// it never brings anything forward.
     var releaseFocus: () -> Void = {}
 
-    private(set) var snapshot = InboxSnapshot()
+    private(set) var snapshot = InboxSnapshot() {
+        didSet { rebuildSnapshotIndex() }
+    }
     private(set) var hasSnapshot = false
-    var screen: Screen = .inbox
+    var screen: Screen = .inbox { didSet { if screen != oldValue { commandVersion += 1 } } }
     var selectedKey: String?
-    var bulkOpen = false
-    var pane: Pane = .none
+    var bulkOpen = false { didSet { if bulkOpen != oldValue { groupsVersion += 1; commandVersion += 1 } } }
+    var pane: Pane = .none { didSet { if pane != oldValue { commandVersion += 1 } } }
     var taskForm: TaskForm?
     private(set) var addingTask = false
     var taskError: String?
@@ -299,8 +311,19 @@ final class AppModel {
     private(set) var completing = false
     private(set) var archiving = false
     var actionError: String?
-    var commandOpen = false
-    var commandQuery = "" { didSet { if commandQuery != oldValue { commandSelection = 0 } } }
+    var commandOpen = false {
+        didSet {
+            if commandOpen != oldValue { cachedCommand = nil }
+        }
+    }
+    var commandQuery = "" {
+        didSet {
+            if commandQuery != oldValue {
+                commandSelection = 0
+                commandVersion += 1
+            }
+        }
+    }
     var commandSelection = 0
     /// The Gmail lists a filter can show: each has its own query, rows, state and time of arrival.
     enum LabelList: CaseIterable, Hashable {
@@ -348,12 +371,15 @@ final class AppModel {
     }
     /// Every account mail is read from, as the service has them now: for the list's account filter and Mail Accounts. Found again
     /// after each change in Mail Accounts.
-    var accounts: [MailAccount] = []
+    var accounts: [MailAccount] = [] {
+        didSet { groupsVersion += 1; commandVersion += 1 }
+    }
     /// The one account the list shows, or nil for all of them. Remembered between launches; ignored while fewer than two accounts
     /// are connected or when its account has gone.
     var accountFilter: String? {
         didSet {
             guard accountFilter != oldValue else { return }
+            groupsVersion += 1
             cursorShown = false
             rememberState()
         }
@@ -361,6 +387,8 @@ final class AppModel {
     var filter: ListFilter = .all {
         didSet {
             guard filter != oldValue else { return }
+            groupsVersion += 1
+            commandVersion += 1
             cursorShown = false
             rememberState()
             // Archived rows are loaded for Starred and Important too: such a thread may have left the inbox.
@@ -371,28 +399,123 @@ final class AppModel {
         }
     }
     /// Archived mail kept on this Mac, newest first: what the Archived list shows. Loaded when that list is opened.
-    var archivedRows: [InboxRow] = []
+    var archivedRows: [InboxRow] = [] {
+        didSet { archivedRowsByID = Self.indexRows(archivedRows); groupsVersion += 1 }
+    }
+    @ObservationIgnored private var archivedGeneration = 0
+    @ObservationIgnored private var archivedAppliedGeneration = 0
 
     func loadArchived() async {
-        archivedRows = await service.archived()
+        archivedGeneration += 1
+        let gen = archivedGeneration
+        let loaded = await service.archived()
+        guard gen >= archivedAppliedGeneration else { return }
+        archivedAppliedGeneration = gen
+        archivedRows = loaded
     }
 
     /// Rows put back in the inbox here (Move to inbox) or woken from Snoozed (Wake now), shown there before the next snapshot says
     /// so, the way `readKeys` shows a read. A failure takes the row out again.
-    var inboxOverride: [String: InboxRow] = [:]
+    var inboxOverride: [String: InboxRow] = [:] {
+        didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 }
+    }
+
+    // MARK: O(1) row lookup & projection caches
+
+    @ObservationIgnored private(set) var snapshotRowsByID: [String: InboxRow] = [:]
+    @ObservationIgnored private(set) var snapshotRowIDs: Set<String> = []
+    @ObservationIgnored private(set) var snoozedByID: [String: InboxRow] = [:]
+    @ObservationIgnored private var archivedRowsByID: [String: InboxRow] = [:]
+    @ObservationIgnored private var searchResultsByID: [String: InboxRow] = [:]
+    @ObservationIgnored private var sentRowsByID: [String: InboxRow] = [:]
+    @ObservationIgnored private var starredRowsByID: [String: InboxRow] = [:]
+    @ObservationIgnored private var importantRowsByID: [String: InboxRow] = [:]
+    @ObservationIgnored private var archivedMailRowsByID: [String: InboxRow] = [:]
+
+    @ObservationIgnored private var snapshotVersion = 0
+    @ObservationIgnored private var allGroupsVersion = 0
+    @ObservationIgnored private var groupsVersion = 0
+    @ObservationIgnored private var commandVersion = 0
+
+    @ObservationIgnored private var cachedAllGroups: (version: Int, value: InboxGroups)?
+    @ObservationIgnored private var cachedGroups: (version: Int, nowSec: Int, value: InboxGroups)?
+    @ObservationIgnored private var cachedAllMailResults: (version: Int, nowSec: Int, value: [InboxRow])?
+    @ObservationIgnored private var cachedNavigable: (version: Int, nowSec: Int, bulkShown: Bool, value: [InboxRow])?
+    @ObservationIgnored private var cachedStatus: (snapshotVersion: Int, isOffline: Bool, reader: Reader, nowSec: Int, clockStyle: ClockStyle, tz: String, value: [StatusItem])?
+    @ObservationIgnored private var searchBlobCache: [String: (lastMessageID: String?, text: String)] = [:]
+    @ObservationIgnored private var cachedCommand: (key: CommandCacheKey, items: [CommandItem])?
+
+    private struct CommandCacheKey: Equatable {
+        var mode: Mode
+        var query: String
+        var mailVersion: Int
+        var composeEmpty: Bool
+        var showsCalendar: Bool
+        var showsTasks: Bool
+        var calendarFormKept: Bool
+        var calendarPeriod: Date
+        var calendarSpan: CalendarSpan
+        var calendarCounts: Int
+        var projectsCount: Int
+        var projectsScreen: ProjectsModel.Screen
+        var projectsDirection: FlowAxis
+        var nowMinute: Int
+    }
+
+    private static func indexRows(_ rows: [InboxRow]) -> [String: InboxRow] {
+        var out: [String: InboxRow] = Dictionary(minimumCapacity: rows.count)
+        for row in rows where out[row.id] == nil { out[row.id] = row }
+        return out
+    }
+
+    private func rebuildSnapshotIndex() {
+        var rowsByID: [String: InboxRow] = Dictionary(minimumCapacity: snapshot.rows.count)
+        var ids = Set<String>(minimumCapacity: snapshot.rows.count)
+        for row in snapshot.rows {
+            if rowsByID[row.id] == nil { rowsByID[row.id] = row }
+            ids.insert(row.id)
+        }
+        snapshotRowsByID = rowsByID
+        snapshotRowIDs = ids
+        snoozedByID = Self.indexRows(snapshot.snoozed)
+        snapshotVersion += 1
+        allGroupsVersion += 1
+        groupsVersion += 1
+        commandVersion += 1
+        if searchBlobCache.count > 400 {
+            searchBlobCache = searchBlobCache.filter { ids.contains($0.key) }
+        }
+    }
+
+    private func plainBodySearchText(for row: InboxRow) -> String {
+        let lastID = row.thread.lastMessage?.id
+        if let cached = searchBlobCache[row.id], cached.lastMessageID == lastID {
+            return cached.text
+        }
+        let plain = row.thread.lastMessage.map { BodyText.plain(String($0.bodyText.prefix(4000))).lowercased() } ?? ""
+        if searchBlobCache.count >= 800 {
+            searchBlobCache = searchBlobCache.filter { snapshotRowIDs.contains($0.key) }
+        }
+        searchBlobCache[row.id] = (lastID, plain)
+        return plain
+    }
 
     /// True for mail that is not in the inbox: archived, or found by a search of all mail or in Sent. It can be opened and
     /// answered, but not archived again.
     func isArchived(_ key: String) -> Bool {
-        guard inboxOverride[key] == nil, !snapshot.rows.contains(where: { $0.id == key }), !snapshot.snoozed.contains(where: { $0.id == key }) else { return false }
-        return archivedRows.contains { $0.id == key } || searchResults.contains { $0.id == key } || sentRows.contains { $0.id == key }
-            || starredRows.contains { $0.id == key } || importantRows.contains { $0.id == key } || archivedMailRows.contains { $0.id == key }
+        guard inboxOverride[key] == nil else { return false }
+        _ = snapshot
+        if snapshotRowsByID[key] != nil || snoozedByID[key] != nil { return false }
+        _ = archivedRows; _ = searchResults; _ = sentRows; _ = starredRows; _ = importantRows; _ = archivedMailRows
+        return archivedRowsByID[key] != nil || searchResultsByID[key] != nil || sentRowsByID[key] != nil
+            || starredRowsByID[key] != nil || importantRowsByID[key] != nil || archivedMailRowsByID[key] != nil
     }
 
     /// Mail that is in Sent and nowhere else: a thread the user wrote that never left, or came to, the inbox. It is not archived
     /// mail, so it is offered no Move to inbox.
     func isSentOnly(_ key: String) -> Bool {
-        sentRows.contains { $0.id == key } && !archivedRows.contains { $0.id == key } && !archivedMailRows.contains { $0.id == key }
+        _ = sentRows; _ = archivedRows; _ = archivedMailRows
+        return sentRowsByID[key] != nil && archivedRowsByID[key] == nil && archivedMailRowsByID[key] == nil
     }
 
     /// Move to inbox is offered on archived mail and on what a search found, never on Sent-only threads.
@@ -430,7 +553,14 @@ final class AppModel {
             showToast("Couldn't undo: \(error.localizedDescription)", duration: .seconds(4))
         }
     }
-    var listQuery = "" { didSet { if listQuery != oldValue { scheduleAutoSearch() } } }
+    var listQuery = "" {
+        didSet {
+            if listQuery != oldValue {
+                groupsVersion += 1
+                scheduleAutoSearch()
+            }
+        }
+    }
     /// The live app searches all mail by itself once typing pauses; tests and pictures leave it off.
     var searchesAsYouType = false
     /// How long typing pauses before that search, and how many characters it takes.
@@ -438,24 +568,24 @@ final class AppModel {
     static let autoSearchLength = 3
     @ObservationIgnored var autoSearchTask: Task<Void, Never>?
     /// The filter the last search of all mail was run inside.
-    var searchedFilter: ListFilter = .all
+    var searchedFilter: ListFilter = .all { didSet { if searchedFilter != oldValue { groupsVersion += 1 } } }
     /// Bumped by the / key; the search field takes focus when it changes.
     private(set) var searchFocusTick = 0
     /// Bumped by Esc while the search field may hold the caret with nothing typed: the field lets go of it and folds away.
     private(set) var searchLeaveTick = 0
     private(set) var refreshing = false
     /// Rows being archived or snoozed: gone from the list at once, back if that fails.
-    var hiddenKeys: Set<String> = []
+    var hiddenKeys: Set<String> = [] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Rows snoozed here, kept hidden until a snapshot no longer has them in the inbox.
     var snoozingKeys: Set<String> = []
     /// Rows opened here, shown as read before the next snapshot says so.
-    var readKeys: Set<String> = []
+    var readKeys: Set<String> = [] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Rows marked unread here, shown as unread before the next snapshot says so.
-    var unreadKeys: Set<String> = []
+    var unreadKeys: Set<String> = [] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Stars set or taken off here, shown before the next snapshot says so.
-    var starOverrides: [String: Bool] = [:]
+    var starOverrides: [String: Bool] = [:] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Emails he marked handled, by thread: the newest incoming message each mark covers. Kept in `handledStore` across launches.
-    var handledMarks: [String: HandledMark] = [:]
+    var handledMarks: [String: HandledMark] = [:] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Where the marks are kept. Nil in the demo, tests and pictures unless a test hands one in.
     let handledStore: HandledStore?
 
@@ -463,32 +593,36 @@ final class AppModel {
 
     enum SearchState: Equatable { case idle, looking, done, failed(String) }
     /// What a search of all of Gmail found for `searchedQuery`, newest first.
-    var searchResults: [InboxRow] = []
+    var searchResults: [InboxRow] = [] { didSet { searchResultsByID = Self.indexRows(searchResults); groupsVersion += 1 } }
     var searchState: SearchState = .idle
     /// The words the results are for. Typing something else hides them until the next search.
-    var searchedQuery = ""
+    var searchedQuery = "" { didSet { if searchedQuery != oldValue { groupsVersion += 1 } } }
     /// The search running now. A new one cancels it.
     var searchTask: Task<Void, Never>?
     /// Mail the user wrote lately, for the Sent filter.
-    var sentRows: [InboxRow] = []
+    var sentRows: [InboxRow] = [] { didSet { sentRowsByID = Self.indexRows(sentRows); groupsVersion += 1 } }
     var sentState: SearchState = .idle
     /// Everything Gmail has starred, and everything it marks important, newest first: for those two filters.
-    var starredRows: [InboxRow] = []
+    var starredRows: [InboxRow] = [] { didSet { starredRowsByID = Self.indexRows(starredRows); groupsVersion += 1 } }
     var starredState: SearchState = .idle
-    var importantRows: [InboxRow] = []
-    var importantState: SearchState = .idle
+    var importantRows: [InboxRow] = [] { didSet { importantRowsByID = Self.indexRows(importantRows); groupsVersion += 1 } }
+    var importantState: SearchState = .idle { didSet { if importantState != oldValue { groupsVersion += 1 } } }
     /// What Gmail holds outside the inbox, Sent and Drafts, for the Archived filter. It sits under the archived mail kept here.
-    var archivedMailRows: [InboxRow] = []
+    var archivedMailRows: [InboxRow] = [] { didSet { archivedMailRowsByID = Self.indexRows(archivedMailRows); groupsVersion += 1 } }
     var archivedMailState: SearchState = .idle
     /// When each label list last arrived. A click on the filter inside `labelFreshFor` shows it as it is.
     var labelLoadedAt: [LabelList: Date] = [:]
     var importantLoadedAt: Date? { labelLoadedAt[.important] }
     /// The lists whose first batches are being added to an empty list: they end in a "Loading more" row until the last lands.
     var labelAppending: Set<LabelList> = []
+    /// Active per-label fetch tasks and generations so forced refreshes cancel stale preloads cleanly.
+    @ObservationIgnored var labelTasks: [LabelList: Task<Void, Never>] = [:]
+    @ObservationIgnored var labelGenerations: [LabelList: Int] = [:]
     /// Set once the lists have been asked for in the background after the first sync, so the first click finds them there.
     var importantPreloaded = false
     /// Ready files by attachment, fetched on a click this launch.
     var fetchedFiles: [String: URL] = [:]
+    @ObservationIgnored var fetchedFilesOrder: [String] = []
     /// Attachments being fetched right now.
     var fetchingFiles: Set<String> = []
     /// The file Quick Look shows. Set only by a click on an attachment.
@@ -508,11 +642,12 @@ final class AppModel {
     /// The open email as last seen, so it stays drawable if a snapshot drops it (archived elsewhere).
     private var openedRow: InboxRow?
     /// Links made or completed here, shown before the next snapshot carries them.
-    private var recentLinks: [String: TaskLink] = [:]
+    private var recentLinks: [String: TaskLink] = [:] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Calendar events added here, shown before the next snapshot carries them.
-    private var recentEvents: [String: EventLink] = [:]
-    /// Events read from a link's page, by thread, kept until the app quits.
+    private var recentEvents: [String: EventLink] = [:] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
+    /// Events read from a link's page, by thread, kept until the app quits (bounded LRU).
     private(set) var pageEvents: [String: BriefEvent] = [:]
+    @ObservationIgnored private var pageEventsOrder: [String] = []
     /// Invitations read from emails' calendar files, and answers on their way (AppModel+Invites.swift).
     let invites = InviteBook()
     /// Emails and replies set to go later, and the Send later menu (AppModel+Scheduled.swift).
@@ -522,12 +657,22 @@ final class AppModel {
     /// Threads whose event is on its way into the calendar right now.
     private(set) var addingEvent: Set<String> = []
     var draftGeneration = 0
+    /// Cached account ID for the open reply pane so `replySignature` does not observe all row arrays during `watchDrafts()`.
+    @ObservationIgnored var openDraftAccountID: String?
     /// The toast offering to take back the last star, so the next star replaces it.
     var starToast: Int?
     private var toastCounter = 0
     private var streamTask: Task<Void, Never>?
     /// Archives whose answer hasn't come back yet, including one waiting out its Undo time.
     private var archivingKeys: Set<String> = []
+    /// Threads currently inside `archive(_:)` (including awaiting `sendHeld`), guarding async re-entrancy.
+    @ObservationIgnored private var archivingInFlight: Set<String> = []
+    /// Background task for `open(_:)`'s `loadPages` + `readNow` so rapid J/K stepping cancels superseded work.
+    @ObservationIgnored private var openThreadTask: Task<Void, Never>?
+    /// Background wallpaper loader task.
+    @ObservationIgnored var wallpaperTask: Task<Void, Never>?
+    /// Generation counter for `refresh()` so a late finish from an older timed-out refresh cannot clear `refreshTimedOut` for a newer one.
+    @ObservationIgnored private var refreshGeneration = 0
     /// True once J, K or an arrow has moved the selection: only then is the selected row drawn, and only then does E archive it
     /// from the inbox. Opening, going back or folding hides it again.
     var cursorShown = false
@@ -546,7 +691,7 @@ final class AppModel {
     /// sends them first (`flushPending`).
     private var pendingArchive: (keys: [String], opened: String?, task: Task<Void, Never>, toast: Int)?
     /// Replies typed and then left, by thread, so closing the pane or opening another email never throws one away.
-    private var parkedDrafts: [String: ParkedDraft] = [:]
+    private var parkedDrafts: [String: ParkedDraft] = [:] { didSet { commandVersion += 1 } }
 
     /// A reply sent and held for `sendHold`, so Undo can take it back. It goes when the time is up, or at once on quit.
     struct HeldSend {
@@ -634,9 +779,9 @@ final class AppModel {
     /// projects and compose models are handed this same instance. See Preferences.swift for how the rest of the app reads it.
     let preferences: Preferences
     /// The theme the app wears. Read from `stateDefaults` at once, so a launch never shows Classic first.
-    var themeID: String = Theme.classic.id
+    var themeID: String = Theme.classic.id { didSet { if themeID != oldValue { commandVersion += 1 } } }
     /// A picked accent colour ("#RRGGBB") worn on every theme, or nil for the theme's own. Read from `stateDefaults` at once.
-    var accentHex: String?
+    var accentHex: String? { didSet { if accentHex != oldValue { commandVersion += 1 } } }
     /// Colours picked for a theme in one appearance, by `ThemeColours.key`. Read from `stateDefaults` at once.
     var themeColours: [String: ThemeColours] = [:]
     /// True while `restoreState` puts things back, so it doesn't save half-restored state over what it is reading.
@@ -644,6 +789,7 @@ final class AppModel {
     /// Where unsent writing is kept across a quit. Nil in demo, tests and pictures.
     let draftStore: DraftStore?
     @ObservationIgnored var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored var lastSavedDrafts: SavedDrafts?
     /// How long typing has to pause before drafts are written to disk.
     var draftSaveDelay: Duration = .seconds(1)
 
@@ -690,7 +836,7 @@ final class AppModel {
     var usesWallpaper = true
     /// Home is one of the screens. Kept in `stateDefaults` under "home.shown". The app starts with it off until it is switched on in Settings (the model itself starts with it on, as tests and pictures expect); while off,
     /// the app opens on Mail, the switcher has no Home, and ⌘0 does nothing.
-    var showsHome = true
+    var showsHome = true { didSet { if showsHome != oldValue { commandVersion += 1 } } }
     /// Which half of an Aerial's two-look still is on show.
     @ObservationIgnored var wallpaperHalf: HomePicture.Half?
     /// Where the Home picture is kept: the app's own folder. Nil in the demo and tests unless one is given.
@@ -852,7 +998,7 @@ final class AppModel {
     /// Takes a new snapshot. Never triggers an action: it only redraws.
     func apply(_ next: InboxSnapshot) {
         snapshot = next
-        hasSnapshot = true
+        if !hasSnapshot { hasSnapshot = true }
         // Once the inbox has synced, Gmail's label lists are fetched quietly one after another, so a click on a filter does not
         // wait for them. The one on show goes first.
         if preloadsLabels, !importantPreloaded, next.lastSync != nil {
@@ -865,28 +1011,67 @@ final class AppModel {
         noteScheduledSync(next)
         updateDockBadge()
         noticeNewMail(next)
-        for (key, link) in recentLinks {
-            if let row = next.rows.first(where: { $0.id == key }), let current = row.link, current.done || !link.done { recentLinks[key] = nil }
+        if !recentLinks.isEmpty {
+            let prunedLinks = recentLinks.filter { key, link in
+                guard let row = snapshotRowsByID[key], let current = row.link, current.done || !link.done else { return true }
+                return false
+            }
+            if prunedLinks != recentLinks { recentLinks = prunedLinks }
         }
-        for key in recentEvents.keys where next.rows.contains(where: { $0.id == key && $0.event != nil }) { recentEvents[key] = nil }
+        if !recentEvents.isEmpty {
+            let prunedEvents = recentEvents.filter { key, _ in
+                snapshotRowsByID[key]?.event == nil
+            }
+            if prunedEvents != recentEvents { recentEvents = prunedEvents }
+        }
         // The Archived list follows what was just archived or moved back.
         if filter == .archived || filter == .starred { Task { await loadArchived() } }
-        let present = Set(next.rows.map(\.id))
+        let present = snapshotRowIDs
         // A snoozed row stays hidden until the snapshot drops it, or brings it back already woken (a time that had passed).
-        snoozingKeys = snoozingKeys.filter { key in next.rows.contains { $0.id == key && $0.snooze == nil } }
-        hiddenKeys = hiddenKeys.filter { present.contains($0) && (archivingKeys.contains($0) || snoozingKeys.contains($0)) }
-        inboxOverride = inboxOverride.filter { key, _ in !present.contains(key) }
-        readKeys = readKeys.filter { key in next.rows.contains { $0.id == key && $0.thread.isUnread } }
-        unreadKeys = unreadKeys.filter { key in next.rows.contains { $0.id == key && !$0.thread.isUnread } }
-        starOverrides = starOverrides.filter { key, on in next.rows.contains { $0.id == key && $0.thread.isStarred != on } || !present.contains(key) }
-        if case .email(let key) = screen, let row = next.rows.first(where: { $0.id == key }) { openedRow = row; loadPages(for: row) }
+        if !snoozingKeys.isEmpty {
+            let filtered = snoozingKeys.filter { key in
+                guard let row = snapshotRowsByID[key] else { return false }
+                return row.snooze == nil
+            }
+            if filtered != snoozingKeys { snoozingKeys = filtered }
+        }
+        if !hiddenKeys.isEmpty {
+            let filtered = hiddenKeys.filter { present.contains($0) && (archivingKeys.contains($0) || snoozingKeys.contains($0)) }
+            if filtered != hiddenKeys { hiddenKeys = filtered }
+        }
+        if !inboxOverride.isEmpty {
+            let filtered = inboxOverride.filter { key, _ in !present.contains(key) }
+            if filtered.count != inboxOverride.count { inboxOverride = filtered }
+        }
+        if !readKeys.isEmpty {
+            let filtered = readKeys.filter { key in snapshotRowsByID[key]?.thread.isUnread == true }
+            if filtered != readKeys { readKeys = filtered }
+        }
+        if !unreadKeys.isEmpty {
+            let filtered = unreadKeys.filter { key in snapshotRowsByID[key]?.thread.isUnread == false }
+            if filtered != unreadKeys { unreadKeys = filtered }
+        }
+        if !starOverrides.isEmpty {
+            let filtered = starOverrides.filter { key, on in
+                if let row = snapshotRowsByID[key] { return row.thread.isStarred != on }
+                return true
+            }
+            if filtered != starOverrides { starOverrides = filtered }
+        }
+        if case .email(let key) = screen, let row = snapshotRowsByID[key] {
+            openedRow = row
+            loadPages(for: row)
+        }
         preparePages(for: next.rows)
         prunePredrafts(next.rows)
         schedulePredrafts()
         if screen == .inbox {
-            openedRow = nil
+            if openedRow != nil { openedRow = nil }
             let keys = navigable.map(\.id)
-            if selectedKey == nil || !keys.contains(selectedKey!) { selectedKey = keys.first }
+            if selectedKey == nil || !keys.contains(selectedKey!) {
+                let first = keys.first
+                if selectedKey != first { selectedKey = first }
+            }
         }
     }
 
@@ -894,28 +1079,54 @@ final class AppModel {
 
     /// Every row still in the inbox, grouped. The command bar searches this.
     var allGroups: InboxGroups {
+        _ = snapshot; _ = inboxOverride; _ = hiddenKeys; _ = readKeys; _ = unreadKeys
+        _ = starOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents
+        if let cached = cachedAllGroups, cached.version == allGroupsVersion { return cached.value }
         // Rows moved back or woken here count as in the inbox before the snapshot says so.
-        let present = Set(snapshot.rows.map(\.id))
+        let present = snapshotRowIDs
         let added = inboxOverride.values.filter { !present.contains($0.id) }.sorted { $0.thread.lastDate > $1.thread.lastDate }
-        return groupRows((snapshot.rows + added).filter { !hiddenKeys.contains($0.id) }.map(withLink))
+        let computed = groupRows((snapshot.rows + added).filter { !hiddenKeys.contains($0.id) }.map(withLink))
+        cachedAllGroups = (allGroupsVersion, computed)
+        return computed
     }
     var searching: Bool { !listQuery.trimmingCharacters(in: .whitespaces).isEmpty }
     /// The groups the list draws: `allGroups` narrowed by the filter and the search words.
     var groups: InboxGroups {
+        _ = filter; _ = accountFilter; _ = accounts; _ = listQuery
+        _ = snapshot; _ = inboxOverride; _ = hiddenKeys; _ = readKeys; _ = unreadKeys
+        _ = starOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents
+        switch filter {
+        case .archived: _ = archivedRows; _ = archivedMailRows
+        case .starred: _ = archivedRows; _ = starredRows
+        case .important: _ = archivedRows; _ = importantRows; _ = importantState
+        case .sent: _ = sentRows
+        case .all, .unread, .snoozed, .scheduled: break
+        }
+        let operators = Self.listOperators(listQuery)
+        let nowSec = operators == nil ? 0 : Int(now.timeIntervalSince1970)
+        if let cached = cachedGroups, cached.version == groupsVersion, cached.nowSec == nowSec { return cached.value }
+        let computed = computeGroups(operators: operators)
+        cachedGroups = (groupsVersion, nowSec, computed)
+        return computed
+    }
+
+    private func computeGroups(operators: MailQuery?) -> InboxGroups {
         let words = listQuery.lowercased().split(separator: " ").map(String.init)
         let unreadOnly = filter == .unread
         let onlyAccount = shownAccountFilter
-        let operators = Self.listOperators(listQuery)
+        let currentNow = operators != nil ? now : Date.distantPast
         func keep(_ row: InboxRow) -> Bool {
             if let onlyAccount, row.account.id != onlyAccount { return false }
             if unreadOnly && !row.thread.isUnread { return false }
             guard !words.isEmpty else { return true }
-            if let operators { return Self.listKeeps(row, operators, ask: freshBrief(row)?.ask, now: now) }
+            if let operators { return Self.listKeeps(row, operators, ask: freshBrief(row)?.ask, now: currentNow) }
             let from = row.thread.lastIncoming?.from ?? row.thread.messages.first?.from
-            let text = "\(from?.name ?? "") \(from?.email ?? "") \(row.thread.subject) \(freshBrief(row)?.ask ?? "") \(row.account.label) \(row.thread.lastMessage.map { BodyText.plain(String($0.bodyText.prefix(4000))) } ?? "")".lowercased()
-            return words.allSatisfy { text.contains($0) }
+            let header = "\(from?.name ?? "") \(from?.email ?? "") \(row.thread.subject) \(freshBrief(row)?.ask ?? "") \(row.account.label)".lowercased()
+            if words.allSatisfy({ header.contains($0) }) { return true }
+            let body = plainBodySearchText(for: row)
+            return words.allSatisfy { header.contains($0) || body.contains($0) }
         }
-        let inbox = Set(snapshot.rows.map(\.id))
+        let inbox = snapshotRowIDs
         switch filter {
         case .archived:
             // One flat list, newest first: archived mail is looked through, not acted on by group. The search narrows it.
@@ -945,7 +1156,7 @@ final class AppModel {
             }
             let rows = listed.compactMap { row -> InboxRow? in
                 if hiddenKeys.contains(row.id) { return nil }
-                return withLink(snapshot.rows.first { $0.id == row.id } ?? row)
+                return withLink(snapshotRowsByID[row.id] ?? row)
             }
             return InboxGroups(fyi: rows.filter(keep))
         case .snoozed:
@@ -984,14 +1195,31 @@ final class AppModel {
     /// Receipts show without the fold while searching, so a match is never hidden. Unread keeps them folded.
     var bulkShown: Bool { bulkOpen || searching }
     /// The list's rows top to bottom: what a search of all mail found leads, directly under the search field, then the list's own.
-    var navigable: [InboxRow] { allMailResults + groups.navigable(bulkOpen: bulkShown) }
+    var navigable: [InboxRow] {
+        let g = groups
+        let am = allMailResults
+        let openBulk = bulkShown
+        let nowSec = cachedGroups?.nowSec ?? 0
+        if let cached = cachedNavigable, cached.version == groupsVersion, cached.nowSec == nowSec, cached.bulkShown == openBulk {
+            return cached.value
+        }
+        let out = am + g.navigable(bulkOpen: openBulk)
+        cachedNavigable = (groupsVersion, nowSec, openBulk, out)
+        return out
+    }
 
     /// Results of the last search of all mail, while the field still holds its words, leaving out any row the list already shows.
     var allMailResults: [InboxRow] {
+        _ = searchResults; _ = searchedQuery; _ = searchedFilter; _ = listQuery; _ = filter; _ = accountFilter; _ = accounts
         guard searching, searchedQuery == listQuery.trimmingCharacters(in: .whitespaces), searchedFilter == filter else { return [] }
-        let shown = Set(groups.navigable(bulkOpen: true).map(\.id))
+        let g = groups
+        let nowSec = cachedGroups?.nowSec ?? 0
+        if let cached = cachedAllMailResults, cached.version == groupsVersion, cached.nowSec == nowSec { return cached.value }
+        let shown = Set(g.navigable(bulkOpen: true).map(\.id))
         let onlyAccount = shownAccountFilter
-        return searchResults.filter { !shown.contains($0.id) && (onlyAccount == nil || $0.account.id == onlyAccount) }.map(withLink)
+        let out = searchResults.filter { !shown.contains($0.id) && (onlyAccount == nil || $0.account.id == onlyAccount) }.map(withLink)
+        cachedAllMailResults = (groupsVersion, nowSec, out)
+        return out
     }
     /// The snapshot without rows archived here, so the headline agrees with the list while an archive waits out its Undo time.
     private var shownSnapshot: InboxSnapshot {
@@ -1023,9 +1251,24 @@ final class AppModel {
     var sublineText: String { inboxHeadline(shownSnapshot).subline }
     /// The status lines: offline first, then what `statusItems` says.
     var status: [StatusItem] {
-        let items = statusItems(snapshot, now: now, reader: reader)
-        guard isOffline else { return items }
-        return [StatusItem(text: Words.offline(since: snapshot.lastSync, now: now), tone: .warn)] + items
+        _ = snapshot; _ = isOffline; _ = reader
+        let currentNow = now
+        let nowSec = Int(currentNow.timeIntervalSince1970)
+        let style = ClockWords.style
+        let tz = LocalTime.timeZone.identifier
+        if let cached = cachedStatus,
+           cached.snapshotVersion == snapshotVersion,
+           cached.isOffline == isOffline,
+           cached.reader == reader,
+           cached.nowSec == nowSec,
+           cached.clockStyle == style,
+           cached.tz == tz {
+            return cached.value
+        }
+        let items = statusItems(snapshot, now: currentNow, reader: reader)
+        let result = isOffline ? [StatusItem(text: Words.offline(since: snapshot.lastSync, now: currentNow), tone: .warn)] + items : items
+        cachedStatus = (snapshotVersion, isOffline, reader, nowSec, style, tz, result)
+        return result
     }
 
     /// Nothing fetched yet and nothing gone wrong: the list and the sheet say "Getting your mail".
@@ -1035,14 +1278,21 @@ final class AppModel {
     var syncProblem: StatusItem? { status.first { $0.action == .retry } }
 
     func row(_ key: String) -> InboxRow? {
-        if let row = snapshot.rows.first(where: { $0.id == key }) { return withLink(row) }
-        if let row = snapshot.snoozed.first(where: { $0.id == key }) { return withLink(row) }
-        if let row = archivedRows.first(where: { $0.id == key }) { return withLink(row) }
-        if let row = searchResults.first(where: { $0.id == key }) { return withLink(row) }
-        if let row = sentRows.first(where: { $0.id == key }) { return withLink(row) }
-        if let row = starredRows.first(where: { $0.id == key }) { return withLink(row) }
-        if let row = importantRows.first(where: { $0.id == key }) { return withLink(row) }
-        if let row = archivedMailRows.first(where: { $0.id == key }) { return withLink(row) }
+        _ = snapshot
+        if let row = snapshotRowsByID[key] { return withLink(row) }
+        if let row = snoozedByID[key] { return withLink(row) }
+        _ = archivedRows
+        if let row = archivedRowsByID[key] { return withLink(row) }
+        _ = searchResults
+        if let row = searchResultsByID[key] { return withLink(row) }
+        _ = sentRows
+        if let row = sentRowsByID[key] { return withLink(row) }
+        _ = starredRows
+        if let row = starredRowsByID[key] { return withLink(row) }
+        _ = importantRows
+        if let row = importantRowsByID[key] { return withLink(row) }
+        _ = archivedMailRows
+        if let row = archivedMailRowsByID[key] { return withLink(row) }
         if let openedRow, openedRow.id == key { return withLink(openedRow) }
         return nil
     }
@@ -1070,6 +1320,8 @@ final class AppModel {
 
     // MARK: Navigation
 
+    @ObservationIgnored private var lastOpenAt: ContinuousClock.Instant?
+
     func open(_ key: String) {
         guard let row = row(key) else { return }
         // Opening an email puts the unsent new email aside; it is kept.
@@ -1083,6 +1335,7 @@ final class AppModel {
         screen = .email(key)
         selectedKey = key
         pane = .none
+        openDraftAccountID = nil
         taskForm = nil
         taskError = nil
         draft = DraftState()
@@ -1099,11 +1352,30 @@ final class AppModel {
             let service = self.service
             Task { await service.markRead(threadKey: key) }
         }
-        loadPages(for: row)
-        // Nothing has read this one (a receipt or newsletter, or one already answered): read it now, in case it states an event.
-        if freshBrief(row) == nil {
-            let service = self.service
-            Task { await service.readNow(threadKey: key) }
+        // Cancel superseded HTML/readNow tasks when stepping rapidly with J/K.
+        openThreadTask?.cancel()
+        let nowInstant = ContinuousClock.now
+        let rapidStep = lastOpenAt.map { nowInstant - $0 < .milliseconds(180) } ?? false
+        lastOpenAt = nowInstant
+        let needsRead = freshBrief(row) == nil
+        let service = self.service
+        if !rapidStep {
+            loadPages(for: row)
+            if needsRead {
+                openThreadTask = Task {
+                    guard !Task.isCancelled else { return }
+                    await service.readNow(threadKey: key)
+                }
+            } else {
+                openThreadTask = nil
+            }
+        } else {
+            openThreadTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self, self.openKey == key else { return }
+                self.loadPages(for: row)
+                if needsRead { await service.readNow(threadKey: key) }
+            }
         }
     }
 
@@ -1131,41 +1403,87 @@ final class AppModel {
     /// Whose email N would open next, for "Next: Kofi".
     var nextNeedingName: String? { nextNeeding(after: openKey).flatMap(row)?.senderName }
 
-    /// Which messages of an open thread are shown folded to one line.
-    var unfoldedMessages: Set<String> = []
+    /// Which messages of an open thread are shown folded to one line (bounded for long-running sessions).
+    var unfoldedMessages: Set<String> = [] {
+        didSet {
+            if unfoldedMessages.count > 500 {
+                let keep = Set(openRow?.thread.messages.map(\.id) ?? [])
+                unfoldedMessages = unfoldedMessages.intersection(keep)
+            }
+        }
+    }
 
     /// Opens every folded message of a thread.
     func unfoldAll(_ row: InboxRow) { unfoldedMessages.formUnion(row.thread.messages.map(\.id)) }
 
     // MARK: Designed emails
 
+    private struct PreparedPage {
+        var page: String
+        var pageWithoutWebPictures: String
+        var hidesQuotes: Bool
+        var hasWebPictures: Bool
+        var clean: (page: String, pageWithoutWebPictures: String, hidesQuotes: Bool, count: Int, hasWebPictures: Bool)?
+        var byteCount: Int
+    }
+
+    /// Bumped only when a prepared HTML page belongs to the currently open email, so background `preparePages`
+    /// never invalidates `EmailView` for unrelated messages.
+    private(set) var openPageRevision = 0
     /// Ready-to-show pages for designed messages (newsletters, receipts), by message id, as built with pictures from the web
-    /// allowed. A message with no entry shows as text. Read them through `page(for:in:)`, which applies Settings' pictures choice.
-    private(set) var htmlPages: [String: String] = [:]
+    /// allowed. Kept in `@ObservationIgnored` LRU storage; read them through `page(for:in:)` (which observes `openPageRevision`).
+    @ObservationIgnored private(set) var htmlPages: [String: String] = [:]
     /// The designed messages that have pictures from the web, which Settings' "Pictures from the web" can keep off.
-    private(set) var webPictureIDs: Set<String> = []
-    /// Designed messages that had tracking pixels: the page built without them, how many went, and whether it still has pictures
-    /// from the web. Used while Settings' "Block trackers" is on; the page in `htmlPages` keeps them for when it is off.
-    private(set) var trackerPages: [String: (page: String, count: Int, pictures: Bool)] = [:]
+    @ObservationIgnored private(set) var webPictureIDs: Set<String> = []
+    /// Designed messages that had tracking pixels.
+    @ObservationIgnored private(set) var trackerPages: [String: (page: String, count: Int, pictures: Bool)] = [:]
+    @ObservationIgnored private var preparedPages: [String: PreparedPage] = [:]
+    @ObservationIgnored private var preparedOrder: [String] = []
+    @ObservationIgnored private var preparedBytes = 0
     /// Threads whose pictures were let in with "Show pictures", for this session only.
     private(set) var picturesShownKeys: Set<String> = []
+    @ObservationIgnored private var picturesShownOrder: [String] = []
     /// Messages already looked up, designed or not, so a sync doesn't ask again.
-    private var pagesChecked: Set<String> = []
+    @ObservationIgnored private var pagesChecked: Set<String> = []
     /// Threads switched to plain text (true) or to the sender's layout (false) with the email's own button. Any other thread
     /// follows Settings' "Designed emails: Open them as plain text".
     private(set) var plainTextChoices: [String: Bool] = [:]
+    @ObservationIgnored private var plainTextOrder: [String] = []
+    @ObservationIgnored private var loadPagesTask: Task<Void, Never>?
 
     /// Pictures from the web load in this thread: Settings says load them, or "Show pictures" was clicked on it.
     func loadsPictures(_ key: String) -> Bool { preferences.remoteImages == .load || picturesShownKeys.contains(key) }
 
     /// "Show pictures": this thread's pictures load, until the app quits. Nothing else changes.
-    func showPictures(_ key: String) { picturesShownKeys.insert(key) }
+    func showPictures(_ key: String) {
+        if picturesShownKeys.insert(key).inserted {
+            picturesShownOrder.append(key)
+            if picturesShownOrder.count > 200 {
+                let oldest = picturesShownOrder.removeFirst()
+                if oldest != openKey { picturesShownKeys.remove(oldest) }
+            }
+        }
+    }
 
     /// True when a designed message of this thread has pictures from the web that are being kept off: the email says so.
-    func picturesOff(_ messageID: String, in key: String) -> Bool { hasWebPictures(messageID) && !loadsPictures(key) }
+    func picturesOff(_ messageID: String, in key: String) -> Bool {
+        _ = openPageRevision
+        return hasWebPictures(messageID) && !loadsPictures(key)
+    }
 
     /// How many tracking pixels were taken out of this message's page, for the quiet note; 0 when blocking is off.
-    func trackersBlocked(_ messageID: String) -> Int { blockedTracker(messageID)?.count ?? 0 }
+    func trackersBlocked(_ messageID: String) -> Int {
+        _ = openPageRevision
+        return blockedTracker(messageID)?.count ?? 0
+    }
+
+    /// Precomputed check for whether the prepared HTML page hides quoted earlier mail.
+    func hidesQuotes(for messageID: String) -> Bool {
+        _ = openPageRevision
+        guard let prepared = preparedPages[messageID] else { return false }
+        if preferences.blockTrackers, let clean = prepared.clean { return clean.hidesQuotes }
+        return prepared.hidesQuotes
+    }
 
     private func blockedTracker(_ messageID: String) -> (page: String, count: Int, pictures: Bool)? {
         preferences.blockTrackers ? trackerPages[messageID] : nil
@@ -1176,17 +1494,28 @@ final class AppModel {
         return webPictureIDs.contains(messageID)
     }
 
-    /// The page to show for a designed message, built for whether its pictures may load now. A page is never shown under the
-    /// other choice: the one with pictures off is made from the kept page each time it is asked for, so the web view, which
-    /// loads again whenever its page differs, never keeps one rendered with the pictures in.
+    /// The page to show for a designed message, built for whether its pictures may load now.
     func page(for messageID: String, in key: String) -> String? {
-        guard let page = blockedTracker(messageID)?.page ?? htmlPages[messageID] else { return nil }
-        return loadsPictures(key) ? page : BodyHTML.withoutWebPictures(page)
+        _ = openPageRevision
+        guard let prepared = preparedPages[messageID] else { return nil }
+        let showPictures = loadsPictures(key)
+        if preferences.blockTrackers, let clean = prepared.clean {
+            return showPictures ? clean.page : clean.pageWithoutWebPictures
+        }
+        return showPictures ? prepared.page : prepared.pageWithoutWebPictures
     }
 
     func showsPlainText(_ key: String) -> Bool { plainTextChoices[key] ?? preferences.plainTextFirst }
 
-    func setPlainText(_ plain: Bool, for key: String) { plainTextChoices[key] = plain }
+    func setPlainText(_ plain: Bool, for key: String) {
+        plainTextChoices[key] = plain
+        plainTextOrder.removeAll { $0 == key }
+        plainTextOrder.append(key)
+        if plainTextOrder.count > 200 {
+            let oldest = plainTextOrder.removeFirst()
+            if oldest != openKey { plainTextChoices[oldest] = nil }
+        }
+    }
 
     /// Fetches the original HTML of the thread's incoming messages and prepares a page for each designed one. Used for the
     /// email being opened, which must not wait its turn behind the rest of the inbox.
@@ -1196,13 +1525,17 @@ final class AppModel {
         pagesChecked.formUnion(wanted)
         let service = self.service
         let key = row.id
-        Task { [weak self] in
-            for id in wanted { await self?.preparePage(threadKey: key, messageID: id, service: service) }
+        loadPagesTask?.cancel()
+        loadPagesTask = Task { [weak self] in
+            for id in wanted {
+                guard !Task.isCancelled else { return }
+                await self?.preparePage(threadKey: key, messageID: id, service: service)
+            }
         }
     }
 
     /// The one task preparing pages ahead of time, so two syncs in a row don't both walk the inbox.
-    private var preparing: Task<Void, Never>?
+    @ObservationIgnored private var preparing: Task<Void, Never>?
 
     /// Prepares the page of every designed email in the inbox before any is opened, newest first, so opening one shows it at
     /// once instead of text first and its layout a moment later. Only the stored HTML is read: nothing is fetched from a
@@ -1227,30 +1560,80 @@ final class AppModel {
         }
     }
 
-    /// How many prepared pages are kept. Half as many are prepared ahead.
-    private static let pagesKept = 200
+    /// Byte- and count-bounded LRU cache limits for prepared HTML pages. Never evicts messages in `openRow`.
+    private static let pagesKept = 50
+    private static let pagesMaxBytes = 32 * 1024 * 1024
+
+    private func storePreparedPage(_ built: PreparedPage, for messageID: String) {
+        if let existing = preparedPages[messageID] {
+            preparedBytes -= existing.byteCount
+            preparedOrder.removeAll { $0 == messageID }
+        }
+        preparedPages[messageID] = built
+        preparedBytes += built.byteCount
+        preparedOrder.append(messageID)
+        htmlPages[messageID] = built.page
+        if let clean = built.clean {
+            trackerPages[messageID] = (clean.page, clean.count, clean.hasWebPictures)
+        } else {
+            trackerPages[messageID] = nil
+        }
+        if built.hasWebPictures { webPictureIDs.insert(messageID) } else { webPictureIDs.remove(messageID) }
+
+        // Evict LRU entries beyond count or byte budget, never evicting the currently open email's messages.
+        let protected = Set(openRow?.thread.messages.map(\.id) ?? [])
+        var index = 0
+        while (preparedPages.count > Self.pagesKept || preparedBytes > Self.pagesMaxBytes) && index < preparedOrder.count {
+            let candidate = preparedOrder[index]
+            if candidate == messageID || protected.contains(candidate) {
+                index += 1
+                continue
+            }
+            preparedOrder.remove(at: index)
+            if let removed = preparedPages.removeValue(forKey: candidate) {
+                preparedBytes -= removed.byteCount
+            }
+            htmlPages[candidate] = nil
+            trackerPages[candidate] = nil
+            webPictureIDs.remove(candidate)
+            pagesChecked.remove(candidate)
+        }
+        if pagesChecked.count > 2000 {
+            let keep = Set(preparedPages.keys).union(protected)
+            pagesChecked = keep
+        }
+        // Only invalidate EmailView when this message belongs to the currently open thread.
+        if protected.contains(messageID) {
+            openPageRevision += 1
+        }
+    }
 
     private func preparePage(threadKey: String, messageID: String, service: any MailService) async {
         guard let html = await service.bodyHTML(threadKey: threadKey, messageID: messageID) else { return }
-        // Stripping a large email takes a moment; keep it off the main thread.
-        let built = await Task.detached(operation: { () -> (page: String, pictures: Bool, clean: (page: String, count: Int, pictures: Bool)?)? in
+        // Stripping and building variants of a large email takes a moment; keep all of it off the main thread.
+        let built = await Task.detached(operation: { () -> PreparedPage? in
             guard BodyHTML.isDesigned(html) else { return nil }
             let page = BodyHTML.document(for: html)
+            let pageNoPics = BodyHTML.withoutWebPictures(page)
+            let hidesQuotes = BodyHTML.hidesQuotes(in: page)
+            let pictures = BodyHTML.hasWebPictures(page)
             // Tracking pixels out first, so what is left can be told apart: both pages are kept, since Settings can change.
             let stripped = Trackers.strip(html)
-            var clean: (page: String, count: Int, pictures: Bool)?
+            var clean: (page: String, pageWithoutWebPictures: String, hidesQuotes: Bool, count: Int, hasWebPictures: Bool)?
+            var bytes = page.utf8.count + pageNoPics.utf8.count
             if stripped.count > 0 {
                 let cleanPage = BodyHTML.document(for: stripped.html)
-                clean = (cleanPage, stripped.count, BodyHTML.hasWebPictures(cleanPage))
+                let cleanNoPics = BodyHTML.withoutWebPictures(cleanPage)
+                let cleanHidesQuotes = BodyHTML.hidesQuotes(in: cleanPage)
+                let cleanPics = BodyHTML.hasWebPictures(cleanPage)
+                clean = (cleanPage, cleanNoPics, cleanHidesQuotes, stripped.count, cleanPics)
+                bytes += cleanPage.utf8.count + cleanNoPics.utf8.count
             }
-            return (page, BodyHTML.hasWebPictures(page), clean)
+            return PreparedPage(page: page, pageWithoutWebPictures: pageNoPics, hidesQuotes: hidesQuotes, hasWebPictures: pictures, clean: clean, byteCount: bytes)
         }).value
         guard let built else { return }
-        if htmlPages.count >= Self.pagesKept { htmlPages.removeAll(); webPictureIDs.removeAll(); trackerPages.removeAll(); pagesChecked = [messageID] }
-        trackerPages[messageID] = built.clean
         PageTiming.mark("page built")
-        htmlPages[messageID] = built.page
-        if built.pictures { webPictureIDs.insert(messageID) } else { webPictureIDs.remove(messageID) }
+        storePreparedPage(built, for: messageID)
     }
 
     /// Esc: closes the command bar, else the open pane, else goes back to the inbox.
@@ -1279,6 +1662,7 @@ final class AppModel {
         guard sendingKey == nil else { return }
         parkDraft()
         pane = .none
+        openDraftAccountID = nil
         taskForm = nil
         taskError = nil
         draft = DraftState()
@@ -1419,10 +1803,29 @@ final class AppModel {
         return invite.decides ? invite.event : freshBrief(row)?.event ?? pageEvents[row.id]
     }
 
+    @ObservationIgnored private var eventPageCache: [String: (lastMessageID: String?, candidate: EventLinks.Candidate?)] = [:]
+
     /// A link in the email that may lead to an event page, offered only while no event is known.
     func eventPage(for row: InboxRow) -> EventLinks.Candidate? {
         guard event(for: row) == nil, row.event == nil else { return nil }
-        return EventLinks.candidate(in: row.thread)
+        let lastID = row.thread.lastMessage?.id
+        if let cached = eventPageCache[row.id], cached.lastMessageID == lastID {
+            return cached.candidate
+        }
+        let found = EventLinks.candidate(in: row.thread)
+        if eventPageCache.count >= 200 { eventPageCache.removeAll(keepingCapacity: true) }
+        eventPageCache[row.id] = (lastID, found)
+        return found
+    }
+
+    private func setPageEvent(_ event: BriefEvent, for key: String) {
+        pageEvents[key] = event
+        pageEventsOrder.removeAll { $0 == key }
+        pageEventsOrder.append(key)
+        if pageEventsOrder.count > 200 {
+            let oldest = pageEventsOrder.removeFirst()
+            if oldest != openKey { pageEvents[oldest] = nil }
+        }
     }
 
     /// Add to calendar: one click writes the event, and the toast offers Undo. With no event known yet, the email is looked
@@ -1438,7 +1841,7 @@ final class AppModel {
             if known == nil {
                 known = try await service.findEvent(threadKey: key)
                 // Shown on the email whatever happens next, so a failed add can be tried again without looking twice.
-                if let known { pageEvents[key] = known }
+                if let known { setPageEvent(known, for: key) }
             }
             guard let event = known else {
                 let words = "No day or date found in this email, so nothing was added to your calendar."
@@ -1507,7 +1910,7 @@ final class AppModel {
         var known = event(for: row)
         if known == nil, let found = try? await service.findEvent(threadKey: key) {
             known = found
-            pageEvents[key] = found
+            setPageEvent(found, for: key)
         }
         guard let stated = known, let fill = prefill(for: stated, row: row) else {
             showToast("No day or date found in this email, so nothing was added to your calendar.", duration: .seconds(4))
@@ -1544,7 +1947,7 @@ final class AppModel {
         actionError = nil
         do {
             if let event = try await service.readEventPage(threadKey: key, url: candidate.url) {
-                pageEvents[key] = event
+                setPageEvent(event, for: key)
             } else if openKey == key {
                 actionError = "That page on \(candidate.site) doesn't state an event with a date."
             }
@@ -1629,8 +2032,10 @@ final class AppModel {
         draft = DraftState()
         // A new reply goes to whom Settings' "Reply goes to" says; one left earlier keeps its own, below.
         draft.replyAll = preferences.replyDefault == .replyAll
+        let targetRow = row(key)
+        openDraftAccountID = targetRow?.thread.accountID
         // A reply left earlier comes back as it was, so the empty "Nothing is written" state is skipped.
-        let newest = row(key)?.thread.lastIncoming?.id
+        let newest = targetRow?.thread.lastIncoming?.id
         draft.answering = newest
         if let kept = parkedDrafts[key] {
             // A reply he left already says what it says, signature or none: nothing is added to it.
@@ -1640,8 +2045,8 @@ final class AppModel {
             draft.maySent = kept.maySent
         }
         // A reply written ahead is in the box at once, with the blank saying what it was written from.
-        else if let row = row(key), let ahead = predraft(for: row) {
-            let signed = signedDraft(ahead.text, accountID: row.thread.accountID)
+        else if let targetRow, let ahead = predraft(for: targetRow) {
+            let signed = signedDraft(ahead.text, accountID: targetRow.thread.accountID)
             draft.text = signed
             draft.written = signed
             draft.line = ahead.line
@@ -1649,12 +2054,12 @@ final class AppModel {
             draft.direction = ahead.chip
         }
         // A reply with nothing in it yet opens with the account's signature under the blank, there to see and edit.
-        if draft.text.isEmpty, let account = row(key)?.thread.accountID { draft.text = SignatureText.attach("", signature: signature(account)) }
+        if draft.text.isEmpty, let account = openDraftAccountID { draft.text = SignatureText.attach("", signature: signature(account)) }
         draftGeneration += 1
         donePromptKey = nil
         // From beside the week the reply opens in the beside column: the calendar stays in use.
         pane = .draft
-        if autoDraft, !draftHasWords, let row = row(key), let first = Self.autoDirection(row) {
+        if autoDraft, !draftHasWords, let targetRow, let first = Self.autoDirection(targetRow) {
             // A draft nobody chose still says what it assumed: "Reply to Tobias, saying a short answer".
             if first.chip == nil { draft.line = "a short answer" }
             Task { await write(direction: first.direction, chip: first.chip) }
@@ -1809,8 +2214,9 @@ final class AppModel {
     }
 
     /// Hands the reply to the provider: the one place a reply is sent, reached only from Send (at once, when its hold ends, or
-    /// on quit during the hold). A held reply that fails comes back in its pane, or is kept and said so.
-    private func deliverReply(_ reply: OutgoingReply, held: HeldSend?) async {
+    /// on quit during the hold). A held reply that fails comes back in its pane, or is kept and said so. Returns true when sent.
+    @discardableResult
+    private func deliverReply(_ reply: OutgoingReply, held: HeldSend?) async -> Bool {
         let key = reply.threadKey
         let name = held?.name ?? row(key).map { replyWords($0).sendTo }
         let answered = row(key)
@@ -1826,6 +2232,7 @@ final class AppModel {
             if openKey == key, held == nil || pane == .none {
                 if held == nil {
                     pane = .none
+                    openDraftAccountID = nil
                     draft = DraftState()
                 }
                 if let link = link(key), !link.done { donePromptKey = key } else { nextPromptKey = key }
@@ -1834,6 +2241,7 @@ final class AppModel {
             if held == nil { releaseFocus() }
             labelLoadedAt[.sent] = nil
             if filter == .sent { Task { await loadSent(force: true) } }
+            return true
         } catch {
             // Three different endings. Refused: safe to send again. Held back for a newer message: read it, then send. No clear
             // answer: it may have gone, so nothing here says "Not sent" and Send is off until he says to send anyway.
@@ -1861,7 +2269,7 @@ final class AppModel {
                 } else {
                     showToast("\(message) Your reply is kept.", action: "Open", duration: .seconds(8)) { [weak self] in self?.resumeReply(key) }
                 }
-                return
+                return false
             }
             sendingKey = nil
             if openKey == key && pane == .draft {
@@ -1873,6 +2281,7 @@ final class AppModel {
             } else {
                 showToast(message)
             }
+            return false
         }
     }
 
@@ -1906,17 +2315,19 @@ final class AppModel {
         releaseFocus()
     }
 
-    /// Sends a held reply now: its time is up, or the app is quitting.
-    func sendHeld(_ id: Int) async {
-        guard let index = heldSends.firstIndex(where: { $0.id == id }) else { return }
+    /// Sends a held reply now: its time is up, or the app is quitting. Returns true when sent.
+    @discardableResult
+    func sendHeld(_ id: Int) async -> Bool {
+        guard let index = heldSends.firstIndex(where: { $0.id == id }) else { return false }
         let held = heldSends.remove(at: index)
         held.task.cancel()
         dropToast(held.toast)
         deliveringSends[held.key] = held.kept
         // In a task of its own. When the hold's timer brings the reply here, the cancel above lands on the very task that is
         // running, and a send made inside a cancelled task is called off by anything that honours cancellation (a network call).
-        await Task { await deliverReply(held.reply, held: held) }.value
+        let sent = await Task { await deliverReply(held.reply, held: held) }.value
         deliveringSends[held.key] = nil
+        return sent
     }
 
     /// Undo on "Sending to Maren": nothing is sent, and the reply pane opens again with the same words, people and files.
@@ -1945,19 +2356,32 @@ final class AppModel {
         !heldSends.isEmpty || compose.isHolding || pendingArchive != nil || pendingBatch != nil || calendar.hasPending
     }
 
-    /// Runs `work`, returning when it is done or when `cap` has passed, whichever is first. Quit uses it so a send that hangs
+    /// Runs `work`, returning when it is done or when `cap` has passed, whichever is first. Cancels the sleep timer as soon
+    /// as `work` finishes so timers never leak; optionally cancels `work` on timeout. Quit uses it so a send that hangs
     /// can't hold the app open; what hasn't gone by then is still in the drafts file.
-    static func run(within cap: Duration, _ work: @escaping @MainActor () async -> Void) async {
-        final class Once { var done = false }
-        let once = Once()
+    static func run(within cap: Duration, cancelOnTimeout: Bool = false, _ work: @escaping @MainActor () async -> Void) async {
+        final class State: @unchecked Sendable {
+            var done = false
+            var workTask: Task<Void, Never>?
+            var timerTask: Task<Void, Never>?
+        }
+        let state = State()
         await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
-            @MainActor func finish() {
-                guard !once.done else { return }
-                once.done = true
+            @MainActor func finish(timedOut: Bool) {
+                guard !state.done else { return }
+                state.done = true
+                state.timerTask?.cancel()
+                if timedOut && cancelOnTimeout { state.workTask?.cancel() }
                 finished.resume()
             }
-            Task { @MainActor in await work(); finish() }
-            Task { @MainActor in try? await Task.sleep(for: cap); finish() }
+            state.workTask = Task { @MainActor in
+                await work()
+                finish(timedOut: false)
+            }
+            state.timerTask = Task { @MainActor in
+                try? await Task.sleep(for: cap)
+                finish(timedOut: true)
+            }
         }
     }
 
@@ -2018,11 +2442,22 @@ final class AppModel {
     /// Archives `target`, or the open email, or the selected row. The row leaves the list at once and the next email takes its
     /// place; if the provider refuses, the row comes back and the failure is stated.
     func archive(_ target: String? = nil) async {
-        guard let key = target ?? openKey ?? selectedKey, !hiddenKeys.contains(key), sendingKey == nil, row(key) != nil, !isArchived(key) else { return }
+        guard let key = target ?? openKey ?? selectedKey,
+              !hiddenKeys.contains(key), !archivingInFlight.contains(key),
+              sendingKey == nil, row(key) != nil, !isArchived(key) else { return }
         let wasOpen = openKey == key
         if wasOpen && pane != .none { return }
+        archivingInFlight.insert(key)
+        defer { archivingInFlight.remove(key) }
         // A reply held for Undo send on this thread goes first, so the archive never strands it.
-        if let held = heldSends.first(where: { $0.key == key }) { await sendHeld(held.id) }
+        if let held = heldSends.first(where: { $0.key == key }) {
+            let sent = await sendHeld(held.id)
+            guard sent else { return }
+            // Re-check state after suspending: a failed send or concurrent action may have opened a pane or already archived it.
+            guard !hiddenKeys.contains(key), sendingKey == nil, row(key) != nil, !isArchived(key) else { return }
+            if openKey == key && pane != .none { return }
+        }
+        let stillOpen = openKey == key
         actionError = nil
         let keys = navigable.map(\.id)
         var next: String?
@@ -2032,7 +2467,8 @@ final class AppModel {
         hiddenKeys.insert(key)
         archivingKeys.insert(key)
         archiving = true
-        if wasOpen {
+        if stillOpen {
+            if pane != .none { closePane() }
             openedRow = nil
             donePromptKey = nil
             screen = .inbox
@@ -2215,18 +2651,24 @@ final class AppModel {
     func refresh() async {
         guard !refreshing else { return }
         refreshing = true
+        refreshGeneration += 1
+        let generation = refreshGeneration
         var finished = false
         let service = self.service
         await Self.run(within: refreshTimeout) { [weak self] in
             await service.refreshNow()
             finished = true
-            // A refresh that lands late still clears the banner.
-            self?.refreshTimedOut = false
+            // A refresh that lands late clears the banner only if no newer refresh has started since.
+            if let self, self.refreshGeneration == generation { self.refreshTimedOut = false }
         }
         if !finished { refreshTimedOut = true }
         // Cmd-R asks Gmail again for the list on show; in Archived that is the Archived list too.
         if filter == .archived { await loadArchived() }
-        if let list = filter.list { await loadLabel(list, force: true) }
+        if let list = filter.list {
+            await Self.run(within: refreshTimeout, cancelOnTimeout: true) { [weak self] in
+                await self?.loadLabel(list, force: true)
+            }
+        }
         refreshing = false
     }
 
@@ -2295,7 +2737,34 @@ final class AppModel {
 
     /// What the command bar offers: on the calendar side its own actions, dates and events; on the mail side the open email's
     /// actions, the emails, the filters and the rest. Typed words narrow the list.
+    /// Cached while `commandOpen` so hover and Up/Down selection changes never rebuild the list.
     var commandItems: [CommandItem] {
+        if commandOpen {
+            let key = CommandCacheKey(
+                mode: mode,
+                query: commandQuery,
+                mailVersion: commandVersion,
+                composeEmpty: compose.isEmpty,
+                showsCalendar: calendarIsOn,
+                showsTasks: tasksIsOn,
+                calendarFormKept: calendar.formKept,
+                calendarPeriod: calendar.periodStart,
+                calendarSpan: calendar.span,
+                calendarCounts: calendar.events.count &* 1009 &+ calendar.calendars.count &* 31 &+ calendar.hidden.count,
+                projectsCount: projects.projects.count,
+                projectsScreen: projects.screen,
+                projectsDirection: projects.direction,
+                nowMinute: Int(now.timeIntervalSince1970 / 60)
+            )
+            if let cached = cachedCommand, cached.key == key { return cached.items }
+            let computed = buildCommandItems()
+            cachedCommand = (key, computed)
+            return computed
+        }
+        return buildCommandItems()
+    }
+
+    private func buildCommandItems() -> [CommandItem] {
         var items: [CommandItem] = switch mode {
         case .calendar: calendarCommandItems
         case .tasks: tasksCommandItems

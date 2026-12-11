@@ -2,6 +2,7 @@
 import Foundation
 import Observation
 import WoozyMailCore
+import WoozyMailTodo
 
 /// The Today lane, kept in step with Woozy Todo. A tick or an add is drawn the moment it is made and written behind it; when
 /// the write fails the row comes back and a note says why. Nothing here runs except from a click or Return.
@@ -50,6 +51,9 @@ final class TasksModel {
     @ObservationIgnored let source: TaskListSource?
     @ObservationIgnored let clock: () -> Date
     @ObservationIgnored private var pendingCounter = 0
+    @ObservationIgnored private var isAppActive = true
+    @ObservationIgnored private var pollWaiter: Task<Void, Never>?
+    @ObservationIgnored private var wokeForDeactivation = false
 
     init(source: TaskListSource? = nil, clock: @escaping () -> Date = { Date() }) {
         self.source = source
@@ -58,6 +62,15 @@ final class TasksModel {
 
     /// False when there is no Woozy Todo to show: the mail app then draws no task list at all.
     var isOn: Bool { source != nil }
+    /// True when backed by the shared SQLite task database, which debounces its read-only export file.
+    var hasDatabaseExport: Bool { source is DatabaseProjects }
+
+    /// Flushes any pending debounced read-only export when backed by `DatabaseProjects`.
+    func flushDatabaseExport() async {
+        if let db = source as? DatabaseProjects {
+            await db.flushExport()
+        }
+    }
 
     /// Tasks still to do, not counting the ones just ticked.
     var openCount: Int { items.filter { !ticked.contains($0.id) }.count + pending.count }
@@ -151,13 +164,47 @@ final class TasksModel {
         }
     }
 
+    /// Tracks app foreground state so polling slows while backgrounded and wakes immediately on return.
+    func setAppActive(_ active: Bool) {
+        guard isAppActive != active else { return }
+        isAppActive = active
+        if active {
+            wokeForDeactivation = false
+            pollWaiter?.cancel()
+        } else if pollWaiter != nil {
+            wokeForDeactivation = true
+            pollWaiter?.cancel()
+        }
+    }
+
+    private func waitForNextPoll(interval: Duration) async {
+        guard !Task.isCancelled else { return }
+        let waiter = Task<Void, Never> {
+            _ = try? await Task.sleep(for: interval)
+        }
+        pollWaiter = waiter
+        await withTaskCancellationHandler {
+            await waiter.value
+        } onCancel: {
+            waiter.cancel()
+        }
+        if pollWaiter == waiter { pollWaiter = nil }
+    }
+
     /// While the app runs: the list is read again every few seconds, so a change made in the pill or a chat shows here. Reading
     /// is one small local file. Only the live app starts this; tests and pictures never do.
-    func run(every interval: Duration = .seconds(4)) async {
+    func run(every interval: Duration = .seconds(4), backgroundInterval: Duration = .seconds(60)) async {
         guard source != nil else { return }
+        defer { pollWaiter = nil }
         while !Task.isCancelled {
-            await refresh()
-            try? await Task.sleep(for: interval)
+            if wokeForDeactivation {
+                wokeForDeactivation = false
+            } else {
+                await refresh()
+            }
+            guard !Task.isCancelled else { break }
+            let delay = isAppActive ? interval : backgroundInterval
+            await waitForNextPoll(interval: delay)
         }
     }
 

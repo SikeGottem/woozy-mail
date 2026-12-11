@@ -1,8 +1,10 @@
 // The Tasks screen's Tree view: a project's steps drawn as a flow of cards, left to right or top to bottom (stages, outside cards, wires with ports and buses), its Ideas, the step card, the plus, drag and drop, and the Sort with AI preview.
 import AppKit
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 import WoozyMailCore
+import WoozyTodoCore
 
 // MARK: - Sizes
 
@@ -59,21 +61,20 @@ extension EnvironmentValues {
 
 /// Step words as the flow sets them.
 enum FlowWords {
+    private static let wordHyphenRegex = try! NSRegularExpression(pattern: #"(?<=[\p{L}\p{N}])-(?=[\p{L}\p{N}])"#)
+
     /// A hyphen between two letters or digits ("USB-C", "3-D") made non-breaking, so a title never wraps as "USB- / C". For
     /// display only: the stored title is unchanged.
     static func display(_ text: String) -> String {
-        text.replacingOccurrences(of: #"(?<=[\p{L}\p{N}])-(?=[\p{L}\p{N}])"#, with: "\u{2011}", options: .regularExpression)
+        guard text.contains("-") else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return wordHyphenRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "\u{2011}")
     }
 
     /// A due day as a card's quiet meta: "9 Dec".
     static func due(_ day: String?) -> String? {
         guard let day, let date = LocalTime.date(fromDay: day) else { return nil }
-        let format = DateFormatter()
-        format.calendar = LocalTime.calendar
-        format.timeZone = LocalTime.timeZone
-        format.locale = Locale(identifier: "en_AU")
-        format.dateFormat = "d MMM"
-        return format.string(from: date)
+        return Formatters.date("d MMM", locale: "en_AU", timeZone: LocalTime.timeZone).string(from: date)
     }
 
     /// What VoiceOver says of a step after its title: its state and, while it waits, what on.
@@ -159,6 +160,59 @@ enum FlowMeasure {
     }
 }
 
+// MARK: - Geometry memoization and scroll isolation
+
+/// Small LRU cache for `FlowGeometry` so scroll, popover, and drop-target updates never recompute CoreText card heights or wire routing.
+@MainActor
+final class FlowGeometryCache {
+    struct Key: Equatable {
+        var availableWidth: CGFloat
+        var axis: FlowAxis
+        var editingLabelCardID: String?
+        var face: TypeFace
+        var openStages: Set<String>
+        var labels: [Int: String]
+        var layout: FlowLayout
+    }
+
+    private struct Entry {
+        var key: Key
+        var geometry: FlowGeometry
+    }
+
+    private let capacity: Int
+    private var entries: [Entry] = []
+    private(set) var computeCount = 0
+
+    init(capacity: Int = 8) {
+        self.capacity = max(1, capacity)
+    }
+
+    func geometry(for key: Key, build: () -> FlowGeometry) -> FlowGeometry {
+        if let index = entries.firstIndex(where: { $0.key == key }) {
+            if index != 0 {
+                let hit = entries.remove(at: index)
+                entries.insert(hit, at: 0)
+            }
+            return entries[0].geometry
+        }
+        computeCount += 1
+        let geometry = build()
+        entries.insert(Entry(key: key, geometry: geometry), at: 0)
+        if entries.count > capacity {
+            entries.removeLast(entries.count - capacity)
+        }
+        return geometry
+    }
+}
+
+/// Holds horizontal scroll offset in an isolated observable so only Ideas offset and open popover placement track it.
+@MainActor
+@Observable
+private final class ScrollOffsetHolder {
+    var x: CGFloat = 0
+}
+
 // MARK: - The view
 
 /// The Tree view of the open project. It draws its own header line and nothing of the toolbar: the title, the view switch and
@@ -169,15 +223,12 @@ struct ProjectTreeView: View {
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var addingIdea = false
-    /// The open card's height as last drawn, so it can be placed to end above the sheet's edge.
-    @State private var cardHeight: CGFloat = 260
-    /// The date card's height as last drawn, to place it beside the step card.
-    @State private var dateHeight: CGFloat = 420
     /// Where the flow is scrolled, and the project it was last opened on (it opens scrolled to its focus once).
     @State private var position = ScrollPosition()
     @State private var openedProject: Int?
-    /// How far the flow is scrolled across, so the Ideas below stay put at the sheet's leading edge.
-    @State private var scrollX: CGFloat = 0
+    /// Isolated horizontal scroll offset so scrolling never invalidates the flow canvas, cards, wires or ports.
+    @State private var scrollOffset = ScrollOffsetHolder()
+    @State private var geometryCache = FlowGeometryCache()
 
     var body: some View {
         Group {
@@ -221,10 +272,19 @@ struct ProjectTreeView: View {
             }
             GeometryReader { geo in
                 let width = geo.size.width
-                let geometry = FlowGeometry(layout: shown, availableWidth: width, axis: model.direction, metrics: FlowSizes.metrics(ink.face),
-                                            openStages: model.openStages) { card, cardWidth in
-                    FlowMeasure.height(card, in: shown, width: cardWidth, face: ink.face, label: model.label(for: card),
-                                       editing: model.editingLabelCardID == card.id)
+                let axis = model.direction
+                let face = ink.face
+                let openStages = model.openStages
+                let labels = model.labels
+                let editingLabelCardID = model.editingLabelCardID
+                let key = FlowGeometryCache.Key(availableWidth: width, axis: axis, editingLabelCardID: editingLabelCardID,
+                                                face: face, openStages: openStages, labels: labels, layout: shown)
+                let geometry = geometryCache.geometry(for: key) {
+                    FlowGeometry(layout: shown, availableWidth: width, axis: axis, metrics: FlowSizes.metrics(face),
+                                 openStages: openStages) { card, cardWidth in
+                        FlowMeasure.height(card, in: shown, width: cardWidth, face: face, label: model.label(for: card),
+                                           editing: editingLabelCardID == card.id)
+                    }
                 }
                 if isSnapshot {
                     scene(shown, geometry: geometry, project: project, visibleHeight: geo.size.height, viewport: width)
@@ -239,7 +299,10 @@ struct ProjectTreeView: View {
                         .scrollPosition($position)
                         // It opens scrolled just far enough that the step in progress (or the first that can start) is in view:
                         // once per project, as soon as the scroll view knows how wide the flow is.
-                        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, x in scrollX = max(0, x) }
+                        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, x in
+                            let clamped = max(0, x)
+                            if scrollOffset.x != clamped { scrollOffset.x = clamped }
+                        }
                         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.width }) { _, contentWidth in
                             guard openedProject != project.id, contentWidth >= geometry.size.width - 1 else { return }
                             openedProject = project.id
@@ -249,7 +312,7 @@ struct ProjectTreeView: View {
                         }
                         // Turned the other way, the flow keeps the open step (or the step in progress) in view.
                         .onChange(of: model.direction) { _, _ in
-                            let keep = model.openStepID.flatMap { stepRect($0, in: shown, geometry: geometry) }
+                            let keep = model.openStepID.flatMap { Self.stepRect($0, in: shown, geometry: geometry, openStages: model.openStages) }
                                 ?? Self.focusCard(shown).flatMap { geometry.frame($0) }
                             let to = Self.openOffset(keep, geometry: geometry, viewport: geo.size)
                             withAnimation(Moves.spring(reduce: reduceMotion)) { position.scrollTo(point: to) }
@@ -262,6 +325,7 @@ struct ProjectTreeView: View {
                         }
                     }
                     .id(project.id)
+                    .onChange(of: project.id) { _, _ in scrollOffset.x = 0 }
                 }
             }
         }
@@ -398,7 +462,7 @@ struct ProjectTreeView: View {
                     PortsView(layout: shown, geometry: geometry)
                         .id(geometry.axis)
                         .transition(.opacity)
-                    if !previewing, let id = model.addingAfterID, let rect = stepRect(id, in: shown, geometry: geometry) {
+                    if !previewing, let id = model.addingAfterID, let rect = Self.stepRect(id, in: shown, geometry: geometry, openStages: model.openStages) {
                         let w = PlusLine.width
                         PlusLine(model: model, after: shown.node(id)?.step.title ?? "", width: w)
                             // Beside the step across, under it down: where its new step will go.
@@ -408,41 +472,9 @@ struct ProjectTreeView: View {
                             .transition(Moves.view(reduce: reduceMotion))
                             .zIndex(3)
                     }
-                    if !previewing, let id = model.openStepID, let node = shown.node(id), let step = model.step(id), id > 0,
-                       let rect = stepRect(id, in: shown, geometry: geometry) {
-                        let doing = shown.nodes.filter { $0.state == .doingNow && $0.cardID != node.cardID }.compactMap { geometry.frame($0.cardID) }
-                        let others = shown.cards.filter { $0.id != node.cardID }.compactMap { geometry.frame($0.id) }
-                        let size = CGSize(width: ProjectStepCard.width, height: cardHeight)
-                        let origin = FlowGeometry.popoverOrigin(beside: rect, size: size,
-                                                                bounds: Self.cardBounds(geometry: geometry, viewport: viewport, scrollX: isSnapshot ? 0 : scrollX,
-                                                                                        height: visibleBottom),
-                                                                bottom: visibleBottom, keepClear: doing, others: others)
-                        ProjectStepCard(model: model, step: step, waitingOn: node.waitingText)
-                            .id(id)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
-                            .offset(x: origin.x, y: origin.y)
-                            .transition(Moves.view(reduce: reduceMotion))
-                            .zIndex(4)
-                        if model.datePickerStepID == id {
-                            let target = CGRect(origin: origin, size: size).union(rect)
-                            let pick = CGSize(width: StepDateCard.width, height: dateHeight)
-                            let at = FlowGeometry.popoverOrigin(beside: target, size: pick,
-                                                                bounds: Self.cardBounds(geometry: geometry, viewport: viewport, scrollX: isSnapshot ? 0 : scrollX,
-                                                                                        height: visibleBottom),
-                                                                bottom: visibleBottom, keepClear: doing, others: others)
-                            StepDateCard(model: model, step: step)
-                                .id(id)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dateHeight = $0 }
-                                .offset(x: at.x, y: at.y)
-                                .transition(Moves.view(reduce: reduceMotion))
-                                .zIndex(5)
-                        }
-                        // Where the card is, laid out for real (an offset is not), so the scroll view can bring it into view.
-                        Color.clear.frame(width: ProjectStepCard.width, height: cardHeight)
-                            .padding(.leading, origin.x).padding(.top, origin.y)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                            .id(Self.cardID)
-                    }
+                    OpenStepPopoverOverlay(model: model, shown: shown, geometry: geometry, viewport: viewport,
+                                           visibleBottom: visibleBottom, scrollOffset: scrollOffset, previewing: previewing)
+                        .zIndex(4)
                 }
             }
             .frame(width: geometry.size.width, height: shown.isEmpty ? Height.regular * 3 : height, alignment: .topLeading)
@@ -455,8 +487,8 @@ struct ProjectTreeView: View {
             // The card opens past the flow's last row; the Ideas below must not draw over it.
             .zIndex(1)
             // The Ideas are not part of the flow: they keep to the sheet's width and do not scroll across with it.
-            ideas(width: min(geometry.size.width, viewport))
-                .offset(x: isSnapshot ? 0 : min(scrollX, max(0, geometry.size.width - viewport)))
+            PinnedOffsetView(scrollOffset: scrollOffset, maxOffset: max(0, geometry.size.width - viewport), isSnapshot: isSnapshot,
+                             content: ideas(width: min(geometry.size.width, viewport)))
         }
         .padding(.bottom, FlowSizes.bottomRoom)
     }
@@ -470,11 +502,11 @@ struct ProjectTreeView: View {
     }
 
     /// The rect a step takes: its own card, or its row in a stage.
-    private func stepRect(_ id: Int, in layout: FlowLayout, geometry: FlowGeometry) -> CGRect? {
+    static func stepRect(_ id: Int, in layout: FlowLayout, geometry: FlowGeometry, openStages: Set<String>) -> CGRect? {
         guard let node = layout.node(id), let card = layout.card(node.cardID), let frame = geometry.frame(card.id) else { return nil }
         guard card.kind == .stage else { return frame }
         let m = geometry.metrics
-        let shape = StageShape.of(card, open: model.openStages.contains(card.id), metrics: m)
+        let shape = StageShape.of(card, open: openStages.contains(card.id), metrics: m)
         guard let index = shape.rows.firstIndex(of: id) else { return frame }
         return CGRect(x: frame.minX, y: frame.minY + StageShape.rowTop(index, m), width: frame.width, height: m.stageRow)
     }
@@ -541,6 +573,77 @@ struct ProjectTreeView: View {
         }
         .padding(.horizontal, FlowSizes.margin)
         .frame(width: width, alignment: .leading)
+    }
+}
+
+/// Keeps the Ideas section pinned to the sheet's leading edge while horizontal scrolling updates only this view's offset.
+private struct PinnedOffsetView<Content: View>: View {
+    var scrollOffset: ScrollOffsetHolder
+    var maxOffset: CGFloat
+    var isSnapshot: Bool
+    var content: Content
+
+    var body: some View {
+        content
+            .offset(x: isSnapshot ? 0 : min(scrollOffset.x, maxOffset))
+    }
+}
+
+/// Renders the open step card and optional date picker in an isolated child view so scroll offset and popover height changes
+/// never invalidate the flow canvas, cards, wires or ports.
+private struct OpenStepPopoverOverlay: View {
+    var model: ProjectsModel
+    var shown: FlowLayout
+    var geometry: FlowGeometry
+    var viewport: CGFloat
+    var visibleBottom: CGFloat
+    var scrollOffset: ScrollOffsetHolder
+    var previewing: Bool
+    @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The open card's height as last drawn, so it can be placed to end above the sheet's edge.
+    @State private var cardHeight: CGFloat = 260
+    /// The date card's height as last drawn, to place it beside the step card.
+    @State private var dateHeight: CGFloat = 420
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if !previewing, let id = model.openStepID, let node = shown.node(id), let step = model.step(id), id > 0,
+               let rect = ProjectTreeView.stepRect(id, in: shown, geometry: geometry, openStages: model.openStages) {
+                let doing = shown.nodes.filter { $0.state == .doingNow && $0.cardID != node.cardID }.compactMap { geometry.frame($0.cardID) }
+                let others = shown.cards.filter { $0.id != node.cardID }.compactMap { geometry.frame($0.id) }
+                let size = CGSize(width: ProjectStepCard.width, height: cardHeight)
+                let bounds = ProjectTreeView.cardBounds(geometry: geometry, viewport: viewport,
+                                                        scrollX: isSnapshot ? 0 : scrollOffset.x, height: visibleBottom)
+                let origin = FlowGeometry.popoverOrigin(beside: rect, size: size, bounds: bounds,
+                                                        bottom: visibleBottom, keepClear: doing, others: others)
+                ProjectStepCard(model: model, step: step, waitingOn: node.waitingText)
+                    .id(id)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                    .offset(x: origin.x, y: origin.y)
+                    .transition(Moves.view(reduce: reduceMotion))
+                    .zIndex(4)
+                if model.datePickerStepID == id {
+                    let target = CGRect(origin: origin, size: size).union(rect)
+                    let pick = CGSize(width: StepDateCard.width, height: dateHeight)
+                    let at = FlowGeometry.popoverOrigin(beside: target, size: pick, bounds: bounds,
+                                                        bottom: visibleBottom, keepClear: doing, others: others)
+                    StepDateCard(model: model, step: step)
+                        .id(id)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dateHeight = $0 }
+                        .offset(x: at.x, y: at.y)
+                        .transition(Moves.view(reduce: reduceMotion))
+                        .zIndex(5)
+                }
+                // Where the card is, laid out for real (an offset is not), so the scroll view can bring it into view.
+                Color.clear.frame(width: ProjectStepCard.width, height: cardHeight)
+                    .padding(.leading, origin.x).padding(.top, origin.y)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                    .id(ProjectTreeView.cardID)
+            }
+        }
+        .animation(Moves.spring(reduce: reduceMotion), value: model.openStepID)
+        .animation(Moves.spring(reduce: reduceMotion), value: model.datePickerStepID)
     }
 }
 

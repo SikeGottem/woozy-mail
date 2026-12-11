@@ -156,8 +156,8 @@ final class MotionWiringTests: XCTestCase {
         let count = try region(body, from: "struct CountText: View {", to: "value: value)")
         XCTAssertTrue(count.contains(".contentTransition(.opacity)") && count.contains(".themeCountChange(value: value)"))
         // The pill's live dot.
-        let dot = try region(pill, from: "private var dotView: some View {", to: "active: dot == .live)")
-        XCTAssertTrue(dot.contains(".themeLiveBeat(since: liveSince, active: dot == .live)"))
+        let dot = try region(pill, from: "private var dotView: some View {", to: "active: dot == .live && !hidden)")
+        XCTAssertTrue(dot.contains(".themeLiveBeat(since: liveSince, active: dot == .live && !hidden)"))
         XCTAssertEqual(pill.components(separatedBy: "liveSince: line?.workingSince").count - 1, 2, "both pill rings are given the live task's start")
         // Groups: Today in all three presentations, and every list group.
         XCTAssertEqual(body.components(separatedBy: ".completionGroupAnchor(rows: rows.map(\\.id), model: model)").count - 1, 3)

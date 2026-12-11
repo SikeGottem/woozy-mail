@@ -59,9 +59,14 @@ enum DesktopWallpaper {
     /// An Aerial's still shows its light look on the left half and its dark look on the right.
     static func isAerialStill(_ url: URL) -> Bool { url.deletingLastPathComponent().path.hasSuffix("aerials/thumbnails") }
 
+    /// The desktop URL reported by AppKit on the main actor (fast; does not read `Index.plist`).
+    @MainActor static func reportedDesktopURL() -> URL? {
+        let screen = (NSApp as NSApplication?)?.keyWindow?.screen ?? NSScreen.main
+        return screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
+    }
+
     /// The desktop picture of the screen the app's window is on, as things are now.
     @MainActor static func current() -> URL? {
-        let screen = (NSApp as NSApplication?)?.keyWindow?.screen ?? NSScreen.main
-        return picture(reported: screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) })
+        picture(reported: reportedDesktopURL())
     }
 }

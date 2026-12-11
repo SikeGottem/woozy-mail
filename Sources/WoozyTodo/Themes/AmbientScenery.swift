@@ -308,8 +308,8 @@ private struct SceneryPointerSource: ViewModifier {
 }
 
 extension View {
-    /// Attach on the view whose `.background` draws the surface (the stage's `MorphedSurface`), after that background, so the scenery
-    /// sees the pointer in its own coordinates. Does nothing for a theme without a parallax layer.
+    /// Attach directly around `SceneryView` inside `SurfaceBackground` so hover pointer moves only reach parallax scenery layers and
+    /// never push environment updates through `PanelLayer`, `CaptureLayer`, or `PillContent`. Does nothing for themes without parallax.
     func sceneryPointerSource() -> some View { modifier(SceneryPointerSource()) }
 }
 

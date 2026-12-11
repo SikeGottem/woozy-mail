@@ -44,18 +44,41 @@ final class PillSidestep {
     private var census: (time: TimeInterval, rect: CGRect, value: WindowsUnderPill.Census)?
     /// The window list is read at most this often, and never per mouse move: only for the context signals.
     private static let censusLife: TimeInterval = 0.5
+    private var watchers: [DefaultsKeyWatcher] = []
+
+    /// Cached from `settings` and updated synchronously via KVO so global `.mouseMoved` never hits `UserDefaults`.
+    private(set) var enabled: Bool
+    private(set) var bias: Double
 
     init(model: PanelModel, settings: UserDefaults, log: PillDodgeLog?, tuning: DodgeTuning = DodgeTuning()) {
         self.model = model
         self.settings = settings
         self.log = log
         self.dodger = PillDodger(tuning: tuning)
+        self.enabled = Self.readEnabled(from: settings)
+        self.bias = Self.readBias(from: settings)
+        self.watchers = [
+            DefaultsKeyWatcher(defaults: settings, key: Self.defaultsKey) { [weak self] in
+                guard let self else { return }
+                self.enabled = Self.readEnabled(from: self.settings)
+            },
+            DefaultsKeyWatcher(defaults: settings, key: Self.biasKey) { [weak self] in
+                guard let self else { return }
+                self.bias = Self.readBias(from: self.settings)
+            },
+        ]
     }
 
-    var enabled: Bool { settings.object(forKey: Self.defaultsKey) == nil || settings.bool(forKey: Self.defaultsKey) }
+    private static func readEnabled(from settings: UserDefaults) -> Bool {
+        settings.object(forKey: defaultsKey) == nil || settings.bool(forKey: defaultsKey)
+    }
+
+    private static func readBias(from settings: UserDefaults) -> Double {
+        StepAsideBias.clamp(settings.double(forKey: biasKey))
+    }
+
     var isAside: Bool { dodger.isAside }
     var tuning: DodgeTuning { dodger.tuning }
-    var bias: Double { StepAsideBias.clamp(settings.double(forKey: Self.biasKey)) }
     /// The controller's slow timer runs only while one of these needs time to pass with the pointer still.
     var wantsTicks: Bool { dodger.isAside || pendingMisclick != nil || onPillSince != nil }
 
@@ -162,12 +185,31 @@ final class PillSidestep {
         lastActivityElsewhere = time
     }
 
+    /// Distance from a point to a rect, zero inside it.
+    private static func distance(_ point: CGPoint, _ rect: CGRect) -> CGFloat {
+        let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+        let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+        return hypot(dx, dy)
+    }
+
     /// The press elsewhere let go. If it didn't travel, it was a click, judged now that it's done: beside the pill, or one of a pair near it.
     func releasedElsewhere(at point: CGPoint, time: TimeInterval, home: CGRect, visible: CGRect) {
         let wasPress = pressFromElsewhere
         pressFromElsewhere = false
         guard wasPress, hypot(point.x - pressPoint.x, point.y - pressPoint.y) < 4 else { return }
-        let action = dodger.clicked(at: pressPoint, time: time, home: home, visible: visible, context: context(at: time, home: home, windows: true))
+        // Far clicks anywhere on macOS can never trigger beside-click or click-pair, so never invoke WindowServer IPC for them.
+        let reach = max(tuning.besideReach, tuning.clickPairReach)
+        guard !home.contains(pressPoint), Self.distance(pressPoint, home) <= reach else { return }
+        let currentHolds = holds(at: time)
+        let canStep = currentHolds.isEmpty && !dodger.locked && !dodger.isAside
+        let ctx: DodgeContext
+        if canStep {
+            let value = windowsUnder(home, at: time)
+            ctx = DodgeContext(holds: currentHolds, somethingUnder: value.any, frontmostUnder: value.frontmost, bias: bias)
+        } else {
+            ctx = DodgeContext(holds: currentHolds, somethingUnder: false, frontmostUnder: false, bias: bias)
+        }
+        let action = dodger.clicked(at: pressPoint, time: time, home: home, visible: visible, context: ctx)
         perform(action, home: home, cursor: point, at: time)
     }
 
@@ -175,8 +217,12 @@ final class PillSidestep {
 
     /// A scroll that reached the pill's own window while collapsed. The pill does nothing with a scroll, so it's for what's under it.
     func scrolledOnPill(at point: CGPoint, time: TimeInterval, home: CGRect, visible: CGRect) {
-        guard model.form == .pill else { return }
-        let action = dodger.scrolled(at: point, time: time, home: home, visible: visible, context: context(at: time, home: home, windows: true))
+        guard model.form == .pill, home.contains(point) else { return }
+        let currentHolds = holds(at: time)
+        guard currentHolds.isEmpty, !dodger.locked, !dodger.isAside else { return }
+        let value = windowsUnder(home, at: time)
+        let ctx = DodgeContext(holds: currentHolds, somethingUnder: value.any, frontmostUnder: value.frontmost, bias: bias)
+        let action = dodger.scrolled(at: point, time: time, home: home, visible: visible, context: ctx)
         perform(action, home: home, cursor: point, at: time)
     }
 
@@ -190,7 +236,9 @@ final class PillSidestep {
         clickedSinceOnPill = true
         if let via, let stepped = dodger.steppedAt, dodger.isAside, time - stepped <= tuning.falseFleeWindow {
             log?.falseFlee(via: via, afterSeconds: time - stepped, signal: dodger.steppedFor)
-            settings.set(StepAsideBias.afterFalseFlee(bias), forKey: Self.biasKey)
+            let next = StepAsideBias.afterFalseFlee(bias)
+            bias = next
+            settings.set(next, forKey: Self.biasKey)
         }
     }
 
@@ -205,7 +253,9 @@ final class PillSidestep {
     /// close has settled, which overrides the close's grace, and the probabilistic signals get a little easier.
     func misclicked(at point: CGPoint) {
         pendingMisclick = (point, now() + tuning.misclickSettle)
-        settings.set(StepAsideBias.afterMisclick(bias), forKey: Self.biasKey)
+        let next = StepAsideBias.afterMisclick(bias)
+        bias = next
+        settings.set(next, forKey: Self.biasKey)
         log?.misclick(bias: bias)
     }
 

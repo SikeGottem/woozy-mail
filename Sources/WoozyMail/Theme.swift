@@ -437,29 +437,87 @@ struct SheetFill: View {
 }
 
 /// A base colour with each stop fading to nothing across its ellipse.
+/// Rendered once into a modest cached 256×256 `CGImage` and scaled smoothly by the GPU, avoiding duplicated
+/// full-window Retina `.drawingGroup()` Metal textures and resize rasterization stalls.
 struct Wash: View {
     var base: Color
     var stops: [WashStop]
 
     var body: some View {
-        GeometryReader { proxy in
-            let size = proxy.size
-            ZStack {
-                base
-                ForEach(Array(stops.enumerated()), id: \.offset) { _, stop in
-                    // A circle squashed into the stop's ellipse; it fades to the same colour at zero, so no grey fringe.
-                    let width = size.width * stop.size.width
-                    let height = size.height * stop.size.height
-                    RadialGradient(gradient: Gradient(stops: [.init(color: stop.color, location: 0),
-                                                              .init(color: stop.color.opacity(0), location: 0.7)]),
-                                   center: .center, startRadius: 0, endRadius: width)
-                        .frame(width: width * 2, height: width * 2)
-                        .scaleEffect(x: 1, y: height / max(width, 1))
-                        .position(x: size.width * stop.center.x, y: size.height * stop.center.y)
-                }
-            }
-            .drawingGroup()
+        if let image = WashCache.image(base: base, stops: stops) {
+            Image(decorative: image, scale: 1)
+                .resizable()
+                .interpolation(.high)
+        } else {
+            base
         }
+    }
+}
+
+private enum WashCache {
+    private struct Key: Equatable {
+        var base: Contrast.RGBA
+        var stops: [StopKey]
+    }
+
+    private struct StopKey: Equatable {
+        var color: Contrast.RGBA
+        var centerX: CGFloat
+        var centerY: CGFloat
+        var width: CGFloat
+        var height: CGFloat
+    }
+
+    private nonisolated(unsafe) static var cache: [(key: Key, image: CGImage)] = []
+    private static let lock = NSLock()
+    private static let dimension = 256
+
+    static func image(base: Color, stops: [WashStop]) -> CGImage? {
+        let baseRGBA = Contrast.RGBA(base)
+        let stopKeys = stops.map {
+            StopKey(color: Contrast.RGBA($0.color), centerX: $0.center.x, centerY: $0.center.y, width: $0.size.width, height: $0.size.height)
+        }
+        let key = Key(base: baseRGBA, stops: stopKeys)
+        lock.lock()
+        if let hit = cache.first(where: { $0.key == key }) {
+            lock.unlock()
+            return hit.image
+        }
+        lock.unlock()
+
+        guard let rendered = render(base: baseRGBA, stops: stopKeys) else { return nil }
+        lock.lock()
+        if cache.count >= 24 { cache.removeFirst() }
+        cache.append((key, rendered))
+        lock.unlock()
+        return rendered
+    }
+
+    private static func render(base: Contrast.RGBA, stops: [StopKey]) -> CGImage? {
+        let size = dimension
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let w = CGFloat(size), h = CGFloat(size)
+        // Flip Y so (0, 0) is top-left, matching SwiftUI's UnitPoint.
+        ctx.translateBy(x: 0, y: h)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.setFillColor(CGColor(colorSpace: space, components: [base.r, base.g, base.b, base.a])!)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        for stop in stops {
+            let rx = w * stop.width
+            let ry = h * stop.height
+            guard rx > 0, ry > 0 else { continue }
+            let startColor = CGColor(colorSpace: space, components: [stop.color.r, stop.color.g, stop.color.b, stop.color.a])!
+            let endColor = CGColor(colorSpace: space, components: [stop.color.r, stop.color.g, stop.color.b, 0])!
+            guard let gradient = CGGradient(colorsSpace: space, colors: [startColor, endColor] as CFArray, locations: [0, 0.7]) else { continue }
+            ctx.saveGState()
+            ctx.translateBy(x: w * stop.centerX, y: h * stop.centerY)
+            ctx.scaleBy(x: 1, y: ry / max(rx, 1))
+            ctx.drawRadialGradient(gradient, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: rx, options: [])
+            ctx.restoreGState()
+        }
+        return ctx.makeImage()
     }
 }
 

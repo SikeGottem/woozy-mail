@@ -66,6 +66,7 @@ extension AppModel {
     /// read once.
     func startProjects() {
         guard projects.isOn else { return }
+        projects.setAppActive(appActive)
         if watchesProjects {
             guard projectsWatch == nil else { return }
             let projects = projects
@@ -81,6 +82,25 @@ extension AppModel {
         projectsWatch?.cancel()
         projectsWatch = nil
         if projects.dragging != nil { projects.endDrag() }
+    }
+
+    /// Updates foreground state for both task/project pollers so background polling slows and return refreshes immediately.
+    func setTasksAppActive(_ active: Bool) {
+        tasks.setAppActive(active)
+        projects.setAppActive(active)
+    }
+
+    /// True when the shared SQLite task database is active and may have a debounced export file to flush on sleep/quit.
+    var hasDatabaseTasksExport: Bool {
+        projects.hasDatabaseExport || tasks.hasDatabaseExport
+    }
+
+    /// Flushes any debounced `DatabaseProjects` export file before sleep or quit.
+    func flushTasksExport() async {
+        await projects.flushDatabaseExport()
+        if !projects.hasDatabaseExport {
+            await tasks.flushDatabaseExport()
+        }
     }
 }
 

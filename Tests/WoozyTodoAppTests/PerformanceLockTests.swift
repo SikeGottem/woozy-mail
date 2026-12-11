@@ -186,4 +186,72 @@ final class PerformanceLockTests: XCTestCase {
         XCTAssertEqual(dueDays("2026-11-13", now: Date(timeIntervalSince1970: 1_794_349_800)), 2)
         XCTAssertFalse(TodoDatabase.isISODate("2026-02-30"))
     }
+
+    // MARK: O(1) rowNest & cached display lists (TP-10)
+
+    func testRowNestAndCachedDisplayListsPreserveParityAndInvalidateOnChanges() {
+        let todayISO = Formatters.date("yyyy-MM-dd", locale: "en_US_POSIX", timeZone: TodoDatabase.timeZone).string(from: now)
+        let parentToday = TodoTask(id: 10, title: "Parent Today", section: "today", status: "todo", dueDate: todayISO)
+        let childToday = TodoTask(id: 11, title: "Child Today", section: "today", status: "todo", parentID: 10)
+        let datedParentLater = TodoTask(id: 20, title: "Dated Parent", section: "this_week", status: "todo", dueDate: "2026-12-20")
+        let undatedChildOfDatedParent = TodoTask(id: 21, title: "Child of Dated", section: "this_week", status: "todo", parentID: 20)
+        let undatedLater = TodoTask(id: 22, title: "Undated Later", section: "this_week", status: "todo")
+        let crossLaneChild = TodoTask(id: 23, title: "Child in Today", section: "today", status: "todo", dueDate: todayISO, parentID: 22)
+
+        let snapshot = PanelSnapshot(
+            today: [parentToday, childToday, crossLaneChild],
+            later: [datedParentLater, undatedChildOfDatedParent, undatedLater],
+            openTaskIDs: [10, 11, 20, 21, 22, 23]
+        )
+        let model = PanelModel(snapshot: snapshot, readout: .absent(.noFile), now: now, form: .panel, isKey: false, moreOpen: true, isSample: false)
+
+        // Verify O(1) rowNest parity.
+        let parentNest = model.rowNest(10)
+        XCTAssertTrue(parentNest.foldable, "parent with same-lane subtask is foldable")
+        XCTAssertFalse(parentNest.isSubtask)
+        XCTAssertEqual(model.rowNest(11).parentID, 10)
+        XCTAssertNil(model.rowNest(11).context)
+        // Cross-lane child has context set, so its parent (22) has no in-lane children to fold.
+        XCTAssertFalse(model.rowNest(22).foldable, "parent whose only subtask sits in another lane is not foldable")
+        XCTAssertEqual(model.rowNest(23).context, "Undated Later")
+
+        // Verify Coming up vs Whenever grouping (subtask follows its dated parent).
+        let comingUp = model.displayComingUp
+        let whenever = model.displayWhenever
+        XCTAssertEqual(comingUp.map(\.id), [.later(20), .later(21)])
+        XCTAssertEqual(whenever.map(\.id), [.later(22)])
+        let laterComputesAfterBoth = model.displayLaterComputesForTest
+
+        // Repeated reads of displayToday, displayComingUp, displayWhenever hit cache (0 recomputes).
+        let todayFirst = model.displayToday
+        let todayComputes = model.displayTodayComputesForTest
+        XCTAssertEqual(model.displayToday, todayFirst)
+        XCTAssertEqual(model.displayTodayComputesForTest, todayComputes)
+        XCTAssertEqual(model.displayComingUp, comingUp)
+        XCTAssertEqual(model.displayWhenever, whenever)
+        XCTAssertEqual(model.displayLaterComputesForTest, laterComputesAfterBoth, "repeated reads must hit cache")
+
+        // Collapsing a parent invalidates both Today and Later caches and hides its subtasks.
+        model.toggleSubtasks(10)
+        XCTAssertEqual(model.displayToday.map(\.id), [.today(10), .today(23)])
+        XCTAssertEqual(model.displayTodayComputesForTest, todayComputes + 1)
+
+        model.toggleSubtasks(20)
+        XCTAssertEqual(model.displayComingUp.map(\.id), [.later(20)])
+        XCTAssertEqual(model.displayLaterComputesForTest, laterComputesAfterBoth + 1)
+
+        // Turning off nestSubtasks invalidates caches and shows subtasks flat.
+        model.settings.update { $0.nestSubtasks = false }
+        XCTAssertEqual(model.rowNest(10), RowNest())
+        XCTAssertEqual(model.displayToday.map(\.id), [.today(10), .today(11), .today(23)])
+        // With nesting off, child 21 has no parent link and no due date of its own, so it moves to Whenever.
+        XCTAssertEqual(model.displayComingUp.map(\.id), [.later(20)])
+        XCTAssertEqual(model.displayWhenever.map(\.id), [.later(21), .later(22)])
+
+        // Adding a ghost invalidates displayToday.
+        let computesBeforeGhost = model.displayTodayComputesForTest
+        model.holdForTest(Ghost(id: .today(10), title: "Parent Today", lane: .today, index: 0, phase: .checked))
+        XCTAssertEqual(model.displayToday.first?.phase, .checked)
+        XCTAssertEqual(model.displayTodayComputesForTest, computesBeforeGhost + 1)
+    }
 }

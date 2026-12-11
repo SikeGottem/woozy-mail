@@ -136,7 +136,7 @@ extension AppModel {
     /// mentioned and not attached, after the menu asked. True when it was scheduled.
     @discardableResult
     func sendLater(at date: Date, anyway: Bool = false) async -> Bool {
-        guard let target = scheduled.menu, sendLaterStillOn(target) else { return false }
+        guard !scheduled.scheduling, let target = scheduled.menu, sendLaterStillOn(target) else { return false }
         // Checked at the click, not only in the picker: a time that passed while the menu was open is not taken.
         guard date > now else {
             scheduled.problem = .past
@@ -151,7 +151,7 @@ extension AppModel {
     /// The reply in the pane, kept to go at `date`. The same checks as Send: a newer message stops it once, a file mentioned
     /// and not attached is asked about, and nothing is scheduled that Send would not send.
     private func scheduleReply(at date: Date, anyway: Bool) async -> Bool {
-        guard canSend, let key = openKey, let row = row(key) else { return false }
+        guard !scheduled.scheduling, canSend, let key = openKey, let row = row(key) else { return false }
         if let answering = draft.answering, let newest = row.thread.lastIncoming, newest.id != answering {
             draft.answering = newest.id
             draft.newerSince = false
@@ -163,29 +163,35 @@ extension AppModel {
             scheduled.problem = .mentionsFile(date)
             return false
         }
+        scheduled.scheduling = true
+        defer { scheduled.scheduling = false }
+        closeSendLater()
+        let draftSnapshot = draftAsParked
         let id = UUID().uuidString
         let files: [ComposeFile]
         do {
-            files = try scheduled.keep(draft.files.compactMap { file in file.localURL.map { (file.name, $0) } }, id: id)
+            files = try await scheduled.keepAsync(draftSnapshot.files.compactMap { file in file.localURL.map { (file.name, $0) } }, id: id)
         } catch {
             draft.error = "Not scheduled: \(error.localizedDescription)"
-            closeSendLater()
+            return false
+        }
+        guard openKey == key, pane == .draft, draftAsParked == draftSnapshot else {
+            await scheduled.store?.removeFilesAsync(id: id)
             return false
         }
         let name = replyWords(row).sendTo
-        let item = ScheduledEmail(id: id, sendAt: date, setAt: now, accountID: row.account.id, threadKey: key, replyAll: draft.replyAll,
-                                  answering: draft.answering, subject: row.thread.subject,
-                                  body: draft.text.trimmingCharacters(in: .whitespacesAndNewlines), files: files, name: name)
-        guard scheduled.put(item) else {
-            scheduled.store?.removeFiles(id: id)
+        let item = ScheduledEmail(id: id, sendAt: date, setAt: now, accountID: row.account.id, threadKey: key, replyAll: draftSnapshot.replyAll,
+                                  answering: draftSnapshot.answering, subject: row.thread.subject,
+                                  body: draftSnapshot.text.trimmingCharacters(in: .whitespacesAndNewlines), files: files, name: name)
+        guard await scheduled.putAsync(item) else {
+            await scheduled.store?.removeFilesAsync(id: id)
             draft.error = "Not scheduled: it couldn't be saved on this Mac."
-            closeSendLater()
             return false
         }
-        closeSendLater()
         // The reply now lives in Scheduled; the pane closes as it does after Send, and the same words are not kept twice.
         _ = takeKeptDraft(key)
         pane = .none
+        openDraftAccountID = nil
         draft = DraftState()
         draftGeneration += 1
         releaseFocus()
@@ -196,7 +202,7 @@ extension AppModel {
     /// The new email in the pane, kept to go at `date`. Files of a forwarded email are fetched now, on the click, and copied with
     /// the rest.
     private func scheduleNewEmail(at date: Date, anyway: Bool) async -> Bool {
-        guard compose.isOpen, !compose.sending, !compose.writing else { return false }
+        guard !scheduled.scheduling, compose.isOpen, !compose.sending, !compose.writing, !compose.gettingFiles else { return false }
         if let blocker = compose.blocker {
             compose.error = blocker
             closeSendLater()
@@ -206,8 +212,18 @@ extension AppModel {
             scheduled.problem = .mentionsFile(date)
             return false
         }
+        // Lock against re-entrant Send Later or concurrent Send before any async network/disk suspension.
+        scheduled.scheduling = true
+        let hasForwarded = compose.files.contains { $0.localURL == nil }
+        compose.beginScheduling(fetchingFiles: hasForwarded)
+        closeSendLater()
+        let fieldsSnapshot = compose.fieldsNow
+        defer {
+            compose.endScheduling()
+            scheduled.scheduling = false
+        }
         var sources: [(name: String, url: URL)] = []
-        for file in compose.files {
+        for file in fieldsSnapshot.files {
             switch file.source {
             case .local(let url): sources.append((file.name, url))
             case .forwarded(let key, let attachment):
@@ -216,31 +232,32 @@ extension AppModel {
                                                                             attachmentID: attachment.id, name: attachment.name)))
                 } catch {
                     compose.error = "Not scheduled: couldn't get \(file.name) from the email being forwarded. Remove it or try again."
-                    closeSendLater()
                     return false
                 }
             }
         }
-        // The pane may have been closed or changed while the files came.
-        guard compose.isOpen, compose.blocker == nil else { closeSendLater(); return false }
+        // The pane must still be open with matching fields after awaiting forwarded attachments.
+        guard compose.isOpen, compose.fieldsNow == fieldsSnapshot, compose.blocker == nil else { return false }
         let id = UUID().uuidString
         let files: [ComposeFile]
-        do { files = try scheduled.keep(sources, id: id) } catch {
+        do { files = try await scheduled.keepAsync(sources, id: id) } catch {
             compose.error = "Not scheduled: \(error.localizedDescription)"
-            closeSendLater()
             return false
         }
-        let to = Recipients.read(compose.to).valid
-        let item = ScheduledEmail(id: id, sendAt: date, setAt: now, accountID: compose.accountID, to: to, cc: Recipients.read(compose.cc).valid,
-                                  bcc: Recipients.read(compose.bcc).valid, subject: compose.subject.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  body: compose.body.trimmingCharacters(in: .whitespacesAndNewlines), files: files, name: ScheduledEmail.names(to))
-        guard scheduled.put(item) else {
-            scheduled.store?.removeFiles(id: id)
+        guard compose.isOpen, compose.fieldsNow == fieldsSnapshot, compose.blocker == nil else {
+            await scheduled.store?.removeFilesAsync(id: id)
+            return false
+        }
+        let to = Recipients.read(fieldsSnapshot.to).valid
+        let item = ScheduledEmail(id: id, sendAt: date, setAt: now, accountID: fieldsSnapshot.accountID, to: to, cc: Recipients.read(fieldsSnapshot.cc).valid,
+                                  bcc: Recipients.read(fieldsSnapshot.bcc).valid, subject: fieldsSnapshot.subject.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  body: fieldsSnapshot.body.trimmingCharacters(in: .whitespacesAndNewlines), files: files, name: ScheduledEmail.names(to))
+        guard await scheduled.putAsync(item) else {
+            await scheduled.store?.removeFilesAsync(id: id)
             compose.error = "Not scheduled: it couldn't be saved on this Mac."
-            closeSendLater()
             return false
         }
-        closeSendLater()
+        compose.endScheduling()
         compose.discard()
         releaseFocus()
         showScheduledToast(item)
@@ -281,12 +298,13 @@ extension AppModel {
 
     enum ScheduledOutcome { case sent(ScheduledEmail), failed(ScheduledEmail), skipped }
 
-    /// The one place a scheduled email reaches the provider. It is marked "sending" on disk first: if that can't be saved it
-    /// doesn't go, and if the app stops before the answer it comes back as "may have sent", never sent again by itself.
+    /// The one place a scheduled email reaches the provider. It is marked "sending" on disk first (awaited durably before
+    /// the provider is called): if that can't be saved it doesn't go, and if the app stops before the answer it comes back as
+    /// "may have sent", never sent again by itself.
     func deliverScheduled(_ id: String) async -> ScheduledOutcome {
         guard let item = scheduled.item(id), item.state != .sending else { return .skipped }
-        guard scheduled.update(id, { $0.state = .sending; $0.reason = nil }) else {
-            _ = scheduled.update(id) { $0.state = .failed; $0.reason = "Not sent: it couldn't be marked as sending on this Mac." }
+        guard await scheduled.updateAsync(id, { $0.state = .sending; $0.reason = nil }) else {
+            _ = await scheduled.updateAsync(id) { $0.state = .failed; $0.reason = "Not sent: it couldn't be marked as sending on this Mac." }
             return .failed(scheduled.item(id) ?? item)
         }
         let service = self.service
@@ -298,7 +316,7 @@ extension AppModel {
             }.value
         } catch {
             let failure = SendFailure.from(error)
-            _ = scheduled.update(id) { stopped in
+            _ = await scheduled.updateAsync(id) { stopped in
                 stopped.state = .failed
                 switch failure {
                 case .notSent(let why): stopped.reason = "Not sent: \(why)"
@@ -313,7 +331,7 @@ extension AppModel {
             if case .newerMessage = failure { Task { await refresh() } }
             return .failed(scheduled.item(id) ?? item)
         }
-        scheduled.sent(id)
+        await scheduled.sentAsync(id)
         if let reply = item.reply {
             if let answered { noteSentReply(reply, to: answered) }
         } else {
@@ -349,11 +367,11 @@ extension AppModel {
     func sendScheduledNow(_ id: String) async {
         guard let item = scheduled.item(id), item.state == .failed, !item.newer else { return }
         if isOffline {
-            _ = scheduled.update(id) { $0.state = .waiting; $0.reason = nil; $0.maySent = false; $0.sendAt = min($0.sendAt, now) }
+            _ = await scheduled.updateAsync(id) { $0.state = .waiting; $0.reason = nil; $0.maySent = false; $0.sendAt = min($0.sendAt, now) }
             showToast("You are offline. It goes when you're back online.")
             return
         }
-        _ = scheduled.update(id) { $0.maySent = false }
+        _ = await scheduled.updateAsync(id) { $0.maySent = false }
         switch await deliverScheduled(id) {
         case .sent(let gone): showToast("Sent to \(gone.name)")
         case .failed(let stopped): showToast(stopped.reason ?? "Not sent", duration: .seconds(6))

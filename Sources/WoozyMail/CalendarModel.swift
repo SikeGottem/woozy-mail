@@ -161,12 +161,23 @@ final class CalendarModel {
     private(set) var scrollFraction: Double = 0
     /// True when the period sits where a jump would put it: not scrolled part of a day, and a week starting on its first day.
     private(set) var isAligned = true
-    private(set) var calendars: [CalendarInfo] = []
-    private(set) var events: [CalendarEvent] = []
+    private(set) var calendars: [CalendarInfo] = [] {
+        didSet {
+            calendarsByID = Dictionary(calendars.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+    private(set) var events: [CalendarEvent] = [] {
+        didSet {
+            invalidateDayIndex()
+            refreshUpcomingIfCovered()
+        }
+    }
     private(set) var status: Status = .idle
     private(set) var fetchedAt: Date?
     /// Calendar ids the user switched off here. Kept between launches.
-    private(set) var hidden: Set<String>
+    private(set) var hidden: Set<String> {
+        didSet { invalidateDayIndex() }
+    }
     /// The event whose details are open.
     var selected: CalendarEvent?
     /// The open form. Views other than the form card and the ghosts it draws on the grid read `formOpen` and `editingID`
@@ -207,8 +218,25 @@ final class CalendarModel {
     private(set) var editingID: String?
     /// Goes up each time a click or a key is refused because the form holds typing, so the card can shake.
     private(set) var refusedSerial = 0
-    private(set) var sketch: Sketch?
-    private(set) var moving: Move?
+    private(set) var sketch: Sketch? {
+        didSet { updateDragging() }
+    }
+    private(set) var moving: Move? {
+        didSet {
+            let id = moving?.event.id
+            if movingEventID != id { movingEventID = id }
+            updateDragging()
+        }
+    }
+    /// The id of the event currently being dragged or resized, if any. Changes only when a drag starts or ends.
+    private(set) var movingEventID: String?
+    /// True while a sketch, move or resize drag is active. Changes only when a drag starts or ends.
+    private(set) var isDragging = false
+
+    private func updateDragging() {
+        let dragging = sketch != nil || moving != nil
+        if isDragging != dragging { isDragging = dragging }
+    }
     /// Bumped once a minute, so everything drawn from `now` (the now line, today's circle) redraws.
     private(set) var minute = 0
     private(set) var scrollTarget: ScrollTarget?
@@ -245,10 +273,23 @@ final class CalendarModel {
     let sourceMaker: () async -> (any CalendarSource)?
     var source: (any CalendarSource)?
     private let cache: CalendarCacheFile?
+    @ObservationIgnored private let cacheWriter: CalendarCacheWriter?
+    @ObservationIgnored private var pendingCacheSnapshot: CalendarSnapshot?
+    @ObservationIgnored private var cacheSaveTask: Task<Void, Never>?
     private let defaults: UserDefaults?
     /// The days the loaded events cover.
     private var loaded: (from: Date, to: Date)?
-    private var refreshGeneration = 0
+    @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var sourceTask: Task<(any CalendarSource)?, Never>?
+    /// Cached calendar lookup by id and per-day event index, invalidated only when calendars, events, hidden or timezone change.
+    @ObservationIgnored private var calendarsByID: [String: CalendarInfo] = [:]
+    @ObservationIgnored private var dayIndex: [Date: DayBucket]?
+    @ObservationIgnored private var visibleCache: [CalendarEvent]?
+    @ObservationIgnored private var dayIndexTimeZone = ""
+    /// Rolling 48-hour event cache so UpcomingAlerts stays accurate while viewing another month.
+    @ObservationIgnored private var upcomingEvents: [CalendarEvent] = []
+    @ObservationIgnored private var upcomingRange: (from: Date, to: Date)?
     /// Deletes waiting out their Undo time, by event id.
     private var pendingDeletes: [String: Task<Void, Never>] = [:]
     /// Moves and changes made here, by event id, laid over every fetch until their write and Undo time are over, so a fetch
@@ -258,7 +299,7 @@ final class CalendarModel {
     private var writeSerials: [String: Int] = [:]
     private var writeSerial = 0
     /// The drag that Esc called off, so the rest of that drag does nothing.
-    private var cancelledDrag: String?
+    @ObservationIgnored private var cancelledDrag: String?
     private var scrollSerial = 0
     private var lastToday: Date
     /// How long a delete waits before it reaches Google, so Undo can take it back. Zero deletes at once (tests).
@@ -277,6 +318,7 @@ final class CalendarModel {
          defaults: UserDefaults? = nil, clock: @escaping () -> Date = { Date() }) {
         self.clock = clock
         self.cache = cache
+        self.cacheWriter = cache.map(CalendarCacheWriter.init(cache:))
         self.defaults = defaults
         self.source = source
         self.sourceMaker = sourceMaker ?? { source }
@@ -602,7 +644,7 @@ final class CalendarModel {
     /// Everything on a day in the order the keys walk it: all-day first, then timed by start.
     func agenda(on day: Date) -> [CalendarEvent] {
         let order: (CalendarEvent, CalendarEvent) -> Bool = { $0.start != $1.start ? $0.start < $1.start : $0.title < $1.title }
-        return allDay(on: day).sorted(by: order) + timed(on: day).map(\.event).sorted(by: order)
+        return allDay(on: day).sorted(by: order) + timedEvents(on: day).sorted(by: order)
     }
 
     /// Up and Down in the time grid: the previous or next event of the focused day. Stops at the ends.
@@ -683,6 +725,28 @@ final class CalendarModel {
         lastToday = today
     }
 
+    /// The Mac's time zone changed: re-anchors the period and focus to local midnight, invalidates cached ranges, and fetches again.
+    @discardableResult
+    func timeZoneChanged() -> Task<Void, Never> {
+        let cal = LocalTime.calendar
+        let today = cal.startOfDay(for: clock())
+        let wasToday = focusDay == lastToday
+        lastToday = today
+        focusDay = wasToday ? today : cal.startOfDay(for: focusDay)
+        scrollFraction = 0
+        periodStart = CalendarPeriod.start(of: span, containing: focusDay, weekStart: preferences.weekStart)
+        settleFocus()
+        noteAlignment()
+        loaded = nil
+        upcomingRange = nil
+        upcomingEvents = []
+        invalidateDayIndex()
+        minute += 1
+        return Task { @MainActor [weak self] in
+            await self?.refresh()
+        }
+    }
+
     /// The app came back to the front: fetch again when it was away more than five minutes.
     @discardableResult
     func returned(awaySince: Date?) -> Bool {
@@ -702,7 +766,66 @@ final class CalendarModel {
         if let editing = form?.editing, hidden.contains(editing.calendarID) { dropIdleForm() }
     }
 
-    var visible: [CalendarEvent] { events.filter { !hidden.contains($0.calendarID) } }
+    private struct DayBucket {
+        var allDay: [CalendarEvent] = []
+        var timed: [CalendarEvent] = []
+    }
+
+    private func invalidateDayIndex() {
+        dayIndex = nil
+        visibleCache = nil
+    }
+
+    private func ensureDayIndex() -> [Date: DayBucket] {
+        _ = events
+        _ = hidden
+        let tz = LocalTime.timeZone.identifier
+        if let dayIndex, dayIndexTimeZone == tz { return dayIndex }
+        let cal = LocalTime.calendar
+        let vis = events.filter { !hidden.contains($0.calendarID) }
+        visibleCache = vis
+        var buckets: [Date: DayBucket] = [:]
+        for event in vis {
+            let firstDay = cal.startOfDay(for: event.start)
+            if event.isAllDay {
+                var d = firstDay
+                var guardDays = 0
+                while d < event.end && guardDays < 400 {
+                    buckets[d, default: DayBucket()].allDay.append(event)
+                    guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
+                    d = next
+                    guardDays += 1
+                }
+            } else {
+                var d = firstDay
+                var guardDays = 0
+                while guardDays < 400 {
+                    guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
+                    if event.start < next && event.end > d {
+                        buckets[d, default: DayBucket()].timed.append(event)
+                    }
+                    if event.end <= next { break }
+                    d = next
+                    guardDays += 1
+                }
+            }
+        }
+        for key in buckets.keys {
+            buckets[key]?.allDay.sort(by: Self.allDayOrder)
+        }
+        dayIndex = buckets
+        dayIndexTimeZone = tz
+        return buckets
+    }
+
+    var visible: [CalendarEvent] {
+        _ = events
+        _ = hidden
+        let tz = LocalTime.timeZone.identifier
+        if let visibleCache, dayIndexTimeZone == tz { return visibleCache }
+        _ = ensureDayIndex()
+        return visibleCache ?? []
+    }
 
     /// The days on show as a range: [first, day after the last), or the month's grid.
     private var shownRange: (from: Date, to: Date)? {
@@ -728,7 +851,10 @@ final class CalendarModel {
     /// Show on an empty week: switches those calendars back on.
     func showHiddenOnShow() { for info in hiddenWithEventsOnShow { toggle(info) } }
 
-    func calendar(of event: CalendarEvent) -> CalendarInfo? { calendars.first { $0.id == event.calendarID } }
+    func calendar(of event: CalendarEvent) -> CalendarInfo? {
+        _ = calendars
+        return calendarsByID[event.calendarID]
+    }
 
     func color(of event: CalendarEvent) -> Color { Color(hex: calendar(of: event)?.colorHex ?? "#888888") }
 
@@ -738,8 +864,23 @@ final class CalendarModel {
     /// All-day events that cover `day`: the one that started first on top, the longer first when two start together, so an
     /// event over several days keeps the same row on each of them.
     func allDay(on day: Date) -> [CalendarEvent] {
-        let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        let cal = LocalTime.calendar
+        let start = cal.startOfDay(for: day)
+        if start == day {
+            return ensureDayIndex()[start]?.allDay ?? []
+        }
+        let next = cal.date(byAdding: .day, value: 1, to: day) ?? day
         return visible.filter { $0.isAllDay && $0.start < next && $0.end > day }.sorted(by: Self.allDayOrder)
+    }
+
+    private func timedEvents(on day: Date) -> [CalendarEvent] {
+        let cal = LocalTime.calendar
+        let start = cal.startOfDay(for: day)
+        if start == day {
+            return ensureDayIndex()[start]?.timed ?? []
+        }
+        let next = cal.date(byAdding: .day, value: 1, to: day) ?? day
+        return visible.filter { !$0.isAllDay && $0.start < next && $0.end > day }
     }
 
     static func allDayOrder(_ a: CalendarEvent, _ b: CalendarEvent) -> Bool {
@@ -764,7 +905,7 @@ final class CalendarModel {
     /// lands where its ghost already is and nothing beside it moves on Add. The kept room goes by `formSlotID`.
     func laidOut(on day: Date) -> [Placed] {
         let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day
-        var todays = visible.filter { !$0.isAllDay && $0.start < next && $0.end > day }
+        var todays = timedEvents(on: day)
         if let slot = formSlot, slot.start < next, slot.end > day {
             todays.append(CalendarEvent(id: Self.formSlotID, eventID: Self.formSlotID, calendarID: "", accountEmail: "", title: "",
                                         start: slot.start, end: max(slot.end, slot.start.addingTimeInterval(15 * 60)), isAllDay: false))
@@ -775,8 +916,7 @@ final class CalendarModel {
     /// Timed events on `day`, placed side by side where they overlap.
     func timed(on day: Date) -> [Placed] {
         let next = LocalTime.calendar.date(byAdding: .day, value: 1, to: day) ?? day
-        let todays = visible.filter { !$0.isAllDay && $0.start < next && $0.end > day }
-        return Self.place(todays, from: day, to: next)
+        return Self.place(timedEvents(on: day), from: day, to: next)
     }
 
     /// Side-by-side columns for overlapping events: each run of events that touch one another is split into as many columns as
@@ -812,7 +952,35 @@ final class CalendarModel {
         let calendar = LocalTime.calendar
         let start = calendar.startOfDay(for: now)
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start
-        return visible.filter { !$0.isAllDay && $0.end > now && $0.start < end && $0.start >= start }.sorted { $0.start < $1.start }
+        return timedEvents(on: start).filter { $0.end > now && $0.start < end && $0.start >= start }.sorted { $0.start < $1.start }
+    }
+
+    /// Visible events covering the next 48 hours for UpcomingAlerts, preserving the rolling 48h cache while browsing distant months.
+    func upcomingVisible(now: Date) -> [CalendarEvent]? {
+        let today = LocalTime.calendar.startOfDay(for: now)
+        let cutoff = now.addingTimeInterval(UpcomingAlerts.window)
+        if let loaded, loaded.from <= today, loaded.to >= cutoff {
+            return visible
+        }
+        _ = hidden
+        if let range = upcomingRange, range.from <= today, range.to >= cutoff {
+            return upcomingEvents.filter { !hidden.contains($0.calendarID) }
+        }
+        return nil
+    }
+
+    private func captureUpcoming(from: Date, to: Date) {
+        let current = clock()
+        let today = LocalTime.calendar.startOfDay(for: current)
+        let cutoff = current.addingTimeInterval(UpcomingAlerts.window)
+        guard from <= today, to >= cutoff else { return }
+        upcomingEvents = events.filter { $0.end > today && $0.start <= cutoff }
+        upcomingRange = (today, cutoff)
+    }
+
+    private func refreshUpcomingIfCovered() {
+        guard let loaded else { return }
+        captureUpcoming(from: loaded.from, to: loaded.to)
     }
 
     // MARK: Loading
@@ -821,14 +989,32 @@ final class CalendarModel {
     @discardableResult
     func start() -> Bool {
         guard status == .idle, fetchedAt == nil else { return false }
-        if let kept = cache?.load() {
+        if let kept = cache?.load(), !(kept.calendars.isEmpty && kept.events.isEmpty && kept.from == .distantPast) {
             calendars = kept.calendars
             events = kept.events
             loaded = (kept.from, kept.to)
             fetchedAt = kept.fetchedAt
+            captureUpcoming(from: kept.from, to: kept.to)
         }
         Task { await refresh() }
         return true
+    }
+
+    private func scheduleCacheSave(_ snapshot: CalendarSnapshot) {
+        guard let cacheWriter else { return }
+        pendingCacheSnapshot = snapshot
+        guard cacheSaveTask == nil else { return }
+        cacheSaveTask = Task { @MainActor [weak self] in
+            while let self, let next = self.pendingCacheSnapshot {
+                self.pendingCacheSnapshot = nil
+                await cacheWriter.save(next)
+            }
+            self?.cacheSaveTask = nil
+        }
+    }
+
+    private func clearCache() {
+        scheduleCacheSave(CalendarSnapshot(calendars: [], events: [], from: .distantPast, to: .distantPast, fetchedAt: .distantPast))
     }
 
     /// Coming back to the calendar: what was loaded stays drawn, and anything older than two minutes is fetched again.
@@ -882,10 +1068,49 @@ final class CalendarModel {
         return first >= loaded.from && end <= loaded.to
     }
 
-    /// The accounts changed in Mail Accounts: the source is made again from the accounts as they are now, and read.
+    /// Coalesces concurrent `sourceMaker()` calls behind one in-flight task so startup never spawns duplicate account discovery.
+    func resolveSource() async -> (any CalendarSource)? {
+        if let source { return source }
+        if let existing = sourceTask {
+            return await existing.value
+        }
+        let maker = sourceMaker
+        let task = Task { @MainActor in await maker() }
+        sourceTask = task
+        let resolved = await task.value
+        if sourceTask == task { sourceTask = nil }
+        if source == nil { source = resolved }
+        return source
+    }
+
+    /// The accounts changed in Mail Accounts: the source is made again before replacing the live one, so in-flight writes keep
+    /// working during discovery. Removing all Google accounts clears cached events and the local calendar cache file.
     func accountsChanged() async {
-        source = nil
-        await refresh()
+        let maker = sourceMaker
+        let task = Task { @MainActor in await maker() }
+        sourceTask = task
+        let next = await task.value
+        if sourceTask == task { sourceTask = nil }
+        if let next {
+            source = next
+            await refresh()
+        } else {
+            refreshTask?.cancel()
+            refreshTask = nil
+            retryTask?.cancel()
+            retryTask = nil
+            source = nil
+            calendars = []
+            events = []
+            loaded = nil
+            upcomingRange = nil
+            upcomingEvents = []
+            fetchedAt = nil
+            selected = nil
+            form = nil
+            status = .idle
+            clearCache()
+        }
     }
 
     func loadIfNeeded() async {
@@ -893,16 +1118,30 @@ final class CalendarModel {
         await refresh()
     }
 
-    /// Fetches the calendars and the events of the period on show. When that period is not loaded, its days and a week each side
-    /// come first and are drawn; then the full window (about three months around it) is fetched and merged in the background.
+    /// Fetches the calendars and the events of the period on show. Cancels any prior in-flight refresh. When the period is not
+    /// loaded, its days and a week each side come first and are merged into memory (without overwriting `calendar.json`); then
+    /// the full window (about three months around it) is fetched and persisted in the background.
     func refresh() async {
-        if source == nil { source = await sourceMaker() }
-        guard let source else {
+        refreshTask?.cancel()
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        if source != nil { status = .loading }
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performRefresh(generation: generation)
+        }
+        refreshTask = task
+        await task.value
+        if refreshTask == task { refreshTask = nil }
+    }
+
+    private func performRefresh(generation: Int) async {
+        guard let source = await resolveSource() else {
+            guard !Task.isCancelled, generation == refreshGeneration else { return }
             if cache != nil { status = .failed("No Google account is signed in, so there is no calendar to show.") }
             return
         }
-        refreshGeneration += 1
-        let generation = refreshGeneration
+        guard !Task.isCancelled, generation == refreshGeneration else { return }
         status = .loading
         let calendar = LocalTime.calendar
         let shownDays = days
@@ -913,45 +1152,63 @@ final class CalendarModel {
         let to = calendar.date(byAdding: .day, value: max(70, (calendar.dateComponents([.day], from: base, to: last).day ?? 0) + 1 + reach), to: base) ?? base
         do {
             let lists = try await source.calendars()
+            guard !Task.isCancelled, generation == refreshGeneration else { return }
             // What Google Calendar itself shows, plus the main calendar whatever its setting.
             let shown = lists.filter { $0.isSelected || $0.isPrimary }
             if !periodIsLoaded {
                 let nearFrom = calendar.date(byAdding: .day, value: -7, to: base) ?? base
                 let nearTo = calendar.date(byAdding: .day, value: 8, to: last) ?? last
                 let near = try await source.events(in: shown, from: nearFrom, to: nearTo)
-                guard generation == refreshGeneration else { return }
-                take(shown, near, from: nearFrom, to: nearTo)
+                guard !Task.isCancelled, generation == refreshGeneration else { return }
+                take(shown, near, from: nearFrom, to: nearTo, persist: false, mergeWithExisting: true)
             }
             let fetched = try await source.events(in: shown, from: from, to: to)
-            guard generation == refreshGeneration else { return }
-            take(shown, fetched, from: from, to: to)
+            guard !Task.isCancelled, generation == refreshGeneration else { return }
+            take(shown, fetched, from: from, to: to, persist: true, mergeWithExisting: false)
             status = .idle
             retried = false
             retryTask?.cancel()
         } catch {
-            guard generation == refreshGeneration else { return }
+            guard !Task.isCancelled, !(error is CancellationError), generation == refreshGeneration else { return }
             status = .failed(error.localizedDescription)
             retryOnce()
             return
         }
-        // The period moved on while this was fetching: fetch for where it is now.
-        if !periodIsLoaded, !followingUp {
+        // The period moved on while this was fetching: fetch for where it is now within this same refresh task.
+        if !periodIsLoaded, !followingUp, !Task.isCancelled, generation == refreshGeneration {
             followingUp = true
-            await refresh()
-            followingUp = false
+            defer { followingUp = false }
+            await performRefresh(generation: generation)
         }
     }
 
     /// Draws what a fetch brought: the calendars, and the events with the writes still in their Undo time laid over them.
-    private func take(_ shown: [CalendarInfo], _ fetched: [CalendarEvent], from: Date, to: Date) {
+    private func take(_ shown: [CalendarInfo], _ fetched: [CalendarEvent], from: Date, to: Date,
+                      persist: Bool = true, mergeWithExisting: Bool = false) {
+        let currentNow = now
+        gone = gone.filter { currentNow.timeIntervalSince($0.value) <= Self.goneFor }
         calendars = shown.sorted { $0.isPrimary != $1.isPrimary ? $0.isPrimary : $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         // A delete still waiting out its Undo time stays gone; a move or change still in its Undo time keeps its new times.
         // A new event still on its way to Google stays drawn.
-        events = fetched.filter { pendingDeletes[$0.id] == nil && !isGone($0.id) && !isHeldBySeriesDelete($0) }.map { pendingWrites[$0.id] ?? $0 } + beingMade.values
+        let fresh = fetched.filter { pendingDeletes[$0.id] == nil && !isGone($0.id) && !isHeldBySeriesDelete($0) }.map { pendingWrites[$0.id] ?? $0 }
+        let combined: [CalendarEvent]
+        if mergeWithExisting {
+            let freshIDs = Set(fresh.map(\.id))
+            let outer = events.filter {
+                beingMade[$0.id] == nil && !freshIDs.contains($0.id) && ($0.end <= from || $0.start >= to)
+                    && pendingDeletes[$0.id] == nil && !isGone($0.id) && !isHeldBySeriesDelete($0)
+            }
+            combined = outer + fresh + beingMade.values
+        } else {
+            combined = fresh + beingMade.values
+        }
         loaded = (from, to)
-        fetchedAt = now
+        events = combined
+        fetchedAt = currentNow
         if let selected { self.selected = events.first { $0.id == selected.id } }
-        try? cache?.save(CalendarSnapshot(calendars: calendars, events: events, from: from, to: to, fetchedAt: now))
+        if persist {
+            scheduleCacheSave(CalendarSnapshot(calendars: calendars, events: events, from: from, to: to, fetchedAt: currentNow))
+        }
     }
 
     /// One more try a little after a fetch failed. If that fails too, it waits for a click, the network, or the next scheduled fetch.
@@ -1110,7 +1367,7 @@ final class CalendarModel {
     /// For the picture of a drawn event.
     func stageSketchForStills(_ sketch: Sketch) { self.sketch = sketch }
 
-    private var dragKey: String?
+    @ObservationIgnored private var dragKey: String?
 
     // MARK: Moving and resizing
 
@@ -1153,8 +1410,9 @@ final class CalendarModel {
         let key = "move \(event.id)"
         guard cancelledDrag != key else { return }
         let (start, end) = Self.proposed(for: event, translation: translation, columnWidth: columnWidth, hourHeight: hourHeight, days: days, kind: kind)
-        moving = Move(event: event, start: start, end: end, kind: kind)
-        dragKey = key
+        let next = Move(event: event, start: start, end: end, kind: kind)
+        if moving != next { moving = next }
+        if dragKey != key { dragKey = key }
     }
 
     /// The drag on an event let go: writes the new time when it changed.
@@ -1247,6 +1505,17 @@ final class CalendarModel {
             self.pendingWrites[id] = nil
             self.writeSerials[id] = nil
         }
+    }
+
+    func clearHold(_ id: String, serial: Int) {
+        guard writeSerials[id] == serial else { return }
+        pendingWrites[id] = nil
+        writeSerials[id] = nil
+    }
+
+    func clearPendingWrite(_ id: String) {
+        pendingWrites[id] = nil
+        writeSerials[id] = nil
     }
 
     // MARK: New, change, delete
@@ -1570,10 +1839,11 @@ final class CalendarModel {
             scope = scope ?? .single
         }
         saving = true
-        defer { saving = false }
+        var stillSaving = true
+        defer { if stillSaving { saving = false } }
         // A save never goes nowhere: with no connection to Google yet, the form says so and keeps what was typed.
-        if source == nil { source = await sourceMaker() }
-        guard source != nil else { self.form?.error = Self.notConnectedWords; return }
+        let resolvedSource = await resolveSource()
+        guard let resolvedSource else { self.form?.error = Self.notConnectedWords; return }
         let title = form.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { self.form?.error = Self.titleMissingWords; return }
         let calendar = LocalTime.calendar
@@ -1602,9 +1872,12 @@ final class CalendarModel {
         var closed = form
         closed.asking = nil
         self.form = nil
+        // Release the double-click guard as soon as this form closes so a subsequent form can save while this write is in flight.
+        saving = false
+        stillSaving = false
         if let old = form.editing {
-            if let scope, scope != .single, let source {
-                await writeSeriesChange(old, to: draft, from: closed, scope: scope, source: source)
+            if let scope, scope != .single {
+                await writeSeriesChange(old, to: draft, from: closed, scope: scope, source: resolvedSource)
             } else {
                 await writeChange(old, to: draft, from: closed)
             }
@@ -1670,7 +1943,7 @@ final class CalendarModel {
             if !draft.isAllDay { remember(length: draft.end.timeIntervalSince(draft.start)) }
             reveal(draft.start, allDay: draft.isAllDay)
         }
-        toast(nowShown ? "Added to \(target.title), now shown" : "Added to \(target.title)", "Undo", .seconds(6)) { [weak self] in self?.undoNew(shown.id) }
+        toast(nowShown ? "Added to \(target.title), now shown" : "Added to \(target.title)", "Undo", writeGrace) { [weak self] in self?.undoNew(shown.id) }
         writesInFlight += 1
         defer { writesInFlight -= 1 }
         do {
@@ -1685,6 +1958,12 @@ final class CalendarModel {
                 return
             }
             madeFor[shown.id] = made
+            let standInID = shown.id
+            let cleanupDelay = writeGrace + .milliseconds(400)
+            Task { [weak self] in
+                try? await Task.sleep(for: cleanupDelay)
+                self?.madeFor[standInID] = nil
+            }
             // The stand-in is swapped for Google's event with nothing moving or fading, a card open on it included.
             instantly {
                 if events.contains(where: { $0.id == shown.id }) { replace(shown.id, with: made) } else { events.append(made) }
@@ -1785,6 +2064,7 @@ final class CalendarModel {
             if let event = deletedEvents[id] { await commitDelete(event) }
         }
         while writesInFlight > 0, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        await cacheSaveTask?.value
     }
 
     /// The events whose delete is waiting, so a flush can send them.
@@ -1807,11 +2087,11 @@ final class CalendarModel {
         let grace = deleteGrace
         deletedEvents[event.id] = event
         pendingDeletes[event.id] = Task { [weak self] in
-            try? await Task.sleep(for: grace)
+            try? await Task.sleep(for: grace + .milliseconds(400))
             guard !Task.isCancelled else { return }
             await self?.commitDelete(event)
         }
-        toast(SeriesQuestion.deletedWords(event.title, scope: scope), "Undo", grace + .milliseconds(400)) { [weak self] in self?.undoDelete(event) }
+        toast(SeriesQuestion.deletedWords(event.title, scope: scope), "Undo", grace) { [weak self] in self?.undoDelete(event) }
     }
 
     private func undoDelete(_ event: CalendarEvent) {
@@ -1826,6 +2106,8 @@ final class CalendarModel {
     }
 
     private func commitDelete(_ event: CalendarEvent) async {
+        writesInFlight += 1
+        defer { writesInFlight -= 1 }
         pendingDeletes[event.id] = nil
         deletedEvents[event.id] = nil
         let scope = deletedScopes.removeValue(forKey: event.id) ?? .single
@@ -1880,6 +2162,8 @@ final class CalendarModel {
 
     /// Undo of an event just made here: removed straight away.
     private func deleteNow(_ event: CalendarEvent) async {
+        writesInFlight += 1
+        defer { writesInFlight -= 1 }
         events.removeAll { $0.id == event.id }
         if selected?.id == event.id { selected = nil }
         do {
@@ -1908,6 +2192,19 @@ final class CalendarModel {
         if form != nil { discardForm(); return true }
         if selected != nil { selected = nil; return true }
         return false
+    }
+}
+
+/// Serializes calendar cache writes off the main actor so JSON encoding and file replacement never stall the UI.
+private actor CalendarCacheWriter {
+    private let cache: CalendarCacheFile
+
+    init(cache: CalendarCacheFile) {
+        self.cache = cache
+    }
+
+    func save(_ snapshot: CalendarSnapshot) {
+        try? cache.save(snapshot)
     }
 }
 

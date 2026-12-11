@@ -167,9 +167,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { await model.refresh() }
         controller.start()
         schedule(every: 30) { [weak self] in
+            guard let self else { return }
             // didBecomeActive rarely fires for an accessory app, so this is what notices the other app letting go.
-            self?.retryHotKeyIfLost()
-            Task { await self?.model.refresh() }
+            self.retryHotKeyIfLost()
+            let today = self.clock.longDay(Date())
+            if !self.lastDay.isEmpty, today != self.lastDay {
+                self.lastDay = today
+                Task { await self.model.clockTick(dayChanged: true) }
+            } else {
+                Task { await self.model.pollForChanges() }
+            }
         }
         schedule(every: 2) { [weak self] in Task { await self?.model.pollForChanges() } }
         scheduleMinuteTick()

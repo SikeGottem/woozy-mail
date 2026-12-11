@@ -519,14 +519,41 @@ enum ThreadFold {
         visibleHeight > 0 && newestTop > visibleHeight - glimpse
     }
 
+    private static let spacesRegex = try! NSRegularExpression(pattern: "  +")
+    private static let greetingRegex = try! NSRegularExpression(pattern: #"^(hi|hey|hello|dear|yo)\b[^,.!?]{0,30}[,.!]?\s*"#, options: [.caseInsensitive])
+    private static let sentenceEndRegex = try! NSRegularExpression(pattern: #"[.!?](\s|$)"#)
+    private nonisolated(unsafe) static var sentenceCache: [String: String] = [:]
+    private static let sentenceCacheLock = NSLock()
+
     /// The first sentence of a message, for its folded line.
     static func firstSentence(_ text: String) -> String {
-        let flat = BodyText.plain(String(text.prefix(600))).replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "  +", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        let prefix = String(text.prefix(600))
+        sentenceCacheLock.lock()
+        if let hit = sentenceCache[prefix] {
+            sentenceCacheLock.unlock()
+            return hit
+        }
+        sentenceCacheLock.unlock()
+
+        let plain = BodyText.plain(prefix).replacingOccurrences(of: "\n", with: " ")
+        let flatRange = NSRange(location: 0, length: (plain as NSString).length)
+        let flat = spacesRegex.stringByReplacingMatches(in: plain, range: flatRange, withTemplate: " ").trimmingCharacters(in: .whitespaces)
         // Skip a greeting line such as "Hi the user," so the line says something.
-        let body = flat.replacingOccurrences(of: #"^(hi|hey|hello|dear|yo)\b[^,.!?]{0,30}[,.!]?\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
-        if let end = body.range(of: #"[.!?](\s|$)"#, options: .regularExpression) { return String(body[..<end.upperBound]).trimmingCharacters(in: .whitespaces) }
-        return body
+        let bodyRange = NSRange(location: 0, length: (flat as NSString).length)
+        let body = greetingRegex.stringByReplacingMatches(in: flat, range: bodyRange, withTemplate: "")
+        let result: String
+        let endRange = NSRange(location: 0, length: (body as NSString).length)
+        if let match = sentenceEndRegex.firstMatch(in: body, range: endRange), let swiftRange = Range(match.range, in: body) {
+            result = String(body[..<swiftRange.upperBound]).trimmingCharacters(in: .whitespaces)
+        } else {
+            result = body
+        }
+
+        sentenceCacheLock.lock()
+        if sentenceCache.count >= 500 { sentenceCache.removeAll(keepingCapacity: true) }
+        sentenceCache[prefix] = result
+        sentenceCacheLock.unlock()
+        return result
     }
 }
 
@@ -709,7 +736,7 @@ struct MessagesView: View {
             }
             if let page, !plain {
                 HTMLBody(page: page, key: message.id, showQuotes: QuoteChoices.shared.isShown(message.id)).id(message.id)
-                if BodyHTML.hidesQuotes(in: page) { QuotedText(messageID: message.id, quoted: nil) }
+                if model.hidesQuotes(for: message.id) { QuotedText(messageID: message.id, quoted: nil) }
             } else {
                 plainBody(message)
             }
@@ -745,9 +772,28 @@ struct MessagesView: View {
     }
 }
 
+private enum LinkedTextCache {
+    struct Key: Hashable {
+        var text: String
+        var accent: Color
+        var underlined: Bool
+    }
+    nonisolated(unsafe) static var store: [Key: AttributedString] = [:]
+    nonisolated(unsafe) static var order: [Key] = []
+    static let lock = NSLock()
+}
+
 /// The message text for reading: a link shows as its words, or as its site name when it was a bare address, in the accent colour.
-/// Only http, https and mailto links are made clickable.
+/// Only http, https and mailto links are made clickable. Cached to avoid repeated regex + AttributedString work during redraws.
 func linked(_ text: String, accent: Color, underlined: Bool = false) -> AttributedString {
+    let key = LinkedTextCache.Key(text: text, accent: accent, underlined: underlined)
+    LinkedTextCache.lock.lock()
+    if let cached = LinkedTextCache.store[key] {
+        LinkedTextCache.lock.unlock()
+        return cached
+    }
+    LinkedTextCache.lock.unlock()
+
     var out = AttributedString()
     for piece in BodyText.pieces(text) {
         switch piece {
@@ -763,6 +809,17 @@ func linked(_ text: String, accent: Color, underlined: Bool = false) -> Attribut
             out += run
         }
     }
+
+    LinkedTextCache.lock.lock()
+    if LinkedTextCache.store[key] == nil {
+        LinkedTextCache.store[key] = out
+        LinkedTextCache.order.append(key)
+        if LinkedTextCache.order.count > 200 {
+            let oldest = LinkedTextCache.order.removeFirst()
+            LinkedTextCache.store.removeValue(forKey: oldest)
+        }
+    }
+    LinkedTextCache.lock.unlock()
     return out
 }
 

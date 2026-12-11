@@ -277,32 +277,69 @@ extension AppModel {
     /// strength until the new one is complete. One that arrived inside `labelFreshFor` is kept as it is unless `force` (Refresh,
     /// Try again) asks anyway. A failure keeps what is on show and says so.
     func loadLabel(_ list: LabelList, force: Bool = false) async {
-        guard labelState(list) != .looking else { return }
+        if labelState(list) == .looking {
+            guard force else { return }
+            labelTasks[list]?.cancel()
+            labelTasks[list] = nil
+        }
         if !force, labelState(list) == .done, let at = labelLoadedAt[list], now.timeIntervalSince(at) < Self.labelFreshFor { return }
+        let generation = (labelGenerations[list] ?? 0) + 1
+        labelGenerations[list] = generation
         let appending = labelRows(list).isEmpty
         setLabelState(list, .looking)
         if appending { labelAppending.insert(list) }
-        defer { labelAppending.remove(list) }
-        var found: [InboxRow] = []
-        var seen = Set<String>()
-        do {
-            for try await batch in service.searchProgressively(query(list), limit: Self.labelLimit) {
-                let fresh = batch.filter { seen.insert($0.id).inserted }
-                found += fresh
-                if appending { setLabelRows(list, labelRows(list) + fresh) }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.labelGenerations[list] == generation {
+                    self.labelAppending.remove(list)
+                    self.labelTasks[list] = nil
+                }
             }
-            if list == .sent {
-                // A just-sent email the search can't see yet stays at the top.
-                let local = sentRows.filter { row in row.id.hasPrefix("sent-here/") && !found.contains { $0.thread.subject == row.thread.subject } }
-                setLabelRows(list, local + found)
-            } else {
-                setLabelRows(list, found)
+            var found: [InboxRow] = []
+            var seen = Set<String>()
+            do {
+                for try await batch in self.service.searchProgressively(self.query(list), limit: Self.labelLimit) {
+                    guard !Task.isCancelled, self.labelGenerations[list] == generation else { return }
+                    let fresh = batch.filter { seen.insert($0.id).inserted }
+                    found += fresh
+                    if appending { self.setLabelRows(list, self.labelRows(list) + fresh) }
+                }
+                guard !Task.isCancelled, self.labelGenerations[list] == generation else { return }
+                if list == .sent {
+                    // A just-sent email the search can't see yet stays at the top; match normalized subject (ignoring Re:/Fwd:)
+                    // and drop stale placeholders older than 5 minutes.
+                    let foundSubjects = Set(found.map { Self.normalizedSubject($0.thread.subject) })
+                    let cutoff = self.now.addingTimeInterval(-300)
+                    let local = self.sentRows.filter { row in
+                        row.id.hasPrefix("sent-here/")
+                            && row.thread.lastDate >= cutoff
+                            && !foundSubjects.contains(Self.normalizedSubject(row.thread.subject))
+                    }
+                    self.setLabelRows(list, local + found)
+                } else {
+                    self.setLabelRows(list, found)
+                }
+                self.labelLoadedAt[list] = self.now
+                self.setLabelState(list, .done)
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError), self.labelGenerations[list] == generation else { return }
+                self.setLabelState(list, .failed("Couldn't load \(list.name). \(error.localizedDescription)"))
             }
-            labelLoadedAt[list] = now
-            setLabelState(list, .done)
-        } catch {
-            setLabelState(list, .failed("Couldn't load \(list.name). \(error.localizedDescription)"))
         }
+        labelTasks[list] = task
+        await task.value
+    }
+
+    private static func normalizedSubject(_ subject: String) -> String {
+        var s = subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while true {
+            if s.hasPrefix("re:") { s = String(s.dropFirst(3)).trimmingCharacters(in: .whitespaces) }
+            else if s.hasPrefix("fwd:") { s = String(s.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
+            else if s.hasPrefix("fw:") { s = String(s.dropFirst(3)).trimmingCharacters(in: .whitespaces) }
+            else { break }
+        }
+        return s
     }
 
     /// The first sync is in: every label list is fetched quietly, the one on show first, one after another.
@@ -328,6 +365,12 @@ extension AppModel {
         let message = MailMessage(id: id, threadID: id, from: me, to: email.to.map { MailAddress(email: $0) }, cc: email.cc.map { MailAddress(email: $0) },
                                   subject: email.subject, date: now, bodyText: email.body, snippet: String(email.body.prefix(140)), isFromMe: true)
         let thread = MailThread(id: id, accountID: "sent-here", subject: email.subject, messages: [message])
+        if let known = accounts.first(where: { $0.id == email.accountID }) {
+            sentRows.insert(InboxRow(thread: thread, account: known), at: 0)
+            labelLoadedAt[.sent] = nil
+            if filter == .sent { Task { await loadSent() } }
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             let real = await self.service.accounts().first { $0.id == email.accountID } ?? fallback
@@ -416,26 +459,41 @@ extension AppModel {
         do {
             let url = try await service.attachment(threadKey: key, messageID: attachment.messageID, attachmentID: attachment.id, name: attachment.name)
             fetchedFiles[fileKey] = url
+            fetchedFilesOrder.removeAll { $0 == fileKey }
+            fetchedFilesOrder.append(fileKey)
+            if fetchedFilesOrder.count > 200 {
+                let oldest = fetchedFilesOrder.removeFirst()
+                fetchedFiles[oldest] = nil
+            }
             if let then { then(url) } else { previewURL = url }
         } catch {
             showToast(error.localizedDescription, duration: .seconds(4))
         }
     }
 
-    /// Copies a fetched file into Downloads, without overwriting one already there.
+    /// Copies a fetched file into Downloads off the main actor, without overwriting one already there.
     func saveToDownloads(_ url: URL) {
-        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser
-        let target = Self.freeName(for: url.lastPathComponent, in: downloads)
-        do {
-            try FileManager.default.copyItem(at: url, to: target)
-            showToast("Saved to Downloads: \(target.lastPathComponent)")
-        } catch {
-            showToast("Couldn't save it: \(error.localizedDescription)", duration: .seconds(4))
+        Task { [weak self] in
+            let outcome: Result<String, Error> = await Task.detached {
+                let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser
+                let target = Self.freeName(for: url.lastPathComponent, in: downloads)
+                do {
+                    try FileManager.default.copyItem(at: url, to: target)
+                    return .success(target.lastPathComponent)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            guard let self else { return }
+            switch outcome {
+            case .success(let name): self.showToast("Saved to Downloads: \(name)")
+            case .failure(let error): self.showToast("Couldn't save it: \(error.localizedDescription)", duration: .seconds(4))
+            }
         }
     }
 
     /// "proof.pdf", else "proof 2.pdf", "proof 3.pdf" and so on.
-    static func freeName(for name: String, in folder: URL) -> URL {
+    nonisolated static func freeName(for name: String, in folder: URL) -> URL {
         let stem = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         var candidate = folder.appendingPathComponent(name)
@@ -469,7 +527,8 @@ extension AppModel {
     /// The row's snooze as the latest snapshot has it: asleep in the Snoozed list, or woken and back in the inbox.
     func snoozeState(_ key: String) -> Snooze? {
         guard inboxOverride[key] == nil else { return nil }
-        return snapshot.snoozed.first { $0.id == key }?.snooze ?? snapshot.rows.first { $0.id == key }?.snooze
+        _ = snapshot
+        return snoozedByID[key]?.snooze ?? snapshotRowsByID[key]?.snooze
     }
 
     /// Opens the snooze menu on the open email or a row; `picking` opens it at its date and time picker.

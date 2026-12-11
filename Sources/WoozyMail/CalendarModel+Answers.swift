@@ -17,10 +17,10 @@ extension CalendarModel {
     /// Throws when the calendar couldn't be read, so a failed look is never taken for "not there".
     func invitedEvent(_ invitation: Invitation, account: String) async throws -> CalendarEvent? {
         if let found = Invitation.match(invitation, in: events, account: account) { return found }
-        if source == nil { source = await sourceMaker() }
+        _ = await resolveSource()
         if calendars.isEmpty { await loadIfNeeded() }
         if let found = Invitation.match(invitation, in: events, account: account) { return found }
-        guard let source else { throw MailError("No Google account is signed in for the calendar.") }
+        guard let source = await resolveSource() else { throw MailError("No Google account is signed in for the calendar.") }
         if case .failed(let why) = status, calendars.isEmpty { throw MailError(why) }
         guard let start = invitation.recurrenceID ?? invitation.start else { return nil }
         let mine = calendars.filter { $0.accountEmail.caseInsensitiveCompare(account) == .orderedSame }
@@ -37,24 +37,26 @@ extension CalendarModel {
     /// answer before back. A failure puts the old answer back and says so. Only ever from an Accept, Maybe or Decline click.
     /// `wholeSeries` answers every time a repeating event repeats. `quiet` leaves the toast out (Undo's own write).
     @discardableResult
-    func answer(_ event: CalendarEvent, with answer: InviteAnswer, wholeSeries: Bool, quiet: Bool = false) async -> Bool {
-        if source == nil { source = await sourceMaker() }
-        guard let source else {
+    func answer(_ event: CalendarEvent, with answer: InviteAnswer, wholeSeries: Bool, quiet: Bool = false,
+                onUpdate: ((InviteAnswer) -> Void)? = nil) async -> Bool {
+        guard let source = await resolveSource() else {
             toast("Couldn't send your answer: no Google account is signed in.", nil, .seconds(4), nil)
             return false
         }
         let before = Self.answer(of: event) ?? .needsAction
         let series = wholeSeries ? event.recurringEventID : nil
         let covered = events.filter { $0.id == event.id || (series != nil && $0.recurringEventID == series && $0.accountEmail == event.accountEmail) }
-        let originals = covered.isEmpty ? [event] : covered
         var serials: [String: Int] = [:]
-        for old in originals {
+        for old in covered {
             var changed = old
             changed.myResponse = answer.rawValue
             replace(old.id, with: changed)
             serials[old.id] = hold(changed)
         }
+        onUpdate?(answer)
         do {
+            writesInFlight += 1
+            defer { writesInFlight -= 1 }
             try await source.respond(event, answer: answer, wholeSeries: wholeSeries)
             for (id, serial) in serials { release(id, serial: serial) }
             guard !quiet else { return true }
@@ -63,17 +65,18 @@ extension CalendarModel {
             toast(Self.answerWords(answer, title: event.title), Verb.undo, writeGrace) { [weak self] in
                 Task { @MainActor in
                     guard let self else { return }
-                    if await self.answer(answered, with: before, wholeSeries: wholeSeries, quiet: true) {
+                    if await self.answer(answered, with: before, wholeSeries: wholeSeries, quiet: true, onUpdate: onUpdate) {
                         self.toast("Put back", nil, .seconds(2.6), nil)
                     }
                 }
             }
             return true
         } catch {
-            for old in originals {
+            for old in covered {
+                clearPendingWrite(old.id)
                 replace(old.id, with: old)
-                release(old.id, serial: hold(old))
             }
+            onUpdate?(before)
             toast(Self.failure("Couldn't send your answer", error), nil, .seconds(5), nil)
             return false
         }

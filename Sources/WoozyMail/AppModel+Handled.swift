@@ -11,18 +11,41 @@ struct HandledMark: Codable, Equatable, Sendable {
 /// `handled.json` in the app's own folder. Loading never throws; saving writes a private file in one step, and saving no marks
 /// removes it.
 struct HandledStore: Sendable {
+    private static let ioQueue = DispatchQueue(label: "woozy-mail.handled-io", qos: .utility)
+
     let url: URL
+    let asyncWrites: Bool
 
-    init(url: URL) { self.url = url }
+    init(url: URL, asyncWrites: Bool = false) {
+        self.url = url
+        self.asyncWrites = asyncWrites
+    }
 
-    static func inFolder(_ folder: URL) -> HandledStore { HandledStore(url: folder.appendingPathComponent("handled.json")) }
+    static func inFolder(_ folder: URL, asyncWrites: Bool = false) -> HandledStore {
+        HandledStore(url: folder.appendingPathComponent("handled.json"), asyncWrites: asyncWrites)
+    }
 
     func load() -> [String: HandledMark] {
-        guard let data = try? Data(contentsOf: url) else { return [:] }
-        return (try? JSONDecoder().decode([String: HandledMark].self, from: data)) ?? [:]
+        Self.ioQueue.sync {
+            guard let data = try? Data(contentsOf: url) else { return [:] }
+            return (try? JSONDecoder().decode([String: HandledMark].self, from: data)) ?? [:]
+        }
     }
 
     func save(_ marks: [String: HandledMark]) {
+        if asyncWrites {
+            Self.ioQueue.async { saveSync(marks) }
+        } else {
+            Self.ioQueue.sync { saveSync(marks) }
+        }
+    }
+
+    /// Waits for any queued background write to complete (called on quit).
+    func flush() {
+        Self.ioQueue.sync {}
+    }
+
+    private func saveSync(_ marks: [String: HandledMark]) {
         let manager = FileManager.default
         guard !marks.isEmpty else {
             try? manager.removeItem(at: url)

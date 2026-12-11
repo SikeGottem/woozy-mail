@@ -15,8 +15,15 @@ struct TodayStrip: View {
 
     private var calendar: CalendarModel { model.calendar }
 
+    /// Changes only when the strip switches to another day or email suggestion, never on wall-clock drift.
+    private struct StripScrollKey: Equatable {
+        var day: Date
+        var suggestionStart: Date?
+    }
+
     var body: some View {
         let day = model.stripDay
+        let scrollKey = StripScrollKey(day: day, suggestionStart: model.suggestionSpan?.start)
         VStack(alignment: .leading, spacing: 0) {
             header(day)
             allDay(day)
@@ -31,7 +38,7 @@ struct TodayStrip: View {
                     .scrollIndicators(.hidden)
                     .scrollPosition($position)
                     .onAppear { scroll(to: openingHour(day), animated: false) }
-                    .onChange(of: openingHour(day)) { _, hour in scroll(to: hour, animated: true) }
+                    .onChange(of: scrollKey) { _, _ in scroll(to: openingHour(day), animated: true) }
             }
             if model.tasks.isOn { tasks }
         }
@@ -72,19 +79,20 @@ struct TodayStrip: View {
     /// The hour at the top: an hour before the stated event, else a little before now on today, else before the day's first event.
     private func openingHour(_ day: Date) -> Double {
         if let span = model.suggestionSpan { return max(0, CalendarModel.wallHours(of: span.start, on: day) - 1.5) }
-        if LocalTime.calendar.isDate(day, inSameDayAs: model.now) { return model.stripOpeningHourToday }
+        if LocalTime.calendar.isDate(day, inSameDayAs: calendar.now) { return model.stripOpeningHourToday }
         let first = calendar.timed(on: day).map(\.start).min()
         return first.map { max(0, CalendarModel.wallHours(of: $0, on: day) - 1) } ?? 8
     }
 
-    private func isToday(_ day: Date) -> Bool { LocalTime.calendar.isDate(day, inSameDayAs: model.now) }
+    private func isToday(_ day: Date) -> Bool { LocalTime.calendar.isDate(day, inSameDayAs: calendar.now) }
 
     /// The day as a title and one line about it, with the control that opens the calendar on that day. A click on the words
     /// does the same.
     private func header(_ day: Date) -> some View {
-        HStack(alignment: .top, spacing: Space.s) {
+        let now = calendar.now
+        return HStack(alignment: .top, spacing: Space.s) {
             VStack(alignment: .leading, spacing: Space.hair) {
-                Text(isToday(day) ? "Today" : "\(Words.weekday(day)) \(Words.dayMonth(day, now: model.now))")
+                Text(isToday(day) ? "Today" : "\(Words.weekday(day)) \(Words.dayMonth(day, now: now))")
                     .type(.title, .bold).foregroundStyle(ink.primary).lineLimit(1).minimumScaleFactor(0.8)
                     .accessibilityAddTraits(.isHeader)
                 // Left out when it would only name what the grid below already shows.
@@ -94,7 +102,7 @@ struct TodayStrip: View {
                 }
                 if calendar.isStale(day) {
                     // Older events are on show: say so, and when they were loaded.
-                    Text(calendar.fetchedAt.map { "Couldn't refresh, showing \(fullTime($0, now: model.now))" } ?? "Couldn't refresh")
+                    Text(calendar.fetchedAt.map { "Couldn't refresh, showing \(fullTime($0, now: now))" } ?? "Couldn't refresh")
                         .type(.note).foregroundStyle(ink.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
                 if calendar.isNotLoaded(day) {
@@ -122,7 +130,7 @@ struct TodayStrip: View {
         if !events.isEmpty || stated != nil {
             VStack(alignment: .leading, spacing: Space.xs) {
                 ForEach(events) { event in
-                    let look = EventLook.of(event, dark: ink.isDark, past: event.end <= model.now)
+                    let look = EventLook.of(event, dark: ink.isDark, past: event.end <= calendar.now)
                     let printed = ink.eventBlock(calendar.color(of: event), share: look.fill / EventLook.tint(dark: ink.isDark))
                     Text(event.title).type(.small, .medium).foregroundStyle(printed?.words ?? ink.primary).strikethrough(look.struck).lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 3)
@@ -170,10 +178,11 @@ struct TodayStrip: View {
                     }
                 }
                 let timed = calendar.timed(on: day)
+                let slots = Lanes.slots(for: timed, in: lane, inset: 0)
                 // A stack of their own, so a later event lies over the one it overlaps but never over the stated block or now.
                 ZStack(alignment: .topLeading) {
                     ForEach(timed) { placed in
-                        let frame = Lanes.slot(placed, among: timed, in: lane, inset: 0)
+                        let frame = slots[placed.id] ?? Lanes.slot(placed, among: timed, in: lane, inset: 0)
                         let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
                         let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 16)
                         block(placed.event, height: height,
@@ -191,7 +200,7 @@ struct TodayStrip: View {
                         .offset(x: Self.gutter, y: top)
                 }
                 if isToday(day) {
-                    let y = CGFloat(CalendarModel.wallHours(of: model.now, on: day)) * hour
+                    let y = CGFloat(CalendarModel.wallHours(of: calendar.now, on: day)) * hour
                     HStack(spacing: 0) {
                         ink.mark.fill(ink.red).frame(width: 6, height: 6)
                         Rectangle().fill(ink.red).frame(height: 1.5)
@@ -212,7 +221,7 @@ struct TodayStrip: View {
     /// One event, in the week's own block face. A click opens it in the calendar.
     private func block(_ event: CalendarEvent, height: CGFloat, cascaded: Bool) -> some View {
         Button { model.openCalendar(showing: event) } label: {
-            EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < model.now, cascaded: cascaded)
+            EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < calendar.now, cascaded: cascaded)
         }
         .buttonStyle(RowPressStyle(radius: ink.radius.compact))
         .help("\(event.title), \(Words.span(event.start, event.end))\(event.location.map { ", \($0)" } ?? "")")

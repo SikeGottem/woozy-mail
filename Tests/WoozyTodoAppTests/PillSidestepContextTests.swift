@@ -246,4 +246,75 @@ final class PillSidestepContextTests: XCTestCase {
         settings.set(40.0, forKey: PillSidestep.biasKey)
         XCTAssertEqual(sidestep.bias, 1, "a stray value is clamped")
     }
+
+    // MARK: Performance & empty-screen safety (TP-04)
+
+    func testFarClicksAndBlockedClicksNeverQueryWindowList() {
+        var censusCalls = 0
+        let moves = Moves()
+        let model = model()
+        let sidestep = sidestep(model, moves: moves)
+        sidestep.underneath = { [unowned self] _ in
+            censusCalls += 1
+            return self.census
+        }
+
+        // Click far across the screen from home (home is at x: 1228..1428, y: 819..863).
+        let farClick = CGPoint(x: 100, y: 100)
+        sidestep.pressedElsewhere(at: farClick, time: clock)
+        clock += 0.05
+        sidestep.releasedElsewhere(at: farClick, time: clock, home: home, visible: visible)
+        XCTAssertEqual(censusCalls, 0, "clicks far from the pill must never invoke CGWindowListCopyWindowInfo")
+        XCTAssertTrue(moves.all.isEmpty)
+
+        // Click near the pill while blocked by panelOpen hold: still must not query window list.
+        model.form = .panel
+        let nearClick = CGPoint(x: 1300, y: 805)
+        sidestep.pressedElsewhere(at: nearClick, time: clock)
+        clock += 0.05
+        sidestep.releasedElsewhere(at: nearClick, time: clock, home: home, visible: visible)
+        XCTAssertEqual(censusCalls, 0, "blocked clicks must skip CGWindowListCopyWindowInfo")
+        XCTAssertTrue(moves.all.isEmpty)
+
+        // Once unblocked, a real beside-click queries the window list once and steps aside.
+        model.form = .pill
+        clock += 2
+        sidestep.pressedElsewhere(at: nearClick, time: clock)
+        clock += 0.05
+        sidestep.releasedElsewhere(at: nearClick, time: clock, home: home, visible: visible)
+        XCTAssertEqual(censusCalls, 1)
+        XCTAssertEqual(moves.all.count, 1)
+    }
+
+    func testPanelControllerHandlesEmptyScreensAndCachesScreenFramesAcrossMouseMoves() {
+        var providerCalls = 0
+        let display = PanelController.ScreenMetrics(
+            uuid: "display-1",
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 875),
+            isMain: true
+        )
+        // Headless launch with zero displays attached must never crash.
+        let headless = PanelController(model: model(), settings: settings, screenProvider: {
+            providerCalls += 1
+            return []
+        })
+        XCTAssertEqual(providerCalls, 1)
+        headless.savePositionForTest()
+        headless.pointerMovedForTest(CGPoint(x: 500, y: 500), at: clock)
+
+        // Reconnect a display, move pointer many times: screen provider is NOT queried per mouse move.
+        headless.setScreensForTest([display])
+        let callsAfterReconnect = providerCalls
+        for i in 0..<20 {
+            clock += 0.01
+            headless.pointerMovedForTest(CGPoint(x: CGFloat(200 + i * 10), y: 400), at: clock)
+        }
+        XCTAssertEqual(providerCalls, callsAfterReconnect, "mouse moves must use cached screen metrics, not query NSScreen.screens")
+
+        // Disconnect all displays again (clamshell / monitor sleep transition): must not crash.
+        headless.setScreensForTest([])
+        headless.savePositionForTest()
+        headless.pointerMovedForTest(CGPoint(x: 600, y: 600), at: clock + 0.1)
+    }
 }

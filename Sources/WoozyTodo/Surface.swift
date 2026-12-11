@@ -45,24 +45,27 @@ struct SurfaceBackground: View {
     var body: some View {
         let shadows = theme.surface.shadows(form: form, isKey: isKey, lifted: lifted)
         ZStack {
-            switch Self.drawnKind(theme.surface.kind, increaseContrast: ink.increaseContrast, reduceTransparency: reduceTransparency) {
-            case .opaque:
-                shape.fill(ink.surface)
-                    .shadow(color: ink.shadow.opacity(shadows.tight.alpha), radius: shadows.tight.radius, x: shadows.tight.x, y: shadows.tight.y)
-                    .shadow(color: ink.shadow.opacity(shadows.wide.alpha), radius: shadows.wide.radius, x: shadows.wide.x, y: shadows.wide.y)
-                shape.strokeBorder(ink.rim, lineWidth: ink.hairlineWidth)
-            case .flat:
-                shape.fill(ink.surface)
-                shape.strokeBorder(ink.rim, lineWidth: ink.hairlineWidth)
-            case .outlinedOffsetShadow:
-                // The wide shadow is the hard one: drawn as the shape itself, offset and unblurred, so it can't go soft at any size.
-                shape.fill(ink.shadow.opacity(shadows.wide.alpha))
-                    .offset(x: shadows.wide.x, y: shadows.wide.y)
-                shape.fill(ink.surface)
-                shape.strokeBorder(ink.rim, lineWidth: max(ink.hairlineWidth, theme.surface.outline))
-            case .liquidGlass:
-                GlassGround(shape: shape, isSnapshot: isSnapshot)
+            Group {
+                switch Self.drawnKind(theme.surface.kind, increaseContrast: ink.increaseContrast, reduceTransparency: reduceTransparency) {
+                case .opaque:
+                    shape.fill(ink.surface)
+                        .shadow(color: ink.shadow.opacity(shadows.tight.alpha), radius: shadows.tight.radius, x: shadows.tight.x, y: shadows.tight.y)
+                        .shadow(color: ink.shadow.opacity(shadows.wide.alpha), radius: shadows.wide.radius, x: shadows.wide.x, y: shadows.wide.y)
+                    shape.strokeBorder(ink.rim, lineWidth: ink.hairlineWidth)
+                case .flat:
+                    shape.fill(ink.surface)
+                    shape.strokeBorder(ink.rim, lineWidth: ink.hairlineWidth)
+                case .outlinedOffsetShadow:
+                    // The wide shadow is the hard one: drawn as the shape itself, offset and unblurred, so it can't go soft at any size.
+                    shape.fill(ink.shadow.opacity(shadows.wide.alpha))
+                        .offset(x: shadows.wide.x, y: shadows.wide.y)
+                    shape.fill(ink.surface)
+                    shape.strokeBorder(ink.rim, lineWidth: max(ink.hairlineWidth, theme.surface.outline))
+                case .liquidGlass:
+                    GlassGround(shape: shape, isSnapshot: isSnapshot)
+                }
             }
+            .allowsHitTesting(false)
             // Step 4: scenery, edge treatments and an edge glow. Each is drawn only when the theme asks, so a theme without them draws
             // exactly what it did before.
             if showsScenery {
@@ -70,22 +73,25 @@ struct SurfaceBackground: View {
                 // region is a fraction of the surface, as the stills show it (step 6; before it, live scenery spread over the stage).
                 SceneryView(layers: theme.scenery.layers(form), scrim: theme.scenery.scrim, frame: shape.frame)
                     .clipShape(shape)
+                    .sceneryPointerSource()
                 // The rim again, over the scenery, so the edge stays crisp.
                 shape.strokeBorder(ink.rim, lineWidth: rimWidth)
+                    .allowsHitTesting(false)
             }
             if theme.surface.edge != .none {
                 SurfaceEdgeView(edge: theme.surface.edge, shape: shape)
+                    .allowsHitTesting(false)
             }
             if let glow = theme.effects.glow, !ink.increaseContrast, form == .panel ? glow.panelEdge : glow.pillEdge {
                 let color = glow.edgeColor.resolve(ink)
                 shape.strokeBorder(color, lineWidth: max(1, rimWidth))
                     .shadow(color: color.opacity(glow.opacity), radius: glow.radius)
                     .shadow(color: color.opacity(glow.opacity * 0.6), radius: glow.radius * 0.3)
+                    .allowsHitTesting(false)
             }
         }
         .animation(Motion.swap, value: lifted)
         .animation(Motion.height(form), value: isKey)
-        .allowsHitTesting(false)
     }
 }
 

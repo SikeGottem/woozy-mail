@@ -328,9 +328,19 @@ private struct RootBody: View {
         .animation(Moves.spring(reduce: reduceMotion), value: model.keysOpen)
     }
 
-    /// The toasts, lifted in from just below: an Undo still waiting above, the newest nearest the bottom, both as wide as
-    /// the wider one. Only a toast with a button (Undo) takes clicks.
+    /// The toasts, isolated in a child view so showing/dismissing a toast never invalidates `RootBody`.
     private var toastLayer: some View {
+        ToastOverlayView(model: model, reduceMotion: reduceMotion)
+    }
+}
+
+/// Isolated toast overlay observing `model.shownToasts` so toast churn does not rebuild `RootBody`.
+struct ToastOverlayView: View {
+    @Bindable var model: AppModel
+    var reduceMotion: Bool
+    var bottomPadding: CGFloat = Space.xl
+
+    var body: some View {
         VStack(spacing: Space.s) {
             ForEach(model.shownToasts.reversed()) { toast in
                 ToastView(text: toast.text, action: toast.action, extra: toast.extra, countdown: toast.countdown ? toast.duration : nil,
@@ -341,7 +351,7 @@ private struct RootBody: View {
         }
         // Each card fills the stack's width, which is the widest card's own: the two read as one pile.
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.bottom, Space.xl)
+        .padding(.bottom, bottomPadding)
         .padding(.horizontal, Space.l)
         .animation(Moves.spring(reduce: reduceMotion, 0.3), value: model.shownToasts)
     }

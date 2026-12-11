@@ -124,11 +124,22 @@ final class SwipeMonitor {
         }
     }
 
+    /// True when the event targets the main calendar window rather than a popover, sheet, panel or secondary window.
+    static func isMainCalendarWindow(_ window: NSWindow) -> Bool {
+        if window.isSheet || window is NSPanel { return false }
+        if NSStringFromClass(type(of: window)).contains("Popover") { return false }
+        if window.parent != nil { return false }
+        if window.frameAutosaveName == "WoozyMailMain" { return true }
+        if NSApp.windows.contains(where: { $0.frameAutosaveName == "WoozyMailMain" }) { return false }
+        return window.canBecomeMain && window.title != "Mail Accounts"
+    }
+
     /// True when the event was used and should go no further.
     private func handle(_ event: NSEvent, model: AppModel) -> Bool {
         let calendar = model.calendar
         guard model.mode == .calendar, !calendar.formDirty, !model.commandOpen,
-              let height = event.window?.contentView?.bounds.height else { return false }
+              let window = event.window, Self.isMainCalendarWindow(window),
+              let height = window.contentView?.bounds.height else { return false }
         let point = SwipeAccumulator.topLeft(event.locationInWindow, contentHeight: height)
         let overGrid = calendar.swipeArea.contains(point)
         let overMini = calendar.miniMonthArea.contains(point)

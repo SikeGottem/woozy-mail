@@ -2,21 +2,35 @@
 // the new days, alerts are set again for the new hours, and the clock words redraw.
 import AppKit
 import Foundation
+import ObjectiveC
 import WoozyMailCore
+
+private final class TimeZoneObserverBox {
+    private let token: NSObjectProtocol
+    init(token: NSObjectProtocol) { self.token = token }
+    deinit { NotificationCenter.default.removeObserver(token) }
+}
+
+private nonisolated(unsafe) var timeZoneObserverKey: UInt8 = 0
 
 extension AppModel {
     /// Listens for the Mac's time zone changing, for as long as the app runs.
     func watchTimeZone() {
-        NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+        guard objc_getAssociatedObject(self, &timeZoneObserverKey) == nil else { return }
+        let token = NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.timeZoneChanged() }
         }
+        objc_setAssociatedObject(self, &timeZoneObserverKey, TimeZoneObserverBox(token: token), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 
-    /// The zone moved: every day and hour is worked out again from it.
+    /// The zone moved: every day and hour is worked out again from it, alerts re-register immediately and again once refreshed.
     func timeZoneChanged() {
         NSTimeZone.resetSystemTimeZone()
-        Task { await calendar.refresh() }
+        let refreshTask = calendar.timeZoneChanged()
         rescheduleAlerts()
-        calendar.tick()
+        Task { @MainActor [weak self] in
+            await refreshTask.value
+            self?.rescheduleAlerts()
+        }
     }
 }

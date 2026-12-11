@@ -155,6 +155,7 @@ private struct MonthLine: View {
         let printed = ink.eventBlock(calendar.color(of: event), share: look.fill / EventLook.tint(dark: ink.isDark))
         let color = event.isAllDay ? (printed?.mark ?? calendar.color(of: event)) : ink.calendarMark(calendar.color(of: event))
         let open = calendar.selected?.id == event.id
+        let needsAnchor = open || calendar.editingID == event.id
         let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
         Button { calendar.open(event) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -178,7 +179,11 @@ private struct MonthLine: View {
         }
         .buttonStyle(RowPressStyle(radius: ink.radius.compact))
         .onHover { hovering = $0 }
-        .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
+        .background {
+            if needsAnchor {
+                Color.clear.anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
+            }
+        }
         .help("\(event.title), \(eventTimeWords(event, now: calendar.now))")
         .eventMenu(model, event)
         .accessibilityLabel("\(event.title), \(event.isAllDay ? "all day" : clockTime(event.start))\(look.spoken.map { ", \($0)" } ?? "")")

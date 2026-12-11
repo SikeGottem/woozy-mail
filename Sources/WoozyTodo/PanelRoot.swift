@@ -65,11 +65,20 @@ struct SurfaceStack: View {
         let anchor = model.anchor
         let heightSpring = model.heightDrifts ? Motion.drift : Motion.reflow
         let visible = model.pill != nil
+        // Pre-built outside the Animatable morph wrappers so 60-120 Hz open/close frames only update the MorphRect clip,
+        // SurfaceBackground, ListMask, and CaptureLayer offset instead of re-diffing PanelBody and every task row.
+        let scrollList = ScrollList(model: model)
+        let captureContent = CaptureLayerBody(model: model)
+        let flightLayer = FlightsOverlay(model: model)
+        let rowDragLayer = RowDragLayer(model: model)
+        let pillContent = PillContent(model: model)
 
         // The innermost .animation wins when values change in the same tick, so a form change always rides its own token.
         SpringPair(first: model.targetHeight, second: model.rideY) { height, ride in
             SpringValue(value: model.targetWidth) { width in
-                MorphedSurface(model: model, width: width, height: height, ride: ride)
+                MorphedSurface(model: model, width: width, height: height, ride: ride,
+                               scrollList: scrollList, captureContent: captureContent,
+                               flightLayer: flightLayer, rowDragLayer: rowDragLayer, pillContent: pillContent)
             }
             .animation(Motion.width(form), value: form)
             .animation(model.pillWidthSnaps ? nil : Motion.pillWidth, value: model.pillWidth)
@@ -85,12 +94,23 @@ struct SurfaceStack: View {
     }
 }
 
+/// Keeps `model.flights` observation scoped to the flight overlay so starting a flight doesn't invalidate `SurfaceStack`.
+private struct FlightsOverlay: View {
+    let model: PanelModel
+    var body: some View { FlightLayer(flights: model.flights) }
+}
+
 /// Everything sits at its final place on a fixed stage. Only this one rect moves, so the surface and its clip can't come apart.
-private struct MorphedSurface: View {
+private struct MorphedSurface<ListContent: View, CaptureContent: View, FlightContent: View, DragContent: View, PillView: View>: View {
     let model: PanelModel
     let width: CGFloat
     let height: CGFloat
     let ride: CGFloat
+    let scrollList: ListContent
+    let captureContent: CaptureContent
+    let flightLayer: FlightContent
+    let rowDragLayer: DragContent
+    let pillContent: PillView
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -103,12 +123,12 @@ private struct MorphedSurface: View {
 
         ZStack(alignment: anchor.alignment) {
             // VoiceOver reads down the panel, then the notes and the field.
-            PanelLayer(model: model, ride: ride).accessibilitySortPriority(2)
+            PanelLayer(model: model, ride: ride, content: scrollList).accessibilitySortPriority(2)
             // With the heading and field above the list (step 5), they're read first.
-            CaptureLayer(model: model, ride: ride).accessibilitySortPriority(model.captureAtTop ? 3 : 1)
-            FlightLayer(flights: model.flights)
-            RowDragLayer(model: model)
-            PillContent(model: model)
+            CaptureLayer(model: model, ride: ride, content: captureContent).accessibilitySortPriority(model.captureAtTop ? 3 : 1)
+            flightLayer
+            rowDragLayer
+            pillContent
         }
         .frame(width: StageGeometry.panelWidth, height: stageHeight, alignment: anchor.alignment)
         // Every layer shares one coordinate space, so a frame reported by any of them can aim a trip in another.
@@ -118,7 +138,6 @@ private struct MorphedSurface: View {
             SurfaceBackground(form: model.form, isKey: model.isKey, shape: shape, lifted: model.dragging)
         }
         .overlay { ThemeArrivalCover(form: model.form, isKey: model.isKey, shape: shape, anchor: anchor.unitPoint) }
-        .sceneryPointerSource()
     }
 }
 
@@ -141,14 +160,21 @@ struct MorphRect: InsettableShape {
 }
 
 /// Panel content on the fixed stage. The list stops at the capture row's top edge in every frame, so text can't pass behind the field.
-struct PanelLayer: View {
+struct PanelLayer<Content: View>: View {
     let model: PanelModel
     let ride: CGFloat
+    let content: Content
+
+    init(model: PanelModel, ride: CGFloat, content: Content) {
+        self.model = model
+        self.ride = ride
+        self.content = content
+    }
 
     var body: some View {
         // One list whatever the skeleton, so a live switch keeps its scroll and rows. With the heading and field above the list (step 5),
         // the viewport starts under them and the mask follows the field's bottom edge instead of its top.
-        ScrollList(model: model)
+        content
             .mask(alignment: .top) {
                 if model.captureAtTop {
                     ListMaskUnderField(ride: ride, viewport: model.viewportHeight, fadeTop: model.fadeTop, fadeBottom: model.fadeBottom)

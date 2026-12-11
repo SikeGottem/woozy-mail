@@ -69,6 +69,8 @@ struct ScheduledEmail: Codable, Identifiable, Equatable, Sendable {
 /// `scheduled.json` and the `scheduled-files` folder in the app's own folder. Saving says whether it worked, because nothing is
 /// handed to the provider until its "sending" mark is on disk. A file that can't be read is moved aside, never written over.
 struct ScheduledStore: Sendable {
+    private static let ioQueue = DispatchQueue(label: "woozy-mail.scheduled-io", qos: .userInitiated)
+
     let folder: URL
 
     init(folder: URL) { self.folder = folder }
@@ -79,6 +81,10 @@ struct ScheduledStore: Sendable {
     var filesFolder: URL { folder.appendingPathComponent("scheduled-files", isDirectory: true) }
 
     func load() -> [ScheduledEmail] {
+        Self.ioQueue.sync { loadSync() }
+    }
+
+    private func loadSync() -> [ScheduledEmail] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -92,6 +98,19 @@ struct ScheduledStore: Sendable {
 
     /// Writes the list in one step, private to this user. False when it is not on disk.
     func save(_ items: [ScheduledEmail]) -> Bool {
+        Self.ioQueue.sync { saveSync(items) }
+    }
+
+    /// Writes the list on the serialized background I/O queue and awaits durable completion before returning.
+    func saveAsync(_ items: [ScheduledEmail]) async -> Bool {
+        await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                continuation.resume(returning: saveSync(items))
+            }
+        }
+    }
+
+    private func saveSync(_ items: [ScheduledEmail]) -> Bool {
         let manager = FileManager.default
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
@@ -120,6 +139,22 @@ struct ScheduledStore: Sendable {
     /// Copies each file into `scheduled-files/<id>/<n>/`, one folder per file so two of the same name never meet. Throws, naming
     /// the file, when one can't be copied: then nothing is scheduled.
     func copyFiles(_ files: [(name: String, url: URL)], id: String) throws -> [ComposeFile] {
+        try Self.ioQueue.sync { try copyFilesSync(files, id: id) }
+    }
+
+    func copyFilesAsync(_ files: [(name: String, url: URL)], id: String) async throws -> [ComposeFile] {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.ioQueue.async {
+                do {
+                    continuation.resume(returning: try copyFilesSync(files, id: id))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func copyFilesSync(_ files: [(name: String, url: URL)], id: String) throws -> [ComposeFile] {
         let manager = FileManager.default
         var copies: [ComposeFile] = []
         for (index, file) in files.enumerated() {
@@ -130,11 +165,11 @@ struct ScheduledStore: Sendable {
                 if manager.fileExists(atPath: copy.path) { try manager.removeItem(at: copy) }
                 try manager.copyItem(at: file.url, to: copy)
             } catch {
-                removeFiles(id: id)
+                removeFilesSync(id: id)
                 throw MailError("\(file.name) couldn't be kept on this Mac.")
             }
             guard let made = ComposeFile(local: copy) else {
-                removeFiles(id: id)
+                removeFilesSync(id: id)
                 throw MailError("\(file.name) couldn't be kept on this Mac.")
             }
             copies.append(made)
@@ -144,6 +179,19 @@ struct ScheduledStore: Sendable {
 
     /// The copies made for one email, once it has gone. Only ever the app's own copies.
     func removeFiles(id: String) {
+        Self.ioQueue.sync { removeFilesSync(id: id) }
+    }
+
+    func removeFilesAsync(id: String) async {
+        await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                removeFilesSync(id: id)
+                continuation.resume()
+            }
+        }
+    }
+
+    private func removeFilesSync(id: String) {
         try? FileManager.default.removeItem(at: filesFolder.appendingPathComponent(id, isDirectory: true))
     }
 }
@@ -164,6 +212,9 @@ final class ScheduledBook {
     }
 
     private(set) var items: [ScheduledEmail] = []
+    @ObservationIgnored private var cachedSorted: [ScheduledEmail] = []
+    @ObservationIgnored private var cachedByID: [String: ScheduledEmail] = [:]
+    @ObservationIgnored private var cachedReplyByThread: [String: ScheduledEmail] = [:]
     @ObservationIgnored private(set) var store: ScheduledStore?
 
     /// The open Send later menu, which of its lines the keys are on, and its date and time picker.
@@ -179,8 +230,25 @@ final class ScheduledBook {
     var synced = false
     /// True while a check is sending. One at a time.
     @ObservationIgnored var checking = false
+    /// True while a Send later action is fetching/copying files and saving. Blocks re-entrant scheduling or concurrent Send.
+    var scheduling = false
     /// The every-30-seconds check, in the running app only.
     @ObservationIgnored var clock: Task<Void, Never>?
+
+    private func rebuildIndex() {
+        let ordered = items.sorted { ($0.sendAt, $0.setAt) < ($1.sendAt, $1.setAt) }
+        cachedSorted = ordered
+        var byID: [String: ScheduledEmail] = Dictionary(minimumCapacity: items.count)
+        for item in items { byID[item.id] = item }
+        cachedByID = byID
+        var replies: [String: ScheduledEmail] = [:]
+        for item in ordered {
+            if let key = item.threadKey, replies[key] == nil {
+                replies[key] = item
+            }
+        }
+        cachedReplyByThread = replies
+    }
 
     /// Takes the store and reads what it holds. One left on its way at the last quit may have gone: it waits for a click.
     func use(_ store: ScheduledStore?, launchedAt: Date) {
@@ -195,22 +263,50 @@ final class ScheduledBook {
             changed = true
         }
         items = loaded
+        rebuildIndex()
         if changed { _ = store?.save(items) }
     }
 
     /// Soonest first.
-    var sorted: [ScheduledEmail] { items.sorted { ($0.sendAt, $0.setAt) < ($1.sendAt, $1.setAt) } }
+    var sorted: [ScheduledEmail] {
+        _ = items
+        return cachedSorted
+    }
 
-    func item(_ id: String) -> ScheduledEmail? { items.first { $0.id == id } }
+    func item(_ id: String) -> ScheduledEmail? {
+        _ = items
+        return cachedByID[id]
+    }
 
     /// The reply scheduled on a thread, if there is one.
-    func reply(for key: String) -> ScheduledEmail? { sorted.first { $0.threadKey == key } }
+    func reply(for key: String) -> ScheduledEmail? {
+        _ = items
+        return cachedReplyByThread[key]
+    }
 
     /// Adds or replaces one, saved. False (and nothing changed) when it couldn't be saved.
     func put(_ item: ScheduledEmail) -> Bool {
         let before = items
         if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item } else { items.append(item) }
+        rebuildIndex()
         return persist(or: before)
+    }
+
+    /// Adds or replaces one, awaiting durable write on the background I/O queue.
+    func putAsync(_ item: ScheduledEmail) async -> Bool {
+        let previous = cachedByID[item.id]
+        if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item } else { items.append(item) }
+        rebuildIndex()
+        guard let store else { return true }
+        let snapshot = items
+        if await store.saveAsync(snapshot) { return true }
+        if let previous {
+            if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = previous } else { items.append(previous) }
+        } else {
+            items.removeAll { $0.id == item.id }
+        }
+        rebuildIndex()
+        return false
     }
 
     /// Changes one, saved. False (and nothing changed) when it couldn't be saved or isn't there.
@@ -218,14 +314,30 @@ final class ScheduledBook {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
         let before = items
         change(&items[index])
+        rebuildIndex()
         return persist(or: before)
+    }
+
+    /// Changes one, awaiting durable write on the background I/O queue.
+    func updateAsync(_ id: String, _ change: (inout ScheduledEmail) -> Void) async -> Bool {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        let previous = items[index]
+        change(&items[index])
+        rebuildIndex()
+        guard let store else { return true }
+        let snapshot = items
+        if await store.saveAsync(snapshot) { return true }
+        if let current = items.firstIndex(where: { $0.id == id }) { items[current] = previous }
+        rebuildIndex()
+        return false
     }
 
     /// Takes one out, saved. Its file copies stay: Edit and Cancel hand them back to the draft.
     func remove(_ id: String) -> Bool {
-        guard items.contains(where: { $0.id == id }) else { return false }
+        guard cachedByID[id] != nil else { return false }
         let before = items
         items.removeAll { $0.id == id }
+        rebuildIndex()
         return persist(or: before)
     }
 
@@ -235,16 +347,42 @@ final class ScheduledBook {
         store?.removeFiles(id: id)
     }
 
+    /// One that has gone: removes from list and deletes copied files on the background I/O queue.
+    func sentAsync(_ id: String) async {
+        guard let previous = cachedByID[id] else { return }
+        items.removeAll { $0.id == id }
+        rebuildIndex()
+        if let store {
+            let snapshot = items
+            if !(await store.saveAsync(snapshot)) {
+                items.append(previous)
+                rebuildIndex()
+                return
+            }
+            await store.removeFilesAsync(id: id)
+        }
+    }
+
     /// Copies the files in, or hands them back as they are with no store (the demo and pictures).
     func keep(_ files: [(name: String, url: URL)], id: String) throws -> [ComposeFile] {
         guard let store else { return files.compactMap { ComposeFile(local: $0.url) } }
         return try store.copyFiles(files, id: id)
     }
 
+    /// Copies the files in off the main actor.
+    func keepAsync(_ files: [(name: String, url: URL)], id: String) async throws -> [ComposeFile] {
+        guard !files.isEmpty else { return [] }
+        if let store {
+            return try await store.copyFilesAsync(files, id: id)
+        }
+        return await Task.detached { files.compactMap { ComposeFile(local: $0.url) } }.value
+    }
+
     private func persist(or before: [ScheduledEmail]) -> Bool {
         guard let store else { return true }
         if store.save(items) { return true }
         items = before
+        rebuildIndex()
         return false
     }
 }

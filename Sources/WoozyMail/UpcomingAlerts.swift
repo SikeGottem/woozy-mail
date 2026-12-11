@@ -21,6 +21,8 @@ struct ScheduledAlert: Equatable, Sendable {
     var target: Target
     /// The call to join. Only an event alert carries it, and only then does the alert have a Join button.
     var joinURL: URL?
+    /// The local time zone active when this alert was scheduled, so a time-zone change forces trigger re-registration.
+    var timeZoneIdentifier: String = LocalTime.timeZone.identifier
 
     var isEvent: Bool { if case .event = target { true } else { false } }
 
@@ -121,6 +123,29 @@ final class UpcomingAlerts {
 
     /// What is set with the system now, by id.
     private(set) var pending: [String: ScheduledAlert] = [:]
+    private var systemPendingLoaded = false
+    private var systemPendingTask: Task<Void, Never>?
+    private var systemPending: Set<String> = []
+    private var reconciledEvents = false
+    private var reconciledTasks = false
+
+    /// Reads pending event/task alerts left in Notification Center from prior launches once per launch so orphans can be removed.
+    func startReconciliation() {
+        guard !systemPendingLoaded, systemPendingTask == nil else { return }
+        systemPendingTask = Task { @MainActor [weak self] in
+            await self?.reconcileFromSystem()
+        }
+    }
+
+    /// Loads pending alert identifiers from the notifier for one-time launch reconciliation.
+    func reconcileFromSystem() async {
+        guard !systemPendingLoaded else { return }
+        let ids = await notifier.pendingIDs().filter { $0.hasPrefix("event:") || $0.hasPrefix("task:") }
+        systemPending = Set(ids)
+        systemPendingLoaded = true
+        systemPendingTask = nil
+        if !systemPending.isEmpty { changed() }
+    }
 
     /// Sets what should be set and takes back what should not. `events` or `tasks` nil means "not known now" (the calendar has
     /// not loaded the next two days, the task list can't be read): the alerts of that kind already set are kept as they are.
@@ -128,7 +153,12 @@ final class UpcomingAlerts {
     @discardableResult
     func update(events: [CalendarEvent]?, tasks: [TodoItem]?, ticked: Set<Int> = [], quiet: QuietHours?, now: Date) -> [ScheduledAlert] {
         pending = pending.filter { $0.value.fireDate > now }
-        let kept = Array(pending.values)
+        let tz = LocalTime.timeZone.identifier
+        let kept = pending.values.map { alert -> ScheduledAlert in
+            var copy = alert
+            copy.timeZoneIdentifier = tz
+            return copy
+        }
         let eventPart = settings.eventAlerts
             ? events.map { Self.eventAlerts($0, settings: settings, quiet: quiet, now: now) } ?? kept.filter(\.isEvent) : []
         let taskPart = settings.taskReminders
@@ -138,7 +168,24 @@ final class UpcomingAlerts {
         for alert in (eventPart + taskPart).sorted(by: { ($0.fireDate, $0.id) < ($1.fireDate, $1.id) }).prefix(Self.cap) {
             if desired[alert.id] == nil { desired[alert.id] = alert }
         }
-        let gone = pending.keys.filter { desired[$0] == nil }.sorted()
+        var goneSet = Set(pending.keys.filter { desired[$0] == nil })
+        if systemPendingLoaded {
+            if !reconciledEvents, events != nil || !settings.eventAlerts {
+                for id in systemPending where id.hasPrefix("event:") {
+                    if desired[id] == nil { goneSet.insert(id) }
+                }
+                systemPending = systemPending.filter { !$0.hasPrefix("event:") }
+                reconciledEvents = true
+            }
+            if !reconciledTasks, tasks != nil || !settings.taskReminders {
+                for id in systemPending where id.hasPrefix("task:") {
+                    if desired[id] == nil { goneSet.insert(id) }
+                }
+                systemPending = systemPending.filter { !$0.hasPrefix("task:") }
+                reconciledTasks = true
+            }
+        }
+        let gone = goneSet.sorted()
         if !gone.isEmpty { notifier.remove(ids: gone) }
         let set = desired.values.filter { pending[$0.id] != $0 }.sorted { ($0.fireDate, $0.id) < ($1.fireDate, $1.id) }
         for alert in set { notifier.schedule(alert) }
@@ -202,14 +249,15 @@ extension AppModel {
     /// notifier is in place; with `NoNotifier` it sets nothing anywhere.
     func watchAlerts() {
         alerts.changed = { [weak self] in self?.rescheduleAlerts() }
+        alerts.startReconciliation()
         withObservationTracking { rescheduleAlerts() } onChange: { [weak self] in
             // Told before the change lands: the alerts are worked out again once it has.
             Task { @MainActor [weak self] in self?.watchAlerts() }
         }
     }
 
-    /// Works out the alerts from what the calendar and Today hold now. The calendar counts only when what it has loaded covers the
-    /// next 48 hours; otherwise the event alerts already set stay.
+    /// Works out the alerts from what the calendar and Today hold now. The calendar counts when what it has loaded (or its
+    /// rolling 48-hour cache) covers the next 48 hours; otherwise the event alerts already set stay.
     func rescheduleAlerts() {
         _ = calendar.minute
         let now = self.now
@@ -217,9 +265,8 @@ extension AppModel {
         var events: [CalendarEvent]?
         if !calendarIsOn {
             events = []
-        } else if let loaded = calendar.loadedRange, loaded.from <= LocalTime.calendar.startOfDay(for: now),
-                  loaded.to >= now.addingTimeInterval(UpcomingAlerts.window) {
-            events = calendar.visible
+        } else {
+            events = calendar.upcomingVisible(now: now)
         }
         var items: [TodoItem]?
         if !tasks.isOn {

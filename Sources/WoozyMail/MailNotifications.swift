@@ -54,9 +54,15 @@ protocol MailNotifying: AnyObject {
     /// An event alert or task reminder, shown at its time (UpcomingAlerts.swift). Scheduling the same id again replaces it.
     func schedule(_ alert: ScheduledAlert)
     func remove(ids: [String])
+    /// Identifiers of pending event/task notifications currently registered with Notification Center.
+    func pendingIDs() async -> [String]
     func permission() async -> NotificationPermission
     /// Asks the system once. True when banners are allowed afterwards.
     func requestPermission() async -> Bool
+}
+
+extension MailNotifying {
+    func pendingIDs() async -> [String] { [] }
 }
 
 /// Shows nothing: tests, the demo, pictures, and the build run straight from the build folder (which has no bundle, so
@@ -80,10 +86,13 @@ final class FakeNotifier: MailNotifying {
     var status: NotificationPermission = .notDetermined
     /// What the system answers when asked.
     var grants = true
+    /// Pending alert identifiers left in Notification Center from a previous launch, for tests.
+    var pendingSystemIDs: [String] = []
 
     func post(_ banner: MailBanner) { posted.append(banner) }
     func schedule(_ alert: ScheduledAlert) { scheduled.append(alert) }
     func remove(ids: [String]) { removed += ids }
+    func pendingIDs() async -> [String] { pendingSystemIDs }
     func permission() async -> NotificationPermission { status }
     func requestPermission() async -> Bool {
         requests += 1
@@ -132,6 +141,11 @@ final class LiveNotifier: NSObject, MailNotifying, UNUserNotificationCenterDeleg
         guard !ids.isEmpty else { return }
         center.removeDeliveredNotifications(withIdentifiers: ids)
         center.removePendingNotificationRequests(withIdentifiers: ids)
+    }
+
+    func pendingIDs() async -> [String] {
+        let requests = await center.pendingNotificationRequests()
+        return requests.map(\.identifier).filter { $0.hasPrefix("event:") || $0.hasPrefix("task:") }
     }
 
     func permission() async -> NotificationPermission {

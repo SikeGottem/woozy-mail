@@ -9,13 +9,17 @@ final class AmbientGate {
     private(set) var windowVisible = true
     private(set) var screenAwake = true
     private(set) var unlocked = true
+    private(set) var lowPowerMode = false
 
-    var allowsMotion: Bool { windowVisible && screenAwake && unlocked }
+    var allowsMotion: Bool { windowVisible && screenAwake && unlocked && !lowPowerMode }
 
     @ObservationIgnored private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     init(window: NSWindow?) {
-        if let window { windowVisible = window.occlusionState.contains(.visible) }
+        if let window {
+            windowVisible = window.occlusionState.contains(.visible)
+            lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
         let local = NotificationCenter.default
         let workspace = NSWorkspace.shared.notificationCenter
         let distributed = DistributedNotificationCenter.default()
@@ -30,6 +34,9 @@ final class AmbientGate {
                 gate.windowVisible = window.occlusionState.contains(.visible)
             }
         }
+        watch(local, .NSProcessInfoPowerStateDidChange) { gate, _ in
+            gate.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
         watch(workspace, NSWorkspace.screensDidSleepNotification) { gate, _ in gate.screenAwake = false }
         watch(workspace, NSWorkspace.screensDidWakeNotification) { gate, _ in gate.screenAwake = true }
         watch(workspace, NSWorkspace.sessionDidResignActiveNotification) { gate, _ in gate.unlocked = false }
@@ -39,10 +46,11 @@ final class AmbientGate {
     }
 
     /// Tests: set the inputs directly.
-    func setForTest(windowVisible: Bool? = nil, screenAwake: Bool? = nil, unlocked: Bool? = nil) {
+    func setForTest(windowVisible: Bool? = nil, screenAwake: Bool? = nil, unlocked: Bool? = nil, lowPowerMode: Bool? = nil) {
         if let windowVisible { self.windowVisible = windowVisible }
         if let screenAwake { self.screenAwake = screenAwake }
         if let unlocked { self.unlocked = unlocked }
+        if let lowPowerMode { self.lowPowerMode = lowPowerMode }
     }
 
     isolated deinit {

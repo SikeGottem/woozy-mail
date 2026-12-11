@@ -158,10 +158,19 @@ extension AppModel {
     func runCalendarClock() async {
         var minutes = 0
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(60))
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                break
+            }
+            guard !Task.isCancelled else { break }
             calendar.tick()
             minutes += 1
-            if minutes % 10 == 0, appActive { await calendar.refresh() }
+            if minutes % 10 == 0, appActive {
+                Task { @MainActor [weak self] in
+                    await self?.calendar.refresh()
+                }
+            }
         }
     }
 }

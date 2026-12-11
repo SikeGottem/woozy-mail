@@ -1,6 +1,7 @@
 // The Tasks screen's table view: every task in every project (and the loose ones) as one row each, grouped and sorted by choice, with status and project editable in the row and rows draggable onto a group.
 import SwiftUI
 import WoozyMailCore
+import WoozyTodoCore
 
 // MARK: - Shared by the table and the board
 
@@ -43,12 +44,7 @@ struct TaskProjectMark: View {
 enum TaskDue {
     static func words(_ day: String?) -> String? {
         guard let day, let date = LocalTime.date(fromDay: day) else { return nil }
-        let format = DateFormatter()
-        format.calendar = LocalTime.calendar
-        format.timeZone = LocalTime.timeZone
-        format.locale = Locale(identifier: "en_AU")
-        format.dateFormat = "EEE d MMM"
-        return format.string(from: date)
+        return Formatters.date("EEE d MMM", locale: "en_AU", timeZone: LocalTime.timeZone).string(from: date)
     }
 
     /// `today` is the model's (`ProjectsModel.today`), so stills read late the same way on any day.
@@ -127,6 +123,7 @@ struct TaskFilterBar: View {
 struct ProjectTableView: View {
     var model: ProjectsModel
     @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
 
     private let statusWidth: CGFloat = 130
     private let projectWidth: CGFloat = 170
@@ -138,6 +135,7 @@ struct ProjectTableView: View {
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= wideWidth
+            let activeProjects = model.projects.filter { $0.status != .archived }
             SheetScroll {
                 VStack(alignment: .leading, spacing: 0) {
                     TaskFilterBar(model: model)
@@ -148,11 +146,11 @@ struct ProjectTableView: View {
                             .padding(.top, Space.xl)
                     } else {
                         header(wide: wide)
-                        ForEach(sections) { section in
-                            TableSectionHeader(model: model, section: section)
-                            ForEach(section.rows) { row in
-                                TableRowView(model: model, row: row, wide: wide, showsProject: showsProject,
-                                             widths: (statusWidth, projectWidth, dueWidth, afterWidth))
+                        if isSnapshot {
+                            sectionRows(sections: sections, wide: wide, projects: activeProjects)
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                sectionRows(sections: sections, wide: wide, projects: activeProjects)
                             }
                         }
                     }
@@ -160,6 +158,17 @@ struct ProjectTableView: View {
                 .padding(.horizontal, Edge.gutter)
                 .padding(.bottom, Space.xxl)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionRows(sections: [ProjectsModel.TaskSection], wide: Bool, projects: [ProjectSummary]) -> some View {
+        ForEach(sections) { section in
+            TableSectionHeader(model: model, section: section)
+            ForEach(section.rows) { row in
+                TableRowView(model: model, row: row, wide: wide, showsProject: showsProject, projects: projects,
+                             widths: (statusWidth, projectWidth, dueWidth, afterWidth))
             }
         }
     }
@@ -233,6 +242,7 @@ private struct TableRowView: View {
     var row: ProjectsModel.TaskRow
     var wide: Bool
     var showsProject = true
+    var projects: [ProjectSummary]
     var widths: (status: CGFloat, project: CGFloat, due: CGFloat, after: CGFloat)
     @Environment(\.ink) private var ink
     @State private var hovering = false
@@ -282,7 +292,7 @@ private struct TableRowView: View {
     private var projectMenu: some View {
         SystemMenu(title: ProjectsModel.short(row.project?.name ?? "Not in a project", 20),
                    dot: row.project.map { ink.projectColour($0) }, colour: row.project == nil ? ink.secondary : ink.primary, label: "Project") {
-            ForEach(model.projects.filter { $0.status != .archived }) { project in
+            ForEach(projects) { project in
                 taskMenuItem(project.name, on: row.project?.id == project.id) { _ = model.move(row.step.id, toProject: project.id) }
             }
             Divider()
@@ -299,11 +309,10 @@ private struct TableRowView: View {
     }
 
     @ViewBuilder private var after: some View {
-        let names = model.waitingOn(row.step)
-        if names.isEmpty {
+        if row.waitingOnNames.isEmpty {
             Color.clear.frame(height: 1)
         } else {
-            Text(names.joined(separator: ", ")).type(.note).foregroundStyle(ink.secondary).lineLimit(1).truncationMode(.tail)
+            Text(row.waitingOnNames.joined(separator: ", ")).type(.note).foregroundStyle(ink.secondary).lineLimit(1).truncationMode(.tail)
         }
     }
 }

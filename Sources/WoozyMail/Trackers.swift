@@ -60,18 +60,32 @@ enum Trackers {
         return url
     }
 
+    private static let displayNoneRegex = try! NSRegularExpression(pattern: #"(^|;)\s*display\s*:\s*none\b"#, options: [.caseInsensitive])
+    private static let visibilityHiddenRegex = try! NSRegularExpression(pattern: #"(^|;)\s*visibility\s*:\s*hidden\b"#, options: [.caseInsensitive])
+    private static let opacityZeroRegex = try! NSRegularExpression(pattern: #"(^|;)\s*opacity\s*:\s*0(\.0+)?\s*(;|!|$)"#, options: [.caseInsensitive])
+    private static let cssWidthRegex = try! NSRegularExpression(pattern: #"(^|;)\s*width\s*:\s*[^;]+"#, options: [.caseInsensitive])
+    private static let cssHeightRegex = try! NSRegularExpression(pattern: #"(^|;)\s*height\s*:\s*[^;]+"#, options: [.caseInsensitive])
+    private static let cssPixelValueRegex = try! NSRegularExpression(pattern: #"^\d+(\.\d+)?(px)?$"#, options: [.caseInsensitive])
+    private static let commonAttributeRegexes: [String: NSRegularExpression] = [
+        "src": try! NSRegularExpression(pattern: #"(?i)(?<![\w-])src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#),
+        "style": try! NSRegularExpression(pattern: #"(?i)(?<![\w-])style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#),
+        "width": try! NSRegularExpression(pattern: #"(?i)(?<![\w-])width\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#),
+        "height": try! NSRegularExpression(pattern: #"(?i)(?<![\w-])height\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#),
+    ]
+
     private static func isHidden(_ tag: String) -> Bool {
-        guard let style = attribute("style", in: tag)?.lowercased() else { return false }
-        if style.range(of: #"(^|;)\s*display\s*:\s*none\b"#, options: .regularExpression) != nil { return true }
-        if style.range(of: #"(^|;)\s*visibility\s*:\s*hidden\b"#, options: .regularExpression) != nil { return true }
-        return style.range(of: #"(^|;)\s*opacity\s*:\s*0(\.0+)?\s*(;|!|$)"#, options: .regularExpression) != nil
+        guard let style = attribute("style", in: tag) else { return false }
+        let range = NSRange(location: 0, length: (style as NSString).length)
+        if displayNoneRegex.firstMatch(in: style, range: range) != nil { return true }
+        if visibilityHiddenRegex.firstMatch(in: style, range: range) != nil { return true }
+        return opacityZeroRegex.firstMatch(in: style, range: range) != nil
     }
 
     /// Both sides one pixel or less, or either side zero. A set size in the inline style wins over the attribute.
     private static func isTiny(_ tag: String) -> Bool {
-        let style = attribute("style", in: tag)?.lowercased() ?? ""
-        let width = cssPixels("width", in: style) ?? htmlPixels(attribute("width", in: tag))
-        let height = cssPixels("height", in: style) ?? htmlPixels(attribute("height", in: tag))
+        let style = attribute("style", in: tag) ?? ""
+        let width = cssPixels(cssWidthRegex, in: style) ?? htmlPixels(attribute("width", in: tag))
+        let height = cssPixels(cssHeightRegex, in: style) ?? htmlPixels(attribute("height", in: tag))
         if width == 0 || height == 0 { return true }
         switch (width, height) {
         case let (w?, h?): return w <= 1 && h <= 1
@@ -88,22 +102,32 @@ enum Trackers {
         return Double(text.replacingOccurrences(of: "px", with: "").trimmingCharacters(in: .whitespaces))
     }
 
-    private static func cssPixels(_ property: String, in style: String) -> Double? {
-        guard let range = style.range(of: #"(^|;)\s*"# + property + #"\s*:\s*[^;]+"#, options: .regularExpression) else { return nil }
-        let value = style[range].split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+    private static func cssPixels(_ regex: NSRegularExpression, in style: String) -> Double? {
+        guard !style.isEmpty else { return nil }
+        let ns = style as NSString
+        guard let match = regex.firstMatch(in: style, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let chunk = ns.substring(with: match.range).lowercased()
+        let value = chunk.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         let cleaned = value.replacingOccurrences(of: "!important", with: "").trimmingCharacters(in: .whitespaces)
         // Only plain pixels or a bare 0 are understood; "auto", "%" and "em" say nothing about being a pixel.
-        guard cleaned.range(of: #"^\d+(\.\d+)?(px)?$"#, options: .regularExpression) != nil else { return nil }
+        guard cssPixelValueRegex.firstMatch(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length)) != nil else { return nil }
         return Double(cleaned.replacingOccurrences(of: "px", with: ""))
     }
 
     /// The value of an attribute written with quotes, single quotes or none. Matches whole names only ("data-src" is not "src").
     static func attribute(_ name: String, in tag: String) -> String? {
-        let pattern = #"(?i)(?<![\w-])"# + name + #"\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: tag, range: NSRange(location: 0, length: (tag as NSString).length)) else { return nil }
+        let regex: NSRegularExpression
+        if let cached = commonAttributeRegexes[name.lowercased()] {
+            regex = cached
+        } else {
+            let pattern = #"(?i)(?<![\w-])"# + name + #"\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#
+            guard let compiled = try? NSRegularExpression(pattern: pattern) else { return nil }
+            regex = compiled
+        }
+        let ns = tag as NSString
+        guard let match = regex.firstMatch(in: tag, range: NSRange(location: 0, length: ns.length)) else { return nil }
         for group in 1...3 where match.range(at: group).location != NSNotFound {
-            return (tag as NSString).substring(with: match.range(at: group))
+            return ns.substring(with: match.range(at: group))
         }
         return nil
     }

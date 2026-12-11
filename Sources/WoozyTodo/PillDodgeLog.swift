@@ -9,10 +9,12 @@ final class PillDodgeLog: @unchecked Sendable {
     let url: URL
     let maxBytes: Int
     private let queue = DispatchQueue(label: "woozy-todo.pill-dodge-log", qos: .utility)
+    private let writer: AppendLogFile
 
     init(url: URL, maxBytes: Int = PillDodgeLog.defaultMaxBytes) {
         self.url = url
         self.maxBytes = maxBytes
+        self.writer = AppendLogFile(url: url, maxBytes: maxBytes)
     }
 
     /// Next to pill-states.jsonl, by the same rule: WOOZY_TODO_HOME, a database copy's own home, or ~/.woozy-todo.
@@ -88,31 +90,9 @@ final class PillDodgeLog: @unchecked Sendable {
         guard JSONSerialization.isValidJSONObject(record),
               var data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
         data.append(0x0A)
-        let url = url
-        let maxBytes = maxBytes
+        let writer = writer
         queue.async {
-            Self.write(data, to: url, maxBytes: maxBytes)
-        }
-    }
-
-    private static func write(_ data: Data, to url: URL, maxBytes: Int) {
-        let manager = FileManager.default
-        do {
-            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let size = (try? manager.attributesOfItem(atPath: url.path))?[.size] as? NSNumber, size.intValue + data.count > maxBytes {
-                let rolled = URL(fileURLWithPath: url.path + ".1")
-                try? manager.removeItem(at: rolled)
-                try manager.moveItem(at: url, to: rolled)
-            }
-            if !manager.fileExists(atPath: url.path) {
-                guard manager.createFile(atPath: url.path, contents: nil) else { return }
-            }
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-        } catch {
-            // The log is for tuning later. It never gets in the way of the pill.
+            writer.write(data)
         }
     }
 }

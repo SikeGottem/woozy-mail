@@ -67,10 +67,11 @@ extension AppModel {
     }
 
     /// The next email to write ahead for: among the first few that need him, the first with no reply waiting.
+    /// Reads `allGroups.need` so predrafting continues regardless of active list filter or search query.
     func nextToPredraft() -> InboxRow? {
         // Settings' "Write replies ahead" off: none is started (any already written stay).
         guard predrafting, preferences.draftsAhead, !isOffline else { return nil }
-        return groups.need.filter { !$0.thread.isReplied }.prefix(Self.predraftLimit).first { row in
+        return allGroups.need.filter { !$0.thread.isReplied }.prefix(Self.predraftLimit).first { row in
             guard let incoming = row.thread.lastIncoming, !predraftSkipped.contains(incoming.id) else { return false }
             // One that failed waits a while before it is tried again.
             if let failed = predraftFailures[incoming.id], failed.retryAt > now { return false }
@@ -113,8 +114,13 @@ extension AppModel {
                 Log.failure("draft", "a reply was not written ahead (try \(tries))", error)
                 if tries >= Self.predraftTries {
                     predraftFailures[incoming.id] = nil
+                    if predraftSkipped.count >= 500 { predraftSkipped.removeAll() }
                     predraftSkipped.insert(incoming.id)
                 } else {
+                    if predraftFailures.count >= 500 {
+                        let cutoff = now
+                        predraftFailures = predraftFailures.filter { $0.value.retryAt > cutoff }
+                    }
                     predraftFailures[incoming.id] = (tries, now.addingTimeInterval(Self.predraftRetry))
                 }
             }

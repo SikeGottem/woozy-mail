@@ -13,7 +13,8 @@ extension AppModel {
 
     /// The reminder on a thread as the latest snapshot has it: waiting, or come back.
     func followUp(_ key: String) -> FollowUp? {
-        snapshot.followUps[key] ?? snapshot.rows.first { $0.id == key }?.followUp
+        _ = snapshot
+        return snapshot.followUps[key] ?? snapshotRowsByID[key]?.followUp
     }
 
     /// True once the reminder has come back with no reply: the thread is under No reply yet.

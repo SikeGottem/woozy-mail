@@ -13,6 +13,8 @@ struct WoozyMailApp: App {
     @State private var tasksWatch: Task<Void, Never>?
     /// Checks for a new version once a day. Nil in the demo and outside the packaged app.
     @State private var updates: Updates?
+    /// Ensures one-time launch setup only runs once even if the main window is closed and reopened from the Dock.
+    @State private var hasLaunched = false
 
     init() {
         let arguments = CommandLine.arguments
@@ -24,7 +26,7 @@ struct WoozyMailApp: App {
         // Remembered state and kept drafts belong to the real app; the demo keeps nothing.
         let model = AppModel(service: makeService(arguments: arguments), calendar: makeCalendar(arguments: arguments),
                              tasks: makeTasks(arguments: arguments), projects: makeProjects(arguments: arguments), defaults: demo ? nil : .standard, drafts: demo ? nil : DraftStore.inFolder(MailHome.url()),
-                             handled: demo ? nil : HandledStore.inFolder(MailHome.url()))
+                             handled: demo ? nil : HandledStore.inFolder(MailHome.url(), asyncWrites: true))
         // Emails set to go later are kept in the app's own folder; the demo keeps them in memory.
         model.useScheduledStore(demo ? nil : ScheduledStore.inFolder(MailHome.url()))
         // Send holds for Settings' Undo send time (8 seconds unless changed), so Undo can take it back.
@@ -69,16 +71,16 @@ struct WoozyMailApp: App {
         model.predrafting = true
         // The Tasks screen reads Woozy Todo's projects again every few seconds while it is on show.
         model.watchesProjects = true
+        // Home is off until it is switched on in Settings: the app opens on Mail.
+        model.showsHome = model.stateDefaults?.object(forKey: "home.shown") as? Bool ?? false
         // Whose mail this is. The first launch asks; the demo is always the sample person.
         if !demo {
             model.profileURL = MailHome.url().appendingPathComponent("profile.json")
             model.loadProfile()
             model.homePictures = HomePictureStore(folder: MailHome.url())
-            model.loadHomePicture()
             if let kept = model.stateDefaults?.object(forKey: "home.wallpaper") as? Bool { model.usesWallpaper = kept }
+            if model.showsHome { model.loadHomePictureAsync() }
         }
-        // Home is off until it is switched on in Settings: the app opens on Mail.
-        model.showsHome = model.stateDefaults?.object(forKey: "home.shown") as? Bool ?? false
         // Settings' clock choice is worn by every time word in the app (the demo's choice lasts until it quits).
         model.applyClockEverywhere()
         // One Mail Accounts model for the window and Settings' Accounts page, made when first wanted.
@@ -103,8 +105,10 @@ struct WoozyMailApp: App {
                 .background(WindowFrameName(name: "WoozyMailMain"))
                 .background(ReopenHook())
                 .onAppear {
+                    guard !hasLaunched else { return }
+                    hasLaunched = true
                     model.restoreState()
-                    if !CommandLine.arguments.contains("--demo") { model.loadWallpaper() }
+                    if !CommandLine.arguments.contains("--demo"), model.showsHome, model.usesWallpaper { model.loadWallpaper() }
                     model.start()
                     model.watchNetwork()
                     // What is scheduled is checked every 30 seconds; nothing goes before the first sync of the launch.
@@ -125,21 +129,29 @@ struct WoozyMailApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                     awaySince = Date()
                     model.appActive = false
+                    model.setTasksAppActive(false)
                     model.rememberState()
-                    model.saveDraftsNow()
+                    model.saveDraftsAsync()
                 }
                 // A reply held for Undo send goes before the Mac sleeps, so it isn't stuck until it wakes.
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
-                    Task { await model.flushSends() }
+                    Task {
+                        await model.flushSends()
+                        await model.flushTasksExport()
+                    }
                 }
                 // Scheduled emails that fell due while the Mac slept go once it wakes (offline, once it is back online).
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+                    model.calendar.tick()
+                    model.rescheduleAlerts()
+                    model.calendar.refreshIfStale(after: 300)
                     Task { await model.checkScheduled() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     model.appActive = true
+                    model.setTasksAppActive(true)
                     // The desktop picture may have been changed while the app was at the back.
-                    if !CommandLine.arguments.contains("--demo") { model.loadWallpaper() }
+                    if !CommandLine.arguments.contains("--demo"), model.showsHome, model.usesWallpaper { model.loadWallpaper() }
                     model.calendar.returned(awaySince: awaySince)
                     awaySince = nil
                 }
@@ -350,13 +362,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             guard let model = Self.model else { return .terminateNow }
             model.rememberState()
-            guard model.hasPending else {
+            guard model.hasPending || model.hasDatabaseTasksExport else {
                 model.saveDraftsNow()
+                model.handledStore?.flush()
                 return .terminateNow
             }
             Task { @MainActor in
-                await AppModel.run(within: Self.flushCap) { await model.flushPending() }
+                await AppModel.run(within: Self.flushCap) {
+                    await model.flushPending()
+                    await model.flushTasksExport()
+                }
                 model.saveDraftsNow()
+                model.handledStore?.flush()
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
             return .terminateLater

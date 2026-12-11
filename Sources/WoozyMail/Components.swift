@@ -1511,17 +1511,26 @@ enum FilePanels {
         }
     }
 
-    /// Saves a copy of a fetched file where the user says.
+    /// Saves a copy of a fetched file where the user says, copying off the main actor.
     static func saveCopy(of url: URL, model: AppModel) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = url.lastPathComponent
         func save(_ target: URL) {
-            do {
-                if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
-                try FileManager.default.copyItem(at: url, to: target)
-                model.showToast("Saved \(target.lastPathComponent)")
-            } catch {
-                model.showToast("Couldn't save it: \(error.localizedDescription)", duration: .seconds(4))
+            Task { [weak model] in
+                let outcome: Result<String, Error> = await Task.detached {
+                    do {
+                        if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+                        try FileManager.default.copyItem(at: url, to: target)
+                        return .success(target.lastPathComponent)
+                    } catch {
+                        return .failure(error)
+                    }
+                }.value
+                guard let model else { return }
+                switch outcome {
+                case .success(let name): model.showToast("Saved \(name)")
+                case .failure(let error): model.showToast("Couldn't save it: \(error.localizedDescription)", duration: .seconds(4))
+                }
             }
         }
         if let window = NSApp.keyWindow ?? NSApp.mainWindow {

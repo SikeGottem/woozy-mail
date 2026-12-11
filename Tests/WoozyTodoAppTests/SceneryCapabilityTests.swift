@@ -70,7 +70,9 @@ final class SceneryCapabilityTests: XCTestCase {
         XCTAssertFalse(AmbientState.live(gate: gate, stageVisible: true, themeAnimations: true, reduceMotion: false).running, "locked screen")
         gate.setForTest(screenAwake: false, unlocked: true)
         XCTAssertFalse(AmbientState.live(gate: gate, stageVisible: true, themeAnimations: true, reduceMotion: false).running, "asleep")
-        gate.setForTest(screenAwake: true)
+        gate.setForTest(screenAwake: true, lowPowerMode: true)
+        XCTAssertFalse(AmbientState.live(gate: gate, stageVisible: true, themeAnimations: true, reduceMotion: false).running, "Low Power Mode pauses ambient motion")
+        gate.setForTest(lowPowerMode: false)
         XCTAssertTrue(gate.allowsMotion)
     }
 

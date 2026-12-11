@@ -670,12 +670,24 @@ private struct ThemeLiveBeat: ViewModifier {
     func body(content: Content) -> some View {
         let beat = max(0, min(1, theme.effects.pill.beat))
         let running = beat > 0 && active && since != nil && ambient.running && !isSnapshot && !Motion.reduce
-        let color = theme.effects.pill.beatColor.resolve(ink)
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !running)) { timeline in
-            let level = running ? beat * Self.level(elapsed: timeline.date.timeIntervalSince(since ?? timeline.date)) : 0
+        if running, let since {
+            let color = theme.effects.pill.beatColor.resolve(ink)
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
+                let level = beat * Self.level(elapsed: timeline.date.timeIntervalSince(since))
+                content
+                    .background {
+                        Circle()
+                            .fill(RadialGradient(colors: [color.opacity(0.9), color.opacity(0.35), color.opacity(0)],
+                                                 center: .center, startRadius: 0, endRadius: 11))
+                            .frame(width: 22, height: 22)
+                            .scaleEffect(0.45 + 0.75 * level)
+                            .opacity(level)
+                            .allowsHitTesting(false)
+                    }
+                    .scaleEffect(1 + 0.22 * level)
+            }
+        } else {
             content
-                .scaleEffect(1 + 0.22 * level)
-                .shadow(color: color.opacity(0.9 * level), radius: level > 0 ? 2 + 7 * level : 0)
         }
     }
 

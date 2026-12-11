@@ -80,8 +80,13 @@ extension CalendarModel {
     /// Undo: the series has been rewritten (and for this and following, split in two), which can't be put back as it was.
     func writeSeriesChange(_ old: CalendarEvent, to draft: EventDraft, from form: Form, scope: SeriesScope, source: any CalendarSource) async {
         let before = events.filter { old.reaches($0, scope: scope) }
+        var serials: [String: Int] = [:]
         instantly {
-            for event in before { replace(event.id, with: Self.applying(draft, from: old, to: event)) }
+            for event in before {
+                let changed = Self.applying(draft, from: old, to: event)
+                replace(event.id, with: changed)
+                serials[event.id] = hold(changed)
+            }
             selected = events.first { $0.id == old.id }
         }
         writesInFlight += 1
@@ -89,8 +94,10 @@ extension CalendarModel {
         do {
             _ = try await source.update(old, to: draft, scope: scope)
             toast(SeriesQuestion.changedWords(scope), nil, .seconds(4), nil)
+            for (id, serial) in serials { clearHold(id, serial: serial) }
             await refresh()
         } catch {
+            for (id, serial) in serials { clearHold(id, serial: serial) }
             for event in before { replace(event.id, with: event) }
             reopen(form, because: error, doing: "change")
         }

@@ -255,6 +255,6 @@ struct HomePictureRow: View {
         panel.canChooseDirectories = false
         panel.prompt = "Use picture"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        model.setHomePicture(from: url)
+        Task { await model.setHomePictureAsync(from: url) }
     }
 }

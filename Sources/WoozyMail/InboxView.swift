@@ -96,29 +96,14 @@ struct ListColumn: View {
                            glyph: ink.accentGlyph) {
                     model.startCompose()
                 }
-                IconButton(icon: "arrow.clockwise", label: model.refreshing ? "Checking for new mail" : "Refresh", help: refreshHelp,
-                           busy: model.refreshing && !isSnapshot) { Task { await model.refresh() } }
+                ListRefreshButton(model: model, isSnapshot: isSnapshot)
             }
             .padding(.leading, Edge.text)
             .padding(.trailing, Edge.box + Space.xs)
             // The next thing in the calendar today, one quiet line that opens the calendar. Not when the day's strip is beside
-            // the email: it already shows the day.
-            if !model.showsTodayStrip, let next = model.calendar.comingToday().first {
-                comingLine(next)
-                    .padding(.leading, Edge.text)
-                    .padding(.trailing, Edge.box + Space.xs)
-                    .padding(.top, -Space.s)
-            } else if !model.showsTodayStrip, case .failed = model.calendar.status {
-                // Never "nothing on" when the calendar did not load.
-                HStack(spacing: Space.s) {
-                    Text(Words.calendarNotLoaded).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
-                    TextButton(title: Verb.tryAgain, tone: .accent, help: "Fetch your calendar again") { Task { await model.calendar.refresh() } }
-                        .padding(.vertical, -Space.s)
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, Edge.text)
-                .padding(.trailing, Edge.box + Space.xs)
-                .padding(.top, -Space.s)
+            // the email: it already shows the day. Isolated in its own child view so the 60s clock tick does not rebuild ListColumn.rows.
+            if !model.showsTodayStrip {
+                ListComingHeader(model: model)
             }
             FilterLine(model: model)
                 .padding(.leading, Edge.text)
@@ -171,72 +156,9 @@ struct ListColumn: View {
         .background(GroundFill(patch: true).ignoresSafeArea(edges: .top))
     }
 
-    /// "Now: Draft Juniper posts, 1:00 pm, and 1 more", with Join while a call can be joined.
-    private func comingLine(_ next: CalendarEvent) -> some View {
-        let more = model.calendar.comingToday().count - 1
-        return HStack(spacing: Space.s) {
-            Button { model.show(.calendar) } label: {
-                HStack(spacing: Space.xs) {
-                    if next.meetingURL != nil {
-                        Image(systemName: "video.fill").icon(IconSize.inline).foregroundStyle(ink.secondary).accessibilityLabel("Video call")
-                    }
-                    // The longest wording that fits: a narrow list drops "today", then the count, before it cuts the title.
-                    let lines = Words.comingLine(now: next.start <= model.now, title: next.title, time: clockTime(next.start), more: more)
-                    ViewThatFits(in: .horizontal) {
-                        ForEach(lines.dropLast(), id: \.self) { line in Text(line).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize() }
-                        Text(lines.last ?? "").type(.note).foregroundStyle(ink.secondary).lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
-            .buttonStyle(RowPressStyle(radius: ink.radius.compact))
-            .help("Open the calendar, ⌘2")
-            // A call starting within ten minutes, or on now, can be joined from here.
-            if let meeting = next.meetingURL, CalendarModel.joinable(next, now: model.calendar.now) {
-                TextButton(title: Verb.join, tone: .accent, help: "Join the call") { model.openURL(meeting) }
-                    .padding(.vertical, -Space.s)
-            }
-        }
-    }
-
-    /// The one line under the list, drawn only when it has something to say: sample data, sorting or fetching, a late check
-    /// ("checked 40 min ago", in amber), or older mail not shown. 'Checked just now, sorted up to 2:02 pm' is fine, so it lives
-    /// in Refresh's tooltip. Offline, the banner says it instead.
-    @ViewBuilder private var footer: some View {
-        if let words = footerWords { footerLine(words) }
-    }
-
-    /// The footer's words, or nil when everything is fine and there is nothing to say.
-    private var footerWords: (lead: String, checked: String?, late: Bool)? {
-        let sample = model.service is SampleMailService
-        // Read through the calendar's clock, which ticks each minute, so "4 min ago" keeps up.
-        var live = model.status.filter { $0.tone == .live && !$0.routine }.map(\.text)
-        let busy = !live.isEmpty
-        // Mail older than the fetch reaches is said, so the list is not taken for the whole inbox.
-        let older = model.snapshot.olderNotFetched
-        if older > 0 { live.append("\(older) older in the mailbox not shown") }
-        let words = Words.listFooter(sample: sample, live: live,
-                                     checked: model.isOffline ? nil : model.snapshot.lastSync, now: model.calendar.now)
-        return sample || busy || words.late || older > 0 ? words : nil
-    }
-
-    private func footerLine(_ words: (lead: String, checked: String?, late: Bool)) -> some View {
-        var line = Text(words.lead)
-        // A check on time is fine and goes unsaid; a late one is said in amber.
-        if words.late, let checked = words.checked {
-            line = line + Text(words.lead.isEmpty ? checked : ", \(checked)").foregroundStyle(ink.amber)
-        }
-        return line
-            .type(.note)
-            .foregroundStyle(ink.secondary)
-            .lineLimit(2)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, Edge.text)
-            .padding(.trailing, Edge.box + Space.m)
-            .padding(.top, Space.s)
-            .padding(.bottom, Space.m)
-            .background(GroundFill(patch: true))
+    /// The one line under the list, drawn in its own child view so the 60s `calendar.now` tick never invalidates `ListColumn.rows`.
+    private var footer: some View {
+        ListFooterView(model: model)
     }
 
     static let monthLong = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
@@ -278,18 +200,6 @@ struct ListColumn: View {
     private func openSearch() {
         searchShown = true
         DispatchQueue.main.async { searchFocused = true }
-    }
-
-    /// "Check for new mail, ⌘R. Checked just now, sorted up to 2:02 pm": the fine news the footer no longer says.
-    private var refreshHelp: String {
-        var parts: [String] = []
-        if !model.isOffline, let last = model.snapshot.lastSync {
-            let checked = Words.lastChecked(last, now: model.calendar.now).text
-            parts.append(checked.hasPrefix("Last ") ? String(checked.dropFirst(5)) : checked)
-        }
-        parts += model.status.filter(\.routine).map(\.text)
-        let words = parts.enumerated().map { index, part in index == 0 ? part.prefix(1).uppercased() + part.dropFirst() : part.prefix(1).lowercased() + part.dropFirst() }
-        return words.isEmpty ? Verb.help("Check for new mail", key: "⌘R") : "Check for new mail, ⌘R. \(words.joined(separator: ", "))"
     }
 
     private var searchPrompt: String {
@@ -357,24 +267,24 @@ struct ListColumn: View {
             }
             if !groups.noReply.isEmpty {
                 SectionHeader(title: "No reply yet", count: groups.noReply.count).padding(.leading, Edge.text - Edge.box)
-                ForEach(groups.noReply) { row in InboxRowView(model: model, row: row, style: .noReply) }
+                ForEach(groups.noReply) { row in rowView(row, style: .noReply) }
             }
             if !groups.need.isEmpty {
                 SectionHeader(title: "Needs you", count: groups.waiting).padding(.leading, Edge.text - Edge.box)
-                ForEach(groups.need) { row in InboxRowView(model: model, row: row, style: .need) }
+                ForEach(groups.need) { row in rowView(row, style: .need) }
             }
             if !groups.unread.isEmpty {
                 SectionHeader(title: groups.need.isEmpty ? "New" : "Not sorted yet", count: groups.unread.count).padding(.leading, Edge.text - Edge.box)
-                ForEach(groups.unread) { row in InboxRowView(model: model, row: row, style: .unread) }
+                ForEach(groups.unread) { row in rowView(row, style: .unread) }
             }
             if !groups.fyi.isEmpty {
                 SectionHeader(title: model.filter.heading ?? "Just for reading", count: groups.fyi.count).padding(.leading, Edge.text - Edge.box)
-                ForEach(groups.fyi) { row in InboxRowView(model: model, row: row, style: .fyi) }
+                ForEach(groups.fyi) { row in rowView(row, style: .fyi) }
             }
             if !groups.bulk.isEmpty {
                 BulkToggle(model: model, count: groups.bulk.count)
                 if model.bulkShown {
-                    ForEach(groups.bulk) { row in InboxRowView(model: model, row: row, style: .bulk) }
+                    ForEach(groups.bulk) { row in rowView(row, style: .bulk) }
                 }
             }
             // The rest of the list is on its way: it lands below, and nothing above it moves.
@@ -399,6 +309,175 @@ struct ListColumn: View {
         .padding(.horizontal, Edge.box)
         .padding(.bottom, Space.l)
         .animation(Moves.spring(reduce: reduceMotion), value: model.navigable.map(\.id))
+    }
+
+    private func rowView(_ row: InboxRow, style: InboxRowView.Style) -> InboxRowView {
+        InboxRowView(model: model, row: row, style: style, state: InboxRowState.make(model: model, row: row))
+    }
+}
+
+/// Isolated Refresh button reading `calendar.now` for its tooltip so the 60s tick never invalidates `ListColumn.rows`.
+private struct ListRefreshButton: View {
+    @Bindable var model: AppModel
+    var isSnapshot: Bool
+
+    private var refreshHelp: String {
+        var parts: [String] = []
+        if !model.isOffline, let last = model.snapshot.lastSync {
+            let checked = Words.lastChecked(last, now: model.calendar.now).text
+            parts.append(checked.hasPrefix("Last ") ? String(checked.dropFirst(5)) : checked)
+        }
+        parts += model.status.filter(\.routine).map(\.text)
+        let words = parts.enumerated().map { index, part in index == 0 ? part.prefix(1).uppercased() + part.dropFirst() : part.prefix(1).lowercased() + part.dropFirst() }
+        return words.isEmpty ? Verb.help("Check for new mail", key: "⌘R") : "Check for new mail, ⌘R. \(words.joined(separator: ", "))"
+    }
+
+    var body: some View {
+        IconButton(icon: "arrow.clockwise", label: model.refreshing ? "Checking for new mail" : "Refresh", help: refreshHelp,
+                   busy: model.refreshing && !isSnapshot) { Task { await model.refresh() } }
+    }
+}
+
+/// Isolated coming-today line reading `calendar.now` so the 60s tick never invalidates `ListColumn.rows`.
+private struct ListComingHeader: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        let coming = model.calendar.comingToday()
+        if let next = coming.first {
+            let more = coming.count - 1
+            HStack(spacing: Space.s) {
+                Button { model.show(.calendar) } label: {
+                    HStack(spacing: Space.xs) {
+                        if next.meetingURL != nil {
+                            Image(systemName: "video.fill").icon(IconSize.inline).foregroundStyle(ink.secondary).accessibilityLabel("Video call")
+                        }
+                        let lines = Words.comingLine(now: next.start <= model.now, title: next.title, time: clockTime(next.start), more: more)
+                        ViewThatFits(in: .horizontal) {
+                            ForEach(lines.dropLast(), id: \.self) { line in Text(line).type(.note).foregroundStyle(ink.secondary).lineLimit(1).fixedSize() }
+                            Text(lines.last ?? "").type(.note).foregroundStyle(ink.secondary).lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(RowPressStyle(radius: ink.radius.compact))
+                .help("Open the calendar, ⌘2")
+                if let meeting = next.meetingURL, CalendarModel.joinable(next, now: model.calendar.now) {
+                    TextButton(title: Verb.join, tone: .accent, help: "Join the call") { model.openURL(meeting) }
+                        .padding(.vertical, -Space.s)
+                }
+            }
+            .padding(.leading, Edge.text)
+            .padding(.trailing, Edge.box + Space.xs)
+            .padding(.top, -Space.s)
+        } else if case .failed = model.calendar.status {
+            HStack(spacing: Space.s) {
+                Text(Words.calendarNotLoaded).type(.note).foregroundStyle(ink.secondary).lineLimit(1)
+                TextButton(title: Verb.tryAgain, tone: .accent, help: "Fetch your calendar again") { Task { await model.calendar.refresh() } }
+                    .padding(.vertical, -Space.s)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, Edge.text)
+            .padding(.trailing, Edge.box + Space.xs)
+            .padding(.top, -Space.s)
+        }
+    }
+}
+
+/// Isolated list footer reading `calendar.now` so the 60s tick never invalidates `ListColumn.rows`.
+private struct ListFooterView: View {
+    @Bindable var model: AppModel
+    @Environment(\.ink) private var ink
+
+    private var footerWords: (lead: String, checked: String?, late: Bool)? {
+        let sample = model.service is SampleMailService
+        var live = model.status.filter { $0.tone == .live && !$0.routine }.map(\.text)
+        let busy = !live.isEmpty
+        let older = model.snapshot.olderNotFetched
+        if older > 0 { live.append("\(older) older in the mailbox not shown") }
+        let words = Words.listFooter(sample: sample, live: live,
+                                     checked: model.isOffline ? nil : model.snapshot.lastSync, now: model.calendar.now)
+        return sample || busy || words.late || older > 0 ? words : nil
+    }
+
+    var body: some View {
+        if let words = footerWords {
+            footerLine(words)
+        }
+    }
+
+    private func footerLine(_ words: (lead: String, checked: String?, late: Bool)) -> some View {
+        var line = Text(words.lead)
+        if words.late, let checked = words.checked {
+            line = line + Text(words.lead.isEmpty ? checked : ", \(checked)").foregroundStyle(ink.amber)
+        }
+        return line
+            .type(.note)
+            .foregroundStyle(ink.secondary)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, Edge.text)
+            .padding(.trailing, Edge.box + Space.m)
+            .padding(.top, Space.s)
+            .padding(.bottom, Space.m)
+            .background(GroundFill(patch: true))
+    }
+}
+
+/// Precomputed per-row presentation flags so `InboxRowView` avoids repeated model array scans and unnecessary `@Observable` tracking.
+struct InboxRowState: Equatable {
+    var isOpen: Bool
+    var isSelected: Bool
+    var hasSnoozeMenu: Bool
+    var hasFollowUpMenu: Bool
+    var isArchived: Bool
+    var movesToInbox: Bool
+    var canToggleHandled: Bool
+    var offersHandled: Bool
+    var canRemind: Bool
+    var snooze: Snooze?
+    var hasKeptDraft: Bool
+    var hasPredraft: Bool
+    var scheduledReply: ScheduledEmail?
+    var showAccountDot: Bool
+    var isSentFilter: Bool
+    var isSnoozedFilter: Bool
+    var secondLine: Bool
+    var todoName: String
+
+    @MainActor
+    static func make(model: AppModel, row: InboxRow) -> InboxRowState {
+        let key = row.id
+        let archived = model.isArchived(key)
+        let moves = archived && !model.isSentOnly(key)
+        let canHandle = !archived && !model.hiddenKeys.contains(key) && (row.isHandled || needsYou(row))
+        let offers = needsYou(row) && canHandle
+        let remind = model.sendingKey == nil && FollowingUp.canWait(row.thread)
+        let snooze = model.snoozeState(key) ?? row.snooze
+        let kept = model.hasKeptDraft(key)
+        let predraft = !kept && model.predraft(for: row) != nil
+        return InboxRowState(
+            isOpen: model.openKey == key,
+            isSelected: model.selectedKey == key && model.cursorShown,
+            hasSnoozeMenu: model.snoozeMenuKey == key,
+            hasFollowUpMenu: model.followUpMenu.key == key,
+            isArchived: archived,
+            movesToInbox: moves,
+            canToggleHandled: canHandle,
+            offersHandled: offers,
+            canRemind: remind,
+            snooze: snooze,
+            hasKeptDraft: kept,
+            hasPredraft: predraft,
+            scheduledReply: model.scheduledReply(key),
+            showAccountDot: model.offersAccountFilter && model.shownAccountFilter == nil,
+            isSentFilter: model.filter == .sent,
+            isSnoozedFilter: model.filter == .snoozed,
+            secondLine: model.preferences.secondLine,
+            todoName: model.todoName
+        )
     }
 }
 
@@ -489,9 +568,10 @@ struct CommandHint: View {
 struct InboxRowView: View {
     enum Style { case need, unread, fyi, bulk, noReply }
 
-    @Bindable var model: AppModel
+    var model: AppModel
     var row: InboxRow
     var style: Style
+    var state: InboxRowState
     @Environment(\.ink) private var ink
     @State private var hovering = false
 
@@ -507,22 +587,24 @@ struct InboxRowView: View {
     private static let wakeSlot: CGFloat = 72
     /// How far the hover buttons reach in from the end of the marks: 28 each, the last one hung by its glyph's inset.
     private var hoverWidth: CGFloat {
-        let count = 1 + (!model.isArchived(row.id) || model.movesToInbox(row.id) ? 1 : 0) + (offersHandled ? 1 : 0)
+        let count = 1 + (!state.isArchived || state.movesToInbox ? 1 : 0) + (state.offersHandled ? 1 : 0)
         return CGFloat(count) * Height.compact - (Height.compact - IconSize.control) / 2
     }
-    /// A row under Needs you offers Mark as handled on hover, before star and archive.
-    private var offersHandled: Bool { (model.row(row.id).map(needsYou) ?? false) && model.canToggleHandled(row.id) }
     /// A snoozed row in Snoozed, which offers Wake now at all times.
-    private var wakes: Bool { model.filter == .snoozed && snooze?.woke == false }
+    private var wakes: Bool { state.isSnoozedFilter && state.snooze?.woke == false }
     /// The line under the sender is drawn: always, unless Settings' "Second line" is off. A row still waiting in Snoozed keeps it
     /// then, since it says when the row wakes and holds Wake now.
-    private var showsNote: Bool { Self.showsSecondLine(secondLine: model.preferences.secondLine, waitingToWake: wakes) }
+    private var showsNote: Bool { Self.showsSecondLine(secondLine: state.secondLine, waitingToWake: wakes) }
 
     static func showsSecondLine(secondLine: Bool, waitingToWake: Bool) -> Bool { secondLine || waitingToWake }
 
     var body: some View {
-        let open = model.openKey == row.id
-        let selected = model.selectedKey == row.id
+        let open = state.isOpen
+        let now = model.now
+        let timeText = timeLabel(row.thread.lastDate, now: now)
+        let dueLabel: DeadlineLabel? = (style == .need ? brief?.deadline.flatMap { deadlineLabel($0, now: now) } : nil)
+        let snooze = state.snooze
+        let scheduled = state.scheduledReply
         Button { model.open(row.id) } label: {
             HStack(alignment: .top, spacing: 0) {
                 // The unread mark has the margin to itself, so it reads down the list at a glance.
@@ -539,10 +621,10 @@ struct InboxRowView: View {
                             // States as small marks beside the time, so the second line keeps its width for the ask.
                             // Each its own glyph: the pencil line is not New email's pencil, and a linked task is a list, so a
                             // check means done and nothing else.
-                            if model.hasKeptDraft(row.id) || model.predraft(for: row) != nil {
+                            if state.hasKeptDraft || state.hasPredraft {
                                 mark("pencil.line")
                             }
-                            if model.scheduledReply(row.id) != nil {
+                            if scheduled != nil {
                                 mark("timer")
                             }
                             if replied {
@@ -560,13 +642,13 @@ struct InboxRowView: View {
                                     .accessibilityHidden(true)
                             }
                             // Which account it came to: its dot, only while two or more accounts share the list unnarrowed.
-                            if model.offersAccountFilter && model.shownAccountFilter == nil {
+                            if state.showAccountDot {
                                 Circle().fill(ink.accountDot(row.account)).frame(width: 6, height: 6)
                                     .help(row.account.accountWords)
                                     .accessibilityHidden(true)
                             }
                             // Accent is only for what can be clicked: an unread time is secondary like any other. It never hides.
-                            Text(timeLabel(row.thread.lastDate, now: model.now))
+                            Text(timeText)
                                 .type(.note)
                                 .foregroundStyle(ink.secondary)
                                 .monospacedDigit()
@@ -581,7 +663,7 @@ struct InboxRowView: View {
                     if showsNote {
                         HStack(alignment: .top, spacing: Space.s) {
                             // Unread is the dot and the name; the second line is the same quiet ink for every row.
-                            note.type(.note)
+                            note(now: now, snooze: snooze, dueLabel: dueLabel).type(.note)
                                 .foregroundStyle(ink.secondary)
                                 .lineLimit(style == .bulk ? 1 : 2)
                                 .multilineTextAlignment(.leading)
@@ -597,13 +679,13 @@ struct InboxRowView: View {
             .padding(.vertical, Space.m)
             // With no second line the row is the first line and its padding, and never less than a compact control.
             .frame(maxWidth: .infinity, minHeight: Height.compact, alignment: .leading)
-            .rowSurface(open: open, marked: selected && model.cursorShown, hovering: hovering, radius: ink.radius.control, openFill: ink.paper)
+            .rowSurface(open: open, marked: state.isSelected, hovering: hovering, radius: ink.radius.control, openFill: ink.paper)
             .contentShape(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous))
         }
         .buttonStyle(RowPressStyle())
         .rowRule()
         // The marks give way to star and archive under the pointer, so their words are the row's own tooltip.
-        .help(stateWords.joined(separator: ". "))
+        .help(stateWords(now: now, scheduled: scheduled).joined(separator: ". "))
         // The hover buttons sit over the row, not inside its button: Wake now level with the second line's first words, star
         // and archive centred on the first line where the time was.
         .overlay(alignment: .topTrailing) {
@@ -616,7 +698,7 @@ struct InboxRowView: View {
                     // Star on every row. Archive where archiving applies; on mail already out of the inbox, Move to inbox. A
                     // Sent-only thread has neither.
                     HStack(spacing: 0) {
-                        if offersHandled {
+                        if state.offersHandled {
                             IconButton(icon: "text.badge.checkmark", label: Verb.markHandled, help: Verb.help(Verb.markHandled, key: "H")) {
                                 model.markHandled(row.id)
                             }
@@ -624,9 +706,9 @@ struct InboxRowView: View {
                         IconButton(icon: row.thread.isStarred ? "star.fill" : "star", label: row.thread.isStarred ? Verb.removeStar : Verb.star,
                                    help: Verb.help(row.thread.isStarred ? Verb.removeStar : Verb.star, key: "S"),
                                    on: row.thread.isStarred, onColour: ink.amber) { Task { await model.toggleStar(row.id) } }
-                        if !model.isArchived(row.id) {
+                        if !state.isArchived {
                             IconButton(icon: "archivebox", label: Verb.archive, help: Verb.help(Verb.archive, key: "E")) { Task { await model.archive(row.id) } }
-                        } else if model.movesToInbox(row.id) {
+                        } else if state.movesToInbox {
                             IconButton(icon: "tray.and.arrow.down", label: Verb.moveToInbox, help: Verb.moveToInbox) { Task { await model.unarchive(row.id) } }
                         }
                     }
@@ -636,7 +718,7 @@ struct InboxRowView: View {
                     .transition(.opacity)
             }
         }
-        .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { model.snoozeMenuKey == row.id ? [row.id: $0] : [:] }
+        .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { state.hasSnoozeMenu ? [row.id: $0] : [:] }
         .overlay(alignment: .bottomLeading) {
             if style == .noReply {
                 NoReplyActions(model: model, key: row.id)
@@ -644,8 +726,8 @@ struct InboxRowView: View {
                     .padding(.bottom, Space.m - Space.xs)
             }
         }
-        .anchorPreference(key: FollowUpAnchorKey.self, value: .bounds) { model.followUpMenu.key == row.id ? [row.id: $0] : [:] }
-        .zIndex(model.snoozeMenuKey == row.id || model.followUpMenu.key == row.id ? 1 : 0)
+        .anchorPreference(key: FollowUpAnchorKey.self, value: .bounds) { state.hasFollowUpMenu ? [row.id: $0] : [:] }
+        .zIndex(state.hasSnoozeMenu || state.hasFollowUpMenu ? 1 : 0)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .contextMenu {
@@ -653,21 +735,21 @@ struct InboxRowView: View {
             Button("Reply") { model.reply(to: row.id) }
             Button("Forward") { model.forward(row.id) }
             if row.link == nil { Button(Verb.addTask) { Task { await model.makeTask(for: row.id) } } }
-            if !model.isArchived(row.id) {
+            if !state.isArchived {
                 Button("Archive") { Task { await model.archive(row.id) } }
-            } else if model.movesToInbox(row.id) {
+            } else if state.movesToInbox {
                 Button(Verb.moveToInbox) { Task { await model.unarchive(row.id) } }
             }
             Divider()
             Button(row.thread.isStarred ? "Remove star" : "Star") { Task { await model.toggleStar(row.id) } }
             Button(row.thread.isUnread ? "Mark as read" : "Mark as unread") { Task { await model.toggleUnread(row.id) } }
-            if model.canToggleHandled(row.id) {
+            if state.canToggleHandled {
                 Button(row.isHandled ? Verb.markNotHandled : Verb.markHandled) { model.toggleHandled(row.id) }
             }
             if style == .noReply {
                 Button("Nudge") { model.nudge(row.id) }
                 Button("Done waiting") { Task { await model.doneWaiting(row.id) } }
-            } else if model.canRemind(row.id) {
+            } else if state.canRemind {
                 Menu("Remind me if no reply") {
                     ForEach(FollowingUp.choices, id: \.days) { choice in
                         Button("In \(choice.label)") { Task { await model.remindIfNoReply(days: choice.days, row.id) } }
@@ -676,7 +758,7 @@ struct InboxRowView: View {
             }
             if snooze?.woke == false {
                 Button("Wake now") { Task { await model.wakeNow(row.id) } }
-            } else if !model.isArchived(row.id) {
+            } else if !state.isArchived {
                 Menu("Snooze") {
                     ForEach(model.snoozeOptions, id: \.label) { option in
                         Button("\(option.label), \(SnoozeTimes.words(option.date, now: model.now))") { Task { await model.snooze(until: option.date, row.id) } }
@@ -705,18 +787,15 @@ struct InboxRowView: View {
         }
         .id(row.id)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
+        .accessibilityLabel(spoken(now: now, timeText: timeText, snooze: snooze, scheduled: scheduled, dueLabel: dueLabel))
         .accessibilityAddTraits(open ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: "Archive") { Task { await model.archive(row.id) } }
         .accessibilityAction(named: row.thread.isStarred ? "Remove star" : "Star") { Task { await model.toggleStar(row.id) } }
     }
 
-    /// Read from the model, so the row follows a snooze or a wake the moment the snapshot has it.
-    private var snooze: Snooze? { model.snoozeState(row.id) ?? row.snooze }
-
     /// Who the row is from, or in Sent who it went to.
     private var name: String {
-        guard model.filter == .sent || (row.thread.messages.allSatisfy(\.isFromMe) && !row.thread.messages.isEmpty) else { return row.senderName }
+        guard state.isSentFilter || (row.thread.messages.allSatisfy(\.isFromMe) && !row.thread.messages.isEmpty) else { return row.senderName }
         let to = row.thread.messages.last?.to.first
         return to.map { "To \($0.displayName)" } ?? row.senderName
     }
@@ -732,46 +811,46 @@ struct InboxRowView: View {
     }
 
     /// What the marks beside the time say, in their order, for the row's tooltip.
-    private var stateWords: [String] {
+    private func stateWords(now: Date, scheduled: ScheduledEmail?) -> [String] {
         var words: [String] = []
-        if model.hasKeptDraft(row.id) { words.append("Your draft is kept") } else if model.predraft(for: row) != nil { words.append("Reply drafted") }
-        if let scheduled = model.scheduledReply(row.id) { words.append(SendLaterTimes.replySends(scheduled.sendAt, now: model.now)) }
+        if state.hasKeptDraft { words.append("Your draft is kept") } else if state.hasPredraft { words.append("Reply drafted") }
+        if let scheduled { words.append(SendLaterTimes.replySends(scheduled.sendAt, now: now)) }
         if replied { words.append("Replied") }
-        if let link = row.link { words.append(link.done ? "Done in \(model.todoName)" : "In \(model.todoName)") }
+        if let link = row.link { words.append(link.done ? "Done in \(state.todoName)" : "In \(state.todoName)") }
         return words
     }
 
     /// The second line: the snooze or due words when there are any, then Claude's ask or the subject. Drafted, replied and
     /// task states are marks on the first line.
-    private var note: Text {
+    private func note(now: Date, snooze: Snooze?, dueLabel: DeadlineLabel?) -> Text {
         var text = Text("")
         if let snooze {
             // Semibold, not accent: accent is only for what can be clicked.
-            text = text + Text(snooze.woke ? "Back from snooze. " : "Wakes \(SnoozeTimes.words(snooze.until, now: model.now)). ")
+            text = text + Text(snooze.woke ? "Back from snooze. " : "Wakes \(SnoozeTimes.words(snooze.until, now: now)). ")
                 .fontWeight(.semibold)
         }
         if style == .noReply, let followUp = row.followUp {
             // What he wrote about, not the old ask he has already answered.
-            return text + Text(FollowingUp.lead(followUp, now: model.now)).fontWeight(.semibold) + Text(row.thread.subject)
+            return text + Text(FollowingUp.lead(followUp, now: now)).fontWeight(.semibold) + Text(row.thread.subject)
         }
-        if model.filter == .sent || row.thread.messages.allSatisfy(\.isFromMe) {
+        if state.isSentFilter || row.thread.messages.allSatisfy(\.isFromMe) {
             return text + Text("You wrote. ") + Text(row.thread.subject)
         }
-        if style == .need, let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) {
+        if let label = dueLabel {
             text = text + Text("Due \(label.short). ").foregroundStyle(ink.tone(label.tone)).fontWeight(label.tone == .plain ? .regular : .semibold)
         }
         return text + Text(title)
     }
 
-    private var spoken: String {
+    private func spoken(now: Date, timeText: String, snooze: Snooze?, scheduled: ScheduledEmail?, dueLabel: DeadlineLabel?) -> String {
         // Who first, then what they want, then the rest.
         var parts: [String] = []
         if row.thread.isUnread { parts.append("Unread") }
         if row.thread.isStarred { parts.append("Starred") }
-        if let snooze { parts.append(snooze.woke ? "Back from snooze" : "Snoozed until \(SnoozeTimes.words(snooze.until, now: model.now))") }
-        if style == .noReply, let followUp = row.followUp { parts.append(FollowingUp.words(followUp, now: model.now)) }
-        if model.hasKeptDraft(row.id) { parts.append("Draft kept") } else if model.predraft(for: row) != nil { parts.append("Reply drafted") }
-        if let scheduled = model.scheduledReply(row.id) { parts.append(SendLaterTimes.replySends(scheduled.sendAt, now: model.now)) }
+        if let snooze { parts.append(snooze.woke ? "Back from snooze" : "Snoozed until \(SnoozeTimes.words(snooze.until, now: now))") }
+        if style == .noReply, let followUp = row.followUp { parts.append(FollowingUp.words(followUp, now: now)) }
+        if state.hasKeptDraft { parts.append("Draft kept") } else if state.hasPredraft { parts.append("Reply drafted") }
+        if let scheduled { parts.append(SendLaterTimes.replySends(scheduled.sendAt, now: now)) }
         parts.append(name)
         switch style {
         case .need, .fyi: parts.append(title)
@@ -779,13 +858,13 @@ struct InboxRowView: View {
         case .unread: parts.append(replied ? row.thread.subject : "Not sorted yet. \(row.thread.subject)")
         case .bulk: parts.append(row.thread.subject)
         }
-        if style == .need, let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) { parts.append(label.spoken) }
+        if let label = dueLabel { parts.append(label.spoken) }
         if style == .need || style == .fyi { parts.append("Subject: \(row.thread.subject)") }
         parts.append(row.account.accountWords)
         if replied { parts.append("replied") }
-        if let link = row.link { parts.append(link.done ? "task done in \(model.todoName)" : "task in \(model.todoName)") }
+        if let link = row.link { parts.append(link.done ? "task done in \(state.todoName)" : "task in \(state.todoName)") }
         if row.thread.hasAttachments { parts.append("has attachments") }
-        parts.append(timeLabel(row.thread.lastDate, now: model.now))
+        parts.append(timeText)
         return parts.joined(separator: ", ")
     }
 }
@@ -926,7 +1005,7 @@ struct AllMailResults: View {
         let found = model.allMailResults
         if !found.isEmpty {
             SectionHeader(title: model.allMailHeading, count: found.count).padding(.leading, Edge.text - Edge.box)
-            ForEach(found) { row in InboxRowView(model: model, row: row, style: .fyi) }
+            ForEach(found) { row in InboxRowView(model: model, row: row, style: .fyi, state: InboxRowState.make(model: model, row: row)) }
         }
     }
 }

@@ -161,9 +161,19 @@ extension AppModel {
 
     // MARK: The Home picture
 
-    /// Reads the kept picture, if any, at launch.
+    /// Reads the kept picture, if any, synchronously (used by tests and stills).
     func loadHomePicture() {
         homePicture = homePictures?.current.flatMap { HomePicture(url: $0) }
+    }
+
+    /// Reads and downsamples the kept Home picture off the main actor.
+    func loadHomePictureAsync() {
+        guard let store = homePictures else { return }
+        Task { [weak self] in
+            let picture = await Task.detached { store.current.flatMap { HomePicture(url: $0) } }.value
+            guard let self, self.homePicture == nil else { return }
+            self.homePicture = picture
+        }
     }
 
     /// Copies a picked image in and lays Home on it. Returns false, with a note, for a file that isn't an image.
@@ -180,27 +190,80 @@ extension AppModel {
         }
     }
 
+    /// Copies a picked image in and decodes it off the main actor.
+    func setHomePictureAsync(from url: URL) async {
+        guard let store = homePictures else { return }
+        let result: HomePicture? = await Task.detached {
+            guard let kept = try? store.set(from: url) else { return nil }
+            return HomePicture(url: kept)
+        }.value
+        if let result {
+            homePicture = result
+        } else {
+            showToast("Couldn't use that file: it isn't a picture.")
+        }
+    }
+
     /// What Home lies on: his own picture first, else the desktop wallpaper when that is wanted, else nothing (its colours).
     var homeBackdrop: HomePicture? { homePicture ?? (usesWallpaper ? homeWallpaper : nil) }
 
-    /// Reads the desktop picture again when it has changed. Cheap when it has not: the file is only decoded for a new path.
-    func loadWallpaper() { loadWallpaper(usesWallpaper ? DesktopWallpaper.current() : nil) }
+    /// Reads the desktop picture again when it has changed, skipping entirely when Home or wallpaper mirroring is off,
+    /// and running `Index.plist` parsing + image decoding off `@MainActor`.
+    func loadWallpaper() {
+        guard showsHome, usesWallpaper else {
+            wallpaperTask?.cancel()
+            wallpaperTask = nil
+            if !usesWallpaper, homeWallpaper != nil { homeWallpaper = nil }
+            return
+        }
+        let reported = DesktopWallpaper.reportedDesktopURL()
+        let dark = (NSApp as NSApplication?)?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let currentURL = homeWallpaper?.url
+        let currentHalf = wallpaperHalf
+        wallpaperTask?.cancel()
+        wallpaperTask = Task { [weak self] in
+            let resolved: (url: URL?, half: HomePicture.Half?, picture: HomePicture?)? = await Task.detached {
+                let url = DesktopWallpaper.picture(reported: reported)
+                let half: HomePicture.Half? = url.map(DesktopWallpaper.isAerialStill) == true ? (dark ? .trailing : .leading) : nil
+                if url == currentURL && half == currentHalf { return nil }
+                let picture = url.flatMap { HomePicture(url: $0, half: half) }
+                return (url, half, picture)
+            }.value
+            guard !Task.isCancelled, let self, self.showsHome, self.usesWallpaper, let resolved else { return }
+            self.wallpaperHalf = resolved.half
+            self.homeWallpaper = resolved.picture
+        }
+    }
 
     func loadWallpaper(_ url: URL?) {
         guard usesWallpaper else { if homeWallpaper != nil { homeWallpaper = nil }; return }
+        guard showsHome else { return }
         // An Aerial's still holds both looks: take the half for the appearance the Mac is in now.
         let dark = (NSApp as NSApplication?)?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let half: HomePicture.Half? = url.map(DesktopWallpaper.isAerialStill) == true ? (dark ? .trailing : .leading) : nil
         guard url != homeWallpaper?.url || half != wallpaperHalf else { return }
         wallpaperHalf = half
-        homeWallpaper = url.flatMap { HomePicture(url: $0, half: half) }
+        if let url {
+            wallpaperTask?.cancel()
+            wallpaperTask = Task { [weak self] in
+                let picture = await Task.detached { HomePicture(url: url, half: half) }.value
+                guard !Task.isCancelled, let self, self.usesWallpaper else { return }
+                self.homeWallpaper = picture
+            }
+        } else {
+            homeWallpaper = nil
+        }
     }
 
-    /// Home on or off. Switched off while it is on show, the app goes to Mail.
+    /// Home on or off. Switched off while it is on show, the app goes to Mail. Switched on, loads picture/wallpaper lazily.
     func setShowsHome(_ on: Bool) {
         showsHome = on
         stateDefaults?.set(on, forKey: "home.shown")
         if !on, mode == .home { show(.mail) }
+        if on {
+            if homePicture == nil { loadHomePictureAsync() }
+            if usesWallpaper && homeWallpaper == nil { loadWallpaper() }
+        }
     }
 
     func setUsesWallpaper(_ on: Bool) {

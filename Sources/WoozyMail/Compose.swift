@@ -36,8 +36,10 @@ final class ComposeModel {
     var files: [ComposeFile] = []
     /// Send was clicked on words that mention a file while none is attached: the pane asks before sending.
     var missingAttachment = false
-    /// True while the files of a forwarded email are being fetched for Send.
+    /// True while the files of a forwarded email are being fetched for Send or Send later.
     private(set) var gettingFiles = false
+    /// True while Send later is in-flight for this compose email, blocking concurrent Send or Discard.
+    private(set) var scheduling = false
     /// Set by Send anyway for the one send it starts.
     private var skipAttachmentCheck = false
     /// True while the email being written is a forward.
@@ -56,7 +58,18 @@ final class ComposeModel {
     private(set) var sending = false
     var error: String?
     private(set) var accounts: [MailAccount] = []
-    private(set) var contacts: [MailAddress] = []
+    private(set) var contacts: [MailAddress] = [] {
+        didSet {
+            var map: [String: MailAddress] = Dictionary(minimumCapacity: contacts.count)
+            for contact in contacts {
+                let key = contact.email.lowercased()
+                if map[key] == nil { map[key] = contact }
+            }
+            contactsByEmail = map
+        }
+    }
+    @ObservationIgnored private(set) var contactsByEmail: [String: MailAddress] = [:]
+    @ObservationIgnored private var contactsLoadedAt: Date?
     /// The field whose suggestions are showing.
     var suggesting: Field?
 
@@ -103,8 +116,22 @@ final class ComposeModel {
         Task {
             accountsChanged(await service.accounts())
             signIfBare()
-            contacts = await service.contacts()
+            // Avoid refetching all contacts on every open if loaded recently.
+            if contacts.isEmpty || contactsLoadedAt.map({ Date().timeIntervalSince($0) > 60 }) != false {
+                contacts = await service.contacts()
+                contactsLoadedAt = Date()
+            }
         }
+    }
+
+    func beginScheduling(fetchingFiles: Bool) {
+        scheduling = true
+        if fetchingFiles { gettingFiles = true }
+    }
+
+    func endScheduling() {
+        scheduling = false
+        gettingFiles = false
     }
 
     /// The accounts a new email can go from changed (or were first read). One already picked stays; otherwise the one Settings'
@@ -144,7 +171,7 @@ final class ComposeModel {
 
     /// Closes the pane and keeps what was typed.
     func close() {
-        guard !sending else { return }
+        guard !sending && !scheduling else { return }
         isOpen = false
         suggesting = nil
     }
@@ -191,14 +218,14 @@ final class ComposeModel {
     var totalSize: Int { ComposeFile.total(files) }
 
     /// Throws the unsent email away.
-    func discard() {
-        guard !sending else { return }
+    func discard(popSetAside: Bool = true) {
+        guard !sending && !scheduling else { return }
         generation += 1
         to = ""; cc = ""; bcc = ""; subject = ""; body = ""; line = ""; draftedLine = nil; showsCc = false; showsBcc = false; error = nil; writing = false
         files = []; missingAttachment = false; isForward = false
         isOpen = false
         // The pane is empty now, so an email set aside earlier takes its place, closed. New email opens it.
-        if let back = setAside.popLast() { restore(back) }
+        if popSetAside, let back = setAside.popLast() { restore(back) }
     }
 
     // MARK: Recipients
@@ -239,7 +266,12 @@ final class ComposeModel {
     /// Addresses in To that nobody has written to or heard from before: they get the note "New address", so a typo shows.
     var newAddresses: [String] {
         guard !contacts.isEmpty else { return [] }
-        return Recipients.read(to).valid.filter { email in !contacts.contains { $0.email.caseInsensitiveCompare(email) == .orderedSame } }
+        return Recipients.read(to).valid.filter { contactsByEmail[$0.lowercased()] == nil }
+    }
+
+    func contact(forEmail email: String) -> MailAddress? {
+        _ = contacts
+        return contactsByEmail[email.lowercased()]
     }
 
     /// Puts a suggested person in place of what was being typed, ready for the next one.
@@ -269,7 +301,7 @@ final class ComposeModel {
         return nil
     }
 
-    var canSend: Bool { isOpen && !sending && !writing && blocker == nil }
+    var canSend: Bool { isOpen && !sending && !scheduling && !writing && blocker == nil }
 
     // MARK: Write and send
 
@@ -355,13 +387,16 @@ final class ComposeModel {
             return
         }
         // One email waits at a time: one already waiting goes now, before this one takes its place.
+        var flushAddedSetAside = false
         if held != nil {
             let fields = SavedDrafts.NewEmail(accountID: accountID, to: to, cc: cc, bcc: bcc, showsCc: showsCc, showsBcc: showsBcc,
                                               subject: subject, body: body, line: line, files: files)
+            let beforeSetAside = setAside.count
             await flushHeld()
+            flushAddedSetAside = setAside.count > beforeSetAside
             restore(fields)
         }
-        hold(email)
+        hold(email, popSetAside: !flushAddedSetAside)
     }
 
     /// Sends the email to the provider: the one call that sends a new email, reached only from Send (at once, or when its hold
@@ -369,14 +404,14 @@ final class ComposeModel {
     private func deliver(_ email: OutgoingEmail, held fields: SavedDrafts.NewEmail?) async {
         do {
             try await service.sendNew(email)
-            sending = false
+            if fields == nil { sending = false }
             lastAccountDefaults?.set(email.accountID, forKey: Self.lastAccountKey)
             sent(email)
             let first = email.to.first ?? ""
             toast(email.to.count == 1 ? "Sent to \(first)" : "Sent to \(first) and \(email.to.count - 1) more")
             if fields == nil { discard() }
         } catch {
-            sending = false
+            if fields == nil { sending = false }
             // No clear answer is not "Not sent": the email may have gone, and the words say to look before sending it again.
             let failure = SendFailure.from(error)
             let reason: String
@@ -408,11 +443,11 @@ final class ComposeModel {
 
     /// Closes the pane and holds the email for `sendHold`, with Undo. The send itself still comes only from this Send. The timer
     /// and the Undo act only on their own email, by id.
-    private func hold(_ email: OutgoingEmail) {
+    private func hold(_ email: OutgoingEmail, popSetAside: Bool = true) {
         let fields = SavedDrafts.NewEmail(accountID: accountID, to: to, cc: cc, bcc: bcc, showsCc: showsCc, showsBcc: showsBcc,
                                           subject: subject, body: body, line: line, files: files)
         sending = false
-        discard()
+        discard(popSetAside: popSetAside)
         heldFields = fields
         holdCounter += 1
         let id = holdCounter
@@ -593,8 +628,9 @@ struct ComposeView: View {
                 }
                 suggestions(.to)
                 // Away from the field, an address no past mail knows is said to be new: a typo shows before Send.
-                if focus != .to, !compose.newAddresses.isEmpty {
-                    Text(compose.newAddresses.count == 1 ? "New address" : "\(compose.newAddresses.count) new addresses")
+                let newAddrs = focus != .to ? compose.newAddresses : []
+                if !newAddrs.isEmpty {
+                    Text(newAddrs.count == 1 ? "New address" : "\(newAddrs.count) new addresses")
                         .type(.note).foregroundStyle(ink.secondary)
                         .padding(.leading, Self.labelWidth + Space.m)
                         .transition(.opacity)
@@ -669,7 +705,7 @@ struct ComposeView: View {
         let emails = Recipients.read(compose.to).valid
         guard !emails.isEmpty else { return "them" }
         let names = emails.map { email in
-            firstName(compose.contacts.first { $0.email.caseInsensitiveCompare(email) == .orderedSame } ?? MailAddress(email: email))
+            firstName(compose.contact(forEmail: email) ?? MailAddress(email: email))
         }
         return AppModel.peopleWords(names)
     }

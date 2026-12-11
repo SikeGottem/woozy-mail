@@ -24,10 +24,32 @@ final class InviteBook {
     }
 
     var entries: [String: Entry] = [:]
+    @ObservationIgnored private var entryOrder: [String] = []
     /// Answers on their way to Google, by calendar event id.
     var sending: [String: InviteAnswer] = [:]
     /// Events answered on the calendar's card in this launch, so the card keeps its three answers in view after one is picked.
     var answeredHere: Set<String> = []
+    @ObservationIgnored private var answeredOrder: [String] = []
+
+    func storeEntry(_ entry: Entry, for key: String, keepOpen: String? = nil) {
+        entries[key] = entry
+        entryOrder.removeAll { $0 == key }
+        entryOrder.append(key)
+        while entryOrder.count > 200 {
+            let oldest = entryOrder.removeFirst()
+            if oldest != keepOpen { entries[oldest] = nil }
+        }
+    }
+
+    func noteAnsweredHere(_ eventID: String) {
+        if answeredHere.insert(eventID).inserted {
+            answeredOrder.append(eventID)
+            if answeredOrder.count > 200 {
+                let oldest = answeredOrder.removeFirst()
+                answeredHere.remove(oldest)
+            }
+        }
+    }
 }
 
 /// What an email's invitation card shows. Pure, so tests pin it.
@@ -124,11 +146,11 @@ extension AppModel {
             if let invitation = known.invitation, known.lookup == .unchecked { await lookUp(invitation, key: key, row: row, file: file) }
             return
         }
-        invites.entries[key] = InviteBook.Entry(messageID: file.messageID, attachmentID: file.id)
+        invites.storeEntry(InviteBook.Entry(messageID: file.messageID, attachmentID: file.id), for: key, keepOpen: openKey)
         let read: Invitation?
         do {
             let url = try await service.attachment(threadKey: key, messageID: file.messageID, attachmentID: file.id, name: file.name)
-            read = Self.readInvitation(at: url)
+            read = await Task.detached { Self.readInvitation(at: url) }.value
         } catch {
             Log.failure("invite", "calendar file not fetched", error)
             // Tried again the next time the email is opened.
@@ -171,18 +193,18 @@ extension AppModel {
     /// one about a single time, for that time.
     func answerInvite(_ key: String, _ answer: InviteAnswer) async {
         guard let row = row(key), case .answerable(let invitation, let event)? = inviteCard(for: row) else { return }
-        await answerEvent(event, answer, wholeSeries: invitation.repeats && invitation.recurrenceID == nil)
-        if let index = invites.entries[key], case .found(var stored)? = index.lookup {
-            // The card's own copy follows, for an event outside the days the calendar has loaded.
-            stored.myResponse = calendar.events.first { $0.id == stored.id }?.myResponse ?? stored.myResponse
-            invites.entries[key]?.lookup = .found(stored)
+        let updateEntry: (InviteAnswer) -> Void = { [weak self] newAnswer in
+            guard let self, let index = self.invites.entries[key], case .found(var stored)? = index.lookup else { return }
+            stored.myResponse = newAnswer.rawValue
+            self.invites.entries[key]?.lookup = .found(stored)
         }
+        await answerEvent(event, answer, wholeSeries: invitation.repeats && invitation.recurrenceID == nil, onUpdate: updateEntry)
     }
 
     /// Accept, Maybe or Decline on the calendar's event card. A time of a repeating event answers the whole series, as the
     /// invitation did.
     func answerFromCalendar(_ event: CalendarEvent, _ answer: InviteAnswer) async {
-        invites.answeredHere.insert(event.id)
+        invites.noteAnsweredHere(event.id)
         await answerEvent(event, answer, wholeSeries: event.recurringEventID != nil)
     }
 
@@ -192,10 +214,11 @@ extension AppModel {
         return CalendarModel.asksForAnswer(event) || invites.answeredHere.contains(event.id)
     }
 
-    private func answerEvent(_ event: CalendarEvent, _ answer: InviteAnswer, wholeSeries: Bool) async {
+    private func answerEvent(_ event: CalendarEvent, _ answer: InviteAnswer, wholeSeries: Bool,
+                             onUpdate: ((InviteAnswer) -> Void)? = nil) async {
         guard invites.sending[event.id] == nil, CalendarModel.answer(of: event) != answer else { return }
         invites.sending[event.id] = answer
         defer { invites.sending[event.id] = nil }
-        await calendar.answer(event, with: answer, wholeSeries: wholeSeries)
+        await calendar.answer(event, with: answer, wholeSeries: wholeSeries, onUpdate: onUpdate)
     }
 }

@@ -52,7 +52,7 @@ final class FrameProbe: NSObject {
     private func start() {
         // The screen's link runs whatever the window's place, so a test window off every display is still timed. It fires on the main
         // run loop, so a stalled main thread shows as a late callback and skipped vsyncs.
-        let screen = NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let link = screen.displayLink(target: self, selector: #selector(frame(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)

@@ -141,6 +141,19 @@ final class PillStateLogTests: XCTestCase {
         XCTAssertEqual(lines().first?["event"] as? String, "sleep")
         XCTAssertEqual(PillStateLog.defaultURL(environment: ["WOOZY_TODO_HOME": "/tmp/wt-home"]).path, "/tmp/wt-home/pill-states.jsonl")
     }
+
+    func testReopensIfLogFileIsRemovedExternally() throws {
+        let log = PillStateLog(url: logURL)
+        log.marker("first")
+        log.flush()
+        XCTAssertEqual(lines().count, 1)
+
+        try FileManager.default.removeItem(at: logURL)
+        log.marker("second")
+        log.flush()
+        XCTAssertEqual(lines().count, 1)
+        XCTAssertEqual(lines().first?["event"] as? String, "second")
+    }
 }
 
 private struct NoPlanSource: PlanSource {

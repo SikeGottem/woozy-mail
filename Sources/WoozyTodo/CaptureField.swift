@@ -344,22 +344,38 @@ private struct HintLine: View {
 
 /// Always mounted and outside any scroll. Its position is the shape's own animated value, so it rides the bottom edge:
 /// in a top-anchored pose the caret travels down with the growing shape, and in a bottom-anchored pose it doesn't move.
-struct CaptureLayer: View {
+struct CaptureLayer<Content: View>: View {
     let model: PanelModel
     let ride: CGFloat
+    let content: Content
+
+    init(model: PanelModel, ride: CGFloat, content: Content) {
+        self.model = model
+        self.ride = ride
+        self.content = content
+    }
 
     var body: some View {
-        let form = model.form
-        let shown = form == .panel
+        let shown = model.form == .panel
+        content
+            .frame(maxHeight: .infinity, alignment: .top)
+            .offset(y: ride)
+            .allowsHitTesting(shown)
+            .accessibilityHidden(!shown)
+    }
+}
+
+/// Stable capture content constructed outside the morph `Animatable` wrappers so per-frame `ride` updates don't re-diff it.
+struct CaptureLayerBody: View {
+    let model: PanelModel
+
+    var body: some View {
+        let shown = model.form == .panel
         CaptureStack(model: model)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { model.captureHeight = $0 })
             // Scoped to the opacity alone: a plain .animation here would also take over the offset's geometry.
             // Under Reduce Motion the shape has already jumped to a pill, so the field goes at once rather than print over its title.
             .animation(shown ? captureEntry : (Motion.reduce ? nil : Motion.contentOut)) { $0.opacity(shown ? 1 : 0) }
-            .frame(maxHeight: .infinity, alignment: .top)
-            .offset(y: ride)
-            .allowsHitTesting(shown)
-            .accessibilityHidden(!shown)
     }
 
     private var captureEntry: Animation {

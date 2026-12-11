@@ -37,20 +37,49 @@ struct HomeLook: Equatable {
     /// The veil laid over a picture: black, never the theme's colour, so the picture is not tinted.
     static let pictureVeil = RGBA(0, 0, 0)
 
+    private struct CacheKey: Equatable {
+        var ink: MailInk
+        var picked: RGBA?
+        var bright: RGBA?
+        var dark: RGBA?
+    }
+
+    private nonisolated(unsafe) static var lookCache: [(key: CacheKey, look: HomeLook)] = []
+    private static let lookCacheLock = NSLock()
+
     /// The look for one ink. `picked` is the accent he picked, if any; `picture` his Home picture's lightest and darkest samples.
+    /// Memoized so repeated SwiftUI renders never rerun the WCAG contrast solver loops.
     static func make(ink: MailInk, picked: RGBA? = nil, picture: (bright: RGBA, dark: RGBA)? = nil) -> HomeLook {
-        if ink.style.homePanel == .ground { return onGround(ink: ink, picture: picture) }
-        // The colour goes deeper still, hue kept, until every word Home draws (on the cards too) clears 4.5:1.
-        var ground = Self.ground(ink: ink, picked: picked)
-        var look = build(ink: ink, ground: ground, picture: picture)
-        let (h, s, l) = hsl(ground)
-        var lightness = l
-        while pairs(ink: ink, look: look).contains(where: { $0.ratio < 4.5 }), lightness > 0 {
-            lightness = max(0, lightness - 0.01)
-            ground = fromHSL(h, s, lightness)
-            look = build(ink: ink, ground: ground, picture: picture)
+        let key = CacheKey(ink: ink, picked: picked, bright: picture?.bright, dark: picture?.dark)
+        lookCacheLock.lock()
+        if let hit = lookCache.first(where: { $0.key == key }) {
+            lookCacheLock.unlock()
+            return hit.look
         }
-        return look
+        lookCacheLock.unlock()
+
+        let computed: HomeLook
+        if ink.style.homePanel == .ground {
+            computed = onGround(ink: ink, picture: picture)
+        } else {
+            // The colour goes deeper still, hue kept, until every word Home draws (on the cards too) clears 4.5:1.
+            var ground = Self.ground(ink: ink, picked: picked)
+            var look = build(ink: ink, ground: ground, picture: picture)
+            let (h, s, l) = hsl(ground)
+            var lightness = l
+            while pairs(ink: ink, look: look).contains(where: { $0.ratio < 4.5 }), lightness > 0 {
+                lightness = max(0, lightness - 0.01)
+                ground = fromHSL(h, s, lightness)
+                look = build(ink: ink, ground: ground, picture: picture)
+            }
+            computed = look
+        }
+
+        lookCacheLock.lock()
+        if lookCache.count >= 24 { lookCache.removeFirst() }
+        lookCache.append((key, computed))
+        lookCacheLock.unlock()
+        return computed
     }
 
     private static func build(ink: MailInk, ground: RGBA, picture: (bright: RGBA, dark: RGBA)?) -> HomeLook {
@@ -222,9 +251,20 @@ struct HomePicture: @unchecked Sendable {
     /// the right).
     enum Half { case leading, trailing }
 
+    /// Maximum pixel dimension for decoded Home pictures and wallpapers (~8 MB instead of 80-120 MB for 5K/6K files).
+    static let maxDecodePixels = 1920
+
     init?(url: URL, half: Half? = nil) {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let maxDim = half == nil ? Self.maxDecodePixels : Self.maxDecodePixels * 2
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDim,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard var image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         if let half {
             let width = image.width / 2
             let side = CGRect(x: half == .leading ? 0 : image.width - width, y: 0, width: width, height: image.height)

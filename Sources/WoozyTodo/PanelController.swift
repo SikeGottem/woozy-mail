@@ -68,16 +68,28 @@ final class PanelController: NSObject {
         set { preferences.update { $0.keepOpen = newValue } }
     }
 
+    struct ScreenMetrics: Equatable {
+        let uuid: String?
+        let frame: CGRect
+        let visibleFrame: CGRect
+        let isMain: Bool
+    }
+
+    private var cachedScreens: [ScreenMetrics] = []
+    private var screenProvider: () -> [ScreenMetrics] = PanelController.liveScreens
+
     /// When a theme's ambient motion may run.
     private(set) var ambientGate: AmbientGate?
 
-    init(model: PanelModel, settings: UserDefaults) {
+    init(model: PanelModel, settings: UserDefaults, screenProvider: (() -> [ScreenMetrics])? = nil) {
         self.model = model
         self.settings = settings
+        if let screenProvider { self.screenProvider = screenProvider }
         let preferences = Preferences(defaults: settings)
         self.preferences = preferences
         themes = ThemeStore(preferences: preferences)
         super.init()
+        refreshScreenCache()
         model.settings = preferences
         // The model was made before the theme was known: it takes the theme's skeleton now (step 5).
         model.syncStructure()
@@ -148,14 +160,34 @@ final class PanelController: NSObject {
         StageGeometry.shapeRect(corner: corner, anchor: model.anchor, size: model.targetSize)
     }
 
-    private var currentScreen: NSScreen {
+    private static func liveScreens() -> [ScreenMetrics] {
+        let screens = NSScreen.screens
+        let main = NSScreen.main
+        return screens.map { screen in
+            ScreenMetrics(uuid: Self.uuid(of: screen), frame: screen.frame, visibleFrame: screen.visibleFrame, isMain: screen === main)
+        }
+    }
+
+    private func refreshScreenCache() {
+        cachedScreens = screenProvider()
+    }
+
+    private func screen(containing rect: CGRect) -> ScreenMetrics? {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        return cachedScreens.first { $0.frame.contains(center) }
+            ?? cachedScreens.first(where: \.isMain)
+            ?? cachedScreens.first
+    }
+
+    private var currentScreen: ScreenMetrics? {
         let rect = StageGeometry.shapeRect(corner: corner, anchor: model.anchor, size: CGSize(width: model.pillWidth, height: StageGeometry.pillHeight))
-        return NSScreen.screens.first { $0.frame.contains(CGPoint(x: rect.midX, y: rect.midY)) } ?? NSScreen.main ?? NSScreen.screens[0]
+        return screen(containing: rect)
     }
 
     /// Only ever called at rest. The stage is never moved or resized during a morph.
     private func layoutStage() {
-        var maxHeight = StageGeometry.maxPanelHeight(corner: corner, anchor: model.anchor, visible: currentScreen.visibleFrame)
+        guard let visible = currentScreen?.visibleFrame else { return }
+        var maxHeight = StageGeometry.maxPanelHeight(corner: corner, anchor: model.anchor, visible: visible)
         // A test instance can run at the height limit of a smaller screen.
         let environment = ProcessInfo.processInfo.environment
         if environment["WOOZY_TODO_DB"] != nil, let limit = environment["WOOZY_TODO_TEST_MAX_HEIGHT"].flatMap(Double.init) { maxHeight = min(maxHeight, limit) }
@@ -187,8 +219,12 @@ final class PanelController: NSObject {
         }
         if runsOffscreen {
             // Level with the main display, so its height limit is what the real one gets there.
-            let visible = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
-            let leftmost = NSScreen.screens.map(\.frame.minX).min() ?? 0
+            guard let primary = cachedScreens.first(where: \.isMain) ?? cachedScreens.first else {
+                needsReclamp = true
+                return
+            }
+            let visible = primary.visibleFrame
+            let leftmost = cachedScreens.map(\.frame.minX).min() ?? 0
             model.anchor = .topRight
             corner = CGPoint(x: leftmost - StageGeometry.stageWidth - 200, y: visible.maxY - StageGeometry.edgeInset)
             layoutStage()
@@ -197,17 +233,25 @@ final class PanelController: NSObject {
         if let saved = loadPosition() {
             model.anchor = saved.anchor
             corner = saved.corner
-        } else {
-            let visible = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        } else if let primary = cachedScreens.first(where: \.isMain) ?? cachedScreens.first {
+            let visible = primary.visibleFrame
             model.anchor = .topRight
             corner = CGPoint(x: visible.maxX - StageGeometry.edgeInset, y: visible.maxY - StageGeometry.edgeInset)
+        } else {
+            needsReclamp = true
+            return
         }
         layoutStage()
     }
 
     private func screenParametersChanged() {
+        refreshScreenCache()
         if runsOffscreen { return }
         abandonStepAside()
+        guard !cachedScreens.isEmpty else {
+            needsReclamp = true
+            return
+        }
         guard model.form == .pill, !model.dragging, glideLink == nil else {
             needsReclamp = true
             // With the display gone it's unreachable until it moves, so this can't wait for a rest that may never come.
@@ -219,13 +263,17 @@ final class PanelController: NSObject {
 
     private var cornerIsOnScreen: Bool {
         let pill = CGSize(width: model.pillWidth, height: StageGeometry.pillHeight)
-        return StageGeometry.isOnScreen(corner: corner, anchor: model.anchor, pill: pill, screens: NSScreen.screens.map(\.frame))
+        return StageGeometry.isOnScreen(corner: corner, anchor: model.anchor, pill: pill, screens: cachedScreens.map(\.frame))
     }
 
     private func reclampNow() {
+        guard let visible = currentScreen?.visibleFrame else {
+            needsReclamp = true
+            return
+        }
         needsReclamp = false
         let size = CGSize(width: model.pillWidth, height: StageGeometry.pillHeight)
-        corner = StageGeometry.reclamp(corner: corner, anchor: model.anchor, pill: size, visible: currentScreen.visibleFrame)
+        corner = StageGeometry.reclamp(corner: corner, anchor: model.anchor, pill: size, visible: visible)
         layoutStage()
         savePosition()
         gate.update()
@@ -250,8 +298,8 @@ final class PanelController: NSObject {
     /// His place, never where it has stepped aside to.
     private func savePosition() {
         let saved = dodgeHome ?? corner
-        let screen = homeScreen
-        settings.set(Self.uuid(of: screen), forKey: "stageDisplayUUID")
+        guard let screen = homeScreen else { return }
+        settings.set(screen.uuid, forKey: "stageDisplayUUID")
         settings.set(model.anchor.rawValue, forKey: "stageAnchor")
         settings.set(Double(saved.x - screen.visibleFrame.minX), forKey: "stageOffsetX")
         settings.set(Double(saved.y - screen.visibleFrame.minY), forKey: "stageOffsetY")
@@ -261,7 +309,9 @@ final class PanelController: NSObject {
         guard let rawAnchor = settings.string(forKey: "stageAnchor"), let anchor = StageAnchor(rawValue: rawAnchor),
               settings.object(forKey: "stageOffsetX") != nil else { return nil }
         let wanted = settings.string(forKey: "stageDisplayUUID")
-        let screen = NSScreen.screens.first { Self.uuid(of: $0) == wanted } ?? NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = cachedScreens.first(where: { $0.uuid == wanted }) ?? cachedScreens.first(where: \.isMain) ?? cachedScreens.first else {
+            return nil
+        }
         let visible = screen.visibleFrame
         let point = CGPoint(x: visible.minX + settings.double(forKey: "stageOffsetX"), y: visible.minY + settings.double(forKey: "stageOffsetY"))
         let pill = CGSize(width: StageGeometry.pillMinWidth, height: StageGeometry.pillHeight)
@@ -483,7 +533,7 @@ final class PanelController: NSObject {
         }
         model.dragging = false
         let velocity = StageGeometry.releaseVelocity(samples: dragSamples)
-        let visible = currentScreen.visibleFrame
+        guard let visible = currentScreen?.visibleFrame else { return }
         let shape = StageGeometry.shapeRect(corner: corner, anchor: model.anchor, size: model.targetSize)
         let settled = StageGeometry.settle(shape: shape, velocity: velocity, visible: visible)
         let targetCorner = StageGeometry.cornerPoint(of: settled, anchor: model.anchor)
@@ -555,7 +605,10 @@ final class PanelController: NSObject {
         if needsReclamp { reclampNow() }
         let size = CGSize(width: model.pillWidth, height: StageGeometry.pillHeight)
         let shape = StageGeometry.shapeRect(corner: corner, anchor: model.anchor, size: size)
-        let visible = currentScreen.visibleFrame
+        guard let visible = currentScreen?.visibleFrame else {
+            needsReclamp = true
+            return
+        }
         let wanted = StageGeometry.anchor(forShape: shape, visible: visible)
         if wanted != model.anchor {
             var transaction = Transaction()
@@ -649,8 +702,12 @@ final class PanelController: NSObject {
         switch type {
         case .leftMouseDown: sidestep.pressedElsewhere(at: point, time: time)
         case .rightMouseDown, .scrollWheel: sidestep.scrolledElsewhere(time: time)
-        case .leftMouseUp: sidestep.releasedElsewhere(at: point, time: time, home: homePillRect, visible: homeScreen.visibleFrame)
-        case .leftMouseDragged: sidestep.pointer(point, at: time, home: homePillRect, visible: homeScreen.visibleFrame)
+        case .leftMouseUp:
+            guard let visible = homeScreen?.visibleFrame else { return }
+            sidestep.releasedElsewhere(at: point, time: time, home: homePillRect, visible: visible)
+        case .leftMouseDragged:
+            guard let visible = homeScreen?.visibleFrame else { return }
+            sidestep.pointer(point, at: time, home: homePillRect, visible: visible)
         default: break
         }
         updateDodgeTimer()
@@ -662,8 +719,8 @@ final class PanelController: NSObject {
             if type != .keyDown || keyCode != 53 { panelTouched = true }
             return
         }
-        if type == .scrollWheel, !hiddenForFullscreen, glideLink == nil {
-            sidestep.scrolledOnPill(at: NSEvent.mouseLocation, time: time, home: homePillRect, visible: homeScreen.visibleFrame)
+        if type == .scrollWheel, !hiddenForFullscreen, glideLink == nil, let visible = homeScreen?.visibleFrame {
+            sidestep.scrolledOnPill(at: NSEvent.mouseLocation, time: time, home: homePillRect, visible: visible)
             updateDodgeTimer()
         }
     }
@@ -688,14 +745,13 @@ final class PanelController: NSObject {
         StageGeometry.shapeRect(corner: dodgeHome ?? corner, anchor: model.anchor, size: CGSize(width: model.pillWidth, height: StageGeometry.pillHeight))
     }
 
-    private var homeScreen: NSScreen {
-        let rect = homePillRect
-        return NSScreen.screens.first { $0.frame.contains(CGPoint(x: rect.midX, y: rect.midY)) } ?? NSScreen.main ?? NSScreen.screens[0]
+    private var homeScreen: ScreenMetrics? {
+        screen(containing: homePillRect)
     }
 
     private func pointerMoved(_ point: CGPoint, at time: TimeInterval) {
-        guard !hiddenForFullscreen, glideLink == nil else { return }
-        sidestep.pointer(point, at: time, home: homePillRect, visible: homeScreen.visibleFrame)
+        guard !hiddenForFullscreen, glideLink == nil, let visible = homeScreen?.visibleFrame else { return }
+        sidestep.pointer(point, at: time, home: homePillRect, visible: visible)
         updateDodgeTimer()
     }
 
@@ -707,7 +763,9 @@ final class PanelController: NSObject {
             let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.sidestep.idle(cursor: NSEvent.mouseLocation, home: self.homePillRect, visible: self.homeScreen.visibleFrame)
+                    if let visible = self.homeScreen?.visibleFrame {
+                        self.sidestep.idle(cursor: NSEvent.mouseLocation, home: self.homePillRect, visible: visible)
+                    }
                     self.updateDodgeTimer()
                 }
             }
@@ -802,4 +860,9 @@ final class PanelController: NSObject {
     var homeForTest: CGPoint? { dodgeHome }
     func savePositionForTest() { savePosition() }
     var sidestepForTest: PillSidestep { sidestep }
+    func setScreensForTest(_ screens: [ScreenMetrics]) {
+        screenProvider = { screens }
+        screenParametersChanged()
+    }
+    func pointerMovedForTest(_ point: CGPoint, at time: TimeInterval) { pointerMoved(point, at: time) }
 }

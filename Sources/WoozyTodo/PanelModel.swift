@@ -234,7 +234,13 @@ final class PanelModel {
 
     private(set) var snapshot = PanelSnapshot() { didSet { FrameProbe.count("w.snapshot") } }
     private(set) var readout: PlanReadout = .absent(.noFile)
-    private(set) var content = PanelContent() { didSet { FrameProbe.count("w.content") } }
+    private(set) var content = PanelContent() {
+        didSet {
+            FrameProbe.count("w.content")
+            contentVersion &+= 1
+            rebuildContentIndexes()
+        }
+    }
     private(set) var counts = Counts() { didSet { FrameProbe.count("w.counts") } }
     /// Goes up when one of his clicks has changed the header.
     private(set) var headerSwap = 0
@@ -383,10 +389,10 @@ final class PanelModel {
 
     /// Everything else is showing: one flat list under Today, in the panel's own scroll.
     private(set) var moreOpen = false
-    private(set) var ghosts: [RowID: Ghost] = [:]
+    private(set) var ghosts: [RowID: Ghost] = [:] { didSet { ghostsVersion &+= 1 } }
     /// Completion effects playing, by the row that was ticked. Each lasts under 0.9 s; only `complete` starts one.
     private(set) var completionBursts: [RowID: CompletionBurst] = [:]
-    private(set) var delayed: [Int64: DelayedCommit] = [:]
+    private(set) var delayed: [Int64: DelayedCommit] = [:] { didSet { delayedVersion &+= 1 } }
     private(set) var inlineMessages: [RowID: String] = [:]
     /// The row that last failed, so its words can be brought into view.
     private(set) var failedRow: RowID?
@@ -413,7 +419,7 @@ final class PanelModel {
     private(set) var startNotes: [RowID: StartNote] = [:]
     private(set) var starting: Set<StartTarget> = []
     /// Parents whose subtasks are folded away. A per-viewer preference in the app's settings domain, never the database.
-    private(set) var collapsedParents: Set<Int64> = []
+    private(set) var collapsedParents: Set<Int64> = [] { didSet { collapsedVersion &+= 1 } }
     /// A task row being dragged onto another. Only the drag chip reads the pointer in it; rows read whether they are the one in hand or
     /// the one it would drop on through their own `RowAttention`, which changes only when that does.
     private(set) var rowDrag: RowDrag? { didSet { syncDragAttention() } }
@@ -530,6 +536,53 @@ final class PanelModel {
     @ObservationIgnored var testLog: ((String) -> Void)?
     @ObservationIgnored var dragHandlers: DragHandlers?
 
+    /// Precomputed indexes and derived display caches so `rowNest`, `groupsAsDated`, `displayToday`, `displayComingUp`, and `displayWhenever`
+    /// stay O(1) on repeat reads and O(N) on rebuild instead of O(N^2) per render pass.
+    @ObservationIgnored private var contentVersion: UInt64 = 0
+    @ObservationIgnored private var ghostsVersion: UInt64 = 0
+    @ObservationIgnored private var delayedVersion: UInt64 = 0
+    @ObservationIgnored private var collapsedVersion: UInt64 = 0
+    @ObservationIgnored private var foldableParents: Set<Int64> = []
+    @ObservationIgnored private var laterByID: [Int64: TodoTask] = [:]
+    @ObservationIgnored private var cachedToday: (key: TodayCacheKey, value: [TodayDisplay])?
+    @ObservationIgnored private var cachedLater: LaterGroupsCache?
+    @ObservationIgnored private(set) var displayTodayComputesForTest = 0
+    @ObservationIgnored private(set) var displayLaterComputesForTest = 0
+
+    private struct TodayCacheKey: Equatable {
+        let content: UInt64
+        let ghosts: UInt64
+        let delayed: UInt64
+        let collapsed: UInt64
+        let nestSubtasks: Bool
+        let working: WorkingState?
+    }
+
+    private struct LaterCacheKey: Equatable {
+        let content: UInt64
+        let ghosts: UInt64
+        let delayed: UInt64
+        let collapsed: UInt64
+        let nestSubtasks: Bool
+    }
+
+    private struct LaterGroupsCache {
+        let key: LaterCacheKey
+        let all: [LaterDisplay]
+        let comingUp: [LaterDisplay]
+        let whenever: [LaterDisplay]
+    }
+
+    private func rebuildContentIndexes() {
+        var foldable: Set<Int64> = []
+        foldable.reserveCapacity(content.subtaskCounts.count)
+        for (child, parent) in content.subtaskParent where content.subtaskContext[child] == nil {
+            foldable.insert(parent)
+        }
+        foldableParents = foldable
+        laterByID = Dictionary(content.later.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     init(service: TodoService, planSource: PlanSource, planActions: PlanActions = NoPlanActions()) {
         self.service = service
         self.planSource = planSource
@@ -558,6 +611,7 @@ final class PanelModel {
         self.isSample = isSample
         self.loadState = .loaded
         self.content = merge(snapshot, readout, now: now)
+        self.rebuildContentIndexes()
         self.cardTaskID = workingState(content: content, now: now, liveFloor: nil)?.taskID
         self.counts = computeCounts(content)
         // Nil asks for what a real open would show: the list open when all of it fits.
@@ -1352,7 +1406,22 @@ final class PanelModel {
     }
 
     var displayToday: [TodayDisplay] {
+        access(keyPath: \.content)
+        access(keyPath: \.ghosts)
+        access(keyPath: \.delayed)
+        access(keyPath: \.collapsedParents)
+        let nest = settings.values.nestSubtasks
         let working = working
+        let key = TodayCacheKey(content: contentVersion, ghosts: ghostsVersion, delayed: delayedVersion,
+                                collapsed: collapsedVersion, nestSubtasks: nest, working: working)
+        if let cached = cachedToday, cached.key == key { return cached.value }
+        displayTodayComputesForTest &+= 1
+        let rows = computeDisplayToday(working: working)
+        cachedToday = (key, rows)
+        return rows
+    }
+
+    private func computeDisplayToday(working: WorkingState?) -> [TodayDisplay] {
         var rows = content.today.filter { ghosts[.today($0.id)] == nil && !foldedAway($0.id) }.map {
             TodayDisplay(id: .today($0.id), title: $0.task.title, row: $0, card: $0.id == working?.taskID ? working : nil, nest: rowNest($0.id))
         }
@@ -1382,7 +1451,34 @@ final class PanelModel {
     /// The one primary row: the first that is still open.
     var firstOpenTodayID: RowID? { displayToday.first { $0.phase == nil && !$0.provisional }?.id }
 
-    var displayLater: [LaterDisplay] {
+    private func cachedLaterGroups() -> LaterGroupsCache {
+        access(keyPath: \.content)
+        access(keyPath: \.ghosts)
+        access(keyPath: \.delayed)
+        access(keyPath: \.collapsedParents)
+        let nest = settings.values.nestSubtasks
+        let key = LaterCacheKey(content: contentVersion, ghosts: ghostsVersion, delayed: delayedVersion,
+                                collapsed: collapsedVersion, nestSubtasks: nest)
+        if let cached = cachedLater, cached.key == key { return cached }
+        displayLaterComputesForTest &+= 1
+        let all = computeDisplayLater()
+        var comingUp: [LaterDisplay] = []
+        var whenever: [LaterDisplay] = []
+        comingUp.reserveCapacity(all.count)
+        whenever.reserveCapacity(all.count)
+        for row in all {
+            if !row.provisional && groupsAsDated(row) {
+                comingUp.append(row)
+            } else {
+                whenever.append(row)
+            }
+        }
+        let built = LaterGroupsCache(key: key, all: all, comingUp: comingUp, whenever: whenever)
+        cachedLater = built
+        return built
+    }
+
+    private func computeDisplayLater() -> [LaterDisplay] {
         var rows = content.later.filter { ghosts[.later($0.id)] == nil && !foldedAway($0.id) }.map {
             LaterDisplay(id: .later($0.id), title: $0.title, task: $0, nest: rowNest($0.id))
         }
@@ -1394,6 +1490,8 @@ final class PanelModel {
         return provisional.map { LaterDisplay(id: .later(-$0.suggestion.id), title: $0.suggestion.title, provisional: true) } + rows
     }
 
+    var displayLater: [LaterDisplay] { cachedLaterGroups().all }
+
     /// A ticked row offers Undo from the check until its strip runs out.
     private static func offersUndo(_ ghost: Ghost) -> Bool {
         switch ghost.phase {
@@ -1404,18 +1502,14 @@ final class PanelModel {
 
     /// Later rows with a date the panel can read, soonest first. A row on its way out is placed by the task it held. A subtask goes
     /// with its parent's group, whatever its own date, so it's never split from it.
-    var displayComingUp: [LaterDisplay] {
-        displayLater.filter { row in !row.provisional && groupsAsDated(row) }
-    }
+    var displayComingUp: [LaterDisplay] { cachedLaterGroups().comingUp }
 
     /// Later rows with no date, and anything just added there that hasn't been written yet.
-    var displayWhenever: [LaterDisplay] {
-        displayLater.filter { row in row.provisional || !groupsAsDated(row) }
-    }
+    var displayWhenever: [LaterDisplay] { cachedLaterGroups().whenever }
 
     private func groupsAsDated(_ row: LaterDisplay) -> Bool {
-        let parent = row.nest.parentID.flatMap { id in content.later.first { $0.id == id } }
-        return (parent ?? row.task).map { hasReadableDue($0, now: now) } ?? false
+        let parent = row.nest.parentID.flatMap { laterByID[$0] }
+        return (parent ?? row.task).map { hasReadableDue($0, now: _now) } ?? false
     }
 
     var displayWaiting: [WaitingDisplay] {
@@ -1437,7 +1531,7 @@ final class PanelModel {
         guard settings.values.nestSubtasks else { return RowNest() }
         return RowNest(parentID: content.subtaskParent[taskID], context: content.subtaskContext[taskID], count: content.subtaskCounts[taskID],
                 collapsed: collapsedParents.contains(taskID),
-                foldable: content.subtaskParent.contains { $0.value == taskID && content.subtaskContext[$0.key] == nil })
+                foldable: foldableParents.contains(taskID))
     }
 
     /// Under a collapsed parent that's on show. A subtask in Today by its date with its parent elsewhere is never folded away.

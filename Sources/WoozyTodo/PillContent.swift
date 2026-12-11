@@ -368,7 +368,7 @@ struct PillRing: View {
             .animation(.linear(duration: 0.4), value: dot)
             .scaleEffect(breathing ? 0.6 : 1)
             // Step 6: the theme's beat, once a second with the live timer.
-            .themeLiveBeat(since: liveSince, active: dot == .live)
+            .themeLiveBeat(since: liveSince, active: dot == .live && !hidden)
     }
 
     private func move(to new: PillProgress, snap: Bool) {

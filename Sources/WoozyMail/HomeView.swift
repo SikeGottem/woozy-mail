@@ -11,6 +11,7 @@ struct HomeScreen: View {
     @Environment(\.ink) private var ink
     @Environment(\.accentHex) private var accentHex
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var look: HomeLook {
         HomeLook.make(ink: ink, picked: AccentColour.parse(accentHex), picture: model.homeBackdrop.map { ($0.bright, $0.dark) })
@@ -38,7 +39,9 @@ struct HomeScreen: View {
         .padding(.leading, railed ? 0 : Self.gap)
         .padding([.trailing, .bottom], Self.gap)
         .ignoresSafeArea(edges: .top)
-        .overlay(alignment: .bottom) { toasts }
+        .overlay(alignment: .bottom) {
+            ToastOverlayView(model: model, reduceMotion: reduceMotion, bottomPadding: Space.xl + Self.gap)
+        }
     }
 
     // MARK: Wide: three columns
@@ -150,18 +153,6 @@ struct HomeScreen: View {
         .modifier(HomeFocusRing(radius: ink.radius.compact))
         .help("Open the calendar on today")
         .accessibilityElement(children: .combine)
-    }
-
-    private var toasts: some View {
-        VStack(spacing: Space.s) {
-            ForEach(model.shownToasts.reversed()) { toast in
-                ToastView(text: toast.text, action: toast.action, extra: toast.extra, countdown: toast.countdown ? toast.duration : nil,
-                          runExtra: { model.runToastExtra(toast.id) }) { model.runToastAction(toast.id) }
-                    .allowsHitTesting(toast.action != nil)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.bottom, Space.xl + Self.gap)
     }
 }
 

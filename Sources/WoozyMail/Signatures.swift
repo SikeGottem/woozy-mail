@@ -12,11 +12,19 @@ enum SignatureText {
     static let mark = "-- "
 
     /// A signature as it is kept: line endings plain, edges trimmed, nil when nothing is left.
+    /// Avoids compiling a regex per line on every Compose/Draft keystroke.
     static func clean(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let text = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false).map { String($0).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
-            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map { line -> Substring in
+            var end = line.endIndex
+            while end > line.startIndex {
+                let prev = line.index(before: end)
+                if line[prev].isWhitespace { end = prev } else { break }
+            }
+            return line[..<end]
+        }
+        let text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
     }
 
@@ -189,7 +197,9 @@ final class SignatureCache: @unchecked Sendable {
 
 extension AppModel {
     /// The signature the open reply goes out with: the account the email came to.
+    /// Uses `openDraftAccountID` cached when `startDraft()` opened so `watchDrafts()` does not observe all row arrays.
     var replySignature: String? {
+        if pane == .draft, let cached = openDraftAccountID { return signature(cached) }
         guard let key = openKey, let account = row(key)?.thread.accountID else { return nil }
         return signature(account)
     }

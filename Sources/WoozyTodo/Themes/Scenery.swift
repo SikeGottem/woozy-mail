@@ -387,42 +387,145 @@ struct SceneryView: View {
     var frame: CGRect?
     @Environment(\.ink) private var ink
     @Environment(\.ambient) private var ambient
-    @Environment(\.sceneryPointer) private var pointer
+
+    var body: some View {
+        let content = SceneryLayersView(layers: layers, scrim: scrim, frameOrigin: frame?.origin ?? .zero, ink: ink, ambient: ambient)
+        Group {
+            if let frame {
+                content
+                    .frame(width: max(0, frame.width), height: max(0, frame.height))
+                    .offset(x: frame.minX, y: frame.minY)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                content
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Partitions scenery into static non-parallax, static parallax, and animated canvases so hover pointer moves only redraw layers with
+/// `parallax != 0`, and never invalidate static layers with `parallax == 0`.
+private struct SceneryLayersView: View {
+    let layers: [SceneryLayer]
+    let scrim: SceneryScrim?
+    let frameOrigin: CGPoint
+    let ink: Ink
+    let ambient: AmbientState
+
+    private struct StillRun {
+        let wantsParallax: Bool
+        let layers: [SceneryLayer]
+    }
+
+    private static func partitionStill(_ still: [SceneryLayer]) -> [StillRun] {
+        var runs: [StillRun] = []
+        for layer in still {
+            let parallax = layer.parallax != 0
+            if let last = runs.last, last.wantsParallax == parallax {
+                runs[runs.count - 1] = StillRun(wantsParallax: parallax, layers: last.layers + [layer])
+            } else {
+                runs.append(StillRun(wantsParallax: parallax, layers: [layer]))
+            }
+        }
+        return runs
+    }
 
     var body: some View {
         let split = layers.firstIndex(where: \.isAnimated) ?? layers.count
-        let still = Array(layers[..<split])
+        let stillRuns = Self.partitionStill(Array(layers[..<split]))
         let moving = Array(layers[split...])
-        let ink = ink
-        let scrim = scrim
-        let frame = frame
-        // The pointer only ever moves scenery while ambient motion runs; a still never shifts.
-        let pointer = ambient.running ? pointer : nil
         ZStack {
-            if !still.isEmpty {
-                Canvas { context, size in
-                    SceneryPainter.draw(still, in: frame ?? CGRect(origin: .zero, size: size), context: context, ink: ink, time: 0, pointer: pointer)
+            ForEach(Array(stillRuns.enumerated()), id: \.offset) { _, run in
+                if run.wantsParallax {
+                    ParallaxSceneryCanvas(layers: run.layers, frameOrigin: frameOrigin, ink: ink, running: ambient.running)
+                } else {
+                    StaticSceneryCanvas(layers: run.layers, ink: ink)
                 }
             }
             if !moving.isEmpty {
                 if ambient.running {
-                    TimelineView(.animation(minimumInterval: 1 / max(1, AmbientClock.fps(moving)))) { timeline in
-                        Canvas { context, size in
-                            SceneryPainter.draw(moving, in: frame ?? CGRect(origin: .zero, size: size), context: context, ink: ink,
-                                                time: AmbientClock.seconds(timeline.date), pointer: pointer)
-                        }
+                    if moving.contains(where: { $0.parallax != 0 }) {
+                        ParallaxAnimatedSceneryCanvas(layers: moving, frameOrigin: frameOrigin, ink: ink)
+                    } else {
+                        AnimatedSceneryCanvas(layers: moving, ink: ink)
                     }
                 } else {
-                    let time = ambient.stillTime
-                    Canvas { context, size in
-                        SceneryPainter.draw(moving, in: frame ?? CGRect(origin: .zero, size: size), context: context, ink: ink, time: time)
-                    }
+                    StillTimeSceneryCanvas(layers: moving, ink: ink, time: ambient.stillTime)
                 }
             }
             if let scrim { scrim.color.resolve(ink).opacity(scrim.opacity) }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    }
+}
+
+private struct StaticSceneryCanvas: View {
+    let layers: [SceneryLayer]
+    let ink: Ink
+
+    var body: some View {
+        Canvas { context, size in
+            SceneryPainter.draw(layers, in: CGRect(origin: .zero, size: size), context: context, ink: ink, time: 0)
+        }
+    }
+}
+
+private struct ParallaxSceneryCanvas: View {
+    let layers: [SceneryLayer]
+    let frameOrigin: CGPoint
+    let ink: Ink
+    let running: Bool
+    @Environment(\.sceneryPointer) private var pointer
+
+    var body: some View {
+        let localPointer = running ? pointer.map { CGPoint(x: $0.x - frameOrigin.x, y: $0.y - frameOrigin.y) } : nil
+        Canvas { context, size in
+            SceneryPainter.draw(layers, in: CGRect(origin: .zero, size: size), context: context, ink: ink, time: 0, pointer: localPointer)
+        }
+    }
+}
+
+private struct AnimatedSceneryCanvas: View {
+    let layers: [SceneryLayer]
+    let ink: Ink
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / max(1, AmbientClock.fps(layers)))) { timeline in
+            Canvas { context, size in
+                SceneryPainter.draw(layers, in: CGRect(origin: .zero, size: size), context: context, ink: ink,
+                                    time: AmbientClock.seconds(timeline.date))
+            }
+        }
+    }
+}
+
+private struct ParallaxAnimatedSceneryCanvas: View {
+    let layers: [SceneryLayer]
+    let frameOrigin: CGPoint
+    let ink: Ink
+    @Environment(\.sceneryPointer) private var pointer
+
+    var body: some View {
+        let localPointer = pointer.map { CGPoint(x: $0.x - frameOrigin.x, y: $0.y - frameOrigin.y) }
+        TimelineView(.animation(minimumInterval: 1 / max(1, AmbientClock.fps(layers)))) { timeline in
+            Canvas { context, size in
+                SceneryPainter.draw(layers, in: CGRect(origin: .zero, size: size), context: context, ink: ink,
+                                    time: AmbientClock.seconds(timeline.date), pointer: localPointer)
+            }
+        }
+    }
+}
+
+private struct StillTimeSceneryCanvas: View {
+    let layers: [SceneryLayer]
+    let ink: Ink
+    let time: Double
+
+    var body: some View {
+        Canvas { context, size in
+            SceneryPainter.draw(layers, in: CGRect(origin: .zero, size: size), context: context, ink: ink, time: time)
+        }
     }
 }
 
@@ -638,7 +741,7 @@ enum SceneryPainter {
                                                    startRadius: moon.radius * 0.8, endRadius: moon.radius * 3))
                 }
                 let disc = CGRect(x: center.x - moon.radius, y: center.y - moon.radius, width: moon.radius * 2, height: moon.radius * 2)
-                var crescent = ctx
+                let crescent = ctx
                 crescent.drawLayer { layer in
                     layer.fill(Path(ellipseIn: disc), with: .color(color))
                     if moon.phase < 1 {

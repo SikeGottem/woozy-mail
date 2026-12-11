@@ -52,7 +52,7 @@ private func replyToMaren(_ model: AppModel) async {
         #expect(spy.count("setFollowUp") == 0)
 
         model.runToastAction(note?.id)
-        #expect(await waitFor { spy.count("setFollowUp") == 1 })
+        #expect(await waitFor { spy.count("setFollowUp") == 1 && model.toast?.action == Verb.undo })
         model.apply(spy.inner.current)
         let reminder = model.followUp(maren)
         #expect(reminder?.due == snapshotNow.addingTimeInterval(3 * 86_400))

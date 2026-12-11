@@ -2,6 +2,7 @@
 import Foundation
 import Observation
 import WoozyMailCore
+import WoozyMailTodo
 import WoozyTodoCore
 
 /// Projects from Woozy Todo as the Tasks screen shows them. A write is drawn the moment it is asked for and sent behind it;
@@ -120,6 +121,8 @@ final class ProjectsModel {
         /// nil when it is in no project.
         var project: ProjectSummary?
         var standing: Standing
+        /// Titles of unfinished steps this task waits on, precomputed once per table/board build.
+        var waitingOnNames: [String] = []
         var id: Int { step.id }
     }
 
@@ -265,6 +268,17 @@ final class ProjectsModel {
     @ObservationIgnored private var counter = 0
     @ObservationIgnored private var startedRead = 0
     @ObservationIgnored private var appliedRead = 0
+    @ObservationIgnored private var lastSnapshotFingerprint: String?
+    @ObservationIgnored private var isAppActive = true
+    @ObservationIgnored private var pollWaiter: Task<Void, Never>?
+    @ObservationIgnored private var wokeForDeactivation = false
+
+    private static let maxConcurrentProjectFetches = 4
+
+    private enum ReloadScope {
+        case full
+        case targeted(projects: Set<Int>, loose: Bool)
+    }
 
     private struct Write {
         var id: Int
@@ -286,8 +300,17 @@ final class ProjectsModel {
 
     /// False when there is no Woozy Todo: the Tasks screen then says so instead of drawing projects.
     var isOn: Bool { source != nil }
+    /// True when backed by the shared SQLite task database, which debounces its read-only export file.
+    var hasDatabaseExport: Bool { source is DatabaseProjects }
     /// False hides every AI button.
     var canPlan: Bool { planner?.isAvailable ?? false }
+
+    /// Flushes any pending debounced read-only export when backed by `DatabaseProjects`.
+    func flushDatabaseExport() async {
+        if let db = source as? DatabaseProjects {
+            await db.flushExport()
+        }
+    }
 
     var projects: [ProjectSummary] { shown.projects }
     var loose: [ProjectStep] { shown.loose }
@@ -316,35 +339,130 @@ final class ProjectsModel {
         startedRead += 1
         let read = startedRead
         do {
+            if let db = source as? DatabaseProjects {
+                let snap = try await db.projectsSnapshot(includeArchived: false)
+                // A slower read that started before one already shown is out of date.
+                guard read > appliedRead else { return }
+                appliedRead = read
+                if lastSnapshotFingerprint == snap.fingerprint, status == .ready {
+                    return
+                }
+                lastSnapshotFingerprint = snap.fingerprint
+                let next = Snapshot(projects: snap.projects, details: snap.details, loose: snap.loose)
+                applyFullRead(next, list: snap.projects)
+                return
+            }
+
             async let listed = source.projects(includeArchived: false)
             async let looseRead = source.looseTasks()
             let list = try await listed
             let looseTasks = try await looseRead
             let ids = list.map(\.id)
-            let fetched = await withTaskGroup(of: (Int, ProjectDetail?).self) { group in
-                for id in ids { group.addTask { (id, try? await source.project(id: id)) } }
-                var all: [Int: ProjectDetail] = [:]
-                for await (id, detail) in group { if let detail { all[id] = detail } }
-                return all
-            }
+            let fetched = await fetchProjectDetails(ids: ids, from: source)
             // A slower read that started before one already shown is out of date.
             guard read > appliedRead else { return }
             appliedRead = read
             var next = Snapshot(projects: list, details: [:], loose: looseTasks)
             for id in ids { next.details[id] = fetched[id] ?? base.details[id] }
-            base = next
-            if status != .ready { status = .ready }
-            redraw()
-            if let selectedProjectID, selectedProjectID > 0, !ids.contains(selectedProjectID) {
-                // Archived, dissolved or gone: show the first project instead.
-                choose(visibleProjects.first?.id ?? list.first?.id)
-            } else if selectedProjectID == nil {
-                choose(visibleProjects.first?.id)
-            }
+            applyFullRead(next, list: list)
         } catch {
             let why = Self.reason(error)
             if status != .unavailable(why) { status = .unavailable(why) }
         }
+    }
+
+    private func applyFullRead(_ next: Snapshot, list: [ProjectSummary]) {
+        let baseChanged = next != base
+        if baseChanged { base = next }
+        if status != .ready { status = .ready }
+        if baseChanged || !writes.isEmpty { redraw() }
+        let ids = list.map(\.id)
+        if let selectedProjectID, selectedProjectID > 0, !ids.contains(selectedProjectID) {
+            // Archived, dissolved or gone: show the first project instead.
+            choose(visibleProjects.first?.id ?? list.first?.id)
+        } else if selectedProjectID == nil {
+            choose(visibleProjects.first?.id)
+        }
+    }
+
+    private func fetchProjectDetails(ids: [Int], from source: ProjectSource) async -> [Int: ProjectDetail] {
+        guard !ids.isEmpty else { return [:] }
+        let limit = min(Self.maxConcurrentProjectFetches, ids.count)
+        return await withTaskGroup(of: (Int, ProjectDetail?).self) { group in
+            var iterator = ids.makeIterator()
+            for _ in 0..<limit {
+                if let id = iterator.next() {
+                    group.addTask { (id, try? await source.project(id: id)) }
+                }
+            }
+            var all: [Int: ProjectDetail] = [:]
+            while let (id, detail) = await group.next() {
+                if let detail { all[id] = detail }
+                if let nextID = iterator.next() {
+                    group.addTask { (nextID, try? await source.project(id: nextID)) }
+                }
+            }
+            return all
+        }
+    }
+
+    /// Reloads after a write: uses a single SQLite snapshot for `DatabaseProjects`, or only the affected projects/loose tasks for generic sources.
+    private func reload(_ scope: ReloadScope) async {
+        guard let source else { return }
+        if source is DatabaseProjects || status != .ready {
+            await refresh()
+            return
+        }
+        guard case .targeted(let rawProjectIDs, let includeLoose) = scope else {
+            await refresh()
+            return
+        }
+        let projectIDs = rawProjectIDs.filter { $0 > 0 }.sorted()
+        guard !projectIDs.isEmpty || includeLoose else {
+            await refresh()
+            return
+        }
+        startedRead += 1
+        let read = startedRead
+        do {
+            async let fetchedDetails = fetchProjectDetails(ids: projectIDs, from: source)
+            let fetchedLoose: [ProjectStep]? = includeLoose ? try await source.looseTasks() : nil
+            let details = await fetchedDetails
+            guard read > appliedRead else { return }
+            appliedRead = read
+            var next = base
+            for id in projectIDs {
+                guard let detail = details[id] else { continue }
+                next.details[id] = detail
+                if let index = next.projects.firstIndex(where: { $0.id == id }) {
+                    next.projects[index] = detail.project
+                } else {
+                    next.projects.append(detail.project)
+                }
+            }
+            if let fetchedLoose { next.loose = fetchedLoose }
+            let baseChanged = next != base
+            if baseChanged { base = next }
+            if baseChanged || !writes.isEmpty { redraw() }
+        } catch {
+            await refresh()
+        }
+    }
+
+    /// Projects whose `external` dependency list references `taskID`, so status/title edits refresh them too.
+    private func projectsReferencing(task taskID: Int) -> Set<Int> {
+        var ids = Set<Int>()
+        for (projectID, detail) in base.details where detail.external.contains(where: { $0.id == taskID }) {
+            ids.insert(projectID)
+        }
+        return ids
+    }
+
+    private func reloadScope(forStep step: ProjectStep, includeReferencing: Bool = false) -> ReloadScope {
+        var projects = Set<Int>()
+        if let projectID = step.projectID, projectID > 0 { projects.insert(projectID) }
+        if includeReferencing { projects.formUnion(projectsReferencing(task: step.id)) }
+        return .targeted(projects: projects, loose: step.projectID == nil)
     }
 
     /// Reads one project's steps again.
@@ -354,17 +472,58 @@ final class ProjectsModel {
         guard let detail = try? await source.project(id: id) else { return }
         // A full read started since will bring this and more.
         guard started == startedRead else { return }
-        base.details[id] = detail
-        if !base.projects.contains(where: { $0.id == id }) { base.projects.append(detail.project) }
+        var next = base
+        next.details[id] = detail
+        if let index = next.projects.firstIndex(where: { $0.id == id }) {
+            next.projects[index] = detail.project
+        } else {
+            next.projects.append(detail.project)
+        }
+        guard next != base else { return }
+        base = next
         redraw()
     }
 
+    /// Tracks app foreground state so polling slows while backgrounded and wakes immediately on return.
+    func setAppActive(_ active: Bool) {
+        guard isAppActive != active else { return }
+        isAppActive = active
+        if active {
+            wokeForDeactivation = false
+            pollWaiter?.cancel()
+        } else if pollWaiter != nil {
+            wokeForDeactivation = true
+            pollWaiter?.cancel()
+        }
+    }
+
+    private func waitForNextPoll(interval: Duration) async {
+        guard !Task.isCancelled else { return }
+        let waiter = Task<Void, Never> {
+            _ = try? await Task.sleep(for: interval)
+        }
+        pollWaiter = waiter
+        await withTaskCancellationHandler {
+            await waiter.value
+        } onCancel: {
+            waiter.cancel()
+        }
+        if pollWaiter == waiter { pollWaiter = nil }
+    }
+
     /// While the app runs: read again every so often, so a change made in Woozy Todo or a chat shows here. Only the live app starts this.
-    func run(every interval: Duration = .seconds(10)) async {
+    func run(every interval: Duration = .seconds(10), backgroundInterval: Duration = .seconds(60)) async {
         guard source != nil else { return }
+        defer { pollWaiter = nil }
         while !Task.isCancelled {
-            await refresh()
-            try? await Task.sleep(for: interval)
+            if wokeForDeactivation {
+                wokeForDeactivation = false
+            } else {
+                await refresh()
+            }
+            guard !Task.isCancelled else { break }
+            let delay = isAppActive ? interval : backgroundInterval
+            await waitForNextPoll(interval: delay)
         }
     }
 
@@ -418,29 +577,36 @@ final class ProjectsModel {
 
     func step(_ id: Int) -> ProjectStep? { shown.step(id) }
 
-    /// Every task's status this screen knows of, including tasks outside a project that something waits on.
-    private var known: [Int: StepStatus] {
-        var all: [Int: StepStatus] = [:]
+    /// Every task's status and title this screen knows of, including tasks outside a project that something waits on.
+    private func taskIndex() -> [Int: (status: StepStatus, title: String)] {
+        var all: [Int: (status: StepStatus, title: String)] = [:]
         for detail in shown.details.values {
-            for outside in detail.external { all[outside.id] = outside.status }
+            for outside in detail.external { all[outside.id] = (outside.status, outside.title) }
         }
         for detail in shown.details.values {
-            for step in detail.steps { all[step.id] = step.status }
+            for step in detail.steps { all[step.id] = (step.status, step.title) }
         }
-        for step in shown.loose { all[step.id] = step.status }
+        for step in shown.loose { all[step.id] = (step.status, step.title) }
         return all
     }
 
     /// Done or skipped: it no longer holds anything up. A task this screen cannot see counts as done, as the tree counts it.
     private static func clears(_ status: StepStatus?) -> Bool { status == nil || status == .done || status == .skipped }
 
-    func standing(_ step: ProjectStep) -> Standing { standing(step, known: known) }
+    func standing(_ step: ProjectStep) -> Standing { Self.standing(step, index: taskIndex()) }
 
-    private func standing(_ step: ProjectStep, known: [Int: StepStatus]) -> Standing {
+    private static func standing(_ step: ProjectStep, index: [Int: (status: StepStatus, title: String)]) -> Standing {
         switch step.status {
         case .done, .skipped: return .done
         case .inProgress: return .doingNow
-        case .todo: return step.after.allSatisfy { Self.clears(known[$0]) } ? .canStart : .waiting
+        case .todo: return step.after.allSatisfy { clears(index[$0]?.status) } ? .canStart : .waiting
+        }
+    }
+
+    private static func waitingOn(_ step: ProjectStep, index: [Int: (status: StepStatus, title: String)]) -> [String] {
+        step.after.compactMap { id in
+            guard let entry = index[id], !clears(entry.status) else { return nil }
+            return entry.title
         }
     }
 
@@ -448,8 +614,7 @@ final class ProjectsModel {
 
     /// What this step waits on that is not done yet, as titles.
     func waitingOn(_ step: ProjectStep) -> [String] {
-        let known = known
-        return step.after.filter { !Self.clears(known[$0]) }.map { title(of: $0) }
+        Self.waitingOn(step, index: taskIndex())
     }
 
     /// Steps in the open project that wait on this one.
@@ -467,24 +632,24 @@ final class ProjectsModel {
 
     // MARK: Table and board
 
-    /// Every task the table's scope takes in, with its project and standing. Skipped tasks are left out.
-    private func rows(scope: TableScope) -> [TaskRow] {
-        let known = known
+    /// Every task the table's scope takes in, with its project, standing and waiting-on titles. Skipped tasks are left out.
+    func rows(scope: TableScope) -> [TaskRow] {
+        let index = taskIndex()
         var rows: [TaskRow] = []
-        let order = shown.projects.map(\.id)
         if scope != .loose {
-            for id in order {
-                if case .project(let only) = scope, only != id { continue }
-                guard let detail = shown.details[id] else { continue }
-                let project = shown.projects.first { $0.id == id } ?? detail.project
+            for project in shown.projects {
+                if case .project(let only) = scope, only != project.id { continue }
+                guard let detail = shown.details[project.id] else { continue }
                 for step in detail.steps.sorted(by: Self.treeOrder) where step.status != .skipped {
-                    rows.append(TaskRow(step: step, project: project, standing: standing(step, known: known)))
+                    rows.append(TaskRow(step: step, project: project, standing: Self.standing(step, index: index),
+                                        waitingOnNames: Self.waitingOn(step, index: index)))
                 }
             }
         }
         if scope == .all || scope == .loose {
             for step in shown.loose.sorted(by: Self.treeOrder) where step.status != .skipped {
-                rows.append(TaskRow(step: step, project: nil, standing: standing(step, known: known)))
+                rows.append(TaskRow(step: step, project: nil, standing: Self.standing(step, index: index),
+                                    waitingOnNames: Self.waitingOn(step, index: index)))
             }
         }
         return rows
@@ -658,7 +823,7 @@ final class ProjectsModel {
     func renameProject(_ id: Int, to name: String) -> Task<Void, Never> {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let source, !name.isEmpty, project(id)?.name != name else { return Task {} }
-        return perform(failed: "Couldn't rename it.", draw: { $0.updateProject(id) { $0.name = name } }, body: { changes in
+        return perform(failed: "Couldn't rename it.", reload: .targeted(projects: [id], loose: false), draw: { $0.updateProject(id) { $0.name = name } }, body: { changes in
             changes.add(try await source.updateProject(id: id, name: name, icon: nil, color: nil, status: nil))
         }, done: { _ in ("Renamed to " + Self.short(name, 40), true) })
     }
@@ -666,7 +831,7 @@ final class ProjectsModel {
     @discardableResult
     func setLook(project id: Int, icon: String?, color: String?) -> Task<Void, Never> {
         guard let source else { return Task {} }
-        return perform(failed: "Couldn't change it.", draw: { shown in
+        return perform(failed: "Couldn't change it.", reload: .targeted(projects: [id], loose: false), draw: { shown in
             shown.updateProject(id) { project in
                 if let icon { project.icon = icon }
                 if let color { project.color = color }
@@ -680,7 +845,8 @@ final class ProjectsModel {
     @discardableResult
     func setStatus(project id: Int, _ status: ProjectStatus) -> Task<Void, Never> {
         guard let source, let name = project(id)?.name, project(id)?.status != status else { return Task {} }
-        return perform(failed: "Couldn't change it.", draw: { $0.updateProject(id) { $0.status = status } }, body: { changes in
+        let scope: ReloadScope = status == .archived ? .full : .targeted(projects: [id], loose: false)
+        return perform(failed: "Couldn't change it.", reload: scope, draw: { $0.updateProject(id) { $0.status = status } }, body: { changes in
             changes.add(try await source.updateProject(id: id, name: nil, icon: nil, color: nil, status: status))
         }, done: { _ in
             let word = switch status {
@@ -721,7 +887,8 @@ final class ProjectsModel {
         let stand = nextStandIn()
         let order = (projectID.flatMap { shown.details[$0]?.steps.map(\.sortOrder).max() } ?? -1) + 1
         let step = ProjectStep(id: stand, title: title, sortOrder: order, after: after, isIdea: idea, projectID: projectID)
-        return perform(failed: "Couldn't add it.", draw: { shown in
+        let scope: ReloadScope = projectID.map { .targeted(projects: [$0], loose: false) } ?? .targeted(projects: [], loose: true)
+        return perform(failed: "Couldn't add it.", reload: scope, draw: { shown in
             shown.put(step)
             if let projectID { shown.updateProject(projectID) { $0.openCount += 1 } }
         }, body: { changes in
@@ -772,10 +939,10 @@ final class ProjectsModel {
     /// that step's branch. One change, one Undo. A drop the rules refuse writes nothing.
     @discardableResult
     func moveStep(_ id: Int, after target: Int?) -> Task<Void, Never> {
-        guard let source, case .move(let add, let remove) = moveVerdict(id, after: target) else { return Task {} }
+        guard let source, let step = step(id), case .move(let add, let remove) = moveVerdict(id, after: target) else { return Task {} }
         let words = target.map { "Moved after " + Self.short(title(of: $0), 44) } ?? "Waits on nothing now"
         if openStepID == id { closeStep() }
-        return perform(failed: "Couldn't move it.", draw: { shown in
+        return perform(failed: "Couldn't move it.", reload: reloadScope(forStep: step), draw: { shown in
             shown.updateStep(id) { $0.after = StepMove.applied($0.after, add: add, remove: remove) }
         }, body: { changes in
             changes.add(try await source.applyPlan(add: add, remove: remove, order: []))
@@ -789,8 +956,12 @@ final class ProjectsModel {
         let from = step.projectID
         let fromName = project(from)?.name
         let toName = project(projectID)?.name
+        var affected = projectsReferencing(task: id)
+        if let from, from > 0 { affected.insert(from) }
+        if let projectID, projectID > 0 { affected.insert(projectID) }
+        let scope = ReloadScope.targeted(projects: affected, loose: from == nil || projectID == nil)
         if openStepID == id { closeStep() }
-        return perform(failed: "Couldn't move it.", draw: { shown in
+        return perform(failed: "Couldn't move it.", reload: scope, draw: { shown in
             guard var moved = shown.take(id) else { return }
             moved.projectID = projectID
             if projectID == nil { moved.isIdea = false }
@@ -815,7 +986,7 @@ final class ProjectsModel {
     func addDependency(task: Int, after: Int) -> Task<Void, Never> {
         guard let source, task != after, let step = step(task), !step.after.contains(after) else { return Task {} }
         let afterTitle = title(of: after)
-        return perform(failed: "Couldn't link them.", draw: { $0.updateStep(task) { $0.after.append(after) } }, body: { changes in
+        return perform(failed: "Couldn't link them.", reload: reloadScope(forStep: step), draw: { $0.updateStep(task) { $0.after.append(after) } }, body: { changes in
             changes.add(try await source.addDependency(task: task, after: after))
         }, done: { _ in ("Now after " + Self.short(afterTitle, 44), true) })
     }
@@ -824,7 +995,7 @@ final class ProjectsModel {
     func removeDependency(task: Int, after: Int) -> Task<Void, Never> {
         guard let source, let step = step(task), step.after.contains(after) else { return Task {} }
         let afterTitle = title(of: after)
-        return perform(failed: "Couldn't unlink them.", draw: { $0.updateStep(task) { $0.after.removeAll { $0 == after } } }, body: { changes in
+        return perform(failed: "Couldn't unlink them.", reload: reloadScope(forStep: step), draw: { $0.updateStep(task) { $0.after.removeAll { $0 == after } } }, body: { changes in
             changes.add(try await source.removeDependency(task: task, after: after))
         }, done: { _ in ("No longer after " + Self.short(afterTitle, 40), true) })
     }
@@ -835,7 +1006,7 @@ final class ProjectsModel {
         guard let source, let step = step(id), step.status != status, status != .skipped else { return Task {} }
         let was = step.status
         if was == .done { return reopen(step, as: status) }
-        return perform(failed: "Couldn't change it.", draw: { shown in
+        return perform(failed: "Couldn't change it.", reload: reloadScope(forStep: step, includeReferencing: true), draw: { shown in
             shown.updateStep(id) { $0.status = status }
             if let owner = step.projectID {
                 shown.updateProject(owner) { project in
@@ -873,7 +1044,7 @@ final class ProjectsModel {
             return Task {}
         }
         let id = step.id
-        return perform(failed: "Couldn't put it back.", draw: { shown in
+        return perform(failed: "Couldn't put it back.", reload: reloadScope(forStep: step, includeReferencing: true), draw: { shown in
             shown.updateStep(id) { $0.status = status }
             if let owner = step.projectID {
                 shown.updateProject(owner) { project in
@@ -893,7 +1064,7 @@ final class ProjectsModel {
     @discardableResult
     func setIdea(_ id: Int, idea: Bool) -> Task<Void, Never> {
         guard let source, let step = step(id), step.isIdea != idea else { return Task {} }
-        return perform(failed: "Couldn't move it.", draw: { $0.updateStep(id) { $0.isIdea = idea } }, body: { changes in
+        return perform(failed: "Couldn't move it.", reload: reloadScope(forStep: step), draw: { $0.updateStep(id) { $0.isIdea = idea } }, body: { changes in
             changes.add(try await source.setIdea(task: id, idea: idea))
         }, done: { _ in (idea ? "Moved to ideas" : "Put on the tree", true) })
     }
@@ -904,7 +1075,7 @@ final class ProjectsModel {
         guard let source, idea != stepID, let it = step(idea), it.isIdea else { return Task {} }
         let stepTitle = title(of: stepID)
         let linked = it.after.contains(stepID)
-        return perform(failed: "Couldn't place it.", draw: { shown in
+        return perform(failed: "Couldn't place it.", reload: reloadScope(forStep: it), draw: { shown in
             shown.updateStep(idea) { step in
                 step.isIdea = false
                 if !linked { step.after.append(stepID) }
@@ -919,7 +1090,7 @@ final class ProjectsModel {
     func rename(task id: Int, to title: String) -> Task<Void, Never> {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let source, !title.isEmpty, let step = step(id), step.title != title else { return Task {} }
-        return perform(failed: "Couldn't rename it.", draw: { $0.updateStep(id) { $0.title = title } }, body: { changes in
+        return perform(failed: "Couldn't rename it.", reload: reloadScope(forStep: step, includeReferencing: true), draw: { $0.updateStep(id) { $0.title = title } }, body: { changes in
             changes.add(try await source.rename(task: id, title: title))
         }, done: { _ in ("Renamed to " + Self.short(title, 40), true) })
     }
@@ -928,7 +1099,7 @@ final class ProjectsModel {
     @discardableResult
     func setDue(task id: Int, day: String?) -> Task<Void, Never> {
         guard let source, let step = step(id), step.dueDate != day else { return Task {} }
-        return perform(failed: "Couldn't change the date.", draw: { shown in
+        return perform(failed: "Couldn't change the date.", reload: reloadScope(forStep: step), draw: { shown in
             shown.updateStep(id) { step in
                 step.dueDate = day
                 if day == nil { step.dueTime = nil }
@@ -963,7 +1134,13 @@ final class ProjectsModel {
     func reorder(_ ids: [Int]) -> Task<Void, Never> {
         let ids = ids.filter { $0 > 0 }
         guard let source, !ids.isEmpty else { return Task {} }
-        return perform(failed: "Couldn't reorder them.", draw: { shown in
+        var affected = Set<Int>()
+        var includesLoose = false
+        for id in ids {
+            if let projectID = step(id)?.projectID, projectID > 0 { affected.insert(projectID) }
+            else { includesLoose = true }
+        }
+        return perform(failed: "Couldn't reorder them.", reload: .targeted(projects: affected, loose: includesLoose), draw: { shown in
             for (index, id) in ids.enumerated() { shown.updateStep(id) { $0.sortOrder = index } }
         }, body: { changes in
             changes.add(try await source.reorder(ids: ids))
@@ -1117,7 +1294,7 @@ final class ProjectsModel {
             .map { ProposedStep(title: $0.title, after: $0.after.filter { ids.contains($0) }) }
         let stand = nextStandIn()
         let projectName = detail.project.name
-        return perform(failed: "Couldn't apply it.", draw: { shown in
+        return perform(failed: "Couldn't apply it.", reload: .targeted(projects: [projectID], loose: false), draw: { shown in
             Self.lay(add: add, remove: remove, order: order, newSteps: newSteps, standIn: stand, onto: &shown.details[projectID])
         }, body: { changes in
             for step in newSteps {
@@ -1189,7 +1366,7 @@ final class ProjectsModel {
     /// Draws a write at once, then sends it. On success the screen is read again and the note offers Undo (when `done` says
     /// so and the engine gave a change id); on failure whatever part went through is undone, the drawing comes back, and the
     /// note says why.
-    private func perform(failed: String, draw: @escaping (inout Snapshot) -> Void,
+    private func perform(failed: String, reload scope: ReloadScope = .full, draw: @escaping (inout Snapshot) -> Void,
                          body: @escaping @MainActor (Changes) async throws -> Void,
                          done: @escaping @MainActor ([String]) -> (String, Bool),
                          failedCleanup: (@MainActor () -> Void)? = nil) -> Task<Void, Never> {
@@ -1202,7 +1379,7 @@ final class ProjectsModel {
             do {
                 try await body(changes)
                 guard let self else { return }
-                await self.refresh()
+                await self.reload(scope)
                 self.finish(id)
                 let (text, undoable) = done(changes.ids)
                 let ids = changes.ids
@@ -1217,7 +1394,7 @@ final class ProjectsModel {
                 guard let self else { return }
                 if let source = self.source, !changes.ids.isEmpty {
                     for change in changes.ids.reversed() { try? await source.undo(changeID: change) }
-                    await self.refresh()
+                    await self.reload(scope)
                 }
                 self.finish(id)
                 failedCleanup?()

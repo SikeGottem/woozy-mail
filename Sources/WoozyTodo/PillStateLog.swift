@@ -25,10 +25,12 @@ final class PillStateLog: @unchecked Sendable {
     let url: URL
     let maxBytes: Int
     private let queue = DispatchQueue(label: "woozy-todo.pill-state-log", qos: .utility)
+    private let writer: AppendLogFile
 
     init(url: URL, maxBytes: Int = PillStateLog.defaultMaxBytes) {
         self.url = url
         self.maxBytes = maxBytes
+        self.writer = AppendLogFile(url: url, maxBytes: maxBytes)
     }
 
     /// Next to state.json, by the same rule: WOOZY_TODO_HOME, a database copy's own home, or ~/.woozy-todo.
@@ -51,31 +53,9 @@ final class PillStateLog: @unchecked Sendable {
         guard JSONSerialization.isValidJSONObject(record),
               var data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
         data.append(0x0A)
-        let url = url
-        let maxBytes = maxBytes
+        let writer = writer
         queue.async {
-            Self.write(data, to: url, maxBytes: maxBytes)
-        }
-    }
-
-    private static func write(_ data: Data, to url: URL, maxBytes: Int) {
-        let manager = FileManager.default
-        do {
-            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let size = (try? manager.attributesOfItem(atPath: url.path))?[.size] as? NSNumber, size.intValue + data.count > maxBytes {
-                let rolled = URL(fileURLWithPath: url.path + ".1")
-                try? manager.removeItem(at: rolled)
-                try manager.moveItem(at: url, to: rolled)
-            }
-            if !manager.fileExists(atPath: url.path) {
-                guard manager.createFile(atPath: url.path, contents: nil) else { return }
-            }
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-        } catch {
-            // The log is for looking back on. It never gets in the way of the pill.
+            writer.write(data)
         }
     }
 
@@ -118,19 +98,98 @@ final class PillStateLog: @unchecked Sendable {
         }
     }
 
-    /// "2026-11-07T21:31:04+11:00".
-    static func localStamp(_ date: Date) -> String {
+    private static let formatterLock = NSLock()
+    private nonisolated(unsafe) static let localFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = TodoDatabase.timeZone
         formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    /// "2026-11-07T21:31:04+11:00".
+    static func localStamp(_ date: Date) -> String {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return localFormatter.string(from: date)
     }
 
     /// "2026-11-07T10:17:00Z".
     static func utcStamp(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return Formatters.iso8601(fractional: false).string(from: date)
+    }
+}
+
+/// Keeps a persistent append `FileHandle` per serial log queue, reopening only on size rotation or if the file was removed or replaced.
+final class AppendLogFile: @unchecked Sendable {
+    let url: URL
+    let maxBytes: Int
+    private var handle: FileHandle?
+    private var currentSize = 0
+    private var currentInode: UInt64?
+
+    init(url: URL, maxBytes: Int) {
+        self.url = url
+        self.maxBytes = maxBytes
+    }
+
+    deinit {
+        try? handle?.close()
+    }
+
+    func write(_ data: Data) {
+        let manager = FileManager.default
+        let path = url.path
+        do {
+            var st = stat()
+            let exists = stat(path, &st) == 0
+            if let handle, let inode = currentInode, exists, st.st_ino == inode {
+                let size = max(currentSize, Int(st.st_size))
+                if size + data.count <= maxBytes {
+                    try handle.write(contentsOf: data)
+                    currentSize = size + data.count
+                    return
+                }
+                closeHandle()
+                try rotate(manager: manager)
+            } else {
+                closeHandle()
+                try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if exists, Int(st.st_size) + data.count > maxBytes {
+                    try rotate(manager: manager)
+                }
+            }
+            if !manager.fileExists(atPath: path) {
+                guard manager.createFile(atPath: path, contents: nil) else { return }
+            }
+            let opened = try FileHandle(forWritingTo: url)
+            let end = try opened.seekToEnd()
+            try opened.write(contentsOf: data)
+            var openedStat = stat()
+            if fstat(opened.fileDescriptor, &openedStat) == 0 {
+                currentInode = openedStat.st_ino
+            } else {
+                currentInode = nil
+            }
+            currentSize = Int(end) + data.count
+            handle = opened
+        } catch {
+            closeHandle()
+            // The log is for looking back on. It never gets in the way of the pill.
+        }
+    }
+
+    private func rotate(manager: FileManager) throws {
+        let rolled = URL(fileURLWithPath: url.path + ".1")
+        try? manager.removeItem(at: rolled)
+        try manager.moveItem(at: url, to: rolled)
+    }
+
+    private func closeHandle() {
+        try? handle?.close()
+        handle = nil
+        currentInode = nil
+        currentSize = 0
     }
 }

@@ -486,7 +486,9 @@ final class Preferences {
     /// Where the choices are kept. Nil keeps them in memory only.
     @ObservationIgnored let defaults: UserDefaults?
     /// The values set, as written; a key not here is at its default.
-    private var kept: [Key: String] = [:]
+    /// Kept `@ObservationIgnored` and tracked per-property via `access(keyPath:)`/`withMutation(keyPath:)`
+    /// so changing one preference only invalidates views observing that specific preference.
+    @ObservationIgnored private var kept: [Key: String] = [:]
     @ObservationIgnored private var listeners: [@MainActor (Key) -> Void] = []
 
     init(defaults: UserDefaults? = nil) {
@@ -501,6 +503,7 @@ final class Preferences {
 
     /// The value for a key: what was set, if it reads as this type (and, for a number, is one of its choices), else the default.
     func value<T: PreferenceValue>(_ key: Key, as type: T.Type = T.self) -> T {
+        trackAccess(key)
         if let written = kept[key], Self.allows(written, for: key), let value = T(preference: written) { return value }
         guard let fallback = T(preference: key.fallback) else { preconditionFailure("\(key.rawValue)'s default doesn't read as \(T.self)") }
         return fallback
@@ -510,13 +513,16 @@ final class Preferences {
     func set<T: PreferenceValue>(_ key: Key, _ value: T) {
         let written = value.preference
         guard kept[key] != written else { return }
-        kept[key] = written
+        trackMutation(key) { kept[key] = written }
         defaults?.set(written, forKey: key.rawValue)
         tell(key)
     }
 
     /// True when a key holds something other than its default.
-    func isChanged(_ key: Key) -> Bool { kept[key].map { $0 != key.fallback && Self.allows($0, for: key) } ?? false }
+    func isChanged(_ key: Key) -> Bool {
+        trackAccess(key)
+        return kept[key].map { $0 != key.fallback && Self.allows($0, for: key) } ?? false
+    }
 
     /// Puts one page's preferences back to their defaults.
     func reset(_ page: SettingsPage) {
@@ -529,11 +535,122 @@ final class Preferences {
 
     private func clear(_ key: Key) {
         defaults?.removeObject(forKey: key.rawValue)
-        guard kept.removeValue(forKey: key) != nil else { return }
+        guard kept[key] != nil else { return }
+        trackMutation(key) { kept.removeValue(forKey: key) }
         tell(key)
     }
 
     private func tell(_ key: Key) { for listener in listeners { listener(key) } }
+
+    private func trackAccess(_ key: Key) {
+        switch key {
+        case .opensOn: access(keyPath: \.opensOn)
+        case .dockBadge: access(keyPath: \.dockBadge)
+        case .clock: access(keyPath: \.clock)
+        case .checksForUpdates: access(keyPath: \.checksForUpdates)
+        case .showsCalendar: access(keyPath: \.showsCalendar)
+        case .showsTasks: access(keyPath: \.showsTasks)
+        case .railProjects: access(keyPath: \.railProjects)
+        case .notifications: access(keyPath: \.notifications)
+        case .quietHours: access(keyPath: \.quietHours)
+        case .quietFrom: access(keyPath: \.quietFrom)
+        case .quietTo: access(keyPath: \.quietTo)
+        case .eventAlerts: access(keyPath: \.eventAlerts)
+        case .eventAlertMinutes: access(keyPath: \.eventAlertMinutes)
+        case .allDayMorning: access(keyPath: \.allDayMorning)
+        case .allDayHour: access(keyPath: \.allDayHour)
+        case .taskReminders: access(keyPath: \.taskReminders)
+        case .undoSendSeconds: access(keyPath: \.undoSendSeconds)
+        case .undoSeconds: access(keyPath: \.undoSeconds)
+        case .afterArchive: access(keyPath: \.afterArchive)
+        case .marksReadOnOpen: access(keyPath: \.marksReadOnOpen)
+        case .replyDefault: access(keyPath: \.replyDefault)
+        case .remoteImages: access(keyPath: \.remoteImages)
+        case .blockTrackers: access(keyPath: \.blockTrackers)
+        case .plainTextFirst: access(keyPath: \.plainTextFirst)
+        case .refreshSeconds: access(keyPath: \.refreshSeconds)
+        case .openingFilter: access(keyPath: \.openingFilter)
+        case .receiptsStartOpen: access(keyPath: \.receiptsStartOpen)
+        case .snoozeMorningHour: access(keyPath: \.snoozeMorningHour)
+        case .snoozeWeekendHour: access(keyPath: \.snoozeWeekendHour)
+        case .snoozeLaterHours: access(keyPath: \.snoozeLaterHours)
+        case .todayBesideMail: access(keyPath: \.todayBesideMail)
+        case .secondLine: access(keyPath: \.secondLine)
+        case .newMailFrom: access(keyPath: \.newMailFrom)
+        case .draftsAhead: access(keyPath: \.draftsAhead)
+        case .draftWriter: access(keyPath: \.draftWriter)
+        case .weekStart: access(keyPath: \.weekStart)
+        case .calendarOpensOn: access(keyPath: \.calendarOpensOn)
+        case .eventLength: access(keyPath: \.eventLength)
+        case .newEventHour: access(keyPath: \.newEventHour)
+        case .dayStartsHour: access(keyPath: \.dayStartsHour)
+        case .showsWeekends: access(keyPath: \.showsWeekends)
+        case .newEventCalendar: access(keyPath: \.newEventCalendar)
+        case .tasksOpenOn: access(keyPath: \.tasksOpenOn)
+        case .treeDirection: access(keyPath: \.treeDirection)
+        case .tableSort: access(keyPath: \.tableSort)
+        case .appearance: access(keyPath: \.appearance)
+        case .font: access(keyPath: \.font)
+        case .textSize: access(keyPath: \.textSize)
+        case .corners: access(keyPath: \.corners)
+        case .increaseContrast: access(keyPath: \.increaseContrast)
+        }
+    }
+
+    private func trackMutation(_ key: Key, _ body: () -> Void) {
+        switch key {
+        case .opensOn: withMutation(keyPath: \.opensOn, body)
+        case .dockBadge: withMutation(keyPath: \.dockBadge, body)
+        case .clock: withMutation(keyPath: \.clock, body)
+        case .checksForUpdates: withMutation(keyPath: \.checksForUpdates, body)
+        case .showsCalendar: withMutation(keyPath: \.showsCalendar, body)
+        case .showsTasks: withMutation(keyPath: \.showsTasks, body)
+        case .railProjects: withMutation(keyPath: \.railProjects, body)
+        case .notifications: withMutation(keyPath: \.notifications, body)
+        case .quietHours: withMutation(keyPath: \.quietHours, body)
+        case .quietFrom: withMutation(keyPath: \.quietFrom, body)
+        case .quietTo: withMutation(keyPath: \.quietTo, body)
+        case .eventAlerts: withMutation(keyPath: \.eventAlerts, body)
+        case .eventAlertMinutes: withMutation(keyPath: \.eventAlertMinutes, body)
+        case .allDayMorning: withMutation(keyPath: \.allDayMorning, body)
+        case .allDayHour: withMutation(keyPath: \.allDayHour, body)
+        case .taskReminders: withMutation(keyPath: \.taskReminders, body)
+        case .undoSendSeconds: withMutation(keyPath: \.undoSendSeconds, body)
+        case .undoSeconds: withMutation(keyPath: \.undoSeconds, body)
+        case .afterArchive: withMutation(keyPath: \.afterArchive, body)
+        case .marksReadOnOpen: withMutation(keyPath: \.marksReadOnOpen, body)
+        case .replyDefault: withMutation(keyPath: \.replyDefault, body)
+        case .remoteImages: withMutation(keyPath: \.remoteImages, body)
+        case .blockTrackers: withMutation(keyPath: \.blockTrackers, body)
+        case .plainTextFirst: withMutation(keyPath: \.plainTextFirst, body)
+        case .refreshSeconds: withMutation(keyPath: \.refreshSeconds, body)
+        case .openingFilter: withMutation(keyPath: \.openingFilter, body)
+        case .receiptsStartOpen: withMutation(keyPath: \.receiptsStartOpen, body)
+        case .snoozeMorningHour: withMutation(keyPath: \.snoozeMorningHour, body)
+        case .snoozeWeekendHour: withMutation(keyPath: \.snoozeWeekendHour, body)
+        case .snoozeLaterHours: withMutation(keyPath: \.snoozeLaterHours, body)
+        case .todayBesideMail: withMutation(keyPath: \.todayBesideMail, body)
+        case .secondLine: withMutation(keyPath: \.secondLine, body)
+        case .newMailFrom: withMutation(keyPath: \.newMailFrom, body)
+        case .draftsAhead: withMutation(keyPath: \.draftsAhead, body)
+        case .draftWriter: withMutation(keyPath: \.draftWriter, body)
+        case .weekStart: withMutation(keyPath: \.weekStart, body)
+        case .calendarOpensOn: withMutation(keyPath: \.calendarOpensOn, body)
+        case .eventLength: withMutation(keyPath: \.eventLength, body)
+        case .newEventHour: withMutation(keyPath: \.newEventHour, body)
+        case .dayStartsHour: withMutation(keyPath: \.dayStartsHour, body)
+        case .showsWeekends: withMutation(keyPath: \.showsWeekends, body)
+        case .newEventCalendar: withMutation(keyPath: \.newEventCalendar, body)
+        case .tasksOpenOn: withMutation(keyPath: \.tasksOpenOn, body)
+        case .treeDirection: withMutation(keyPath: \.treeDirection, body)
+        case .tableSort: withMutation(keyPath: \.tableSort, body)
+        case .appearance: withMutation(keyPath: \.appearance, body)
+        case .font: withMutation(keyPath: \.font, body)
+        case .textSize: withMutation(keyPath: \.textSize, body)
+        case .corners: withMutation(keyPath: \.corners, body)
+        case .increaseContrast: withMutation(keyPath: \.increaseContrast, body)
+        }
+    }
 
     private static func allows(_ written: String, for key: Key) -> Bool {
         guard let numbers = key.numbers else { return true }

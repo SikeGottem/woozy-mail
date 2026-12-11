@@ -6,7 +6,9 @@ struct CommandBar: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
+    @State private var measuredHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
@@ -62,47 +64,56 @@ struct CommandBar: View {
     }
 
     @ViewBuilder private func list(_ items: [AppModel.CommandItem], maxHeight: CGFloat) -> some View {
-        let rows = VStack(alignment: .leading, spacing: 0) {
-            if items.isEmpty {
-                EmptyState(title: "No match")
-                    .padding(.horizontal, Space.m)
-                    .padding(.vertical, Space.m)
-            }
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                // A heading wherever the kind changes: Mail, Actions, Days, Events.
-                if index == 0 || items[index - 1].group != item.group {
-                    SectionHeader(title: item.group.rawValue)
-                        .padding(.leading, Space.m + IconSize.control + 4 + Space.m)
-                        .padding(.top, index == 0 ? -Space.l : -Space.s)
-                }
-                CommandRow(item: item, selected: index == model.commandSelection) {
-                    Task { await model.run(item) }
-                } hover: {
-                    model.commandSelection = index
-                }
-                .id(item.id)
-                .transition(.opacity)
-            }
-        }
-        .padding(Space.s)
-        .animation(Moves.spring(reduce: false), value: items.map(\.id))
         if isSnapshot {
+            let rows = VStack(alignment: .leading, spacing: 0) {
+                rowContents(items)
+            }
+            .padding(Space.s)
             ViewThatFits(in: .vertical) {
                 rows
                 rows.frame(height: maxHeight, alignment: .top).clipped()
             }
         } else {
-            // Short lists hug their rows; long ones scroll inside the cap.
-            ViewThatFits(in: .vertical) {
-                rows
-                ScrollViewReader { proxy in
-                    ScrollView { rows }
-                        .frame(maxHeight: maxHeight)
-                        .onChange(of: model.commandSelection) { _, index in
-                            if items.indices.contains(index) { proxy.scrollTo(items[index].id) }
-                        }
+            // Single LazyVStack inside ScrollViewReader: short lists hug their measured height, long ones scroll inside maxHeight.
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        rowContents(items)
+                    }
+                    .padding(Space.s)
+                    .animation(Moves.spring(reduce: reduceMotion), value: items.map(\.id))
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: measuredHeight > 0 ? min(maxHeight, measuredHeight) : nil)
+                .frame(maxHeight: maxHeight)
+                .onChange(of: model.commandSelection) { _, index in
+                    if items.indices.contains(index) { proxy.scrollTo(items[index].id) }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func rowContents(_ items: [AppModel.CommandItem]) -> some View {
+        if items.isEmpty {
+            EmptyState(title: "No match")
+                .padding(.horizontal, Space.m)
+                .padding(.vertical, Space.m)
+        }
+        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            // A heading wherever the kind changes: Mail, Actions, Days, Events.
+            if index == 0 || items[index - 1].group != item.group {
+                SectionHeader(title: item.group.rawValue)
+                    .padding(.leading, Space.m + IconSize.control + 4 + Space.m)
+                    .padding(.top, index == 0 ? -Space.l : -Space.s)
+            }
+            CommandRow(item: item, selected: index == model.commandSelection) {
+                Task { await model.run(item) }
+            } hover: {
+                if model.commandSelection != index { model.commandSelection = index }
+            }
+            .id(item.id)
+            .transition(.opacity)
         }
     }
 }
