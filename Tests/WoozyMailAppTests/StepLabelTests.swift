@@ -160,7 +160,9 @@ func aLabelledCardsFlowStillKeepsEveryCardApartInBothDirections(axis: FlowAxis) 
     await model.setDue(task: 483, day: nil).value
     #expect(model.step(483)?.dueDate == nil)
     #expect(notes.last?.0 == "No date for Draw the recipe spread")
-    #expect(model.setDue(task: 483, day: nil) != nil, "no change is a quiet no-op")
+    let notesBeforeNoOp = notes.count
+    await model.setDue(task: 483, day: nil).value
+    #expect(notes.count == notesBeforeNoOp, "no change is a quiet no-op")
 }
 
 @MainActor @Test func theDatePickerOpensWithTheStepsCardAndClosesWithIt() async {

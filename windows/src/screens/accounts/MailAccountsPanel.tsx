@@ -1045,7 +1045,14 @@ function AddGmailForm({
       const res = await rpcGmailStartOAuth(bridge, {
         label: oauthLabel.trim() || undefined,
       });
-      if (unmountedRef.current) return;
+      if (unmountedRef.current) {
+        if (res.sessionId) {
+          void rpcGmailOAuthStatus(bridge, { sessionId: res.sessionId, cancel: true }).catch(
+            () => {}
+          );
+        }
+        return;
+      }
 
       if (res.status === 'needsClientConfig') {
         setOauthPhase('needsClientConfig');
@@ -2490,6 +2497,7 @@ export function MailAccountsPanel({
     refreshAccountsList,
     updateAccountMeta,
     removeAccount,
+    pushToast,
   } = useApp();
 
   const [addTab, setAddTab] = useState<AddAccountTab>(initialAddTab);
@@ -2500,6 +2508,27 @@ export function MailAccountsPanel({
   const [removalNote, setRemovalNote] = useState<{ text: string; command: string | null } | null>(
     null
   );
+  const [reconnectingAccountId, setReconnectingAccountId] = useState<string | null>(null);
+  const reconnectSessionRef = useRef<string | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const panelUnmountedRef = useRef(false);
+
+  useEffect(() => {
+    panelUnmountedRef.current = false;
+    return () => {
+      panelUnmountedRef.current = true;
+      if (reconnectTimerRef.current !== null) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      const sid = reconnectSessionRef.current;
+      if (sid) {
+        reconnectSessionRef.current = null;
+        void rpcGmailOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
+      }
+    };
+  }, [bridge]);
 
   useEffect(() => {
     setAddTab(initialAddTab);
@@ -2613,24 +2642,154 @@ export function MailAccountsPanel({
     }
   };
 
+  const cancelReconnectGoogle = useCallback(async (): Promise<void> => {
+    reconnectAttemptRef.current += 1;
+    if (reconnectTimerRef.current !== null) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    const sid = reconnectSessionRef.current;
+    reconnectSessionRef.current = null;
+    setReconnectingAccountId(null);
+    setBusyAccountId(null);
+    if (sid) {
+      await rpcGmailOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
+    }
+  }, [bridge]);
+
   const handleReconnectGoogle = async (account: MailAccount): Promise<void> => {
     setPanelError(null);
+    await cancelReconnectGoogle();
+    const attempt = ++reconnectAttemptRef.current;
     setBusyAccountId(account.id);
+    setReconnectingAccountId(account.id);
     try {
       const start = await rpcGmailStartOAuth(bridge, { loginHint: account.email });
-      const verified = safeGoogleOAuthUrl(start.authUrl);
-      if (verified) openExternalUrl(verified);
-      if (start.sessionId) {
-        const done = await rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId });
-        if (done.status === 'completed') {
-          await refreshAccountsList();
-          await refreshNativeEmails();
+      if (panelUnmountedRef.current || reconnectAttemptRef.current !== attempt) {
+        if (start.sessionId) {
+          void rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(
+            () => {}
+          );
         }
+        return;
       }
+      if (start.status === 'needsClientConfig' || start.status === 'failed' || !start.sessionId) {
+        setBusyAccountId(null);
+        setReconnectingAccountId(null);
+        setPanelError(start.error ?? 'Could not start Google sign-in.');
+        return;
+      }
+      const verified = safeGoogleOAuthUrl(start.authUrl);
+      if (verified) {
+        openExternalUrl(verified);
+      } else if (start.authUrl) {
+        await rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
+        if (!panelUnmountedRef.current && reconnectAttemptRef.current === attempt) {
+          setBusyAccountId(null);
+          setReconnectingAccountId(null);
+          setPanelError('Refused untrusted OAuth URL (only https://accounts.google.com is allowed).');
+        }
+        return;
+      }
+
+      const sessionId = start.sessionId;
+      reconnectSessionRef.current = sessionId;
+      const deadline = Date.now() + 5 * 60_000;
+
+      const pollLoop = (): void => {
+        if (
+          panelUnmountedRef.current ||
+          reconnectAttemptRef.current !== attempt ||
+          reconnectSessionRef.current !== sessionId
+        ) {
+          return;
+        }
+        if (Date.now() > deadline) {
+          reconnectSessionRef.current = null;
+          setBusyAccountId(null);
+          setReconnectingAccountId(null);
+          setPanelError('Google sign-in timed out. Try signing in again.');
+          void rpcGmailOAuthStatus(bridge, { sessionId, cancel: true }).catch(() => {});
+          return;
+        }
+        reconnectTimerRef.current = setTimeout(() => {
+          void (async () => {
+            if (
+              panelUnmountedRef.current ||
+              reconnectAttemptRef.current !== attempt ||
+              reconnectSessionRef.current !== sessionId
+            ) {
+              return;
+            }
+            try {
+              const statusRes = await rpcGmailOAuthStatus(bridge, { sessionId });
+              if (
+                panelUnmountedRef.current ||
+                reconnectAttemptRef.current !== attempt ||
+                reconnectSessionRef.current !== sessionId
+              ) {
+                return;
+              }
+              if (statusRes.status === 'completed') {
+                reconnectSessionRef.current = null;
+                try {
+                  await refreshAccountsList();
+                  await refreshNativeEmails();
+                } catch (refreshErr) {
+                  if (!panelUnmountedRef.current && reconnectAttemptRef.current === attempt) {
+                    const msg =
+                      refreshErr instanceof Error
+                        ? refreshErr.message
+                        : 'Reconnected Google account, but could not refresh accounts.';
+                    setPanelError(msg);
+                    pushToast({ text: msg, tone: 'failed' });
+                  }
+                } finally {
+                  if (!panelUnmountedRef.current && reconnectAttemptRef.current === attempt) {
+                    setBusyAccountId(null);
+                    setReconnectingAccountId(null);
+                  }
+                }
+                return;
+              }
+              if (
+                statusRes.status === 'pending' ||
+                statusRes.status === 'waitingBrowser' ||
+                statusRes.status === 'exchangingToken'
+              ) {
+                pollLoop();
+                return;
+              }
+              reconnectSessionRef.current = null;
+              setBusyAccountId(null);
+              setReconnectingAccountId(null);
+              setPanelError(statusRes.error ?? 'Google sign-in did not complete.');
+            } catch (err) {
+              if (
+                panelUnmountedRef.current ||
+                reconnectAttemptRef.current !== attempt ||
+                reconnectSessionRef.current !== sessionId
+              ) {
+                return;
+              }
+              reconnectSessionRef.current = null;
+              setBusyAccountId(null);
+              setReconnectingAccountId(null);
+              setPanelError(
+                err instanceof Error ? err.message : 'Could not reconnect Google account.'
+              );
+            }
+          })();
+        }, 700);
+      };
+
+      pollLoop();
     } catch (err) {
-      setPanelError(err instanceof Error ? err.message : 'Could not reconnect Google account.');
-    } finally {
-      setBusyAccountId(null);
+      if (!panelUnmountedRef.current && reconnectAttemptRef.current === attempt) {
+        setBusyAccountId(null);
+        setReconnectingAccountId(null);
+        setPanelError(err instanceof Error ? err.message : 'Could not reconnect Google account.');
+      }
     }
   };
 
@@ -2717,9 +2876,23 @@ export function MailAccountsPanel({
         </span>
       )}
 
-      {/* Connected accounts list */}
-      {!compact && effectiveEntries.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column' }}>
+      {/* Connected accounts list (shown in both Settings and compact FTUE Step 2 per FTUE-10) */}
+      {effectiveEntries.length > 0 && (
+        <div
+          data-testid="connected-accounts-list"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            ...(compact
+              ? {
+                  padding: `0 ${SPACE.m}px`,
+                  borderRadius: ink.style.squareShapes ? 0 : 8,
+                  backgroundColor: rgbaToCss(ink.paper),
+                  border: `1px solid ${rgbaToCss(ink.rule)}`,
+                }
+              : {}),
+          }}
+        >
           {effectiveEntries.map((entry, idx) => {
             const authMode = resolveAccountAuthMode(entry, effectiveNativeEmails);
             return (
@@ -2754,6 +2927,26 @@ export function MailAccountsPanel({
               </React.Fragment>
             );
           })}
+          {reconnectingAccountId && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: SPACE.s,
+                paddingBottom: SPACE.s,
+              }}
+            >
+              <span style={{ fontFamily: noteTypo.fontFamily, fontSize: noteTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+                Waiting for Google sign-in in your browser…
+              </span>
+              <TextButton
+                title="Cancel sign-in"
+                tone="quiet"
+                onClick={() => void cancelReconnectGoogle()}
+              />
+            </div>
+          )}
         </div>
       )}
 

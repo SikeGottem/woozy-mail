@@ -108,7 +108,7 @@ private let nadia = "\(SampleMailService.freelance.id)/nadia"
     }
 
     @Test func wakeNowPutsTheRowBackAtOnce() async {
-        let (model, spy, sample) = makeModel()
+        let (model, _, sample) = makeModel()
         let key = nadia
         try? await sample.snooze(threadKey: key, until: snapshotNow.addingTimeInterval(86_400))
         model.apply(sample.current)

@@ -114,4 +114,38 @@ struct ProviderReloadTests {
         }
         #expect(await outlook.count("sendNew") == 1)
     }
+
+    @Test("Zero accounts never records a fake lastSync, and 0 -> 1 clears any stale lastSync before the first fetch")
+    func zeroAccountsLastSyncAndTransitionReset() async throws {
+        let store = tempStore()
+        let clock = TestClock()
+        // 1. Fresh 0-account service: refreshNow must leave lastSync == nil.
+        let empty = service([], store: store, clock: clock)
+        await empty.refreshNow()
+        #expect(await empty.currentSnapshot.lastSync == nil)
+
+        // 2. Sync with 1 account -> lastSync gets set, then removing all accounts (1 -> 0) resets lastSync to nil.
+        let gmail = FakeProvider(personal, [thread("a", [message("a1", thread: "a", at: 1)])])
+        await empty.replaceProviders([gmail])
+        #expect(await empty.currentSnapshot.lastSync == nil, "0 -> 1 transition clears lastSync before a sync runs")
+        await empty.refreshNow()
+        #expect(await empty.currentSnapshot.lastSync == clock.now)
+
+        await empty.replaceProviders([], forgetting: [personal.id])
+        #expect(await empty.currentSnapshot.lastSync == nil, "dropping to 0 accounts clears lastSync")
+        clock.advance(60)
+        await empty.refreshNow()
+        #expect(await empty.currentSnapshot.lastSync == nil, "subsequent 0-account syncPass keeps lastSync nil")
+
+        // 3. Even if stale lastSync was persisted on disk before launching with 0 providers, 0 -> 1 resets it before polling completes.
+        let persisted = try MailStore(url: store)
+        try persisted.saveSyncMeta(SyncMeta(lastSync: clock.now))
+        let relaunched = service([], store: store, clock: clock)
+        #expect(await relaunched.currentSnapshot.lastSync == clock.now)
+        await relaunched.replaceProviders([gmail])
+        #expect(await relaunched.currentSnapshot.lastSync == nil, "0 -> 1 resets stale persisted lastSync before publishing")
+        clock.advance(30)
+        await relaunched.refreshNow()
+        #expect(await relaunched.currentSnapshot.lastSync == clock.now)
+    }
 }

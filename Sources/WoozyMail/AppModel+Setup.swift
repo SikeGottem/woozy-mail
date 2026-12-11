@@ -232,7 +232,7 @@ extension AppModel {
     var isFTUEOpen: Bool { setup != nil && setup?.showsThemes == false }
 
     /// At launch. A saved profile is used as it is. With none, the card opens with what this Mac's account name suggests, so
-    /// the first launch is one look and one click.
+    /// the first launch is one look and one click. Restores any in-progress non-replay FTUE step, visited trail, and voice draft.
     func loadProfile(macUserName: String = NSFullUserName()) {
         guard let profileURL else { return }
         if let saved = VoiceProfile.load(from: profileURL) {
@@ -240,7 +240,55 @@ extension AppModel {
             return
         }
         let guess = VoiceProfile.suggested(fullName: macUserName.trimmingCharacters(in: .whitespacesAndNewlines))
-        setup = SetupState(guess, canCancel: false)
+        var state = SetupState(guess, canCancel: false)
+        if let defaults = stateDefaults {
+            if let rawStep = defaults.object(forKey: "ftue.step") as? Int,
+               let restoredStep = FTUEStep(rawValue: rawStep) {
+                state.ftue.step = restoredStep
+            }
+            if let rawVisited = defaults.array(forKey: "ftue.visited") as? [Int] {
+                let steps = Set(rawVisited.compactMap(FTUEStep.init(rawValue:)))
+                if !steps.isEmpty {
+                    state.ftue.visited = steps.union([state.ftue.step])
+                }
+            } else {
+                state.ftue.visited.insert(state.ftue.step)
+            }
+            if let draftName = defaults.string(forKey: "ftue.draft.fullName") {
+                state.fullName = draftName
+                if let draftCasual = defaults.string(forKey: "ftue.draft.casual") { state.casual = draftCasual }
+                if let draftFormal = defaults.string(forKey: "ftue.draft.formal") { state.formal = draftFormal }
+                if let draftStyle = defaults.string(forKey: "ftue.draft.style") { state.style = draftStyle }
+                state.casualTouched = defaults.bool(forKey: "ftue.draft.casualTouched")
+                state.formalTouched = defaults.bool(forKey: "ftue.draft.formalTouched")
+            }
+        }
+        if state.ftue.step == .accounts { _ = accountsSettingsModel() }
+        setup = state
+    }
+
+    /// Persists in-progress non-replay FTUE navigation and voice draft fields so quitting mid-setup resumes cleanly.
+    func persistFTUEProgress() {
+        guard isFTUEOpen, let setup, !setup.ftue.isReplay, let defaults = stateDefaults else { return }
+        defaults.set(setup.ftue.step.rawValue, forKey: "ftue.step")
+        defaults.set(setup.ftue.visited.map(\.rawValue).sorted(), forKey: "ftue.visited")
+        if setup.isChanged || defaults.object(forKey: "ftue.draft.fullName") != nil {
+            defaults.set(setup.fullName, forKey: "ftue.draft.fullName")
+            defaults.set(setup.casual, forKey: "ftue.draft.casual")
+            defaults.set(setup.formal, forKey: "ftue.draft.formal")
+            defaults.set(setup.style, forKey: "ftue.draft.style")
+            defaults.set(setup.casualTouched, forKey: "ftue.draft.casualTouched")
+            defaults.set(setup.formalTouched, forKey: "ftue.draft.formalTouched")
+        }
+    }
+
+    /// Clears persisted in-progress FTUE keys once setup finishes or is skipped.
+    func clearFTUEProgress() {
+        guard let defaults = stateDefaults else { return }
+        for key in ["ftue.step", "ftue.visited", "ftue.draft.fullName", "ftue.draft.casual",
+                    "ftue.draft.formal", "ftue.draft.style", "ftue.draft.casualTouched", "ftue.draft.formalTouched"] {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     /// Settings, from ⌘, (and the app menu), the rail's gear and the command bar: on the page last on show this session, or on
@@ -265,7 +313,13 @@ extension AppModel {
 
     /// Opens the 7-step FTUE wizard from Step 1, pre-populated with current saved profile & live preferences.
     /// Safe to invoke from Settings (replaces Settings sheet cleanly), Command Bar, or Help menu.
+    /// Never downgrades an active non-cancellable first-launch setup into a cancellable replay.
     func restartFTUE() {
+        if isFTUEOpen && setup?.canCancel == false {
+            setup?.ftue = FTUEState(step: .welcome, isReplay: false)
+            persistFTUEProgress()
+            return
+        }
         _ = accountsSettingsModel()
         let now = profileURL.flatMap { VoiceProfile.load(from: $0) } ?? currentProfile()
         var state = SetupState(now, canCancel: true)
@@ -279,6 +333,7 @@ extension AppModel {
         guard isFTUEOpen else { return }
         if setup?.ftue.step.next == .accounts { _ = accountsSettingsModel() }
         setup?.ftue.advance()
+        persistFTUEProgress()
     }
 
     /// Steps back to the previous step within the open FTUE wizard.
@@ -286,6 +341,7 @@ extension AppModel {
         guard isFTUEOpen else { return }
         if setup?.ftue.step.previous == .accounts { _ = accountsSettingsModel() }
         setup?.ftue.back()
+        persistFTUEProgress()
     }
 
     /// Jumps directly to any step within the open FTUE wizard.
@@ -293,6 +349,34 @@ extension AppModel {
         guard isFTUEOpen else { return }
         if step == .accounts { _ = accountsSettingsModel() }
         setup?.ftue.go(to: step)
+        persistFTUEProgress()
+    }
+
+    /// One-click "Skip setup" on Step 1 of non-replay FTUE: saves the suggested/current profile if valid,
+    /// closes FTUE, and lets the user customize anytime in Settings.
+    func skipFTUE() {
+        guard let setup, !setup.showsThemes, !setup.ftue.isReplay else { return }
+        guard setup.canSave else {
+            self.setup?.ftue.go(to: .voice)
+            persistFTUEProgress()
+            showToast("Add your name and sign-offs so replies sound like you.")
+            return
+        }
+        let profile = setup.profile
+        if let profileURL {
+            do {
+                try profile.save(to: profileURL)
+            } catch {
+                Log.failure("setup", "the name and sign-off were not saved", error)
+                showToast("Couldn't save that: \(error.localizedDescription)")
+                return
+            }
+        }
+        useProfile(profile)
+        stateDefaults?.set(true, forKey: "ftue.completed")
+        clearFTUEProgress()
+        self.setup = nil
+        showToast("Setup skipped — you can customize anytime in Settings.")
     }
 
     /// Applies one of the curated writing tone starter presets to `setup?.style`.
@@ -320,18 +404,19 @@ extension AppModel {
     }
 
     /// Final "Open Woozy Mail" action on Step 7:
-    /// - If first launch (`!isReplay`) and `!setup.canSave`, jumps to `.voice` so the user can fill in their name.
+    /// - If `!setup.canSave` (first launch OR Replay Mode), jumps to `.voice` so the user can fill in their name and sign-offs.
     /// - If `setup.canSave` and (`!setup.ftue.isReplay` || `setup.isChanged`), persists `VoiceProfile` to `profileURL`,
     ///   calls `useProfile(profile)`, closes `setup = nil`, and shows a reassuring toast.
     /// - If `setup.ftue.isReplay` and `!setup.isChanged`, closes `setup = nil` without rewriting profile.json.
     func completeFTUE() {
         guard let setup, !setup.showsThemes else { return }
-        if !setup.ftue.isReplay && !setup.canSave {
+        if !setup.canSave {
             self.setup?.ftue.go(to: .voice)
+            if !setup.ftue.isReplay { persistFTUEProgress() }
             showToast("Add your name and sign-offs so replies sound like you.")
             return
         }
-        if setup.canSave && (!setup.ftue.isReplay || setup.isChanged) {
+        if !setup.ftue.isReplay || setup.isChanged {
             let profile = setup.profile
             if let profileURL {
                 do {
@@ -345,6 +430,7 @@ extension AppModel {
             useProfile(profile)
         }
         stateDefaults?.set(true, forKey: "ftue.completed")
+        if !setup.ftue.isReplay { clearFTUEProgress() }
         self.setup = nil
         showToast(setup.ftue.isReplay ? "Setup updated. You're all set!" : "You're all set! Welcome to Woozy Mail.")
     }
@@ -387,7 +473,12 @@ extension AppModel {
             }
         }
         useProfile(profile)
-        if setup.showsThemes { self.setup?.markSaved() } else { self.setup = nil }
+        if setup.showsThemes {
+            self.setup?.markSaved()
+        } else {
+            clearFTUEProgress()
+            self.setup = nil
+        }
         showToast("Saved. Replies are signed \(SetupState.oneLine(profile.casualSignOff)).")
     }
 

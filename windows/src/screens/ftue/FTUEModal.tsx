@@ -14,15 +14,17 @@ import {
 } from '../settings/SettingsTabs';
 import { KitIcon, type KitIconName } from '../settings/SettingsVisualKit';
 import {
+  applyDemoV14Preferences,
   FTUE_STEP_DESCRIPTORS,
   readV14Preferences,
   rpcAIConnectionsList,
+  rpcAISubscriptionsDetect,
   rpcFTUEComplete,
   rpcFTUEGet,
   rpcFTUEUpdate,
-  updateV14Preferences,
   WRITING_TONE_STARTERS,
   type FTUEStepId,
+  type WritingTonePreset,
   type WritingToneStarter,
 } from '../settings/v14Bridge';
 import { FTUELookStep } from './FTUELookStep';
@@ -86,11 +88,12 @@ export function FTUEModal({
     accounts,
     voiceProfile,
     preferences,
+    updatePreferences,
     saveVoiceProfile,
     pushToast,
   } = useApp();
 
-  const resolveInitialIndex = (): number => {
+  const resolveInitialIndex = useCallback((): number => {
     if (typeof initialStep === 'number') {
       return Math.max(0, Math.min(FTUE_STEPS.length - 1, initialStep));
     }
@@ -99,19 +102,20 @@ export function FTUEModal({
       return idx >= 0 ? idx : 0;
     }
     return 0;
-  };
+  }, [initialStep]);
 
   const [autoOpen, setAutoOpen] = useState(false);
   const isOpen = controlledOpen ?? autoOpen;
 
   const [stepIndex, setStepIndex] = useState<number>(resolveInitialIndex);
-  const [visitedSteps, setVisitedSteps] = useState<number[]>([resolveInitialIndex()]);
+  const [visitedSteps, setVisitedSteps] = useState<number[]>(() => [resolveInitialIndex()]);
   const [skippedSteps, setSkippedSteps] = useState<number[]>([]);
   const [narrowLayout, setNarrowLayout] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [aiSummaryLabel, setAiSummaryLabel] = useState('Plain mail (configure anytime)');
+  const [voiceValidationNotice, setVoiceValidationNotice] = useState<string | null>(null);
 
-  // Local voice form drafts shared across Step 2 & Step 6 summary
+  // Local voice form drafts shared across Step 3 & Step 7 summary
   const [fullName, setFullName] = useState(voiceProfile.fullName);
   const [casualSignOff, setCasualSignOff] = useState(() =>
     signOffToSingleLine(voiceProfile.casualSignOff)
@@ -121,28 +125,61 @@ export function FTUEModal({
   );
   const [casualTouched, setCasualTouched] = useState(false);
   const [formalTouched, setFormalTouched] = useState(false);
-  const [selectedToneId, setSelectedToneId] = useState<WritingToneStarter['id']>(() => {
-    const preset = readV14Preferences(bridge, preferences).writingTonePreset;
-    return preset === 'custom' ? 'warm-concise' : preset;
-  });
+  const [selectedToneId, setSelectedToneId] = useState<WritingTonePreset>(() =>
+    readV14Preferences(bridge, preferences).writingTonePreset
+  );
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const hydratedVoiceForSessionRef = useRef(
+    Boolean(voiceProfile.fullName || voiceProfile.casualSignOff || voiceProfile.formalSignOff)
+  );
+  const voiceDirtyRef = useRef(false);
+  const toneUserSelectedRef = useRef(false);
 
-  // Sync voice defaults if profile loads asynchronously
+  // Reset session state cleanly whenever modal opens (false -> true), including Replay Mode resets (FTUE-02 / FTUE-04).
   useEffect(() => {
-    if (!fullName && voiceProfile.fullName) setFullName(voiceProfile.fullName);
-    if (!casualSignOff && voiceProfile.casualSignOff) {
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (!justOpened) return;
+
+    voiceDirtyRef.current = false;
+    toneUserSelectedRef.current = false;
+    setVoiceValidationNotice(null);
+    setFullName(voiceProfile.fullName);
+    setCasualSignOff(signOffToSingleLine(voiceProfile.casualSignOff));
+    setFormalSignOff(signOffToSingleLine(voiceProfile.formalSignOff));
+    setCasualTouched(false);
+    setFormalTouched(false);
+    setSelectedToneId(readV14Preferences(bridge, preferences).writingTonePreset);
+    hydratedVoiceForSessionRef.current = Boolean(
+      voiceProfile.fullName || voiceProfile.casualSignOff || voiceProfile.formalSignOff
+    );
+
+    if (replay || initialStep !== undefined) {
+      const startIdx = resolveInitialIndex();
+      setStepIndex(startIdx);
+      setVisitedSteps([startIdx]);
+      setSkippedSteps([]);
+    }
+  }, [isOpen, replay, initialStep, resolveInitialIndex, voiceProfile, bridge, preferences]);
+
+  // Hydrate voice defaults once per open session if profile loads asynchronously — NEVER re-runs on local input clear!
+  useEffect(() => {
+    if (!isOpen || hydratedVoiceForSessionRef.current || voiceDirtyRef.current) return;
+    if (voiceProfile.fullName || voiceProfile.casualSignOff || voiceProfile.formalSignOff) {
+      setFullName(voiceProfile.fullName);
       setCasualSignOff(signOffToSingleLine(voiceProfile.casualSignOff));
-    }
-    if (!formalSignOff && voiceProfile.formalSignOff) {
       setFormalSignOff(signOffToSingleLine(voiceProfile.formalSignOff));
+      hydratedVoiceForSessionRef.current = true;
     }
-  }, [voiceProfile, fullName, casualSignOff, formalSignOff]);
+  }, [isOpen, voiceProfile]);
 
   // Query ftue.get on mount / open to hydrate saved step or auto-launch
   useEffect(() => {
+    if (!isOpen && !(controlledOpen === undefined && autoLaunchOnIncomplete)) return;
     let active = true;
     void rpcFTUEGet(bridge)
       .then((state) => {
@@ -152,7 +189,9 @@ export function FTUEModal({
         }
         if (initialStep === undefined && !replay && !state.completed) {
           setStepIndex(state.currentStep);
-          setVisitedSteps([...state.visitedSteps]);
+          setVisitedSteps(
+            state.visitedSteps.length > 0 ? [...state.visitedSteps] : [state.currentStep]
+          );
           setSkippedSteps([...state.skippedSteps]);
         }
       })
@@ -160,14 +199,18 @@ export function FTUEModal({
     return () => {
       active = false;
     };
-  }, [bridge, controlledOpen, autoLaunchOnIncomplete, initialStep, replay]);
+  }, [bridge, isOpen, controlledOpen, autoLaunchOnIncomplete, initialStep, replay]);
 
-  // Refresh AI summary label for Step 6 readiness card
+  // Refresh AI summary label for Step 7 readiness card (includes API/local providers AND CLI subscriptions)
   const refreshAiSummary = useCallback(async () => {
     try {
-      const list = await rpcAIConnectionsList(bridge);
+      const [list, subs] = await Promise.all([
+        rpcAIConnectionsList(bridge),
+        rpcAISubscriptionsDetect(bridge).catch(() => null),
+      ]);
       const enabled = list.connections.filter((c) => c.enabled);
-      if (enabled.length === 0) {
+      const connectedSubs = (subs?.subscriptions ?? []).filter((s) => s.status === 'connected');
+      if (enabled.length === 0 && connectedSubs.length === 0) {
         setAiSummaryLabel('Plain mail (configure anytime)');
         return;
       }
@@ -182,7 +225,12 @@ export function FTUEModal({
       const parts: string[] = [];
       if (scanConn) parts.push(`Scan: ${scanConn.name}`);
       if (writeConn && writeConn.id !== scanConn?.id) parts.push(`Write: ${writeConn.name}`);
-      setAiSummaryLabel(parts.join(' · ') || `${enabled.length} AI provider ready`);
+      if (parts.length === 0 && connectedSubs.length > 0) {
+        parts.push(connectedSubs.map((s) => s.displayName).join(' · '));
+      } else if (!writeConn && connectedSubs.length > 0) {
+        parts.push(`Write: ${connectedSubs[0].displayName}`);
+      }
+      setAiSummaryLabel(parts.join(' · ') || `${enabled.length + connectedSubs.length} AI provider ready`);
     } catch {
       // Keep fallback
     }
@@ -194,16 +242,27 @@ export function FTUEModal({
     }
   }, [isOpen, stepIndex, refreshAiSummary]);
 
-  // Capture & restore focus cleanly
+  // Capture, move initial focus inside dialog, and restore focus cleanly on close (FTUE-07)
   useEffect(() => {
     if (isOpen) {
       previousFocusRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const timer = setTimeout(() => {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        if (dialog.contains(document.activeElement)) return;
+        const firstFocusable = dialog.querySelector<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        (firstFocusable ?? dialog).focus();
+      }, 0);
+      return () => clearTimeout(timer);
     } else if (previousFocusRef.current) {
       const target = previousFocusRef.current;
       previousFocusRef.current = null;
       if (target.isConnected) target.focus();
     }
+    return undefined;
   }, [isOpen]);
 
   // Collapse 224px step rail below 680px via ResizeObserver
@@ -230,14 +289,18 @@ export function FTUEModal({
     const cleanFull = fullName.trim();
     const cleanCasual = normalizeSignOffForSave(casualSignOff);
     const cleanFormal = normalizeSignOffForSave(formalSignOff);
-    const starter =
-      WRITING_TONE_STARTERS.find((t) => t.id === selectedToneId) ?? WRITING_TONE_STARTERS[0];
     if (!cleanFull || !cleanCasual || !cleanFormal) return;
+    // Preserve custom writing style unless the user explicitly clicked a tone starter chip (FTUE-02 / WIN-06).
+    const starter =
+      toneUserSelectedRef.current && selectedToneId !== 'custom'
+        ? WRITING_TONE_STARTERS.find((t) => t.id === selectedToneId)
+        : undefined;
+    const nextStyle = starter ? starter.styleText : voiceProfile.style;
     const changed =
       cleanFull !== voiceProfile.fullName ||
       cleanCasual !== voiceProfile.casualSignOff ||
       cleanFormal !== voiceProfile.formalSignOff ||
-      starter.styleText !== voiceProfile.style;
+      nextStyle !== voiceProfile.style;
     if (changed) {
       const first = cleanFull.split(/\s+/)[0] || cleanFull;
       await saveVoiceProfile({
@@ -246,7 +309,7 @@ export function FTUEModal({
         fullName: cleanFull,
         casualSignOff: cleanCasual,
         formalSignOff: cleanFormal,
-        style: starter.styleText,
+        style: nextStyle,
       });
     }
   }, [fullName, casualSignOff, formalSignOff, selectedToneId, voiceProfile, saveVoiceProfile]);
@@ -266,48 +329,93 @@ export function FTUEModal({
       setVisitedSteps(nextVisited);
       setSkippedSteps(nextSkipped);
 
-      void rpcFTUEUpdate(bridge, {
-        currentStep: clamped,
-        visitedSteps: nextVisited,
-        skippedSteps: nextSkipped,
-      }).catch(() => {});
+      if (!replay) {
+        void rpcFTUEUpdate(bridge, {
+          currentStep: clamped,
+          visitedSteps: nextVisited,
+          skippedSteps: nextSkipped,
+        }).catch(() => {});
+      }
     },
-    [bridge, persistVoiceIfEdited, skippedSteps, stepIndex, visitedSteps]
+    [bridge, persistVoiceIfEdited, replay, skippedSteps, stepIndex, visitedSteps]
   );
 
   const handleClose = useCallback(() => {
-    void rpcFTUEUpdate(bridge, {
-      currentStep: stepIndex,
-      visitedSteps,
-      skippedSteps,
-    }).catch(() => {});
+    if (!replay) {
+      void rpcFTUEUpdate(bridge, {
+        currentStep: stepIndex,
+        visitedSteps,
+        skippedSteps,
+      }).catch(() => {});
+    }
     setAutoOpen(false);
     onClose?.();
-  }, [bridge, onClose, skippedSteps, stepIndex, visitedSteps]);
+  }, [bridge, onClose, replay, skippedSteps, stepIndex, visitedSteps]);
 
   const handleFinish = useCallback(async () => {
     if (finishing) return;
+    const cleanFull = fullName.trim();
+    const cleanCasual = normalizeSignOffForSave(casualSignOff);
+    const cleanFormal = normalizeSignOffForSave(formalSignOff);
+    if (!cleanFull || !cleanCasual || !cleanFormal) {
+      setVoiceValidationNotice(
+        'Add your full name and both sign-offs so Woozy Mail can sign drafts in your voice.'
+      );
+      pushToast({
+        text: 'Add your name and sign-offs before finishing setup.',
+        tone: 'note',
+      });
+      void goToStep(2);
+      return;
+    }
+    setVoiceValidationNotice(null);
     setFinishing(true);
     try {
       await persistVoiceIfEdited().catch(() => {});
-      await rpcFTUEComplete(bridge).catch(() => {});
-      setAutoOpen(false);
-      onComplete?.();
-      onClose?.();
+      if (replay) {
+        pushToast({ text: 'Setup preferences updated.', tone: 'done' });
+        setAutoOpen(false);
+        onComplete?.();
+        onClose?.();
+      } else {
+        if (onComplete) {
+          await onComplete();
+        } else {
+          await rpcFTUEComplete(bridge).catch(() => {});
+        }
+        pushToast({ text: "You're all set — welcome to Woozy Mail.", tone: 'done' });
+        setAutoOpen(false);
+        onClose?.();
+      }
     } finally {
       setFinishing(false);
     }
-  }, [bridge, finishing, onClose, onComplete, persistVoiceIfEdited]);
+  }, [
+    bridge,
+    casualSignOff,
+    finishing,
+    formalSignOff,
+    fullName,
+    goToStep,
+    onClose,
+    onComplete,
+    persistVoiceIfEdited,
+    pushToast,
+    replay,
+  ]);
 
   const handleExploreDemo = useCallback(() => {
     if (!bridge.isDemo) {
       bridge.useDemoMode();
     }
     pushToast({ text: 'Exploring Woozy Mail in Demo Mode — zero real mail touched.', tone: 'note' });
-    void goToStep(stepIndex < 2 ? 2 : Math.min(FTUE_STEPS.length - 1, stepIndex + 1));
-  }, [bridge, goToStep, pushToast, stepIndex]);
+    setAutoOpen(false);
+    onClose?.();
+  }, [bridge, onClose, pushToast]);
 
   const handleFullNameChange = (nextName: string): void => {
+    voiceDirtyRef.current = true;
+    setVoiceValidationNotice(null);
     const prevAutoCasual = defaultCasualSignOffForName(fullName);
     const prevAutoFormal = defaultFormalSignOffForName(fullName);
     setFullName(nextName);
@@ -320,24 +428,69 @@ export function FTUEModal({
   };
 
   const handleSelectTone = (starter: WritingToneStarter): void => {
+    toneUserSelectedRef.current = true;
     setSelectedToneId(starter.id);
-    void updateV14Preferences(bridge, { writingTonePreset: starter.id }).catch(() => {});
+    applyDemoV14Preferences(bridge, { writingTonePreset: starter.id });
+    void updatePreferences({ writingTonePreset: starter.id }).catch(() => {});
   };
 
-  // Keyboard shortcuts: Esc closes safely, Ctrl+Enter advances or finishes on Step 6
+  // Keyboard shortcuts: Tab focus trap, nested-aware Esc, and IME/input-guarded Ctrl+Enter (FTUE-07 / WIN-12)
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.isComposing || event.defaultPrevented) return;
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+
+      if (event.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.tabIndex !== -1 && el.getAttribute('aria-hidden') !== 'true');
+        if (focusables.length === 0) {
+          event.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (!event.shiftKey) {
+          if (!active || !dialogRef.current.contains(active) || active === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        } else if (!active || !dialogRef.current.contains(active) || active === first || active === dialogRef.current) {
+          event.preventDefault();
+          last.focus();
+        }
+        return;
+      }
+
       if (event.key === 'Escape') {
+        const active = document.activeElement as HTMLElement | null;
+        const inNestedOverlay = Boolean(
+          active?.closest('[role="menu"], [role="listbox"], [data-ftue-nested-dismiss="true"]')
+        );
+        if (inNestedOverlay) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         handleClose();
         return;
       }
+
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-        const tag = (document.activeElement as HTMLElement | null)?.tagName;
-        if (tag === 'TEXTAREA') return;
+        const active = document.activeElement as HTMLElement | null;
+        const tag = active?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'SELECT' ||
+          tag === 'TEXTAREA' ||
+          active?.isContentEditable
+        ) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         if (stepIndex === FTUE_STEPS.length - 1) {
@@ -393,6 +546,7 @@ export function FTUEModal({
     >
       <div
         ref={dialogRef}
+        tabIndex={-1}
         data-testid="ftue-modal"
         role="dialog"
         aria-modal="true"
@@ -403,20 +557,23 @@ export function FTUEModal({
           flexDirection: narrowLayout ? 'column' : 'row',
           width: 'min(calc(100vw - 40px), 900px)',
           height: 'min(calc(100vh - 40px), 660px)',
-          minHeight: 420,
+          minHeight: 0,
           backgroundColor: rgbaToCss(ink.paper),
           borderRadius: ink.radius.modal,
           border: `${edgeW}px solid ${rgbaToCss(edgeColor)}`,
           boxShadow: modalShadow,
           overflow: 'hidden',
+          outline: 'none',
         }}
       >
-        {/* Left Interactive Step Rail (224px wide; compact top bar when narrow) */}
+        {/* Left Interactive Step Rail (224px wide; condensed top bar when narrow) */}
         <aside
           aria-label="Setup steps"
           style={{
             width: narrowLayout ? '100%' : 224,
             flexShrink: 0,
+            minHeight: 0,
+            overflowY: narrowLayout ? 'visible' : 'auto',
             display: 'flex',
             flexDirection: 'column',
             backgroundColor:
@@ -429,50 +586,63 @@ export function FTUEModal({
             borderBottom: narrowLayout
               ? `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`
               : undefined,
-            padding: SPACE.l,
-            gap: SPACE.m,
+            padding: narrowLayout ? `${SPACE.s}px ${SPACE.m}px` : SPACE.l,
+            gap: narrowLayout ? SPACE.xs + 2 : SPACE.m,
           }}
         >
           {/* App Wordmark + Whisper-Thin Progress Bar */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
-              <span
-                aria-hidden="true"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  width: 26,
-                  height: 26,
-                  borderRadius: ink.style.squareShapes ? 0 : 6,
-                  backgroundColor: rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.22 : 0.14)),
-                  color: rgbaToCss(ink.accentText),
-                }}
-              >
-                <KitIcon name="mail" size={14} color={rgbaToCss(ink.accentText)} />
-              </span>
-              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span style={{ fontFamily: noteSemi.fontFamily, fontSize: 13.5, fontWeight: 700, color: rgbaToCss(ink.primary) }}>
-                  Woozy Mail
+          <div style={{ display: 'flex', flexDirection: 'column', gap: narrowLayout ? SPACE.xs : SPACE.s }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.s }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: narrowLayout ? 22 : 26,
+                    height: narrowLayout ? 22 : 26,
+                    borderRadius: ink.style.squareShapes ? 0 : 6,
+                    backgroundColor: rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.22 : 0.14)),
+                    color: rgbaToCss(ink.accentText),
+                  }}
+                >
+                  <KitIcon name="mail" size={narrowLayout ? 12 : 14} color={rgbaToCss(ink.accentText)} />
                 </span>
-                <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
-                  {replay ? 'Setup replay' : 'First-time setup'}
-                </span>
+                <div style={{ display: 'flex', flexDirection: narrowLayout ? 'row' : 'column', alignItems: narrowLayout ? 'baseline' : 'flex-start', gap: narrowLayout ? SPACE.xs : 0 }}>
+                  <span style={{ fontFamily: noteSemi.fontFamily, fontSize: narrowLayout ? 12.5 : 13.5, fontWeight: 700, color: rgbaToCss(ink.primary) }}>
+                    Woozy Mail
+                  </span>
+                  <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+                    {replay ? 'Setup replay' : 'First-time setup'}
+                  </span>
+                </div>
               </div>
+              {narrowLayout && (
+                <span
+                  data-testid="ftue-step-counter"
+                  className="woozy-tabular-nums"
+                  style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}
+                >
+                  Step {currentStep.number} of {FTUE_STEPS.length} · {progressPct}%
+                </span>
+              )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span
-                data-testid="ftue-step-counter"
-                className="woozy-tabular-nums"
-                style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}
-              >
-                Step {currentStep.number} of {FTUE_STEPS.length}
-              </span>
-              <span className="woozy-tabular-nums" style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
-                {progressPct}%
-              </span>
-            </div>
+            {!narrowLayout && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span
+                  data-testid="ftue-step-counter"
+                  className="woozy-tabular-nums"
+                  style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}
+                >
+                  Step {currentStep.number} of {FTUE_STEPS.length}
+                </span>
+                <span className="woozy-tabular-nums" style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+                  {progressPct}%
+                </span>
+              </div>
+            )}
 
             <div
               aria-hidden="true"
@@ -519,8 +689,8 @@ export function FTUEModal({
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: SPACE.s,
-                    padding: '7px 9px',
+                    gap: narrowLayout ? 5 : SPACE.s,
+                    padding: narrowLayout ? '4px 8px' : '7px 9px',
                     borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact, 7),
                     border: active
                       ? `1px solid ${rgbaToCss(withAlpha(ink.accent, 0.35))}`
@@ -537,13 +707,13 @@ export function FTUEModal({
                 >
                   <KitIcon
                     name={done ? 'checkCircle' : stepIconName(item.id)}
-                    size={14}
+                    size={narrowLayout ? 12 : 14}
                     color={rgbaToCss(done ? ink.green : active ? ink.accentText : ink.secondary)}
                   />
                   <span
                     style={{
                       fontFamily: smallTypo.fontFamily,
-                      fontSize: smallTypo.fontSizePx,
+                      fontSize: narrowLayout ? 11.5 : smallTypo.fontSizePx,
                       fontWeight: active ? 600 : 500,
                     }}
                   >
@@ -557,7 +727,7 @@ export function FTUEModal({
           {!narrowLayout && (
             <div style={{ borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`, paddingTop: SPACE.s }}>
               <TextButton
-                title={replay ? 'Close' : 'Skip for now'}
+                title={replay ? 'Close' : 'Finish later'}
                 tone="quiet"
                 onClick={handleClose}
               />
@@ -645,12 +815,17 @@ export function FTUEModal({
                 casualSignOff={casualSignOff}
                 formalSignOff={formalSignOff}
                 selectedToneId={selectedToneId}
+                validationNotice={voiceValidationNotice}
                 onFullNameChange={handleFullNameChange}
                 onCasualSignOffChange={(val) => {
+                  voiceDirtyRef.current = true;
+                  setVoiceValidationNotice(null);
                   setCasualTouched(true);
                   setCasualSignOff(val);
                 }}
                 onFormalSignOffChange={(val) => {
+                  voiceDirtyRef.current = true;
+                  setVoiceValidationNotice(null);
                   setFormalTouched(true);
                   setFormalSignOff(val);
                 }}
@@ -665,7 +840,7 @@ export function FTUEModal({
               <FTUEReadyStep
                 accountsCount={accounts.length}
                 aiLabel={aiSummaryLabel}
-                voiceName={fullName || voiceProfile.fullName}
+                voiceName={voiceDirtyRef.current ? fullName.trim() : (fullName || voiceProfile.fullName)}
                 themeName={theme.name}
                 onJumpToStep={(id) => {
                   const idx = FTUE_STEPS.findIndex((s) => s.id === id);
@@ -695,14 +870,14 @@ export function FTUEModal({
                   size="regular"
                   onClick={() => void goToStep(stepIndex - 1)}
                 />
-              ) : (
+              ) : narrowLayout ? (
                 <TextButton
-                  title={replay ? 'Close' : 'Skip tour'}
+                  title={replay ? 'Close' : 'Finish later'}
                   tone="quiet"
                   size="regular"
                   onClick={handleClose}
                 />
-              )}
+              ) : null}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m }}>

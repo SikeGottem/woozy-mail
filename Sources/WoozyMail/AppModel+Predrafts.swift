@@ -89,18 +89,24 @@ extension AppModel {
     /// Starts the writing, unless it is already going. One at a time: the model is one shared thing.
     func schedulePredrafts() {
         guard predrafting, predraftTask == nil, nextToPredraft() != nil else { return }
+        predraftGeneration += 1
+        let generation = predraftGeneration
         predraftTask = Task { [weak self] in
-            await self?.writePredrafts()
-            self?.predraftTask = nil
+            await self?.writePredrafts(generation: generation)
+            guard let self, self.predraftGeneration == generation else { return }
+            self.predraftTask = nil
         }
     }
 
-    func writePredrafts() async {
-        while !Task.isCancelled, let row = nextToPredraft(), let incoming = row.thread.lastIncoming, let first = Self.autoDirection(row) {
+    func writePredrafts(generation: Int? = nil) async {
+        let activeGeneration = generation ?? predraftGeneration
+        while !Task.isCancelled, predraftGeneration == activeGeneration,
+              let row = nextToPredraft(), let incoming = row.thread.lastIncoming, let first = Self.autoDirection(row) {
             predraftingKey = row.id
             let known = calendarFacts(for: row)
             do {
                 let text = try await service.draft(threadKey: row.id, direction: first.direction, facts: known.facts)
+                guard predraftGeneration == activeGeneration else { return }
                 // Written while he was away from it; if he has since opened the pane, typed a reply, turned predrafting off,
                 // discarded/replied to the thread, or marked it handled, drop the background draft.
                 let latestRow = self.row(row.id)
@@ -112,9 +118,10 @@ extension AppModel {
                 }
             } catch {
                 if error is CancellationError || Task.isCancelled {
-                    predraftingKey = nil
+                    if predraftGeneration == activeGeneration { predraftingKey = nil }
                     return
                 }
+                guard predraftGeneration == activeGeneration else { return }
                 // Tried again later, a few times: what failed may be something that passes (the model busy, a login that lapsed).
                 // After that it is left: Reply still drafts it on request, and says why if it cannot.
                 let tries = (predraftFailures[incoming.id]?.tries ?? 0) + 1
@@ -131,7 +138,7 @@ extension AppModel {
                     predraftFailures[incoming.id] = (tries, now.addingTimeInterval(Self.predraftRetry))
                 }
             }
-            predraftingKey = nil
+            if predraftGeneration == activeGeneration { predraftingKey = nil }
         }
     }
 

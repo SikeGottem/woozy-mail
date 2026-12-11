@@ -194,6 +194,7 @@ public actor BridgeServer {
 
     // Runtime state & concurrency guards
     var isReady = false
+    var isShutDown = false
     var isOffline = false
     var scheduledSynced = false
     var inFlightSendAccounts: Set<String> = []
@@ -387,13 +388,16 @@ public actor BridgeServer {
     }
 
     private func bootstrapLiveServices() async {
+        if Task.isCancelled || isShutDown { return }
         let home = config.homeDir
         let env = config.environment
         let gAuth = liveGoogleAuth()
         let gemAuth = liveGoogleGeminiAuth()
         cachedGeminiOAuthEmail.current = await gemAuth.primarySignedInEmail()
+        if Task.isCancelled || isShutDown { return }
 
         let discovered = await discoverLiveAccounts(whenGogFails: [])
+        if Task.isCancelled || isShutDown { return }
         self.knownAccounts = discovered
         let providers = makeLiveProviders(for: discovered, home: home)
 
@@ -437,9 +441,17 @@ public actor BridgeServer {
             Log.failure("store", "mail.db fell back to memory: \(problem)")
         }
 
+        if Task.isCancelled || isShutDown {
+            await live.stop()
+            return
+        }
         self.liveMailService = live
         self.mailService = live
         await live.start()
+        if Task.isCancelled || isShutDown {
+            await live.stop()
+            return
+        }
 
         // Wire live Google Calendar across visible Gmail accounts (native REST API when signed in, gog fallback otherwise).
         self.calendarSource = makeLiveCalendarSource(for: discovered, home: home, googleAuth: gAuth)
@@ -447,11 +459,15 @@ public actor BridgeServer {
         self.isReady = true
         startMailSnapshotWatcher()
         startLiveBackgroundTimers()
+        await emitMailUpdatedNow(reason: "accounts")
+        if Task.isCancelled || isShutDown { return }
+        emitCalendarUpdated(reason: "accounts")
         emitStatusChanged()
     }
 
     /// Gracefully shuts down timers, flushes local persistence, and waits up to 5s for any in-flight sends.
     public func shutdown() async {
+        isShutDown = true
         liveBootstrapTask?.cancel()
         mailWatchTask?.cancel()
         mailDebounceTask?.cancel()
@@ -757,6 +773,18 @@ public actor BridgeServer {
                 "date": .optString(date),
                 "taskId": .optInt(taskId),
                 "content": .string(content),
+            ])
+        )
+    }
+
+    func emitSettingsUpdated(changedKeys: [String] = []) {
+        emitNotification(
+            method: "settings.updated",
+            params: .object([
+                "seq": .int(nextSeq()),
+                "timestamp": .string(BridgeDates.format(Date())),
+                "bundle": settings.getSettings(),
+                "changedKeys": .array(changedKeys.sorted().map(AnyCodable.string)),
             ])
         )
     }

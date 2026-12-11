@@ -241,6 +241,10 @@ final class ScheduledBook {
     /// The every-30-seconds check, in the running app only.
     @ObservationIgnored var clock: Task<Void, Never>?
 
+    deinit {
+        clock?.cancel()
+    }
+
     private func rebuildIndex() {
         let ordered = items.sorted { ($0.sendAt, $0.setAt) < ($1.sendAt, $1.setAt) }
         cachedSorted = ordered

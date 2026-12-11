@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { UpdateCheckResult, WoozyAppCommand } from '../../electron/ipcTypes';
-import { App } from '../App';
+import { App, AppErrorBoundary } from '../App';
 import { BridgeClient } from '../bridge/client';
 import type { SystemHelloResult, WoozyPreloadApi } from '../types/models';
 
@@ -377,5 +377,173 @@ describe('App root shell — Phase 4 v0.14.3 integration', () => {
 
     client.dispose();
     demoClient.dispose();
+  });
+
+  it('shows lastError banner with Retry, crashed bridge recovery banner with Restart Mail Engine, and interactive Demo Mode banner (WIN-03 / WIN-05 / WIN-13)', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+
+    let pushCb: ((ev: { method: string; params?: Record<string, unknown> }) => void) | null = null;
+    let failFirstSnapshot = true;
+    const restartBridgeSpy = vi.fn().mockResolvedValue({
+      state: 'ready',
+      mode: 'live',
+      binaryPath: null,
+      pid: 222,
+      restartCount: 0,
+      updatedAt: new Date().toISOString(),
+    });
+
+    window.woozy = {
+      isElectron: true,
+      platformName: 'win32',
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') return LIVE_HELLO as T;
+        if (method === 'mail.snapshot' && failFirstSnapshot) {
+          failFirstSnapshot = false;
+          throw new Error('Temporary mailbox store lock');
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+      onNotification: (cb) => {
+        pushCb = cb;
+        return () => {
+          pushCb = null;
+        };
+      },
+      platform: {
+        getDesktopWallpaper: vi.fn().mockResolvedValue(null),
+        notify: vi.fn().mockResolvedValue({ shown: true }),
+        openExternal: vi.fn().mockResolvedValue({ ok: true }),
+        pickAttachments: vi.fn().mockResolvedValue([]),
+        pickHomePicture: vi.fn().mockResolvedValue(null),
+        saveAttachment: vi.fn().mockResolvedValue({ ok: true }),
+        saveAllAttachments: vi.fn().mockResolvedValue({ ok: true, savedPaths: [] }),
+        revealInFolder: vi.fn().mockResolvedValue({ ok: true }),
+        openAttachmentSafe: vi.fn().mockResolvedValue({ ok: true }),
+        printPage: vi.fn().mockResolvedValue({ ok: true }),
+        saveAsPdf: vi.fn().mockResolvedValue({ ok: true }),
+        getPlatformInfo: vi.fn().mockResolvedValue({
+          platform: 'win32',
+          arch: 'x64',
+          osRelease: '10.0.22631',
+          electronVersion: '33.2.1',
+          appVersion: '0.14.3',
+          isPackaged: true,
+          isDemoFlag: false,
+          supportsMica: true,
+        }),
+        setLaunchAtLogin: vi.fn().mockResolvedValue({ enabled: false }),
+        getLaunchAtLogin: vi.fn().mockResolvedValue({ enabled: false }),
+        applyWindowMaterial: vi.fn().mockResolvedValue({ applied: true, material: 'mica' }),
+        getBridgeLogs: vi.fn().mockResolvedValue([]),
+        getBridgeStatus: vi.fn().mockResolvedValue({
+          state: 'ready',
+          mode: 'live',
+          binaryPath: null,
+          pid: 111,
+          restartCount: 0,
+          updatedAt: new Date().toISOString(),
+        }),
+        restartBridge: restartBridgeSpy,
+      },
+    };
+
+    const client = new BridgeClient({ preferredMode: 'auto', preload: window.woozy });
+    render(<App client={client} />);
+
+    // 1. Initial bootstrap failure surfaces visible top-level lastError banner with Retry button
+    const errBanner = await screen.findByTestId('app-error-banner');
+    expect(errBanner.textContent).toContain('Temporary mailbox store lock');
+    fireEvent.click(screen.getByTestId('app-error-retry-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('app-error-banner')).toBeNull();
+    });
+
+    // 2. Exhausted bridge crash surfaces visible recovery banner with "Restart Mail Engine"
+    await act(async () => {
+      pushCb?.({
+        method: 'bridge.status',
+        params: {
+          state: 'crashed',
+          mode: 'live',
+          binaryPath: null,
+          pid: null,
+          reason: 'WoozyMailBridge exited unexpectedly (exit code 1).',
+          restartCount: 5,
+          nextRestartMs: null,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    });
+
+    const crashBanner = await screen.findByTestId('bridge-crashed-banner');
+    expect(crashBanner.textContent).toMatch(/Mail engine stopped unexpectedly/i);
+    fireEvent.click(screen.getByTestId('restart-mail-engine-btn'));
+    await waitFor(() => {
+      expect(restartBridgeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate bridge ready again -> crash banner clears
+    await act(async () => {
+      pushCb?.({
+        method: 'bridge.status',
+        params: {
+          state: 'ready',
+          mode: 'live',
+          binaryPath: null,
+          pid: 222,
+          restartCount: 0,
+          nextRestartMs: null,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('bridge-crashed-banner')).toBeNull();
+    });
+
+    // 3. Interactive Demo Mode in Electron shows top Demo Mode banner with Exit Demo Mode wired to reconnectLive()
+    act(() => {
+      client.useDemoMode();
+    });
+    const demoBanner = await screen.findByTestId('demo-mode-banner');
+    expect(demoBanner.textContent).toContain('Demo Mode — exploring sample mail');
+    expect(screen.getByTestId('demo-connect-account-btn')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('demo-exit-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('demo-mode-banner')).toBeNull();
+    });
+
+    client.dispose();
+    demoClient.dispose();
+  });
+
+  it('catches rendering exceptions inside AppErrorBoundary and recovers cleanly on Try again', () => {
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let shouldThrow = true;
+
+    function FlakyView() {
+      if (shouldThrow) {
+        throw new Error('Synthetic view crash');
+      }
+      return <div data-testid="recovered-view">Healthy again</div>;
+    }
+
+    render(
+      <AppErrorBoundary scopeLabel="Test view">
+        <FlakyView />
+      </AppErrorBoundary>
+    );
+
+    const boundary = screen.getByTestId('app-error-boundary');
+    expect(boundary.textContent).toContain('Test view ran into a display problem');
+    expect(boundary.textContent).toContain('Synthetic view crash');
+
+    shouldThrow = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.getByTestId('recovered-view').textContent).toBe('Healthy again');
+    consoleErrSpy.mockRestore();
   });
 });

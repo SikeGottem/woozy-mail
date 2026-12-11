@@ -62,6 +62,7 @@ import {
   VisualToggleRow,
 } from './SettingsVisualKit';
 import {
+  applyDemoV14Preferences,
   BUILT_IN_LABELS,
   checkWindowsUpdates,
   DEFAULT_V14_PREFERENCES,
@@ -172,7 +173,7 @@ function useV14Preferences(): {
   v14Prefs: V14ExtendedPreferences;
   patchV14: (patch: Partial<V14ExtendedPreferences>) => Promise<void>;
 } {
-  const { bridge, preferences } = useApp();
+  const { bridge, preferences, updatePreferences } = useApp();
   const [, setTick] = useState(0);
 
   useEffect(() => {
@@ -193,10 +194,15 @@ function useV14Preferences(): {
 
   const patchV14 = useCallback(
     async (patch: Partial<V14ExtendedPreferences>) => {
-      await updateV14Preferences(bridge, patch);
+      applyDemoV14Preferences(bridge, patch);
+      try {
+        await updatePreferences(patch as Partial<Preferences>);
+      } catch {
+        await updateV14Preferences(bridge, patch).catch(() => {});
+      }
       setTick((t) => t + 1);
     },
-    [bridge]
+    [bridge, updatePreferences]
   );
 
   return { v14Prefs, patchV14 };

@@ -79,7 +79,7 @@ extension Theme {
         // The only effect: one soft ring from the tick, kept inside its own row.
         t.family = .horizon
         t.effects = ThemeEffects(completion: CompletionEffect(kind: .ripple, colors: rippleColors, duration: 0.7, origin: .tick, clip: .row),
-                                 motion: ThemeMotionStyle(.calm, hover: .none, count: .fade))
+                                 motion: ThemeMotionStyle(.calm, hover: HoverResponse.none, count: .fade))
         return t
     }
 

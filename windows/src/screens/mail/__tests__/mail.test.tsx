@@ -7,6 +7,7 @@ import { ThemeProvider } from '../../../theme';
 import {
   MailScreen,
   TasksList,
+  buildAccountStatusBanners,
   buildPrintableEmailHtml,
   checkHardenedLinkSafety,
   computeSnoozePresets,
@@ -18,7 +19,7 @@ import {
   safePdfFilename,
   scanHardenedHtmlLinks,
 } from '../index';
-import type { InboxRow } from '../../../types/models';
+import type { InboxRow, SystemHelloResult, WoozyPreloadApi } from '../../../types/models';
 
 function renderMail(props?: { initialWidth?: number }): ReturnType<typeof render> {
   const client = createBridgeClient({ preferredMode: 'demo' });
@@ -643,5 +644,103 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     fireEvent.click(within(followUpMenu).getByRole('menuitem', { name: /In 3 days/i }));
     const followUpBanner = await screen.findByTestId('active-followup-banner');
     expect(within(followUpBanner).getByRole('button', { name: 'Done waiting' })).toBeTruthy();
+  });
+
+  it('formats account error banners with human-readable labels and keeps the amber no-account banner visible across all filter tabs', async () => {
+    // 1. Unit check for buildAccountStatusBanners helper
+    const withAccountsErr = buildAccountStatusBanners({
+      accountErrors: {
+        accounts: 'No mail account is connected yet.',
+        'work@studio.example': 'Token expired',
+      },
+      accounts: [{ id: 'work@studio.example', label: 'Studio' }],
+      isBootstrapping: false,
+      statusMode: 'live',
+    });
+    expect(withAccountsErr).toEqual([
+      {
+        key: 'accounts',
+        tone: 'amber',
+        text: 'No mail account is connected yet.',
+        actionTitle: 'Add account',
+      },
+      {
+        key: 'work@studio.example',
+        tone: 'red',
+        text: 'Studio: Token expired',
+        actionTitle: 'Accounts',
+      },
+    ]);
+    expect(withAccountsErr[0].text).not.toContain('accounts:');
+
+    // 2. Integration check in live mode with 0 accounts and no accountErrors['accounts']:
+    //    amber no-account banner stays visible across ALL filter tabs (All, Unread, Sent, Archived, etc.)
+    const demoClient = createBridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+    const baseMail = await demoClient.mail.snapshot({ includeArchived: true, includeContacts: true });
+    const baseAcc = await demoClient.accounts.list();
+    const baseStatus = await demoClient.system.status();
+    const liveHello: SystemHelloResult = {
+      bridgeVersion: '0.14.3',
+      protocolVersion: '1.0',
+      mode: 'live',
+      demoScenario: null,
+      platform: 'windows',
+      homeDir: 'C:\\Users\\test\\AppData\\Local\\WoozyMail',
+      todoBackend: 'sqlite',
+      timeZone: 'Australia/Sydney',
+      capabilities: {
+        localAi: false,
+        claudeCli: false,
+        gmailGog: true,
+        outlookGraph: true,
+        imapSmtp: true,
+        progressiveSearch: true,
+      },
+      seq: 1,
+    };
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') return liveHello as T;
+        if (method === 'system.status') {
+          return { ...baseStatus, mode: 'live', ready: true, accountCount: 0, accountErrors: {} } as T;
+        }
+        if (method === 'mail.snapshot') {
+          return { ...baseMail, rows: [], snoozed: [], archived: [], accounts: [], accountErrors: {} } as T;
+        }
+        if (method === 'accounts.list') {
+          return { ...baseAcc, accounts: [] } as T;
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+    };
+
+    const liveClient = createBridgeClient({ preferredMode: 'electron', preload });
+    render(
+      <ThemeProvider initialThemeId="classic" persist={false}>
+        <AppProvider client={liveClient}>
+          <MailScreen initialWidth={1320} />
+        </AppProvider>
+      </ThemeProvider>
+    );
+
+    // Visible on 'All' tab with amber tone, clean message (no "accounts: " prefix), and "Add account" button
+    const banner = await screen.findByTestId('no-account-banner');
+    expect(banner.getAttribute('data-tone')).toBe('amber');
+    expect(banner.textContent).not.toMatch(/accounts:/i);
+    expect(within(banner).getByRole('button', { name: 'Add account' })).toBeTruthy();
+
+    // Remains visible across Unread, Needs you, Sent, Archived, and Scheduled filter tabs
+    for (const tabName of ['Unread', 'Needs you', 'Sent', 'Archived', 'Scheduled']) {
+      fireEvent.click(screen.getByRole('tab', { name: tabName }));
+      const tabBanner = screen.getByTestId('no-account-banner');
+      expect(tabBanner.getAttribute('data-tone')).toBe('amber');
+      expect(within(tabBanner).getByRole('button', { name: 'Add account' })).toBeTruthy();
+    }
+
+    liveClient.dispose();
+    demoClient.dispose();
   });
 });

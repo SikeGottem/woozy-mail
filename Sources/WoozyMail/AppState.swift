@@ -56,6 +56,7 @@ extension AppModel {
     func rememberState() {
         guard let defaults = stateDefaults, !restoring else { return }
         currentState.save(to: defaults)
+        persistFTUEProgress()
     }
 
     /// Puts back what was saved: the filter and the fold (or what Settings' "The list opens on" and "Receipts and newsletters"

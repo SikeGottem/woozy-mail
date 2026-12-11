@@ -445,6 +445,7 @@ export interface AppContextValue {
   status: SyncStatus;
   isBootstrapping: boolean;
   lastError: string | null;
+  retryBootstrap: () => Promise<void>;
 
   // Navigation & Home
   activePlace: AppPlace;
@@ -951,7 +952,11 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const [hello, setHello] = useState<SystemHelloResult | null>(null);
   const [status, setStatus] = useState<SyncStatus>(DEFAULT_SYNC_STATUS);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
+  const [syncingOnReady, setSyncingOnReady] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
+  const bootstrapFnRef = useRef<((opts?: { preserveDrafts?: boolean }) => Promise<void>) | null>(
+    null
+  );
 
   // Navigation & Home
   const [activePlace, setActivePlaceState] = useState<AppPlace>('home');
@@ -1190,7 +1195,15 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   }, []);
 
   // Refs for race-free async callbacks, undo closures, and cross-window sticky sync
+  const bootstrapRunIdRef = useRef(0);
+  const readyPushRunIdRef = useRef<number | null>(null);
+  const readyFetchGenRef = useRef(0);
+  const hasBootstrappedOnceRef = useRef(false);
+  const composeOpenRef = useRef(composeOpen);
+  composeOpenRef.current = composeOpen;
+  const composeDirtyRef = useRef(false);
   const selectThreadSeqRef = useRef(0);
+  const searchSeqRef = useRef(0);
   const openThreadKeyRef = useRef<string | null>(openThreadKey);
   openThreadKeyRef.current = openThreadKey;
   const openThreadDetailRef = useRef<ThreadDetailResponse | null>(openThreadDetail);
@@ -1201,6 +1214,14 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   snoozedRowsRef.current = snoozedRows;
   const archivedRowsRef = useRef<InboxRow[]>(archivedRows);
   archivedRowsRef.current = archivedRows;
+  const scheduledSendsRef = useRef<ScheduledSend[]>(scheduledSends);
+  scheduledSendsRef.current = scheduledSends;
+  const calendarEventsRef = useRef<CalendarEvent[]>(calendarEvents);
+  calendarEventsRef.current = calendarEvents;
+  const todayTasksRef = useRef<TodoTask[]>(todayTasks);
+  todayTasksRef.current = todayTasks;
+  const allTasksRef = useRef<TodoTask[]>(allTasks);
+  allTasksRef.current = allTasks;
   const parkedDraftsRef = useRef<Record<string, ParkedDraft>>(parkedDrafts);
   parkedDraftsRef.current = parkedDrafts;
   const stickyNoteRef = useRef<StickyNote | null>(stickyNote);
@@ -1283,7 +1304,10 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   useEffect(() => {
     let active = true;
-    let bootstrapRunId = 0;
+    let prevStatusReady = false;
+    let lastKnownMode: BridgeConnectionMode = client.mode;
+    let lastKnownPid: number | null = client.bridgePid ?? client.bridgeStatus?.pid ?? null;
+    let sawBridgeDisconnect = false;
 
     const applySettingsBundle = (settingsRes: {
       preferences: Preferences;
@@ -1376,15 +1400,50 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       }
     };
 
-    const bootstrap = async (): Promise<void> => {
-      const runId = ++bootstrapRunId;
+    const resetTransportViewState = (): void => {
+      // Invalidate outstanding thread/search/ready fetches and clear transport-specific view state
+      // when switching between Live and Demo modes so real messages never bleed into Demo Mode.
+      selectThreadSeqRef.current += 1;
+      searchSeqRef.current += 1;
+      readyFetchGenRef.current += 1;
+      hasBootstrappedOnceRef.current = false;
+      composeDirtyRef.current = false;
+      openThreadKeyRef.current = null;
+      openThreadDetailRef.current = null;
+      setOpenThreadKey(null);
+      setOpenThreadDetail(null);
+      setLoadingThread(false);
+      setSelectedMailKey(null);
+      setRemoteSearchRows(null);
+      setIsSearchingRemote(false);
+      setReplyDraft(null);
+      setActiveReadingPane('none');
+      setDonePromptThreadKey(null);
+      setComposeOpen(false);
+      setSyncingOnReady(false);
+    };
+
+    const bootstrap = async (opts?: { preserveDrafts?: boolean }): Promise<void> => {
+      const runId = ++bootstrapRunIdRef.current;
+      readyFetchGenRef.current += 1;
+      setSyncingOnReady(false);
+      setIsBootstrapping(true);
+      setLastError(null);
+      const shouldPreserveDrafts =
+        Boolean(opts?.preserveDrafts) || hasBootstrappedOnceRef.current;
       try {
         const helloRes = await client.connect();
-        if (!active || runId !== bootstrapRunId) return;
+        if (!active || runId !== bootstrapRunIdRef.current) return;
         setHello(helloRes);
         setBridgeMode(client.mode);
         setBridgeConnectionState(client.connectionState);
         setBridgeStatus(client.bridgeStatus);
+        lastKnownMode = client.mode;
+        if (client.bridgePid !== null) {
+          lastKnownPid = client.bridgePid;
+        } else if (client.bridgeStatus?.pid != null) {
+          lastKnownPid = client.bridgeStatus.pid;
+        }
 
         if (isTodoBarScope) {
           // Floating To-Do Bar only bootstraps tasks, projects, sticky note, and settings (UX-019).
@@ -1395,8 +1454,15 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             client.tasks.stickyGet(),
             client.settings.get(),
           ]);
-          if (!active || runId !== bootstrapRunId) return;
-          setStatus(syncRes);
+          if (!active || runId !== bootstrapRunIdRef.current) return;
+          const supersededByReadyPush =
+            readyPushRunIdRef.current === runId && !syncRes.ready;
+          if (supersededByReadyPush) {
+            prevStatusReady = true;
+          } else {
+            prevStatusReady = Boolean(syncRes.ready);
+            setStatus(syncRes);
+          }
           setTodayTasks(tasksSnap.today);
           setAllTasks(tasksSnap.all);
           applyProjectsSnapshot(projectsSnap);
@@ -1459,35 +1525,55 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             : Promise.resolve(null),
         ]);
 
-        if (!active || runId !== bootstrapRunId) return;
-        setStatus(syncRes);
-        applyMailSnapshot(mailSnap);
+        if (!active || runId !== bootstrapRunIdRef.current) return;
+        const supersededByReadyPush =
+          readyPushRunIdRef.current === runId && !syncRes.ready;
+        if (supersededByReadyPush) {
+          prevStatusReady = true;
+        } else {
+          prevStatusReady = Boolean(syncRes.ready);
+          setStatus(syncRes);
+          applyMailSnapshot(mailSnap);
+        }
         setScheduledSends(scheduledRes.items);
         const initialReplies = draftsRes.drafts.replies ?? {};
-        parkedDraftsRef.current = initialReplies;
-        setParkedDrafts(initialReplies);
-        if (draftsRes.drafts.newEmail) {
-          setComposeDraft(draftsRes.drafts.newEmail);
-        } else if (mailSnap.accounts[0]) {
-          setComposeDraft(emptyComposeDraft(mailSnap.accounts[0].id));
+        if (shouldPreserveDrafts && Object.keys(parkedDraftsRef.current).length > 0) {
+          const mergedReplies = { ...initialReplies, ...parkedDraftsRef.current };
+          parkedDraftsRef.current = mergedReplies;
+          setParkedDrafts(mergedReplies);
+        } else {
+          parkedDraftsRef.current = initialReplies;
+          setParkedDrafts(initialReplies);
         }
+        const preserveCompose =
+          shouldPreserveDrafts || composeOpenRef.current || composeDirtyRef.current;
+        if (!preserveCompose) {
+          if (draftsRes.drafts.newEmail) {
+            setComposeDraft(draftsRes.drafts.newEmail);
+          } else if (!supersededByReadyPush && mailSnap.accounts[0]) {
+            setComposeDraft(emptyComposeDraft(mailSnap.accounts[0].id));
+          }
+        }
+        hasBootstrappedOnceRef.current = true;
 
-        setCalendars(calSnap.calendars);
-        setCalendarEvents(calSnap.events);
-        setHiddenCalendarIds(calSnap.hiddenCalendarIds);
-        if (
-          !hasCustomCalendarSetsRef.current &&
-          helloRes.mode === 'live' &&
-          bridgeCalSetsRes &&
-          Array.isArray(bridgeCalSetsRes.sets) &&
-          bridgeCalSetsRes.sets.length > 0 &&
-          bridgeCalSetsRes.sets.some((cs) =>
-            cs.shownIds.some((id) => calSnap.calendars.some((c) => c.id === id))
-          )
-        ) {
-          setCalendarSets(bridgeCalSetsRes.sets);
-        } else if (!hasCustomCalendarSetsRef.current && calSnap.calendars.length > 0) {
-          setCalendarSets(deriveDefaultCalendarSets(calSnap.calendars));
+        if (!supersededByReadyPush) {
+          setCalendars(calSnap.calendars);
+          setCalendarEvents(calSnap.events);
+          setHiddenCalendarIds(calSnap.hiddenCalendarIds);
+          if (
+            !hasCustomCalendarSetsRef.current &&
+            helloRes.mode === 'live' &&
+            bridgeCalSetsRes &&
+            Array.isArray(bridgeCalSetsRes.sets) &&
+            bridgeCalSetsRes.sets.length > 0 &&
+            bridgeCalSetsRes.sets.some((cs) =>
+              cs.shownIds.some((id) => calSnap.calendars.some((c) => c.id === id))
+            )
+          ) {
+            setCalendarSets(bridgeCalSetsRes.sets);
+          } else if (!hasCustomCalendarSetsRef.current && calSnap.calendars.length > 0) {
+            setCalendarSets(deriveDefaultCalendarSets(calSnap.calendars));
+          }
         }
 
         setTodayTasks(tasksSnap.today);
@@ -1503,7 +1589,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         if (Array.isArray(profileRes.voiceSamples)) {
           setVoiceSamples(profileRes.voiceSamples);
         }
-        setAccountsMeta(accountsRes);
+        if (!supersededByReadyPush) {
+          setAccountsMeta(accountsRes);
+        }
 
         if (aiListRes) {
           setAiConnections(aiListRes.connections);
@@ -1560,26 +1648,60 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           }
         }
       } catch (err) {
-        if (!active || runId !== bootstrapRunId) return;
+        if (!active || runId !== bootstrapRunIdRef.current) return;
         setLastError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (active && runId === bootstrapRunId) setIsBootstrapping(false);
+        if (active && runId === bootstrapRunIdRef.current) setIsBootstrapping(false);
       }
     };
 
+    bootstrapFnRef.current = bootstrap;
     void bootstrap();
 
-    // Track live bridge mode/status and re-bootstrap if Electron bridge upgrades after startup race (Issue #7).
-    let lastKnownMode: BridgeConnectionMode = client.mode;
+    // Track live bridge mode/status/PID and re-bootstrap on ANY mode transition or crash recovery.
     const unsubConn = client.onConnectionChange((snap) => {
       if (!active) return;
+      const modeChanged = lastKnownMode !== snap.mode;
       const upgradedToElectron = lastKnownMode === 'demo' && snap.mode === 'electron';
       lastKnownMode = snap.mode;
       setBridgeMode(snap.mode);
       setBridgeConnectionState(snap.state);
       setBridgeStatus(snap.bridgeStatus);
-      if (upgradedToElectron) {
-        void bootstrap();
+
+      if (
+        snap.state === 'reconnecting' ||
+        snap.state === 'crashed' ||
+        snap.bridgeStatus?.state === 'crashed'
+      ) {
+        sawBridgeDisconnect = true;
+      }
+
+      if (modeChanged) {
+        if (upgradedToElectron) {
+          ftueAutoCheckedRef.current = false;
+        }
+        sawBridgeDisconnect = false;
+        prevStatusReady = false;
+        resetTransportViewState();
+        setIsBootstrapping(true);
+        void bootstrap({ preserveDrafts: false });
+        return;
+      }
+
+      if (snap.mode === 'electron' && snap.bridgeStatus?.state === 'ready') {
+        const nextPid = snap.bridgePid ?? snap.bridgeStatus.pid ?? null;
+        const pidChanged =
+          nextPid !== null && lastKnownPid !== null && nextPid !== lastKnownPid;
+        if (nextPid !== null) {
+          lastKnownPid = nextPid;
+        }
+        if (pidChanged || sawBridgeDisconnect) {
+          sawBridgeDisconnect = false;
+          prevStatusReady = false;
+          readyFetchGenRef.current += 1;
+          setSyncingOnReady(false);
+          void bootstrap({ preserveDrafts: true });
+        }
       }
     });
 
@@ -1725,6 +1847,13 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     });
 
     const unsubStatus = client.on('status.changed', (ev) => {
+      const becameReady = !prevStatusReady && Boolean(ev.status.ready);
+      prevStatusReady = Boolean(ev.status.ready);
+      if (ev.status.ready) {
+        readyPushRunIdRef.current = bootstrapRunIdRef.current;
+      } else if (readyPushRunIdRef.current === bootstrapRunIdRef.current) {
+        readyPushRunIdRef.current = null;
+      }
       setStatus(ev.status);
       setEngineStatus(ev.status.engine);
       if (ev.status.aiHealthAlert !== undefined) {
@@ -1739,6 +1868,45 @@ export const AppProvider: React.FC<AppProviderProps> = ({
                 : 0,
           engine: ev.status.engine,
         }));
+      }
+      if (becameReady && !isTodoBarScope) {
+        const fetchGen = ++readyFetchGenRef.current;
+        const expectedRunId = bootstrapRunIdRef.current;
+        setSyncingOnReady(true);
+        void Promise.all([
+          client.mail.snapshot({ includeArchived: true, includeContacts: true }).catch(() => null),
+          client.accounts.list().catch(() => null),
+          client.calendar.snapshot().catch(() => null),
+        ])
+          .then(([mailSnap, accRes, calSnap]) => {
+            if (
+              !active ||
+              fetchGen !== readyFetchGenRef.current ||
+              expectedRunId !== bootstrapRunIdRef.current
+            ) {
+              return;
+            }
+            if (mailSnap) applyMailSnapshot(mailSnap);
+            if (accRes) {
+              setAccountsMeta(accRes);
+              const visibleFromMeta = accRes.accounts
+                .filter((a) => !a.hidden)
+                .map((a) => a.account);
+              if (visibleFromMeta.length > 0 || !mailSnap) {
+                setAccounts(visibleFromMeta);
+              }
+            }
+            if (calSnap) {
+              setCalendars(calSnap.calendars);
+              setCalendarEvents(calSnap.events);
+              setHiddenCalendarIds(calSnap.hiddenCalendarIds);
+            }
+          })
+          .finally(() => {
+            if (active && fetchGen === readyFetchGenRef.current) {
+              setSyncingOnReady(false);
+            }
+          });
       }
     });
 
@@ -1881,6 +2049,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
     return () => {
       active = false;
+      if (bootstrapFnRef.current === bootstrap) {
+        bootstrapFnRef.current = null;
+      }
       unsubConn();
       unsubMail();
       unsubCal();
@@ -1911,14 +2082,21 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const ftueCompleted = ftueState?.completed ?? preferences.ftueCompleted ?? false;
   useEffect(() => {
     if (ftueAutoCheckedRef.current || isBootstrapping || isTodoBarScope) return;
-    ftueAutoCheckedRef.current = true;
     const isDemoRun =
       bridgeMode === 'demo' ||
       hello?.mode === 'demo' ||
       status.mode === 'demo' ||
       isDemoPlatformFlag;
-    if (isDemoRun) return;
-    if (!ftueCompleted && accounts.length === 0) {
+    if (isDemoRun) {
+      ftueAutoCheckedRef.current = true;
+      return;
+    }
+    // Wait for live Electron Swift bridge bootstrapLiveServices() before locking in FTUE auto-open decision.
+    if (bridgeMode === 'electron' && (!status.ready || syncingOnReady)) {
+      return;
+    }
+    ftueAutoCheckedRef.current = true;
+    if (!ftueCompleted && accounts.length === 0 && (status.accountCount ?? 0) === 0) {
       setFtueReplay(false);
       setFtueOpen(true);
     }
@@ -1928,6 +2106,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     bridgeMode,
     hello?.mode,
     status.mode,
+    status.ready,
+    status.accountCount,
+    syncingOnReady,
     isDemoPlatformFlag,
     ftueCompleted,
     accounts.length,
@@ -1972,15 +2153,29 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   // Honor preferences.refreshSeconds for read-only background mail polling & AI health refresh in Main Window (UX-006 #5).
   useEffect(() => {
     if (isTodoBarScope || isBootstrapping || isVitestEnv()) return;
+    let alive = true;
+    let inFlight = false;
     const secs = Math.max(30, Number(preferences.refreshSeconds) || 30);
     const id = setInterval(() => {
-      void client.mail.refresh().catch(() => {});
-      void client.ai.health
-        .get()
-        .then((healthRes) => setAiHealth(healthRes))
-        .catch(() => {});
+      if (!alive || inFlight) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      inFlight = true;
+      void Promise.all([
+        client.mail.refresh().catch(() => {}),
+        client.ai.health
+          .get()
+          .then((healthRes) => {
+            if (alive) setAiHealth(healthRes);
+          })
+          .catch(() => {}),
+      ]).finally(() => {
+        inFlight = false;
+      });
     }, secs * 1000);
-    return () => clearInterval(id);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
   }, [client, isTodoBarScope, isBootstrapping, preferences.refreshSeconds]);
 
   // MARK: - Derived Selectors
@@ -2252,16 +2447,19 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const loadRemoteImagesForThread = useCallback(
     async (threadKey: string): Promise<void> => {
       setRemoteImagesLoadedByThread((prev) => ({ ...prev, [threadKey]: true }));
-      if (openThreadKey === threadKey) {
+      if (openThreadKeyRef.current === threadKey) {
+        const seq = ++selectThreadSeqRef.current;
         const detail = await client.mail.thread(threadKey, {
           loadRemoteImages: true,
-          blockTrackers: preferences.blockTrackers,
+          blockTrackers: preferencesRef.current.blockTrackers,
           readBriefIfMissing: false,
         });
-        setOpenThreadDetail(detail);
+        if (seq === selectThreadSeqRef.current && openThreadKeyRef.current === threadKey) {
+          setOpenThreadDetail(detail);
+        }
       }
     },
-    [client, openThreadKey, preferences.blockTrackers]
+    [client]
   );
 
   const togglePlainTextForThread = useCallback((threadKey: string) => {
@@ -2292,28 +2490,36 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   const searchAllMail = useCallback(
     async (explicitQuery?: string) => {
+      const seq = ++searchSeqRef.current;
       const q = (explicitQuery ?? searchQuery).trim();
       if (!q) {
         setRemoteSearchRows(null);
+        setIsSearchingRemote(false);
         return;
       }
       setIsSearchingRemote(true);
       try {
         const res = await client.mail.search(q, { limit: 40 });
+        if (seq !== searchSeqRef.current) return;
         setRemoteSearchRows(res.rows);
       } catch (err) {
+        if (seq !== searchSeqRef.current) return;
         pushToast({
           text: err instanceof Error ? err.message : 'Search failed.',
           tone: 'failed',
         });
       } finally {
-        setIsSearchingRemote(false);
+        if (seq === searchSeqRef.current) {
+          setIsSearchingRemote(false);
+        }
       }
     },
     [client, searchQuery, pushToast]
   );
 
   const clearRemoteSearch = useCallback(() => {
+    searchSeqRef.current += 1;
+    setIsSearchingRemote(false);
     setRemoteSearchRows(null);
   }, []);
 
@@ -2440,7 +2646,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   const markThreadRead = useCallback(
     async (threadKey: string) => {
-      const prev = mailRows;
+      const prevRow = mailRowsRef.current.find((r) => r.id === threadKey);
+      const prevUnread = prevRow?.thread.isUnread;
       setMailRows((rows) =>
         rows.map((r) =>
           r.id === threadKey ? { ...r, thread: { ...r.thread, isUnread: false } } : r
@@ -2449,16 +2656,23 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       try {
         await client.mail.markRead(threadKey);
       } catch (err) {
-        setMailRows(prev);
+        if (prevUnread !== undefined) {
+          setMailRows((rows) =>
+            rows.map((r) =>
+              r.id === threadKey ? { ...r, thread: { ...r.thread, isUnread: prevUnread } } : r
+            )
+          );
+        }
         pushToast({ text: err instanceof Error ? err.message : 'Failed to mark read.', tone: 'failed' });
       }
     },
-    [client, mailRows, pushToast]
+    [client, pushToast]
   );
 
   const markThreadUnread = useCallback(
     async (threadKey: string) => {
-      const prev = mailRows;
+      const prevRow = mailRowsRef.current.find((r) => r.id === threadKey);
+      const prevUnread = prevRow?.thread.isUnread;
       setMailRows((rows) =>
         rows.map((r) =>
           r.id === threadKey ? { ...r, thread: { ...r.thread, isUnread: true } } : r
@@ -2467,11 +2681,17 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       try {
         await client.mail.markUnread(threadKey);
       } catch (err) {
-        setMailRows(prev);
+        if (prevUnread !== undefined) {
+          setMailRows((rows) =>
+            rows.map((r) =>
+              r.id === threadKey ? { ...r, thread: { ...r.thread, isUnread: prevUnread } } : r
+            )
+          );
+        }
         pushToast({ text: err instanceof Error ? err.message : 'Failed to mark unread.', tone: 'failed' });
       }
     },
-    [client, mailRows, pushToast]
+    [client, pushToast]
   );
 
   const toggleStarred = useCallback(
@@ -2847,30 +3067,36 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       opts?: { tone?: string; writerOverride?: WriterOverride }
     ) => {
       if (!replyDraft || !replyDraft.text.trim()) return;
-      setReplyDraft((prev) => (prev ? { ...prev, adjusting: true } : prev));
+      const draftThreadKey = replyDraft.threadKey;
+      const sourceText = replyDraft.text;
+      setReplyDraft((prev) =>
+        prev && prev.threadKey === draftThreadKey ? { ...prev, adjusting: true } : prev
+      );
       try {
         let nextText: string;
         try {
           const rewritten = await client.writing.rewrite({
-            text: replyDraft.text,
+            text: sourceText,
             instruction,
             tone: opts?.tone ?? preferencesRef.current.writingTonePreset,
-            threadKey: replyDraft.threadKey,
+            threadKey: draftThreadKey,
             writerOverride: opts?.writerOverride ?? activeWriterOverrideRef.current ?? undefined,
           });
           nextText = rewritten.text || rewritten.draft;
         } catch (err) {
           if (!isMethodNotFoundRpcError(err)) throw err;
-          const res = await client.mail.adjustDraft(
-            replyDraft.threadKey,
-            replyDraft.text,
-            instruction
-          );
+          const res = await client.mail.adjustDraft(draftThreadKey, sourceText, instruction);
           nextText = res.draft;
         }
-        setReplyDraft((prev) => (prev ? { ...prev, text: nextText, adjusting: false } : prev));
+        setReplyDraft((prev) =>
+          prev && prev.threadKey === draftThreadKey
+            ? { ...prev, text: nextText, adjusting: false }
+            : prev
+        );
       } catch (err) {
-        setReplyDraft((prev) => (prev ? { ...prev, adjusting: false } : prev));
+        setReplyDraft((prev) =>
+          prev && prev.threadKey === draftThreadKey ? { ...prev, adjusting: false } : prev
+        );
         pushToast({
           text: err instanceof Error ? err.message : 'Could not adjust draft.',
           tone: 'failed',
@@ -3159,6 +3385,12 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         accounts.some((a) => a.id === preferences.newMailFrom)
           ? preferences.newMailFrom
           : accounts[0]?.id ?? '';
+      if (
+        prefill &&
+        (prefill.to?.trim() || prefill.subject?.trim() || prefill.body?.trim())
+      ) {
+        composeDirtyRef.current = true;
+      }
       setComposeDraft((prev) => ({
         ...emptyComposeDraft(prev.accountId || defaultAccountId),
         ...prev,
@@ -3170,6 +3402,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   );
 
   const updateComposeDraft = useCallback((patch: Partial<ComposeNewEmailDraft>) => {
+    composeDirtyRef.current = true;
     setComposeDraft((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -3181,6 +3414,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           subject: composeDraft.subject,
           direction: instruction,
         });
+        composeDirtyRef.current = true;
         setComposeDraft((prev) => ({
           ...prev,
           subject: prev.subject || res.subject,
@@ -3201,6 +3435,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     async (discard = false) => {
       setComposeOpen(false);
       if (discard) {
+        composeDirtyRef.current = false;
         setComposeDraft(emptyComposeDraft(accounts[0]?.id ?? ''));
         await client.mail.draftsDeleteNewEmail().catch(() => {});
       } else if (composeDraft.to.trim() || composeDraft.subject.trim() || composeDraft.body.trim()) {
@@ -3249,9 +3484,11 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             files: snapshot.files,
             skipAttachmentCheck: opts?.skipAttachmentCheck ?? false,
           });
+          composeDirtyRef.current = false;
           setComposeDraft(emptyComposeDraft(accounts[0]?.id ?? ''));
           pushToast({ text: 'Email sent', tone: 'done' });
         } catch (err) {
+          composeDirtyRef.current = true;
           setComposeDraft(snapshot);
           setComposeOpen(true);
           pushToast({
@@ -3394,6 +3631,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           });
           setScheduledSends((prev) => [...prev, res.item]);
           setComposeOpen(false);
+          composeDirtyRef.current = false;
           setComposeDraft(emptyComposeDraft(accounts[0]?.id ?? ''));
           void client.mail.draftsDeleteNewEmail().catch(() => {});
           pushToast({ text: 'Email scheduled', tone: 'done' });
@@ -3432,7 +3670,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   const cancelScheduledSend = useCallback(
     async (id: string, restoreToDraft = true) => {
-      const prev = scheduledSends;
+      const removed = scheduledSendsRef.current.find((s) => s.id === id);
       setScheduledSends((list) => list.filter((s) => s.id !== id));
       try {
         const cancelRes = await client.mail.scheduledCancel(id, restoreToDraft);
@@ -3454,14 +3692,16 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         }
         pushToast({ text: 'Scheduled send cancelled', tone: 'done' });
       } catch (err) {
-        setScheduledSends(prev);
+        if (removed) {
+          setScheduledSends((list) => (list.some((s) => s.id === id) ? list : [removed, ...list]));
+        }
         pushToast({
           text: err instanceof Error ? err.message : 'Could not cancel scheduled send.',
           tone: 'failed',
         });
       }
     },
-    [client, scheduledSends, pushToast]
+    [client, pushToast]
   );
 
   // MARK: - Calendar Actions
@@ -3711,7 +3951,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       draft: EventDraft,
       scope: SeriesScope = 'single'
     ): Promise<CalendarEvent | null> => {
-      const prevEvents = calendarEvents;
+      const prevEvent = calendarEventsRef.current.find((e) => e.id === eventId);
       setCalendarEvents((prev) =>
         prev.map((e) =>
           e.id === eventId
@@ -3741,12 +3981,16 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         pushToast({ text: 'Event updated', tone: 'done' });
         return res.event;
       } catch (err) {
-        setCalendarEvents(prevEvents);
+        if (prevEvent) {
+          setCalendarEvents((prev) =>
+            prev.map((e) => (e.id === eventId ? prevEvent : e))
+          );
+        }
         pushToast({ text: err instanceof Error ? err.message : 'Could not update event.', tone: 'failed' });
         return null;
       }
     },
-    [client, calendarEvents, pushToast]
+    [client, pushToast]
   );
 
   const saveEventForm = useCallback(
@@ -3772,8 +4016,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   const deleteEvent = useCallback(
     async (eventId: string, scope: SeriesScope = 'single', options?: { silent?: boolean }) => {
-      const prevEvents = calendarEvents;
-      const target = calendarEvents.find((e) => e.id === eventId);
+      const target = calendarEventsRef.current.find((e) => e.id === eventId);
       setCalendarEvents((prev) => prev.filter((e) => e.id !== eventId));
       if (selectedEventId === eventId) setSelectedEventId(null);
       if (eventForm?.eventId === eventId) setEventForm(null);
@@ -3803,11 +4046,17 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           });
         }
       } catch (err) {
-        setCalendarEvents(prevEvents);
+        if (target) {
+          setCalendarEvents((prev) =>
+            prev.some((e) => e.id === eventId)
+              ? prev
+              : [...prev, target].sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+          );
+        }
         pushToast({ text: err instanceof Error ? err.message : 'Could not delete event.', tone: 'failed' });
       }
     },
-    [client, calendarEvents, selectedEventId, eventForm, pushToast, createEvent]
+    [client, selectedEventId, eventForm, pushToast, createEvent]
   );
 
   const respondToInvite = useCallback(
@@ -3901,8 +4150,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   const completeTask = useCallback(
     async (taskId: number) => {
-      const prevToday = todayTasks;
-      const prevAll = allTasks;
+      const prevTodayTask = todayTasksRef.current.find((t) => t.id === taskId);
+      const prevAllTask = allTasksRef.current.find((t) => t.id === taskId);
       setTodayTasks((list) => list.filter((t) => t.id !== taskId));
       setAllTasks((list) => list.map((t) => (t.id === taskId ? { ...t, status: 'done', inProgress: false } : t)));
       try {
@@ -3914,12 +4163,20 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           onAction: res.changeId ? () => void undoTaskChange(res.changeId!) : undefined,
         });
       } catch (err) {
-        setTodayTasks(prevToday);
-        setAllTasks(prevAll);
+        if (prevTodayTask) {
+          setTodayTasks((list) =>
+            list.some((t) => t.id === taskId) ? list : [prevTodayTask, ...list]
+          );
+        }
+        if (prevAllTask) {
+          setAllTasks((list) =>
+            list.map((t) => (t.id === taskId ? prevAllTask : t))
+          );
+        }
         pushToast({ text: err instanceof Error ? err.message : 'Could not complete task.', tone: 'failed' });
       }
     },
-    [client, todayTasks, allTasks, pushToast, undoTaskChange]
+    [client, pushToast, undoTaskChange]
   );
 
   const uncompleteTask = useCallback(
@@ -4287,6 +4544,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const refreshAccountsList = useCallback(async () => {
     const res = await client.accounts.list();
     setAccountsMeta(res);
+    const visibleFromMeta = res.accounts.filter((a) => !a.hidden).map((a) => a.account);
+    setAccounts(visibleFromMeta);
   }, [client]);
 
   const updateAccountMeta = useCallback(
@@ -5018,6 +5277,13 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     refreshAiHealth,
   ]);
 
+  const retryBootstrap = useCallback(async () => {
+    setLastError(null);
+    if (bootstrapFnRef.current) {
+      await bootstrapFnRef.current({ preserveDrafts: true });
+    }
+  }, []);
+
   const value: AppContextValue = {
     bridge: client,
     bridgeMode,
@@ -5027,6 +5293,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     status,
     isBootstrapping,
     lastError,
+    retryBootstrap,
 
     activePlace,
     setActivePlace,

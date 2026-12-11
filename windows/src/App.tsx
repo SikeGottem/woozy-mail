@@ -9,7 +9,7 @@ import React, {
   type ErrorInfo,
   type ReactNode,
 } from 'react';
-import type { BridgeClient } from './bridge/client';
+import type { BridgeClient, BridgeConnectionMode } from './bridge/client';
 import { ToastStack, type ToastItem as UiToastItem } from './components/ui';
 import { MailAccountsModal } from './screens/accounts';
 import { CalendarScreen } from './screens/calendar';
@@ -269,12 +269,12 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
     }
   }, [initialPlace, app]);
 
-  // Hydrate ThemeProvider from live Swift bridge settings once if localStorage has no saved theme yet.
-  const hydratedThemeRef = useRef(false);
-  const hydratedColoursRef = useRef(false);
+  // Hydrate ThemeProvider from live Swift bridge settings once per bridgeMode if localStorage has no saved theme yet.
+  const hydratedThemeModeRef = useRef<BridgeConnectionMode | null>(null);
+  const hydratedColoursModeRef = useRef<BridgeConnectionMode | null>(null);
   useEffect(() => {
-    if (hydratedThemeRef.current || app.isBootstrapping) return;
-    hydratedThemeRef.current = true;
+    if (app.isBootstrapping || hydratedThemeModeRef.current === app.bridgeMode) return;
+    hydratedThemeModeRef.current = app.bridgeMode;
     if (app.bridgeMode !== 'electron' || hasLocalThemeOverride()) return;
 
     if (app.appearance.theme) {
@@ -304,16 +304,16 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
     updateLook,
   ]);
 
-  // Hydrate per-theme custom colours from bridge once the target themeId is active (UX-020).
+  // Hydrate per-theme custom colours from bridge once per bridgeMode when the target themeId is active (UX-020).
   useEffect(() => {
-    if (hydratedColoursRef.current || app.isBootstrapping) return;
+    if (app.isBootstrapping || hydratedColoursModeRef.current === app.bridgeMode) return;
     if (app.bridgeMode !== 'electron') {
-      hydratedColoursRef.current = true;
+      hydratedColoursModeRef.current = app.bridgeMode;
       return;
     }
     const targetTheme = app.appearance.theme || themeId;
     if (themeId !== targetTheme && !hasLocalThemeOverride()) return;
-    hydratedColoursRef.current = true;
+    hydratedColoursModeRef.current = app.bridgeMode;
     try {
       if (typeof window !== 'undefined' && window.localStorage?.getItem(STORAGE_KEYS.themeColours) !== null) {
         return;
@@ -389,12 +389,16 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
   }, []);
 
   // Global keyboard handler (Ctrl+0..3, Ctrl+K, Ctrl+,, Ctrl+N, Ctrl+Shift+N, Ctrl+F, Ctrl+R, Ctrl+Z, Ctrl+P, ?, Esc).
-  // Respects child listeners (`event.defaultPrevented`) and delegates screen-local single-key actions to active screens.
+  // Ref-backed so the window listener is not torn down and re-attached on every state update (WIN-09).
+  const appRef = useRef(app);
+  appRef.current = app;
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented) return;
+      const cur = appRef.current;
 
       // Support Ctrl chords universally (Windows primary + tests) and Cmd chords on macOS previews.
       const effectivePlatform =
@@ -406,20 +410,20 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
 
       const ctx: ShortcutDispatchContext = {
         platform: effectivePlatform,
-        activePlace: app.activePlace,
-        setupOpen: app.ftueOpen,
-        linkWarningOpen: app.linkWarning !== null,
-        settingsOpen: app.settingsOpen,
-        accountsModalOpen: app.accountsModalOpen,
-        shortcutsOpen: app.shortcutsOpen,
-        commandBarOpen: app.commandBarOpen,
-        composeOpen: app.composeOpen,
-        openThreadKey: app.openThreadKey,
-        hasMailCursor: app.selectedMailKey !== null,
-        activeReadingPane: app.activeReadingPane,
-        calendarFormOpen: Boolean(app.eventForm?.open),
-        calendarEventSelected: app.selectedEventId !== null,
-        hasUndoableToast: app.hasUndoableToast,
+        activePlace: cur.activePlace,
+        setupOpen: cur.ftueOpen,
+        linkWarningOpen: cur.linkWarning !== null,
+        settingsOpen: cur.settingsOpen,
+        accountsModalOpen: cur.accountsModalOpen,
+        shortcutsOpen: cur.shortcutsOpen,
+        commandBarOpen: cur.commandBarOpen,
+        composeOpen: cur.composeOpen,
+        openThreadKey: cur.openThreadKey,
+        hasMailCursor: cur.selectedMailKey !== null,
+        activeReadingPane: cur.activeReadingPane,
+        calendarFormOpen: Boolean(cur.eventForm?.open),
+        calendarEventSelected: cur.selectedEventId !== null,
+        hasUndoableToast: cur.hasUndoableToast,
       };
 
       const action = resolveShortcutAction(event, ctx);
@@ -428,78 +432,78 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
       switch (action.type) {
         case 'dismissLinkWarning':
           event.preventDefault();
-          app.setLinkWarning(null);
+          cur.setLinkWarning(null);
           break;
 
         case 'closeSettings':
           event.preventDefault();
-          app.closeSettings();
+          cur.closeSettings();
           break;
 
         case 'closeAccountsModal':
           event.preventDefault();
-          app.setAccountsModalOpen(false);
+          cur.setAccountsModalOpen(false);
           break;
 
         case 'toggleShortcuts':
           event.preventDefault();
-          app.toggleShortcuts();
+          cur.toggleShortcuts();
           break;
 
         case 'closeShortcuts':
           event.preventDefault();
-          app.setShortcutsOpen(false);
+          cur.setShortcutsOpen(false);
           break;
 
         case 'toggleCommandBar':
           event.preventDefault();
-          app.toggleCommandBar();
+          cur.toggleCommandBar();
           break;
 
         case 'closeCommandBar':
           event.preventDefault();
-          app.setCommandBarOpen(false);
+          cur.setCommandBarOpen(false);
           break;
 
         case 'openSettings':
           event.preventDefault();
-          app.openSettings();
+          cur.openSettings();
           break;
 
         case 'switchPlace':
-          if (action.place === 'home' && !app.uiSettings.homeShown && app.activePlace !== 'home') break;
-          if (action.place === 'calendar' && !app.preferences.showsCalendar) break;
-          if (action.place === 'tasks' && !app.preferences.showsTasks) break;
+          if (action.place === 'home' && !cur.uiSettings.homeShown && cur.activePlace !== 'home') break;
+          if (action.place === 'calendar' && !cur.preferences.showsCalendar) break;
+          if (action.place === 'tasks' && !cur.preferences.showsTasks) break;
           event.preventDefault();
-          app.setActivePlace(action.place);
+          cur.setActivePlace(action.place);
           break;
 
         case 'newEmail':
           event.preventDefault();
-          app.openCompose();
+          cur.openCompose();
           break;
 
         case 'newEvent':
-          if (!app.preferences.showsCalendar) break;
+          if (!cur.preferences.showsCalendar) break;
           event.preventDefault();
-          app.setActivePlace('calendar');
-          app.openNewEventForm();
+          cur.setActivePlace('calendar');
+          cur.openNewEventForm();
           break;
 
         case 'refreshActive':
           event.preventDefault();
-          void app.refreshActivePlace();
+          void cur.refreshActivePlace();
           break;
 
         case 'undoToast':
           event.preventDefault();
-          app.undoNewestToast();
+          cur.undoNewestToast();
           break;
 
         case 'contextFind':
           event.preventDefault();
-          if (app.activePlace === 'mail') {
-            app.setSearchOpen(true);
+          if (cur.activePlace === 'mail') {
+            cur.setSearchOpen(true);
             setTimeout(() => {
               focusFirstMatchingInput([
                 '[data-testid="inbox-search-input"]',
@@ -507,44 +511,44 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
                 'input[type="search"]',
               ]);
             }, 0);
-          } else if (app.activePlace === 'tasks') {
+          } else if (cur.activePlace === 'tasks') {
             const focused = focusFirstMatchingInput([
               '[data-testid="projects-search-input"]',
               'input[aria-label*="Find a project" i]',
               'input[placeholder*="Find" i]',
             ]);
-            if (!focused) app.setCommandBarOpen(true);
+            if (!focused) cur.setCommandBarOpen(true);
           } else {
-            app.setCommandBarOpen(true);
+            cur.setCommandBarOpen(true);
           }
           break;
 
         case 'printEmail': {
           event.preventDefault();
           const openRow =
-            app.openThreadDetail?.row ??
-            (app.openThreadKey
-              ? app.mailRows.find((r) => r.id === app.openThreadKey) ??
-                app.snoozedRows.find((r) => r.id === app.openThreadKey) ??
-                app.archivedRows.find((r) => r.id === app.openThreadKey) ??
+            cur.openThreadDetail?.row ??
+            (cur.openThreadKey
+              ? cur.mailRows.find((r) => r.id === cur.openThreadKey) ??
+                cur.snoozedRows.find((r) => r.id === cur.openThreadKey) ??
+                cur.archivedRows.find((r) => r.id === cur.openThreadKey) ??
                 null
               : null);
           if (openRow) {
             const plain =
-              app.plainTextByThread[openRow.id] ?? app.preferences.plainTextFirst;
+              cur.plainTextByThread[openRow.id] ?? cur.preferences.plainTextFirst;
             const allowWeb =
               !plain &&
-              (app.preferences.remoteImages === 'load' ||
-                Boolean(app.remoteImagesLoadedByThread[openRow.id]));
+              (cur.preferences.remoteImages === 'load' ||
+                Boolean(cur.remoteImagesLoadedByThread[openRow.id]));
             const messagesHtml =
-              app.openThreadDetail?.row.id === openRow.id
-                ? app.openThreadDetail.messagesHtml
+              cur.openThreadDetail?.row.id === openRow.id
+                ? cur.openThreadDetail.messagesHtml
                 : {};
             const html = buildPrintableEmailHtml(openRow, messagesHtml, {
               plainText: plain,
               showQuotedByMsgId: getShownQuotedMessageIds(),
               allowWebPictures: allowWeb,
-              is24Hour: is24HourClock(app.preferences),
+              is24Hour: is24HourClock(cur.preferences),
             });
             void printEmailDocument(html, openRow.thread.subject);
             break;
@@ -563,7 +567,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
 
         case 'closeCompose':
           event.preventDefault();
-          void app.closeCompose(false);
+          void cur.closeCompose(false);
           break;
 
         case 'sendActiveDraft':
@@ -575,9 +579,9 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
           break;
 
         case 'tasksEscape':
-          if (app.selectedStepId !== null) {
+          if (cur.selectedStepId !== null) {
             event.preventDefault();
-            app.selectStep(null);
+            cur.selectStep(null);
           }
           break;
 
@@ -589,7 +593,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [app, platform]);
+  }, [platform]);
 
   // Wire full rich ReplyPane into MailScreen's ReadingPane slot.
   const renderDraftPane = useCallback(
@@ -670,6 +674,58 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
     }
   };
 
+  const isElectronRuntime =
+    app.bridge.canReconnectLive ||
+    Boolean(typeof window !== 'undefined' && window.woozy?.isElectron);
+  const showDemoModeBanner = isElectronRuntime && app.bridgeMode === 'demo';
+  const showBridgeCrashedBanner = Boolean(
+    app.bridgeStatus?.state === 'crashed' && !app.bridgeStatus.nextRestartMs
+  );
+  const [restartingBridge, setRestartingBridge] = useState(false);
+
+  const handleRestartBridge = useCallback(async () => {
+    setRestartingBridge(true);
+    try {
+      const plat = typeof window !== 'undefined' ? window.woozy?.platform : undefined;
+      if (plat && typeof plat === 'object' && typeof plat.restartBridge === 'function') {
+        const restarted = await plat.restartBridge();
+        if (restarted && (restarted.state === 'crashed' || restarted.state === 'fallback')) {
+          throw new Error(
+            restarted.reason ||
+              (restarted.state === 'fallback'
+                ? 'Mail engine binary is unavailable.'
+                : 'Could not restart Mail Engine.')
+          );
+        }
+      }
+      await app.bridge.reconnectLive();
+    } catch (err) {
+      app.pushToast({
+        text: err instanceof Error ? err.message : 'Could not restart Mail Engine.',
+        tone: 'failed',
+      });
+    } finally {
+      setRestartingBridge(false);
+    }
+  }, [app]);
+
+  const handleExitDemoMode = useCallback(
+    async (openAccountsAfter: boolean) => {
+      try {
+        await app.bridge.reconnectLive();
+        if (openAccountsAfter) {
+          app.setAccountsModalOpen(true);
+        }
+      } catch (err) {
+        app.pushToast({
+          text: err instanceof Error ? err.message : 'Could not reconnect to live mail engine.',
+          tone: 'failed',
+        });
+      }
+    },
+    [app]
+  );
+
   const hasModalOpen =
     app.ftueOpen ||
     app.settingsOpen ||
@@ -703,6 +759,150 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
         aiHealthAlert={app.aiHealthAlert}
         platform={platform}
       />
+
+      {/* Interactive Demo Mode banner in Electron (FTUE-01 + WIN-03) */}
+      {showDemoModeBanner && (
+        <div
+          role="status"
+          data-testid="demo-mode-banner"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: SPACE.s,
+            padding: `6px ${SPACE.l}px`,
+            backgroundColor: 'var(--ink-selection, rgba(0, 88, 208, 0.12))',
+            borderBottom: 'var(--ink-hairline, 1px) solid var(--ink-rule, rgba(0, 0, 0, 0.12))',
+            color: 'var(--ink-primary, rgba(0, 0, 0, 0.92))',
+            fontSize: 12.5,
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>Demo Mode — exploring sample mail</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+            <button
+              type="button"
+              data-testid="demo-connect-account-btn"
+              onClick={() => void handleExitDemoMode(true)}
+              style={{
+                padding: '4px 10px',
+                borderRadius: 'var(--radius-compact, 6px)',
+                border: 'none',
+                backgroundColor: 'var(--ink-accent, #0058D0)',
+                color: 'var(--ink-on-accent, #FFFFFF)',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Connect a real account
+            </button>
+            <button
+              type="button"
+              data-testid="demo-exit-btn"
+              onClick={() => void handleExitDemoMode(false)}
+              style={{
+                padding: '4px 10px',
+                borderRadius: 'var(--radius-compact, 6px)',
+                border: '1px solid var(--ink-rule, rgba(0, 0, 0, 0.16))',
+                backgroundColor: 'var(--ink-paper, #FFFFFF)',
+                color: 'var(--ink-primary, rgba(0, 0, 0, 0.92))',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              Exit Demo Mode
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Crashed Bridge recovery banner when automatic restarts are exhausted (WIN-05) */}
+      {showBridgeCrashedBanner && (
+        <div
+          role="alert"
+          data-testid="bridge-crashed-banner"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: SPACE.s,
+            padding: `6px ${SPACE.l}px`,
+            backgroundColor: 'rgba(185, 28, 28, 0.12)',
+            borderBottom: '1px solid rgba(185, 28, 28, 0.35)',
+            color: 'var(--ink-primary, rgba(0, 0, 0, 0.92))',
+            fontSize: 12.5,
+            flexShrink: 0,
+          }}
+        >
+          <span>
+            <strong>Mail engine stopped unexpectedly.</strong>{' '}
+            {app.bridgeStatus?.reason ? app.bridgeStatus.reason : 'Automatic restarts were exhausted.'}
+          </span>
+          <button
+            type="button"
+            data-testid="restart-mail-engine-btn"
+            disabled={restartingBridge}
+            onClick={() => void handleRestartBridge()}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 'var(--radius-compact, 6px)',
+              border: 'none',
+              backgroundColor: 'var(--ink-accent, #0058D0)',
+              color: 'var(--ink-on-accent, #FFFFFF)',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: restartingBridge ? 'wait' : 'pointer',
+              opacity: restartingBridge ? 0.7 : 1,
+            }}
+          >
+            {restartingBridge ? 'Restarting…' : 'Restart Mail Engine'}
+          </button>
+        </div>
+      )}
+
+      {/* Top-level bootstrap/sync error banner with Retry (WIN-13) */}
+      {app.lastError && !showBridgeCrashedBanner && (
+        <div
+          role="alert"
+          data-testid="app-error-banner"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: SPACE.s,
+            padding: `6px ${SPACE.l}px`,
+            backgroundColor: 'rgba(185, 28, 28, 0.1)',
+            borderBottom: '1px solid rgba(185, 28, 28, 0.3)',
+            color: 'var(--ink-primary, rgba(0, 0, 0, 0.92))',
+            fontSize: 12.5,
+            flexShrink: 0,
+          }}
+        >
+          <span>{app.lastError}</span>
+          <button
+            type="button"
+            data-testid="app-error-retry-btn"
+            onClick={() => void app.retryBootstrap()}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 'var(--radius-compact, 6px)',
+              border: '1px solid var(--ink-rule, rgba(0, 0, 0, 0.2))',
+              backgroundColor: 'var(--ink-paper, #FFFFFF)',
+              color: 'var(--ink-primary, rgba(0, 0, 0, 0.92))',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Main workspace row: optional 68px NavRail + active place viewport */}
       <div
@@ -756,10 +956,19 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
         open={app.ftueOpen}
         replay={app.ftueReplay}
         onClose={app.closeFtue}
-        onComplete={() => void app.completeFtue()}
+        onComplete={app.ftueReplay ? app.closeFtue : () => void app.completeFtue()}
       />
       <CommandBar platform={platform} onRestartFtue={() => app.openFtue(true)} />
       <ShortcutsSheet platform={platform} />
+
+      {/* Modal-level ToastStack rendered above all modal backdrops (zIndex > 150) so FTUE/Settings/Accounts feedback is never hidden (FTUE-03). */}
+      {hasModalOpen && (
+        <ToastStack
+          toasts={uiToasts}
+          maxVisible={1}
+          style={{ position: 'fixed', zIndex: 200 }}
+        />
+      )}
     </div>
   );
 }

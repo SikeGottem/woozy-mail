@@ -2,10 +2,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BridgeClient } from '../../../bridge/client';
-import { AppProvider } from '../../../state/AppContext';
+import { AppProvider, useApp } from '../../../state/AppContext';
 import { THEMES } from '../../../theme/themes';
 import { ThemeProvider } from '../../../theme/ThemeProvider';
+import { FTUEModal } from '../../ftue/FTUEModal';
 import { SettingsModal, type VisualSettingsTab } from '../index';
+
+function FtueHostProbe() {
+  const { ftueOpen, ftueReplay, closeFtue } = useApp();
+  return <FTUEModal open={ftueOpen} replay={ftueReplay} onClose={closeFtue} />;
+}
 
 function renderSettings(options?: {
   initialTab?: VisualSettingsTab;
@@ -19,6 +25,7 @@ function renderSettings(options?: {
     <ThemeProvider initialThemeId="classic" persist={false}>
       <AppProvider client={client}>
         <SettingsModal open onClose={onClose} tab={options?.initialTab} />
+        <FtueHostProbe />
       </AppProvider>
     </ThemeProvider>
   );

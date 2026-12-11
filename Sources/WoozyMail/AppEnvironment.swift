@@ -238,11 +238,14 @@ enum MailAccounts {
     static func setGmail(_ email: String, label: String? = nil, colorIndex: Int? = nil, hidden: Bool? = nil, home: URL) throws {
         let url = OutlookAccounts.file(home: home)
         var root: [String: Any] = [:]
-        if let data = try? Data(contentsOf: url), !data.isEmpty {
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw MailError("accounts.json is not a JSON object.")
+        if FileManager.default.fileExists(atPath: url.path) {
+            let data = try Data(contentsOf: url)
+            if !data.isEmpty {
+                guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw MailError("accounts.json is not a JSON object.")
+                }
+                root = object
             }
-            root = object
         }
         var gmail = root["gmail"] as? [String: Any] ?? [:]
         var entries = gmail["accounts"] as? [[String: Any]] ?? []
@@ -286,9 +289,16 @@ enum MailAccounts {
     }
 }
 
+/// Mail services that can wake due snoozes and follow-up reminders on a clock tick or system wake.
+protocol DueWakingMailService: MailService {
+    func wakeDue() async
+}
+
+extension LiveMailService: DueWakingMailService {}
+
 /// The live service, built once the accounts are known. Every call waits for it; the first snapshot is the cached inbox. When
 /// Mail Accounts adds, removes or renames an account, `reloadAccounts` finds them again and hands the live service its new list.
-final class LaunchingMailService: MailService, @unchecked Sendable {
+final class LaunchingMailService: DueWakingMailService, @unchecked Sendable {
     typealias Discover = @Sendable (_ whenGogFails: [MailAccount]) async -> [MailAccount]
     typealias MakeProviders = @Sendable ([MailAccount]) -> [MailProvider]
 
@@ -438,6 +448,7 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     private var live: LiveMailService { get async { await ready.value } }
 
     func refreshNow() async { await live.refreshNow() }
+    func wakeDue() async { await live.wakeDue() }
     func rebriefInbox() async { await live.rebriefInbox() }
     func draft(threadKey: String, direction: String) async throws -> String { try await live.draft(threadKey: threadKey, direction: direction) }
     func draft(threadKey: String, direction: String, facts: [String]) async throws -> String {
