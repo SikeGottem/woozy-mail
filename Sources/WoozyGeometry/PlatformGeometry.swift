@@ -219,9 +219,28 @@ public struct PortableRect: Hashable, Equatable, Codable, Sendable {
 }
 
 #if !canImport(CoreGraphics)
-public typealias CGFloat = Double
-public typealias CGPoint = PortablePoint
-public typealias CGSize = PortableSize
-public typealias CGVector = PortableVector
-public typealias CGRect = PortableRect
+/// Two-dimensional vector matching `CoreGraphics.CGVector`.
+/// On non-Apple platforms `swift-corelibs-foundation` already provides `CGFloat`, `CGPoint`, `CGSize`, and `CGRect`,
+/// so only `CGVector` is defined here to avoid ambiguous type lookup with `Foundation`.
+public struct CGVector: Hashable, Equatable, Codable, Sendable {
+    public var dx: CGFloat
+    public var dy: CGFloat
+
+    public static let zero = CGVector(dx: 0, dy: 0)
+
+    public init(dx: CGFloat = 0, dy: CGFloat = 0) {
+        self.dx = dx
+        self.dy = dy
+    }
+
+    public init(dx: Double, dy: Double) {
+        self.dx = CGFloat(dx)
+        self.dy = CGFloat(dy)
+    }
+
+    public init(dx: Int, dy: Int) {
+        self.dx = CGFloat(dx)
+        self.dy = CGFloat(dy)
+    }
+}
 #endif
