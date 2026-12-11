@@ -197,6 +197,30 @@ private final class MutableAccountsService: MailService, @unchecked Sendable {
         #expect(!model.importantPreloaded)
     }
 
+    @Test func reloadAccountsPreservesDurableDraftsWhenAccountIsTemporarilyAbsent() async {
+        let sample = SampleMailService(scenario: .standard, now: snapshotNow, draftDelay: .zero)
+        let mutable = MutableAccountsService(sample, accounts: [SampleMailService.freelance, SampleMailService.personal])
+        let model = AppModel(service: mutable, clock: { snapshotNow })
+        model.archiveGrace = .zero
+        model.autoDraft = false
+        await model.loadAccounts()
+        model.apply(sample.current)
+
+        // Park a durable reply on kofi (personal) and hold an active open reply on nadia (freelance).
+        model.keepDraft(AppModel.ParkedDraft(text: "Keep kofi reply", replyAll: false, files: []), for: kofi)
+        model.open(nadia)
+        model.replyFromToolbar()
+        model.draft.text = "Keep nadia active reply"
+
+        // Simulate transient discovery failure where freelance is absent, WITHOUT explicit forgetting.
+        mutable.setAccounts([SampleMailService.personal])
+        await model.reloadAccounts(forgetting: [])
+
+        #expect(model.screen == .inbox, "open email from inactive account closes")
+        #expect(model.hasKeptDraft(nadia), "open reply for temporarily absent account must be parked, not deleted")
+        #expect(model.hasKeptDraft(kofi), "other account drafts remain intact")
+    }
+
     @Test func escapeInTwoPaneSearchDoesNotCloseOpenEmail() {
         let (model, _) = makeModel()
         model.open(nadia)

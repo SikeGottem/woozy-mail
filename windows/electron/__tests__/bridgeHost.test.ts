@@ -650,4 +650,75 @@ rl.on('line', (line) => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('discards oversized notifications with nested payload ids without rejecting unrelated pending RPCs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'woozy-oversized-notif-'));
+    const scriptPath = path.join(tmpDir, 'mock-oversized-notif-bridge.cjs');
+    fs.writeFileSync(
+      scriptPath,
+      `
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let sendId = null;
+
+function writeAll(buf, cb) {
+  if (process.stdout.write(buf)) {
+    setImmediate(cb);
+  } else {
+    process.stdout.once('drain', cb);
+  }
+}
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'system.hello') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { bridgeVersion: '0.14.3', mode: 'demo' } }) + '\\n');
+    return;
+  }
+  if (msg.method === 'mail.send') {
+    sendId = msg.id;
+    // Emit an oversized mail.updated notification whose nested payload contains an "id" matching sendId!
+    const prefix = Buffer.from(
+      '{"jsonrpc":"2.0","method":"mail.updated","params":{"rows":[{"id":' + JSON.stringify(sendId) + ',"body":"',
+      'utf8'
+    );
+    const chunk = Buffer.alloc(2 * 1024 * 1024, 0x62); // 2 MiB of 'b'
+    let remaining = 9; // 18 MiB total (>16 MiB)
+    const step = () => {
+      if (remaining > 0) {
+        remaining -= 1;
+        writeAll(chunk, step);
+      } else {
+        writeAll(Buffer.from('"}]}}\\n', 'utf8'), () => {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: sendId, result: { sent: true } }) + '\\n');
+        });
+      }
+    };
+    writeAll(prefix, step);
+  }
+});
+`,
+      'utf8'
+    );
+
+    try {
+      const host = new BridgeHost({
+        binaryPath: process.execPath,
+        spawnArgsPrefix: [scriptPath],
+        demo: true,
+        autoRestart: false,
+      });
+      await host.start();
+
+      // Oversized notification with nested "id" must NOT reject the unrelated in-flight mail.send RPC.
+      await expect(
+        host.call<{ sent: boolean }>('mail.send', {}, { timeoutMs: 10_000 })
+      ).resolves.toEqual({ sent: true });
+
+      await host.shutdown();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

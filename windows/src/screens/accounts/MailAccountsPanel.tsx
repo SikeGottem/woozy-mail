@@ -2510,6 +2510,7 @@ export function MailAccountsPanel({
   );
   const [reconnectingAccountId, setReconnectingAccountId] = useState<string | null>(null);
   const reconnectSessionRef = useRef<string | null>(null);
+  const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const panelUnmountedRef = useRef(false);
 
@@ -2642,6 +2643,7 @@ export function MailAccountsPanel({
   };
 
   const cancelReconnectGoogle = useCallback(async (): Promise<void> => {
+    reconnectAttemptRef.current += 1;
     if (reconnectTimerRef.current !== null) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -2658,11 +2660,12 @@ export function MailAccountsPanel({
   const handleReconnectGoogle = async (account: MailAccount): Promise<void> => {
     setPanelError(null);
     await cancelReconnectGoogle();
+    const attempt = ++reconnectAttemptRef.current;
     setBusyAccountId(account.id);
     setReconnectingAccountId(account.id);
     try {
       const start = await rpcGmailStartOAuth(bridge, { loginHint: account.email });
-      if (panelUnmountedRef.current) {
+      if (panelUnmountedRef.current || reconnectAttemptRef.current !== attempt) {
         if (start.sessionId) {
           void rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(
             () => {}
@@ -2681,9 +2684,11 @@ export function MailAccountsPanel({
         openExternalUrl(verified);
       } else if (start.authUrl) {
         await rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
-        setBusyAccountId(null);
-        setReconnectingAccountId(null);
-        setPanelError('Refused untrusted OAuth URL (only https://accounts.google.com is allowed).');
+        if (!panelUnmountedRef.current && reconnectAttemptRef.current === attempt) {
+          setBusyAccountId(null);
+          setReconnectingAccountId(null);
+          setPanelError('Refused untrusted OAuth URL (only https://accounts.google.com is allowed).');
+        }
         return;
       }
 
@@ -2692,7 +2697,13 @@ export function MailAccountsPanel({
       const deadline = Date.now() + 5 * 60_000;
 
       const pollLoop = (): void => {
-        if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
+        if (
+          panelUnmountedRef.current ||
+          reconnectAttemptRef.current !== attempt ||
+          reconnectSessionRef.current !== sessionId
+        ) {
+          return;
+        }
         if (Date.now() > deadline) {
           reconnectSessionRef.current = null;
           setBusyAccountId(null);
@@ -2703,17 +2714,29 @@ export function MailAccountsPanel({
         }
         reconnectTimerRef.current = setTimeout(() => {
           void (async () => {
-            if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
+            if (
+              panelUnmountedRef.current ||
+              reconnectAttemptRef.current !== attempt ||
+              reconnectSessionRef.current !== sessionId
+            ) {
+              return;
+            }
             try {
               const statusRes = await rpcGmailOAuthStatus(bridge, { sessionId });
-              if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
+              if (
+                panelUnmountedRef.current ||
+                reconnectAttemptRef.current !== attempt ||
+                reconnectSessionRef.current !== sessionId
+              ) {
+                return;
+              }
               if (statusRes.status === 'completed') {
                 reconnectSessionRef.current = null;
                 try {
                   await refreshAccountsList();
                   await refreshNativeEmails();
                 } catch (refreshErr) {
-                  if (!panelUnmountedRef.current) {
+                  if (!panelUnmountedRef.current && reconnectAttemptRef.current === attempt) {
                     const msg =
                       refreshErr instanceof Error
                         ? refreshErr.message
@@ -2722,7 +2745,7 @@ export function MailAccountsPanel({
                     pushToast({ text: msg, tone: 'failed' });
                   }
                 } finally {
-                  if (!panelUnmountedRef.current) {
+                  if (!panelUnmountedRef.current && reconnectAttemptRef.current === attempt) {
                     setBusyAccountId(null);
                     setReconnectingAccountId(null);
                   }
@@ -2742,7 +2765,13 @@ export function MailAccountsPanel({
               setReconnectingAccountId(null);
               setPanelError(statusRes.error ?? 'Google sign-in did not complete.');
             } catch (err) {
-              if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
+              if (
+                panelUnmountedRef.current ||
+                reconnectAttemptRef.current !== attempt ||
+                reconnectSessionRef.current !== sessionId
+              ) {
+                return;
+              }
               reconnectSessionRef.current = null;
               setBusyAccountId(null);
               setReconnectingAccountId(null);
@@ -2756,7 +2785,7 @@ export function MailAccountsPanel({
 
       pollLoop();
     } catch (err) {
-      if (!panelUnmountedRef.current) {
+      if (!panelUnmountedRef.current && reconnectAttemptRef.current === attempt) {
         setBusyAccountId(null);
         setReconnectingAccountId(null);
         setPanelError(err instanceof Error ? err.message : 'Could not reconnect Google account.');

@@ -1111,4 +1111,100 @@ describe('AppContext state, live sync & preference fixes', () => {
     client.dispose();
     demoClient.dispose();
   });
+
+  it('clears transport view state on mode switch and preserves dirty Compose drafts on bridge recovery/retry', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+    const liveMail = await demoClient.mail.snapshot({ includeArchived: true });
+    const firstKey = liveMail.rows[0].id;
+    let pushCb: ((event: { method: string; params?: Record<string, unknown> }) => void) | null =
+      null;
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') {
+          return { ...MOCK_HELLO, mode: 'live', demoScenario: null, bridgeVersion: '0.14.3' } as T;
+        }
+        if (method === 'system.status') {
+          const st = await demoClient.system.status();
+          return { ...st, mode: 'live', ready: true } as T;
+        }
+        if (method === 'mail.drafts.list') {
+          return { drafts: { replies: {}, newEmail: null } } as T;
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+      onNotification: (cb) => {
+        pushCb = cb;
+        return () => {
+          pushCb = null;
+        };
+      },
+    };
+
+    const client = new BridgeClient({ preferredMode: 'electron', preload });
+    const { getApp } = renderWithApp(client);
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+
+    // Open a live message, start Compose, and edit a dirty draft
+    await act(async () => {
+      await getApp().selectThread(firstKey);
+    });
+    expect(getApp().openThreadKey).toBe(firstKey);
+    expect(getApp().openThreadDetail).not.toBeNull();
+
+    act(() => {
+      getApp().openCompose();
+      getApp().updateComposeDraft({ to: 'boss@example.com', subject: 'Important', body: 'In progress text' });
+    });
+    expect(getApp().composeOpen).toBe(true);
+    expect(getApp().composeDraft.body).toBe('In progress text');
+
+    // Simulate bridge crash + recovery (new PID): dirty Compose draft MUST be preserved!
+    await act(async () => {
+      pushCb?.({
+        method: 'bridge.status',
+        params: {
+          state: 'crashed',
+          mode: 'live',
+          binaryPath: '/bin/WoozyMailBridge',
+          pid: null,
+          restartCount: 1,
+          nextRestartMs: 500,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      pushCb?.({
+        method: 'bridge.status',
+        params: {
+          state: 'ready',
+          mode: 'live',
+          binaryPath: '/bin/WoozyMailBridge',
+          pid: 42424,
+          restartCount: 0,
+          nextRestartMs: null,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    });
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+    expect(getApp().composeOpen).toBe(true);
+    expect(getApp().composeDraft.body).toBe('In progress text');
+
+    // Now switch mode from Live Electron -> Demo Mode: live openThreadDetail & Compose MUST clear!
+    await act(async () => {
+      client.useDemoMode();
+    });
+    await waitFor(() => expect(getApp().bridgeMode).toBe('demo'));
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+    expect(getApp().openThreadKey).toBeNull();
+    expect(getApp().openThreadDetail).toBeNull();
+    expect(getApp().remoteSearchRows).toBeNull();
+    expect(getApp().replyDraft).toBeNull();
+    expect(getApp().composeOpen).toBe(false);
+
+    client.dispose();
+    demoClient.dispose();
+  });
 });

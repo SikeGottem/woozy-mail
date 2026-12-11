@@ -354,21 +354,19 @@ export function FTUEModal({
 
   const handleFinish = useCallback(async () => {
     if (finishing) return;
-    if (!replay) {
-      const cleanFull = fullName.trim();
-      const cleanCasual = normalizeSignOffForSave(casualSignOff);
-      const cleanFormal = normalizeSignOffForSave(formalSignOff);
-      if (!cleanFull || !cleanCasual || !cleanFormal) {
-        setVoiceValidationNotice(
-          'Add your full name and both sign-offs so Woozy Mail can sign drafts in your voice.'
-        );
-        pushToast({
-          text: 'Add your name and sign-offs before finishing setup.',
-          tone: 'note',
-        });
-        void goToStep(2);
-        return;
-      }
+    const cleanFull = fullName.trim();
+    const cleanCasual = normalizeSignOffForSave(casualSignOff);
+    const cleanFormal = normalizeSignOffForSave(formalSignOff);
+    if (!cleanFull || !cleanCasual || !cleanFormal) {
+      setVoiceValidationNotice(
+        'Add your full name and both sign-offs so Woozy Mail can sign drafts in your voice.'
+      );
+      pushToast({
+        text: 'Add your name and sign-offs before finishing setup.',
+        tone: 'note',
+      });
+      void goToStep(2);
+      return;
     }
     setVoiceValidationNotice(null);
     setFinishing(true);

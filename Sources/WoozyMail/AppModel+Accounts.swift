@@ -25,10 +25,9 @@ extension AppModel {
         await service.reloadAccounts(renewing: renewing, forgetting: forgetting)
         await loadAccounts()
         let activeIDs = Set(accounts.map(\.id))
-        let removedIDs = forgetting.union(previousIDs.subtracting(activeIDs))
         let accountsChanged = activeIDs != previousIDs || !renewing.isEmpty || !forgetting.isEmpty
         if let picked = accountFilter, !activeIDs.contains(picked) { accountFilter = nil }
-        pruneAccountState(activeIDs: activeIDs, removedIDs: removedIDs, accountsChanged: accountsChanged)
+        pruneAccountState(activeIDs: activeIDs, forgetting: forgetting, accountsChanged: accountsChanged)
         compose.accountsChanged(accounts)
         await calendar.accountsChanged()
     }
