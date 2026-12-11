@@ -19,6 +19,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <subauth.h>
 #include <wincrypt.h>
 #include <wincred.h>
 #include <sddl.h>
