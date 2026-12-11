@@ -1046,21 +1046,34 @@ export function HomeScreen({
     }
   }, [content.cards.length, app]);
 
+  // Keep latest state in a ref so the window keydown listener never misses keystrokes during React 18 passive-effect re-binds.
+  const keyNavRef = useRef({
+    app,
+    cards: content.cards,
+    hasKeyboardPick,
+  });
+  keyNavRef.current = {
+    app,
+    cards: content.cards,
+    hasKeyboardPick,
+  };
+
   // Keyboard navigation on Home: J/K/ArrowUp/ArrowDown, Enter opens in Mail, Esc clears pick then goes to Mail.
   useEffect(() => {
-    if (app.activePlace !== 'home') return;
     const onKeyDown = (event: KeyboardEvent): void => {
+      const { app: curApp, cards, hasKeyboardPick: curPick } = keyNavRef.current;
+      if (curApp.activePlace !== 'home') return;
       if (event.defaultPrevented) return;
       if (isImeComposing(event) || isTypingTarget(event.target)) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (
-        app.commandBarOpen ||
-        app.shortcutsOpen ||
-        app.settingsOpen ||
-        app.accountsModalOpen ||
-        app.composeOpen ||
-        app.ftueOpen ||
-        app.linkWarning !== null
+        curApp.commandBarOpen ||
+        curApp.shortcutsOpen ||
+        curApp.settingsOpen ||
+        curApp.accountsModalOpen ||
+        curApp.composeOpen ||
+        curApp.ftueOpen ||
+        curApp.linkWarning !== null
       ) {
         return;
       }
@@ -1069,30 +1082,30 @@ export function HomeScreen({
       const lower = key.toLowerCase();
 
       if (lower === 'j' || key === 'ArrowDown') {
-        if (content.cards.length === 0) return;
+        if (cards.length === 0) return;
         event.preventDefault();
-        if (!hasKeyboardPick) {
+        if (!curPick) {
           setHasKeyboardPick(true);
-          app.setHomeSelectedIndex(0);
+          curApp.setHomeSelectedIndex(0);
         } else {
-          app.setHomeSelectedIndex((prev) => Math.min(content.cards.length - 1, prev + 1));
+          curApp.setHomeSelectedIndex((prev) => Math.min(cards.length - 1, prev + 1));
         }
         return;
       }
 
       if (lower === 'k' || key === 'ArrowUp') {
-        if (content.cards.length === 0) return;
+        if (cards.length === 0) return;
         event.preventDefault();
-        if (!hasKeyboardPick) {
+        if (!curPick) {
           setHasKeyboardPick(true);
-          app.setHomeSelectedIndex(content.cards.length - 1);
+          curApp.setHomeSelectedIndex(cards.length - 1);
         } else {
-          app.setHomeSelectedIndex((prev) => Math.max(0, prev - 1));
+          curApp.setHomeSelectedIndex((prev) => Math.max(0, prev - 1));
         }
         return;
       }
 
-      if (key === 'Enter' && hasKeyboardPick && content.cards.length > 0) {
+      if (key === 'Enter' && curPick && cards.length > 0) {
         const targetEl = event.target as HTMLElement | null;
         if (
           typeof targetEl?.closest === 'function' &&
@@ -1102,26 +1115,26 @@ export function HomeScreen({
         ) {
           return;
         }
-        const picked = content.cards[app.homeSelectedIndex];
+        const picked = cards[curApp.homeSelectedIndex];
         if (picked) {
           event.preventDefault();
-          void app.openThreadInMail(picked.id);
+          void curApp.openThreadInMail(picked.id);
         }
         return;
       }
 
       if (lower === 'c') {
         event.preventDefault();
-        app.openCompose();
+        curApp.openCompose();
         return;
       }
 
-      if (lower === 'r' && hasKeyboardPick && content.cards.length > 0) {
-        const picked = content.cards[app.homeSelectedIndex];
+      if (lower === 'r' && curPick && cards.length > 0) {
+        const picked = cards[curApp.homeSelectedIndex];
         if (picked) {
           event.preventDefault();
-          void app.openThreadInMail(picked.id).then(() => {
-            app.startReply(picked.id);
+          void curApp.openThreadInMail(picked.id).then(() => {
+            curApp.startReply(picked.id);
           });
         }
         return;
@@ -1129,21 +1142,17 @@ export function HomeScreen({
 
       if (key === 'Escape') {
         event.preventDefault();
-        if (hasKeyboardPick) {
+        if (curPick) {
           setHasKeyboardPick(false);
         } else {
-          app.setActivePlace('mail');
+          curApp.setActivePlace('mail');
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    app,
-    content.cards,
-    hasKeyboardPick,
-  ]);
+  }, []);
 
   const loudCss = rgbaToCss(withAlpha(look.words, look.words.a * HOME_LOOK_CONSTANTS.loud));
   const quietCss = rgbaToCss(withAlpha(look.words, look.words.a * HOME_LOOK_CONSTANTS.quiet));

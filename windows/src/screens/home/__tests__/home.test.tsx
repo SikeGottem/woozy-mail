@@ -21,6 +21,8 @@ function makeDemoClient(): BridgeClient {
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
+  window.localStorage.clear();
 });
 
 describe('HomeScreen', () => {
@@ -68,26 +70,37 @@ describe('HomeScreen', () => {
     expect(screen.getByRole('heading', { name: 'Needs you' }).textContent).toBe('Needs you');
 
     // J / K / ArrowDown keyboard focus ring + Enter opens card in Mail
-    const cards = screen.getAllByTestId(/^home-need-card-/);
-    expect(cards.length).toBeLessThanOrEqual(6);
+    const getCards = () => screen.getAllByTestId(/^home-need-card-/);
+    expect(getCards().length).toBeLessThanOrEqual(6);
 
     fireEvent.keyDown(window, { key: 'j' });
-    expect(cards[0].getAttribute('data-picked')).toBe('true');
+    await waitFor(() => {
+      expect(getCards()[0].getAttribute('data-picked')).toBe('true');
+    });
 
-    if (cards.length > 1) {
+    if (getCards().length > 1) {
       fireEvent.keyDown(window, { key: 'ArrowDown' });
-      expect(cards[1].getAttribute('data-picked')).toBe('true');
+      await waitFor(() => {
+        expect(getCards()[1].getAttribute('data-picked')).toBe('true');
+      });
       fireEvent.keyDown(window, { key: 'k' });
-      expect(cards[0].getAttribute('data-picked')).toBe('true');
+      await waitFor(() => {
+        expect(getCards()[0].getAttribute('data-picked')).toBe('true');
+      });
     }
 
     // First Esc releases card pick without leaving Home
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(cards[0].getAttribute('data-picked')).toBe('false');
+    await waitFor(() => {
+      expect(getCards()[0].getAttribute('data-picked')).toBe('false');
+    });
     expect(screen.getByTestId('place').textContent).toBe('home');
 
     // Pick again and press Enter -> opens email in Mail
     fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      expect(getCards()[0].getAttribute('data-picked')).toBe('true');
+    });
     fireEvent.keyDown(window, { key: 'Enter' });
     await waitFor(() => {
       expect(screen.getByTestId('place').textContent).toBe('mail');
