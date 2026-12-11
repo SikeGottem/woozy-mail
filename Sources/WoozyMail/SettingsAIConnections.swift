@@ -751,8 +751,11 @@ struct SettingsAIConnectionsCard: View {
             saveError = "\(candidateBase.name) needs a valid HTTPS (or http://127.0.0.1) endpoint URL without credentials or query strings."
             return
         }
-        var candidate = candidateBase
-        candidate.enabled = true
+        let candidate: AIConnection = {
+            var copy = candidateBase
+            copy.enabled = true
+            return copy
+        }()
         let id = candidate.id
         let enteredKey = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let keyStore = model.aiKeys
@@ -764,7 +767,7 @@ struct SettingsAIConnectionsCard: View {
                 connection: candidate,
                 apiKey: {
                     if !enteredKey.isEmpty { return enteredKey }
-                    return try? keyStore.apiKey(for: candidate.id)
+                    return try? keyStore.apiKey(for: id)
                 },
                 geminiOAuth: geminiOAuth
             )
