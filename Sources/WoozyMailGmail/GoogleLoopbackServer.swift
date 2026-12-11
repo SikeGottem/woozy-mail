@@ -40,12 +40,14 @@ private let kWinShutdownBoth: Int32 = 2                      // SD_BOTH
 private let kWSAInfinite: DWORD = 0xFFFF_FFFF                // WSA_INFINITE
 
 /// Owns the WinSock2 listener socket, event handles, and balanced WSAStartup/WSACleanup lifecycle.
+/// Listener resources are closed promptly via `closeListener()` when the accept loop exits, while
+/// `WSACleanup()` runs in `deinit` once both the accept loop and all concurrent client workers release `handles`.
 private final class WinSockServerHandles: @unchecked Sendable {
     private let lock = NSLock()
     let listenSocket: SOCKET
     let acceptEvent: WOOZY_WSAEVENT
     let stopEvent: WOOZY_WSAEVENT
-    private var closed = false
+    private var listenerClosed = false
 
     init(listenSocket: SOCKET, acceptEvent: WOOZY_WSAEVENT, stopEvent: WOOZY_WSAEVENT) {
         self.listenSocket = listenSocket
@@ -53,22 +55,26 @@ private final class WinSockServerHandles: @unchecked Sendable {
         self.stopEvent = stopEvent
     }
 
+    deinit {
+        closeListener()
+        _ = WSACleanup()
+    }
+
     func signalStop() {
         lock.withLock {
-            guard !closed else { return }
+            guard !listenerClosed else { return }
             _ = WSASetEvent(stopEvent)
         }
     }
 
-    func closeAll() {
+    func closeListener() {
         lock.withLock {
-            guard !closed else { return }
-            closed = true
+            guard !listenerClosed else { return }
+            listenerClosed = true
             _ = WSAEventSelect(listenSocket, nil, 0)
             _ = closesocket(listenSocket)
             _ = WSACloseEvent(acceptEvent)
             _ = WSACloseEvent(stopEvent)
-            _ = WSACleanup()
         }
     }
 }
@@ -89,7 +95,10 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
     private let source: DispatchSourceRead
     #endif
     private let queue = DispatchQueue(label: "com.woozy.mail.google-oauth-loopback")
+    private let clientQueue = DispatchQueue(label: "com.woozy.mail.google-oauth-loopback.client", attributes: .concurrent)
     private let lock = NSLock()
+    private static let maxConcurrentClients = 8
+    private var activeClients = 0
     private var expectedState: String?
     private var continuation: CheckedContinuation<GoogleOAuthCallback, Error>?
     private var bufferedResult: Result<GoogleOAuthCallback, Error>?
@@ -97,18 +106,34 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
 
     private var isStopped: Bool { lock.withLock { stopped } }
 
+    private func acquireClientSlot() -> Bool {
+        lock.withLock {
+            guard !stopped, activeClients < Self.maxConcurrentClients else { return false }
+            activeClients += 1
+            return true
+        }
+    }
+
+    private func releaseClientSlot() {
+        lock.withLock {
+            if activeClients > 0 { activeClients -= 1 }
+        }
+    }
+
     #if os(Windows)
-    private init(handles: WinSockServerHandles, port: UInt16) {
+    private init(handles: WinSockServerHandles, port: UInt16, expectedState: String?) {
         self.handles = handles
         self.port = port
+        self.expectedState = expectedState
         self.queue.async { [weak self] in
             Self.runWinSockAcceptLoop(handles: handles) { self }
         }
     }
     #else
-    private init(fd: Int32, port: UInt16) {
+    private init(fd: Int32, port: UInt16, expectedState: String?) {
         self.listenFD = fd
         self.port = port
+        self.expectedState = expectedState
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         self.source = source
         source.setEventHandler { [weak self] in
@@ -130,16 +155,17 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
     }
 
     /// Binds to 127.0.0.1 on an available ephemeral port chosen by the operating system.
-    public static func start() async throws -> GoogleLoopbackServer {
+    /// Pass `expectedState` up front so any stray callback arriving before `waitForCallback` is validated immediately.
+    public static func start(expectedState: String? = nil) async throws -> GoogleLoopbackServer {
         #if os(Windows)
-        return try startWindows()
+        return try startWindows(expectedState: expectedState)
         #else
-        return try startPOSIX()
+        return try startPOSIX(expectedState: expectedState)
         #endif
     }
 
     #if os(Windows)
-    private static func startWindows() throws -> GoogleLoopbackServer {
+    private static func startWindows(expectedState: String?) throws -> GoogleLoopbackServer {
         var wsaData = WSADATA()
         let wsaStatus = WSAStartup(WORD(0x0202), &wsaData)
         guard wsaStatus == 0 else {
@@ -157,7 +183,7 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
 
         var one: Int32 = 1
         _ = withUnsafeBytes(of: &one) { raw in
-            setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count))
+            setsockopt(sock, SOL_SOCKET, woozy_so_exclusiveaddruse(), raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count))
         }
 
         var addr = SOCKADDR_IN()
@@ -215,15 +241,18 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
         closeAcceptOnError = false
         closeSocketOnError = false
         cleanupWSAOnError = false
-        return GoogleLoopbackServer(handles: handles, port: assignedPort)
+        return GoogleLoopbackServer(handles: handles, port: assignedPort, expectedState: expectedState)
     }
 
     private static func runWinSockAcceptLoop(handles: WinSockServerHandles, getServer: @escaping () -> GoogleLoopbackServer?) {
-        defer { handles.closeAll() }
+        defer { handles.closeListener() }
         let waitEvent0 = woozy_wsa_wait_event_0()
         var events: [WOOZY_WSAEVENT?] = [handles.acceptEvent, handles.stopEvent]
         while true {
-            guard let server = getServer(), !server.isStopped else { return }
+            // Do not retain a strong reference to `GoogleLoopbackServer` across the blocking WSAWaitForMultipleEvents call,
+            // so dropping the last external reference allows `deinit` -> `cancel()` -> `signalStop()` to run cleanly.
+            let alive: Bool = { getServer().map { !$0.isStopped } ?? false }()
+            guard alive else { return }
             let waitResult: DWORD = events.withUnsafeBufferPointer { buf in
                 WSAWaitForMultipleEvents(DWORD(buf.count), buf.baseAddress, false, kWSAInfinite, false)
             }
@@ -259,7 +288,23 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
                 _ = closesocket(clientSocket)
                 continue
             }
-            handleClientWinSock(clientSocket)
+            guard acquireClientSlot() else {
+                _ = closesocket(clientSocket)
+                continue
+            }
+            let handles = self.handles
+            clientQueue.async { [weak self] in
+                // Retain `handles` until after `closesocket(clientSocket)` completes so `WSACleanup()`
+                // cannot tear down WinSock while this client socket is still open.
+                defer { _ = handles }
+                guard let self else {
+                    _ = shutdown(clientSocket, kWinShutdownBoth)
+                    _ = closesocket(clientSocket)
+                    return
+                }
+                defer { self.releaseClientSlot() }
+                self.handleClientWinSock(clientSocket)
+            }
         }
     }
 
@@ -283,12 +328,16 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
 
         var requestData = Data()
         var buffer = [CChar](repeating: 0, count: 4096)
-        while requestData.count < 16_384 {
+        while !isStopped && requestData.count < 16_384 {
             let n: Int32 = buffer.withUnsafeMutableBufferPointer { buf in
                 guard let base = buf.baseAddress else { return -1 }
                 return recv(clientSocket, base, Int32(buf.count), 0)
             }
-            if n <= 0 { break }
+            if n < 0 {
+                if WSAGetLastError() == WSAEINTR { continue }
+                break
+            }
+            if n == 0 { break }
             buffer.withUnsafeBytes { raw in
                 if let base = raw.baseAddress {
                     requestData.append(base.assumingMemoryBound(to: UInt8.self), count: Int(n))
@@ -300,6 +349,7 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
             }
         }
 
+        guard !requestData.isEmpty, !isStopped else { return }
         let outcome = processRequestData(requestData)
         sendResponseWinSock(clientSocket, status: outcome.status, html: outcome.html)
         if let result = outcome.finishResult {
@@ -315,7 +365,11 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
             while sent < payload.count {
                 let chunk = min(payload.count - sent, 64 * 1024)
                 let n = send(clientSocket, base.advanced(by: sent), Int32(chunk), 0)
-                if n <= 0 { break }
+                if n < 0 {
+                    if WSAGetLastError() == WSAEINTR { continue }
+                    break
+                }
+                if n == 0 { break }
                 sent += Int(n)
             }
         }
@@ -344,7 +398,7 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
         return "\(call) failed (WSA error \(code))"
     }
     #else
-    private static func startPOSIX() throws -> GoogleLoopbackServer {
+    private static func startPOSIX(expectedState: String?) throws -> GoogleLoopbackServer {
         #if canImport(Darwin)
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         #else
@@ -414,7 +468,7 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
         }
 
         closedOnError = false
-        return GoogleLoopbackServer(fd: fd, port: assignedPort)
+        return GoogleLoopbackServer(fd: fd, port: assignedPort, expectedState: expectedState)
     }
 
     private func acceptPendingConnections() {
@@ -427,6 +481,7 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
                 }
             }
             if clientFD < 0 {
+                if errno == EINTR { continue }
                 return
             }
             let peerIPv4 = UInt32(bigEndian: peer.sin_addr.s_addr)
@@ -438,7 +493,27 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
                 #endif
                 continue
             }
-            handleClient(clientFD)
+            guard acquireClientSlot() else {
+                #if canImport(Darwin)
+                Darwin.close(clientFD)
+                #else
+                Glibc.close(clientFD)
+                #endif
+                continue
+            }
+            clientQueue.async { [weak self] in
+                guard let self else {
+                    shutdown(clientFD, Int32(SHUT_RDWR))
+                    #if canImport(Darwin)
+                    Darwin.close(clientFD)
+                    #else
+                    Glibc.close(clientFD)
+                    #endif
+                    return
+                }
+                defer { self.releaseClientSlot() }
+                self.handleClient(clientFD)
+            }
         }
     }
 
@@ -468,9 +543,13 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
 
         var requestData = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
-        while requestData.count < 16_384 {
+        while !isStopped && requestData.count < 16_384 {
             let n = recv(clientFD, &buffer, buffer.count, 0)
-            if n <= 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if n == 0 { break }
             requestData.append(buffer, count: n)
             if requestData.range(of: Data("\r\n\r\n".utf8)) != nil
                 || requestData.range(of: Data("\n\n".utf8)) != nil {
@@ -478,6 +557,7 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
             }
         }
 
+        guard !requestData.isEmpty, !isStopped else { return }
         let outcome = processRequestData(requestData)
         sendResponse(clientFD, status: outcome.status, html: outcome.html)
         if let result = outcome.finishResult {
@@ -496,7 +576,11 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
                 #else
                 let n = Glibc.send(clientFD, base.advanced(by: sent), payload.count - sent, Int32(MSG_NOSIGNAL))
                 #endif
-                if n <= 0 { break }
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                if n == 0 { break }
                 sent += n
             }
         }
@@ -515,10 +599,12 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<GoogleOAuthCallback, Error>) in
                 let immediate: Result<GoogleOAuthCallback, Error>? = lock.withLock {
-                    self.expectedState = expectedState
+                    if self.expectedState == nil {
+                        self.expectedState = expectedState
+                    }
                     if let buffered = bufferedResult {
                         bufferedResult = nil
-                        if case .success(let cb) = buffered, cb.state != expectedState {
+                        if case .success(let cb) = buffered, !Self.constantTimeEquals(cb.state ?? "", expectedState) {
                             return .failure(GoogleAuthError.stateMismatch)
                         }
                         return buffered
@@ -574,17 +660,9 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
     }
 
     private func processRequestData(_ requestData: Data) -> RequestOutcome {
-        guard let requestText = String(data: requestData, encoding: .utf8) else {
-            return RequestOutcome(
-                status: "400 Bad Request",
-                html: Self.htmlPage(
-                    title: "Sign-in link couldn't be read",
-                    body: "Please return to Woozy Mail and try again.",
-                    ok: false
-                ),
-                finishResult: nil
-            )
-        }
+        // RFC 9110/9112 HTTP headers are ISO-8859-1 octets; strict UTF-8 fails when another local app left non-UTF-8
+        // cookies on 127.0.0.1 or when the 16 KB cap splits a multi-byte Cookie header.
+        let requestText = String(data: requestData, encoding: .isoLatin1) ?? String(decoding: requestData, as: UTF8.self)
 
         if Self.hasNonLoopbackHostHeader(requestText, expectedPort: port) {
             return RequestOutcome(
@@ -620,20 +698,22 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
         }
 
         let expected = lock.withLock { expectedState }
-        if let expected, parsed.callback.state != expected {
+        if let expected, !Self.constantTimeEquals(parsed.callback.state ?? "", expected) {
+            // Reject stale tabs or probes with 400 without tearing down the active sign-in listener.
             return RequestOutcome(
                 status: "400 Bad Request",
                 html: Self.htmlPage(
                     title: "Sign-in didn't match",
-                    body: "This browser reply didn't match the active Woozy Mail sign-in. Close this tab and try again.",
+                    body: "This browser reply didn't match the active Woozy Mail sign-in. Close this tab and finish in the active sign-in window.",
                     ok: false
                 ),
-                finishResult: .failure(GoogleAuthError.stateMismatch)
+                finishResult: nil
             )
         }
 
         if let err = parsed.callback.error {
-            let declined = err == "access_denied"
+            let desc = parsed.callback.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let declined = err.lowercased() == "access_denied" && desc.isEmpty
             return RequestOutcome(
                 status: "200 OK",
                 html: Self.htmlPage(
@@ -646,15 +726,39 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
             )
         }
 
+        guard let code = parsed.callback.code, !code.isEmpty else {
+            return RequestOutcome(
+                status: "400 Bad Request",
+                html: Self.htmlPage(
+                    title: "Missing sign-in code",
+                    body: "Google's reply didn't include a sign-in code. Return to Woozy Mail and try again.",
+                    ok: false
+                ),
+                finishResult: nil
+            )
+        }
+
         return RequestOutcome(
             status: "200 OK",
             html: Self.htmlPage(
-                title: "Connected to Woozy Mail",
-                body: "You're all set. You can close this tab and return to Woozy Mail.",
+                title: "Sign-in received",
+                body: "Return to Woozy Mail to finish connecting your account. You can close this tab.",
                 ok: true
             ),
             finishResult: .success(parsed.callback)
         )
+    }
+
+    /// Constant-time UTF-8 comparison for OAuth `state` verification.
+    static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in a.indices {
+            diff |= a[i] ^ b[i]
+        }
+        return diff == 0
     }
 
     private static func httpResponsePayload(status: String, html: String) -> Data {
@@ -762,16 +866,24 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
         var state: String?
         var error: String?
         var errorDescription: String?
-        for item in components.queryItems ?? [] {
-            switch item.name {
-            case "code": code = item.value
-            case "state": state = item.value
-            case "error": error = item.value
-            case "error_description": errorDescription = item.value
+        for item in components.percentEncodedQueryItems ?? [] {
+            let decodedName = Self.decodeFormQueryComponent(item.name)
+            let decodedValue = item.value.map(Self.decodeFormQueryComponent)
+            switch decodedName {
+            case "code": code = decodedValue
+            case "state": state = decodedValue
+            case "error": error = decodedValue
+            case "error_description": errorDescription = decodedValue
             default: break
             }
         }
         return (components.path, GoogleOAuthCallback(code: code, state: state, error: error, errorDescription: errorDescription))
+    }
+
+    /// Decodes an `application/x-www-form-urlencoded` query component (`+` -> space, `%XX` -> UTF-8).
+    private static func decodeFormQueryComponent(_ raw: String) -> String {
+        let withSpaces = raw.replacingOccurrences(of: "+", with: "%20")
+        return withSpaces.removingPercentEncoding ?? raw
     }
 
     private static func htmlPage(title: String, body: String, ok: Bool) -> String {

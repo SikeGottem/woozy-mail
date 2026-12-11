@@ -1811,13 +1811,22 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             void Promise.all([
               client.accounts.list().catch(() => null),
               client.accounts.gmail.listNative().catch(() => null),
-            ]).then(([accRes, nativeRes]) => {
+              client.calendar
+                .refresh()
+                .then(() => client.calendar.snapshot())
+                .catch(() => null),
+            ]).then(([accRes, nativeRes, calSnap]) => {
               if (!active) return;
               if (accRes) {
                 setAccountsMeta(accRes);
                 setAccounts(accRes.accounts.filter((a) => !a.hidden).map((a) => a.account));
               }
               if (nativeRes) setNativeGmailAccounts(nativeRes);
+              if (calSnap) {
+                setCalendars(calSnap.calendars);
+                setCalendarEvents(calSnap.events);
+                setHiddenCalendarIds(calSnap.hiddenCalendarIds);
+              }
             });
           }
         });

@@ -14,5 +14,6 @@ windows/dist/
 windows/dist-electron/
 windows/release/
 windows/resources/bin/
+windows/resources/google-oauth.json
 windows/.vite/
 windows/*.tsbuildinfo

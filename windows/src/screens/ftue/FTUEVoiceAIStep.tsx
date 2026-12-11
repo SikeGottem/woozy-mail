@@ -23,6 +23,7 @@ import {
 } from '../settings/SettingsVisualKit';
 import {
   openExternalSafe,
+  focusMainWindowSafe,
   readV14Preferences,
   rpcAIConnectionsSave,
   rpcAIConnectionsTest,
@@ -145,18 +146,54 @@ export function FTUEVoiceAIStep({
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [localRuntime, setLocalRuntime] = useState<'ollama' | 'lm-studio'>('ollama');
   const [busy, setBusy] = useState(false);
+  const [geminiAuthUrl, setGeminiAuthUrl] = useState<string | null>(null);
   const [aiStatus, setAiStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [voiceMatching, setVoiceMatching] = useState(v14Prefs.sentMailVoiceMatching);
 
   // Gemini OAuth session cleanup (BUG-6)
   const geminiSessionRef = useRef<string | null>(null);
+  const geminiAttemptRef = useRef(0);
+  const geminiBrowserOpenedRef = useRef<string | null>(null);
   const geminiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
+
+  const cancelActiveGeminiOAuth = useCallback(
+    (showCancelledStatus: boolean) => {
+      geminiAttemptRef.current += 1;
+      if (geminiTimerRef.current !== null) {
+        clearTimeout(geminiTimerRef.current);
+        geminiTimerRef.current = null;
+      }
+      const sid = geminiSessionRef.current;
+      geminiSessionRef.current = null;
+      setBusy(false);
+      setGeminiAuthUrl(null);
+      if (showCancelledStatus) {
+        setAiStatus({ ok: false, text: 'Stopped. Nothing was added.' });
+      }
+      if (sid) {
+        void rpcGeminiOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
+      }
+    },
+    [bridge]
+  );
+
+  const openGeminiAuthUrlOnce = useCallback((sessionId: string, rawUrl?: string | null): boolean => {
+    const safe = safeGoogleOAuthUrl(rawUrl);
+    if (!safe) return false;
+    setGeminiAuthUrl(safe);
+    if (geminiBrowserOpenedRef.current !== sessionId) {
+      geminiBrowserOpenedRef.current = sessionId;
+      openExternalSafe(safe);
+    }
+    return true;
+  }, []);
 
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      geminiAttemptRef.current += 1;
       setApiKeyInput('');
       if (geminiTimerRef.current !== null) clearTimeout(geminiTimerRef.current);
       const sid = geminiSessionRef.current;
@@ -179,23 +216,34 @@ export function FTUEVoiceAIStep({
             if (st.status === 'completed' || st.status === 'connected') {
               geminiSessionRef.current = null;
               setBusy(false);
+              setGeminiAuthUrl(null);
               setAiStatus({
                 ok: true,
                 text: `Connected Google Gemini (${st.email ?? 'Google account'}) for fast scanning & reply writing.`,
               });
+              focusMainWindowSafe();
               onAiConfigured?.();
               return;
             }
             if (st.status === 'waitingBrowser' || st.status === 'pending' || st.status === 'exchangingToken') {
+              if (st.authUrl) {
+                openGeminiAuthUrlOnce(sessionId, st.authUrl);
+              }
+              if (st.status === 'exchangingToken') {
+                focusMainWindowSafe();
+              }
               pollGemini(sessionId);
               return;
             }
             geminiSessionRef.current = null;
             setBusy(false);
+            setGeminiAuthUrl(null);
             setAiStatus({ ok: false, text: st.error ?? 'Google sign-in did not complete.' });
           } catch (err) {
+            if (unmountedRef.current || geminiSessionRef.current !== sessionId) return;
             geminiSessionRef.current = null;
             setBusy(false);
+            setGeminiAuthUrl(null);
             setAiStatus({
               ok: false,
               text: err instanceof Error ? err.message : 'Google Gemini sign-in failed.',
@@ -204,33 +252,68 @@ export function FTUEVoiceAIStep({
         })();
       }, 650);
     },
-    [bridge, onAiConfigured]
+    [bridge, onAiConfigured, openGeminiAuthUrlOnce]
   );
 
   const handleGeminiOAuth = async (): Promise<void> => {
+    if (busy) return;
+    geminiAttemptRef.current += 1;
+    const myAttempt = geminiAttemptRef.current;
     setBusy(true);
+    setGeminiAuthUrl(null);
     setAiStatus(null);
     try {
       const start = await rpcGeminiStartOAuth(bridge, { enableConnection: true });
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || geminiAttemptRef.current !== myAttempt) {
+        if (start.sessionId) {
+          void rpcGeminiOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
+        }
+        return;
+      }
       if (start.status === 'needsClientConfig') {
         setBusy(false);
         setAiStatus({
           ok: false,
-          text: 'Google OAuth client JSON not bundled in this local build — you can import it in Settings → AI Connections.',
+          text:
+            start.error ??
+            'Google OAuth client JSON not bundled in this local build — you can import it in Settings → AI Connections.',
+        });
+        return;
+      }
+      if (
+        start.status === 'failed' ||
+        start.status === 'declined' ||
+        start.status === 'timedOut' ||
+        start.status === 'cancelled' ||
+        !start.sessionId
+      ) {
+        setBusy(false);
+        setAiStatus({
+          ok: false,
+          text:
+            start.status === 'cancelled'
+              ? 'Stopped. Nothing was added.'
+              : (start.error ?? 'Could not start Google Gemini OAuth.'),
         });
         return;
       }
       const safe = safeGoogleOAuthUrl(start.authUrl);
-      if (safe) openExternalSafe(safe);
-      if (start.sessionId) {
-        geminiSessionRef.current = start.sessionId;
-        setAiStatus({ ok: true, text: 'Finish signing in to Google in your browser…' });
-        pollGemini(start.sessionId);
-      } else {
+      if (safe) {
+        openGeminiAuthUrlOnce(start.sessionId, safe);
+      } else if (start.authUrl) {
+        await rpcGeminiOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
         setBusy(false);
+        setAiStatus({
+          ok: false,
+          text: 'Refused untrusted OAuth URL (only https://accounts.google.com is allowed).',
+        });
+        return;
       }
+      geminiSessionRef.current = start.sessionId;
+      setAiStatus({ ok: true, text: 'Finish signing in to Google in your browser…' });
+      pollGemini(start.sessionId);
     } catch (err) {
+      if (unmountedRef.current || geminiAttemptRef.current !== myAttempt) return;
       setBusy(false);
       setAiStatus({
         ok: false,
@@ -358,6 +441,9 @@ export function FTUEVoiceAIStep({
                 data-testid={`ftue-ai-preset-${tile.id}`}
                 aria-pressed={selected}
                 onClick={() => {
+                  if (tile.id !== activePreset) {
+                    cancelActiveGeminiOAuth(false);
+                  }
                   setActivePreset(tile.id);
                   setApiKeyInput('');
                   setAiStatus(null);
@@ -413,17 +499,39 @@ export function FTUEVoiceAIStep({
           }}
         >
           {activePreset === 'gemini' && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE.s }}>
-              <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
-                Sign in with your Google account to enable Gemini 2.5 Flash-Lite (scanner) &amp; Flash (writer).
-              </span>
-              <MailButton
-                data-testid="ftue-gemini-oauth-btn"
-                title={busy ? 'Waiting for Google…' : 'Continue with Google for Gemini'}
-                size="compact"
-                busy={busy}
-                onClick={() => void handleGeminiOAuth()}
-              />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE.s }}>
+                <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+                  Sign in with your Google account to enable Gemini 2.5 Flash-Lite (scanner) &amp; Flash (writer).
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+                  <MailButton
+                    data-testid="ftue-gemini-oauth-btn"
+                    title={busy ? 'Waiting for Google…' : 'Continue with Google for Gemini'}
+                    size="compact"
+                    busy={busy}
+                    disabled={busy}
+                    onClick={() => void handleGeminiOAuth()}
+                  />
+                  {busy && (
+                    <TextButton
+                      title="Cancel"
+                      tone="quiet"
+                      onClick={() => cancelActiveGeminiOAuth(true)}
+                    />
+                  )}
+                </div>
+              </div>
+              {busy && geminiAuthUrl && (
+                <div>
+                  <TextButton
+                    title="Browser didn't open? Open Google sign-in"
+                    tone="accent"
+                    leaves
+                    onClick={() => openExternalSafe(geminiAuthUrl)}
+                  />
+                </div>
+              )}
             </div>
           )}
 

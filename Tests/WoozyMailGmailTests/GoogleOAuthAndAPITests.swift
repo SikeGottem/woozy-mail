@@ -43,8 +43,8 @@ private final class MockCallback: GoogleCallbackSession, @unchecked Sendable {
     func cancel() {}
 }
 
-/// Sends a raw HTTP payload directly to 127.0.0.1:<port> over TCP (used to test forged Host headers and malformed requests).
-private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String {
+/// Sends raw HTTP bytes directly to 127.0.0.1:<port> over TCP (used to test forged Host headers, non-UTF-8 cookies, and malformed requests).
+private func sendRawLoopbackTCPBytes(port: UInt16, bytes: Data) throws -> String {
     #if os(Windows)
     var wsa = WSADATA()
     guard WSAStartup(WORD(0x0202), &wsa) == 0 else { throw MailError("WSAStartup failed") }
@@ -62,7 +62,6 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         }
     }
     guard connected == 0 else { throw MailError("connect failed") }
-    let bytes = Array(payload.utf8)
     _ = bytes.withUnsafeBytes { raw in
         send(sock, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count), 0)
     }
@@ -107,8 +106,7 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         }
     }
     guard connected == 0 else { throw MailError("connect failed") }
-    let data = Data(payload.utf8)
-    data.withUnsafeBytes { raw in
+    bytes.withUnsafeBytes { raw in
         if let base = raw.baseAddress {
             _ = send(fd, base, raw.count, 0)
         }
@@ -124,39 +122,93 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
     #endif
 }
 
+private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String {
+    try sendRawLoopbackTCPBytes(port: port, bytes: Data(payload.utf8))
+}
+
 @Suite struct GoogleOAuthTests {
-    @Test func parsesInstalledWebAndFlatOAuthJSON() throws {
+    @Test func parsesInstalledAndFlatOAuthJSONAndRejectsWebOrSecretless() throws {
         let installed = Data(#"{"installed":{"client_id":"111.apps.googleusercontent.com","client_secret":"sec1"}}"#.utf8)
         let parsed1 = try #require(GoogleOAuthConfig.parse(installed))
         #expect(parsed1.clientID == "111.apps.googleusercontent.com" && parsed1.clientSecret == "sec1")
 
-        let web = Data(#"{"web":{"client_id":"333.apps.googleusercontent.com"}}"#.utf8)
-        let parsedWeb = try #require(GoogleOAuthConfig.parse(web))
-        #expect(parsedWeb.clientID == "333.apps.googleusercontent.com" && parsedWeb.clientSecret == nil)
+        // UTF-8 BOM prefix is stripped cleanly.
+        var bomData = Data([0xEF, 0xBB, 0xBF])
+        bomData.append(installed)
+        #expect(GoogleOAuthConfig.parse(bomData)?.clientID == "111.apps.googleusercontent.com")
+
+        // "web" OAuth client JSONs are rejected because dynamic loopback ports require Desktop ("installed") clients.
+        let web = Data(#"{"web":{"client_id":"333.apps.googleusercontent.com","client_secret":"sec-web"}}"#.utf8)
+        #expect(GoogleOAuthConfig.parse(web) == nil)
+        do {
+            _ = try GoogleOAuthConfig.parseStrict(web)
+            Issue.record("Expected web OAuth JSON to throw")
+        } catch {
+            #expect(error.localizedDescription.contains("Desktop app"))
+        }
+
+        // Missing client_secret and placeholder / malformed client_ids are rejected.
+        let secretless = Data(#"{"installed":{"client_id":"444.apps.googleusercontent.com"}}"#.utf8)
+        #expect(GoogleOAuthConfig.parse(secretless) == nil)
+        #expect(!GoogleOAuthClient(clientID: "123.apps.googleusercontent.com/evil", clientSecret: "sec").isValid)
+        #expect(!GoogleOAuthClient(clientID: "...apps.googleusercontent.com", clientSecret: "sec").isValid)
+        #expect(!GoogleOAuthClient(clientID: "YOUR_ID.apps.googleusercontent.com", clientSecret: "sec").isValid)
+        #expect(!GoogleOAuthClient(clientID: "123.apps.googleusercontent.com", clientSecret: nil).isValid)
 
         let flat = Data(#"{"client_id":"222.apps.googleusercontent.com","client_secret":"sec2"}"#.utf8)
         let parsed2 = try #require(GoogleOAuthConfig.parse(flat))
         #expect(parsed2.clientID == "222.apps.googleusercontent.com" && parsed2.clientSecret == "sec2")
 
-        let invalid = Data(#"{"client_id":"not-a-google-id"}"#.utf8)
+        let invalid = Data(#"{"client_id":"not-a-google-id","client_secret":"sec"}"#.utf8)
         #expect(GoogleOAuthConfig.parse(invalid) == nil)
     }
 
-    @Test func resolvesConfigWithEnvOverFileOverInfoPlist() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-oauth-cfg-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: home) }
+    @Test func resolvesConfigPriorityOrderAndBundledAndOverrideReset() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-oauth-cfg-\(UUID().uuidString)", isDirectory: true)
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        let bundledDir = root.appendingPathComponent("resources", isDirectory: true)
+        let envFile = root.appendingPathComponent("env-oauth.json")
+        let bundledFile = bundledDir.appendingPathComponent("google-oauth.json")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bundledDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
 
+        try Data(#"{"installed":{"client_id":"bundled.apps.googleusercontent.com","client_secret":"bundled-sec"}}"#.utf8).write(to: bundledFile)
+        try Data(#"{"installed":{"client_id":"envfile.apps.googleusercontent.com","client_secret":"envfile-sec"}}"#.utf8).write(to: envFile)
+
+        // Tier 5: bundled directory google-oauth.json (Windows packaged builds).
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: [:], infoDictionary: nil, bundledSearchDirectories: [bundledDir], checkGogFallback: false)?.clientID == "bundled.apps.googleusercontent.com")
+
+        // Tier 5 env var: WOOZY_GOOGLE_BUNDLED_OAUTH_FILE (lower priority than user override).
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: ["woozy_google_bundled_oauth_file": bundledFile.path], infoDictionary: nil, bundledSearchDirectories: [], checkGogFallback: false)?.clientID == "bundled.apps.googleusercontent.com")
+
+        // Tier 4: Info.plist overrides bundled google-oauth.json.
         let plist: [String: Any] = [
             GoogleOAuthConfig.infoPlistClientIDKey: "plist.apps.googleusercontent.com",
             GoogleOAuthConfig.infoPlistClientSecretKey: "plist-secret",
         ]
-        #expect(GoogleOAuthConfig.resolve(home: home, environment: [:], infoDictionary: plist, checkGogFallback: false)?.clientID == "plist.apps.googleusercontent.com")
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: [:], infoDictionary: plist, bundledSearchDirectories: [bundledDir], checkGogFallback: false)?.clientID == "plist.apps.googleusercontent.com")
 
+        // Invalid/secret-less env var does NOT shadow valid bundled config.
+        let badEnv = ["WOOZY_GOOGLE_CLIENT_ID": "broken.apps.googleusercontent.com"]
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: badEnv, infoDictionary: plist, bundledSearchDirectories: [bundledDir], checkGogFallback: false)?.clientID == "plist.apps.googleusercontent.com")
+
+        // Tier 3: user <home>/google-oauth.json overrides Info.plist and bundled file.
         try GoogleOAuthConfig.save(GoogleOAuthClient(clientID: "file.apps.googleusercontent.com", clientSecret: "file-sec"), home: home)
-        #expect(GoogleOAuthConfig.resolve(home: home, environment: [:], infoDictionary: plist, checkGogFallback: false)?.clientID == "file.apps.googleusercontent.com")
+        #expect(GoogleOAuthConfig.hasUserOverride(home: home))
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: ["WOOZY_GOOGLE_BUNDLED_OAUTH_FILE": bundledFile.path], infoDictionary: plist, bundledSearchDirectories: [bundledDir], checkGogFallback: false)?.clientID == "file.apps.googleusercontent.com")
 
-        let env = ["WOOZY_GOOGLE_CLIENT_ID": "env.apps.googleusercontent.com", "WOOZY_GOOGLE_CLIENT_SECRET": "env-sec"]
-        #expect(GoogleOAuthConfig.resolve(home: home, environment: env, infoDictionary: plist, checkGogFallback: false)?.clientID == "env.apps.googleusercontent.com")
+        // Tier 2: WOOZY_GOOGLE_OAUTH_FILE (case-insensitive) overrides <home>/google-oauth.json.
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: ["woozy_google_oauth_file": envFile.path], infoDictionary: plist, bundledSearchDirectories: [bundledDir], checkGogFallback: false)?.clientID == "envfile.apps.googleusercontent.com")
+
+        // Tier 1: WOOZY_GOOGLE_CLIENT_ID + SECRET overrides everything.
+        let env = ["WOOZY_GOOGLE_CLIENT_ID": "env.apps.googleusercontent.com", "WOOZY_GOOGLE_CLIENT_SECRET": "env-sec", "WOOZY_GOOGLE_OAUTH_FILE": envFile.path]
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: env, infoDictionary: plist, bundledSearchDirectories: [bundledDir], checkGogFallback: false)?.clientID == "env.apps.googleusercontent.com")
+
+        // Reset override restores bundled Info.plist cleanly.
+        try GoogleOAuthConfig.removeOverride(home: home)
+        #expect(!GoogleOAuthConfig.hasUserOverride(home: home))
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: [:], infoDictionary: plist, bundledSearchDirectories: [bundledDir], checkGogFallback: false)?.clientID == "plist.apps.googleusercontent.com")
     }
 
     @Test func pkceAndPortableSHA256MatchRFC7636AndFIPS180_4() {
@@ -285,30 +337,45 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         let callbackURL = URL(string: "\(server.redirectURI)?code=AUTH-LIVE-99&state=state-live-1")!
         let resp = try await http.send(GoogleHTTPRequest(method: "GET", url: callbackURL))
         #expect(resp.status == 200)
-        #expect(String(decoding: resp.body, as: UTF8.self).contains("Connected to Woozy Mail"))
+        #expect(String(decoding: resp.body, as: UTF8.self).contains("Sign-in received"))
 
         let callback = try await waitTask.value
         #expect(callback.code == "AUTH-LIVE-99")
         #expect(callback.state == "state-live-1")
     }
 
-    @Test func liveLoopbackServerRejectsStateMismatchAndHandlesCancelAndDecline() async throws {
-        // State mismatch over live HTTP returns 400 and fails waiter with .stateMismatch.
-        let mismatchServer = try await GoogleLoopbackServer.start()
-        defer { mismatchServer.cancel() }
-        let mismatchTask = Task { try await mismatchServer.waitForCallback(expectedState: "expected-xyz") }
+    @Test func liveLoopbackServerIgnoresStateMismatchAndMissingCodeAndHandlesCancelAndDecline() async throws {
         let http = GoogleURLSessionHTTP(timeout: 10)
-        let badResp = try await http.send(GoogleHTTPRequest(
+
+        // Passing expectedState to start() eliminates pre-waitForCallback TOCTOU:
+        // a stray mismatched-state request gets 400 WITHOUT tearing down the listener,
+        // and missing code also gets 400 WITHOUT tearing down the listener, so the real callback still succeeds.
+        let mismatchServer = try await GoogleLoopbackServer.start(expectedState: "expected-xyz")
+        defer { mismatchServer.cancel() }
+        let earlyBadResp = try await http.send(GoogleHTTPRequest(
             method: "GET",
             url: URL(string: "\(mismatchServer.redirectURI)?code=C1&state=wrong-xyz")!
         ))
-        #expect(badResp.status == 400)
-        await #expect(throws: GoogleAuthError.stateMismatch) {
-            _ = try await mismatchTask.value
-        }
+        #expect(earlyBadResp.status == 400)
+
+        let waitTask = Task { try await mismatchServer.waitForCallback(expectedState: "expected-xyz") }
+        let missingCodeResp = try await http.send(GoogleHTTPRequest(
+            method: "GET",
+            url: URL(string: "\(mismatchServer.redirectURI)?state=expected-xyz")!
+        ))
+        #expect(missingCodeResp.status == 400)
+
+        let realResp = try await http.send(GoogleHTTPRequest(
+            method: "GET",
+            url: URL(string: "\(mismatchServer.redirectURI)?code=REAL-CODE&state=expected-xyz")!
+        ))
+        #expect(realResp.status == 200)
+        let realCb = try await waitTask.value
+        #expect(realCb.code == "REAL-CODE")
+        #expect(realCb.state == "expected-xyz")
 
         // OAuth access_denied delivers callback with error="access_denied".
-        let declineServer = try await GoogleLoopbackServer.start()
+        let declineServer = try await GoogleLoopbackServer.start(expectedState: "st-dec")
         defer { declineServer.cancel() }
         let declineTask = Task { try await declineServer.waitForCallback(expectedState: "st-dec") }
         let decResp = try await http.send(GoogleHTTPRequest(
@@ -321,7 +388,7 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         #expect(decCb.error == "access_denied")
 
         // Explicit cancel() resumes waiting caller with CancellationError cleanly.
-        let cancelServer = try await GoogleLoopbackServer.start()
+        let cancelServer = try await GoogleLoopbackServer.start(expectedState: "st-cancel")
         let cancelTask = Task { try await cancelServer.waitForCallback(expectedState: "st-cancel") }
         try await Task.sleep(nanoseconds: 25_000_000)
         cancelServer.cancel()
@@ -330,13 +397,89 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         }
 
         // Swift Task cancellation cancels the loopback listener cleanly.
-        let taskCancelServer = try await GoogleLoopbackServer.start()
+        let taskCancelServer = try await GoogleLoopbackServer.start(expectedState: "st-task-cancel")
         let outer = Task { try await taskCancelServer.waitForCallback(expectedState: "st-task-cancel") }
         try await Task.sleep(nanoseconds: 25_000_000)
         outer.cancel()
         await #expect(throws: CancellationError.self) {
             _ = try await outer.value
         }
+    }
+
+    @Test func loopbackServerHandlesNonUTF8CookiesFormPlusDecodingIdlePreconnectAndDeinit() async throws {
+        // 1. application/x-www-form-urlencoded "+" decoding in error_description.
+        let parsed = try #require(GoogleLoopbackServer.parseHTTPRequest(
+            "GET /callback?error=access_denied&error_description=User+denied+access+A%2BB&state=s1 HTTP/1.1\r\nHost: 127.0.0.1:49152\r\n\r\n",
+            expectedPort: 49152
+        ))
+        #expect(parsed.callback.errorDescription == "User denied access A+B")
+
+        // 2. Non-UTF-8 Cookie header bytes on 127.0.0.1 still allow valid OAuth callback.
+        let cookieServer = try await GoogleLoopbackServer.start(expectedState: "st-cookie")
+        defer { cookieServer.cancel() }
+        let cookieWait = Task { try await cookieServer.waitForCallback(expectedState: "st-cookie") }
+        var raw = Data("GET /callback?code=COOKIE-OK&state=st-cookie HTTP/1.1\r\nHost: 127.0.0.1:\(cookieServer.port)\r\nCookie: legacy=".utf8)
+        raw.append(contentsOf: [0xFF, 0xFE, 0x80])
+        raw.append(Data("\r\nConnection: close\r\n\r\n".utf8))
+        let rawReply = try sendRawLoopbackTCPBytes(port: cookieServer.port, bytes: raw)
+        #expect(rawReply.hasPrefix("HTTP/1.1 200 OK"))
+        let cookieCb = try await cookieWait.value
+        #expect(cookieCb.code == "COOKIE-OK")
+
+        // 3. Idle speculative preconnect socket (sending 0 bytes) must not stall real callback for 5s.
+        #if !os(Windows)
+        let preconnectServer = try await GoogleLoopbackServer.start(expectedState: "st-pre")
+        defer { preconnectServer.cancel() }
+        let preWait = Task { try await preconnectServer.waitForCallback(expectedState: "st-pre") }
+        #if canImport(Darwin)
+        let idleFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        #else
+        let idleFD = Glibc.socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #endif
+        #expect(idleFD >= 0)
+        defer {
+            #if canImport(Darwin)
+            Darwin.close(idleFD)
+            #else
+            Glibc.close(idleFD)
+            #endif
+        }
+        var addr = sockaddr_in()
+        #if canImport(Darwin)
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = preconnectServer.port.bigEndian
+        addr.sin_addr = in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
+        let rc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(idleFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        #expect(rc == 0)
+
+        let started = Date()
+        let http = GoogleURLSessionHTTP(timeout: 10)
+        let realResp = try await http.send(GoogleHTTPRequest(
+            method: "GET",
+            url: URL(string: "\(preconnectServer.redirectURI)?code=FAST-OK&state=st-pre")!
+        ))
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(realResp.status == 200)
+        #expect(elapsed < 2.0)
+        let preCb = try await preWait.value
+        #expect(preCb.code == "FAST-OK")
+        #endif
+
+        // 4. Dropping strong reference without explicit cancel() deallocates cleanly.
+        weak var weakServer: GoogleLoopbackServer?
+        do {
+            let scoped = try await GoogleLoopbackServer.start(expectedState: "st-drop")
+            weakServer = scoped
+            #expect(weakServer != nil)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(weakServer == nil)
     }
 
     @Test func signInExchangesPKCECodeStoresRefreshTokenAndRefreshes() async throws {
@@ -654,5 +797,234 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         #expect(GmailMIMEBuilder.portableMIMEType(forExtension: "png") == "image/png")
         #expect(GmailMIMEBuilder.portableMIMEType(forExtension: "unknownext") == "application/octet-stream")
         #expect(GmailMIMEBuilder.portableMIMEType(forExtension: "") == "application/octet-stream")
+    }
+
+    @Test func rejectsUnderScopedGranularConsentAndMapsOAuthErrorsCleanly() async throws {
+        // 1. Missing required gmail.modify scope in token response rejects sign-in and does NOT persist token.
+        let store = InMemoryGoogleTokenStore()
+        let underScopedHTTP = MockGoogleHTTP { req in
+            if req.url.absoluteString == GoogleAuth.tokenEndpoint {
+                return GoogleHTTPResponse(
+                    status: 200,
+                    json: #"{"access_token":"AT-under","refresh_token":"RT-under","expires_in":3600,"scope":"https://www.googleapis.com/auth/userinfo.email"}"#
+                )
+            }
+            if req.url.absoluteString == GoogleAuth.revokeEndpoint {
+                return GoogleHTTPResponse(status: 200, json: "{}")
+            }
+            return GoogleHTTPResponse(status: 200, json: #"{"email":"user@gmail.com"}"#)
+        }
+        let underAuth = GoogleAuth(
+            client: GoogleOAuthClient(clientID: "123.apps.googleusercontent.com", clientSecret: "sec"),
+            http: underScopedHTTP,
+            store: store,
+            callbackFactory: { MockCallback { state in GoogleOAuthCallback(code: "CODE", state: state) } }
+        )
+        do {
+            _ = try await underAuth.signIn { _ in }
+            Issue.record("Expected under-scoped consent to fail")
+        } catch let err as GoogleAuthError {
+            #expect(err.localizedDescription.contains("Gmail access wasn't checked"))
+        }
+        #expect(store.signedInEmails().isEmpty)
+        #expect(underScopedHTTP.requests.contains { $0.url.absoluteString == GoogleAuth.revokeEndpoint })
+
+        // 2. access_denied without description -> .declined; with error_description -> .google preserving description; org_internal -> helpful External guidance.
+        let descAuth = GoogleAuth(
+            client: GoogleOAuthClient(clientID: "123.apps.googleusercontent.com", clientSecret: "sec"),
+            http: underScopedHTTP,
+            store: store,
+            callbackFactory: { MockCallback { state in GoogleOAuthCallback(state: state, error: "access_denied", errorDescription: "Admin policy blocked") } }
+        )
+        do {
+            _ = try await descAuth.signIn { _ in }
+            Issue.record("Expected error_description to surface")
+        } catch let err as GoogleAuthError {
+            #expect(err == .google("Admin policy blocked"))
+        }
+
+        let orgAuth = GoogleAuth(
+            client: GoogleOAuthClient(clientID: "123.apps.googleusercontent.com", clientSecret: "sec"),
+            http: underScopedHTTP,
+            store: store,
+            callbackFactory: { MockCallback { state in GoogleOAuthCallback(state: state, error: "org_internal") } }
+        )
+        do {
+            _ = try await orgAuth.signIn { _ in }
+            Issue.record("Expected org_internal to surface friendly message")
+        } catch let err as GoogleAuthError {
+            #expect(err.localizedDescription.contains("External"))
+        }
+    }
+
+    @Test func invalidClientDoesNotPoisonRefreshTokenAndFailedAccessTokenIsEvicted() async throws {
+        final class ModeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _value = "ok"
+            var value: String {
+                get { lock.withLock { _value } }
+                set { lock.withLock { _value = newValue } }
+            }
+        }
+        let store = InMemoryGoogleTokenStore(["ethan@gmail.com": "RT-VALID"])
+        let mode = ModeBox()
+        let http = MockGoogleHTTP { _ in
+            switch mode.value {
+            case "ok":
+                return GoogleHTTPResponse(status: 200, json: #"{"access_token":"AT-1","expires_in":3600}"#)
+            case "invalid_client":
+                return GoogleHTTPResponse(status: 401, json: #"{"error":"invalid_client","error_description":"Unauthorized"}"#)
+            case "transient_500":
+                return GoogleHTTPResponse(status: 500, json: #"{"error":"server_error"}"#)
+            case "ok2":
+                return GoogleHTTPResponse(status: 200, json: #"{"access_token":"AT-2","expires_in":3600}"#)
+            default:
+                return GoogleHTTPResponse(status: 400, json: #"{"error":"invalid_grant"}"#)
+            }
+        }
+        let auth = GoogleAuth(
+            client: GoogleOAuthClient(clientID: "123.apps.googleusercontent.com", clientSecret: "sec"),
+            http: http,
+            store: store
+        )
+
+        let first = try await auth.accessToken(for: "ethan@gmail.com")
+        #expect(first == "AT-1")
+
+        // 401 invalid_client must NOT throw .notSignedIn or poison revokedRefreshToken, AND must evict failedToken AT-1.
+        mode.value = "invalid_client"
+        do {
+            _ = try await auth.accessToken(for: "ethan@gmail.com", failedToken: "AT-1")
+            Issue.record("Expected invalid_client error")
+        } catch let err as GoogleAuthError {
+            if case .notSignedIn = err {
+                Issue.record("invalid_client must not be misclassified as .notSignedIn")
+            }
+            #expect(err.localizedDescription.contains("OAuth client credentials"))
+        }
+
+        // Subsequent transient 500 must NOT hand back the evicted dead AT-1.
+        mode.value = "transient_500"
+        await #expect(throws: GoogleAuthError.self) {
+            _ = try await auth.accessToken(for: "ethan@gmail.com")
+        }
+
+        // Once client recovers, the still-valid refresh token works cleanly without re-sign-in.
+        mode.value = "ok2"
+        let recovered = try await auth.accessToken(for: "ethan@gmail.com")
+        #expect(recovered == "AT-2")
+
+        // Genuine 400 invalid_grant marks token revoked and throws .notSignedIn.
+        mode.value = "invalid_grant"
+        await #expect(throws: GoogleAuthError.notSignedIn(email: "ethan@gmail.com")) {
+            _ = try await auth.accessToken(for: "ethan@gmail.com", failedToken: "AT-2")
+        }
+        #expect(http.requests.count == 5)
+        // Cached revocation prevents hammering /token again until re-sign-in.
+        await #expect(throws: GoogleAuthError.notSignedIn(email: "ethan@gmail.com")) {
+            _ = try await auth.accessToken(for: "ethan@gmail.com")
+        }
+        #expect(http.requests.count == 5)
+    }
+
+    @Test func signInTimeoutDeterministicallyThrowsTimedOutAndSingleAccountReplacesOldToken() async throws {
+        // 1. Timeout test: callback never completes, cancel() immediately resumes with CancellationError -> must report .timedOut, NOT .cancelled.
+        final class HangingCancelCallback: GoogleCallbackSession, @unchecked Sendable {
+            let redirectURI = "http://127.0.0.1:49998/callback"
+            private let lock = NSLock()
+            private var cont: CheckedContinuation<GoogleOAuthCallback, Error>?
+            func waitForCallback(expectedState: String) async throws -> GoogleOAuthCallback {
+                try await withCheckedThrowingContinuation { c in lock.withLock { cont = c } }
+            }
+            func cancel() {
+                let pending = lock.withLock { () -> CheckedContinuation<GoogleOAuthCallback, Error>? in
+                    let c = cont
+                    cont = nil
+                    return c
+                }
+                pending?.resume(throwing: CancellationError())
+            }
+        }
+        let timeoutAuth = GoogleAuth(
+            client: GoogleOAuthClient(clientID: "123.apps.googleusercontent.com", clientSecret: "sec"),
+            http: MockGoogleHTTP { _ in GoogleHTTPResponse(status: 200, json: "{}") },
+            store: InMemoryGoogleTokenStore(),
+            callbackFactory: { HangingCancelCallback() },
+            signInTimeout: 0.05
+        )
+        await #expect(throws: GoogleAuthError.timedOut(minutes: 1)) {
+            _ = try await timeoutAuth.signIn { _ in }
+        }
+
+        // 2. Single-account sign-in (Gemini switch): replaces alpha@gmail.com with zoe@gmail.com after success.
+        let store = InMemoryGoogleTokenStore(["alpha@gmail.com": "RT-ALPHA"])
+        let switchHTTP = MockGoogleHTTP { req in
+            if req.url.absoluteString == GoogleAuth.tokenEndpoint {
+                return GoogleHTTPResponse(status: 200, json: #"{"access_token":"AT-ZOE","refresh_token":"RT-ZOE","expires_in":3600,"scope":"https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email"}"#)
+            }
+            if req.url.absoluteString == GoogleAuth.userInfoEndpoint {
+                return GoogleHTTPResponse(status: 200, json: #"{"email":"zoe@gmail.com"}"#)
+            }
+            return GoogleHTTPResponse(status: 200, json: "{}")
+        }
+        let geminiAuth = GoogleAuth(
+            client: GoogleOAuthClient(clientID: "123.apps.googleusercontent.com", clientSecret: "sec"),
+            scopes: GoogleAuth.geminiScopes,
+            http: switchHTTP,
+            store: store,
+            callbackFactory: { MockCallback { state in GoogleOAuthCallback(code: "C-ZOE", state: state) } }
+        )
+        let connected = try await geminiAuth.signInSingleAccount { _ in }
+        #expect(connected == "zoe@gmail.com")
+        #expect(await geminiAuth.signedInEmails() == ["zoe@gmail.com"])
+        #expect(await geminiAuth.primarySignedInEmail() == "zoe@gmail.com")
+
+        // 3. GoogleURLSessionHTTP shares default singleton session.
+        let h1 = GoogleURLSessionHTTP()
+        let h2 = GoogleURLSessionHTTP()
+        #expect(h1.session === h2.session)
+    }
+
+    @Test func gmailAccountsIsNativeAvoidsSecretReadAndListDetailedMergesStoreAndFallback() async throws {
+        final class SpyTokenStore: GoogleTokenStore, @unchecked Sendable {
+            private let lock = NSLock()
+            let emails: [String]
+            private var refreshCalls = 0
+            init(_ emails: [String]) { self.emails = emails }
+            var refreshTokenReadCount: Int { lock.withLock { refreshCalls } }
+            func refreshToken(for email: String) throws -> String? {
+                lock.withLock { refreshCalls += 1 }
+                return emails.contains(email.lowercased()) ? "RT" : nil
+            }
+            func setRefreshToken(_ token: String, for email: String) throws {}
+            func removeRefreshToken(for email: String) throws {}
+            func signedInEmails() -> [String] { emails }
+        }
+
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-gmail-acct-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        try GmailAccounts.addNative("json@gmail.com", home: home)
+        let spy = SpyTokenStore(["vault-only@gmail.com"])
+
+        // isNative must NEVER call refreshToken(for:) (no secret decryption on UI render path).
+        #expect(GmailAccounts.isNative("json@gmail.com", home: home, tokenStore: spy))
+        #expect(GmailAccounts.isNative("vault-only@gmail.com", home: home, tokenStore: spy))
+        #expect(!GmailAccounts.isNative("other@gmail.com", home: home, tokenStore: spy))
+        #expect(spy.refreshTokenReadCount == 0)
+
+        // listDetailed merges Keychain/WinCred-only accounts and preserves fallback gog accounts on transient gog failure.
+        let failingRunner = FakeRunner { _ in fail("transient failure") }
+        let detailed = await GmailAccounts.listDetailed(home: home, tokenStore: spy, runner: failingRunner)
+        #expect(detailed.native.map(\.id) == ["json@gmail.com", "vault-only@gmail.com"])
+        #expect(detailed.gog == nil)
+        let fallbackGog = [MailAccount(email: "legacy@gmail.com", kind: .gmail, label: "Legacy", colorIndex: 2)]
+        let merged = detailed.merged(fallbackGog: fallbackGog)
+        #expect(merged.map(\.id) == ["json@gmail.com", "vault-only@gmail.com", "legacy@gmail.com"])
+
+        // home == nil preserves CONTRACT.md / ProviderTests test isolation.
+        let isolated = await GmailAccounts.listDetailed(home: nil, tokenStore: spy, runner: failingRunner)
+        #expect(isolated.native.isEmpty)
     }
 }

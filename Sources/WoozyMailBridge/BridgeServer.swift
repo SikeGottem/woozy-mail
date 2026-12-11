@@ -210,6 +210,7 @@ public actor BridgeServer {
     private var snoozeTimerTask: Task<Void, Never>?
     private var scheduledClockTask: Task<Void, Never>?
     private var liveBootstrapTask: Task<Void, Never>?
+    private var calendarReloadTask: Task<Void, Never>?
 
     public init(config: BridgeConfig = BridgeConfig(), notificationSink: (@Sendable (RPCNotification) -> Void)? = nil) {
         self.config = config
@@ -324,14 +325,14 @@ public actor BridgeServer {
 
     func liveGoogleAuth() -> GoogleAuth {
         if let existing = googleAuthInstance { return existing }
-        let created = GoogleAuth.live(home: config.homeDir)
+        let created = GoogleAuth.live(home: config.homeDir, environment: config.environment)
         googleAuthInstance = created
         return created
     }
 
     func liveGoogleGeminiAuth() -> GoogleAuth {
         if let existing = googleGeminiAuthInstance { return existing }
-        let created = GoogleAuth.geminiLive(home: config.homeDir)
+        let created = GoogleAuth.geminiLive(home: config.homeDir, environment: config.environment)
         googleGeminiAuthInstance = created
         return created
     }
@@ -457,6 +458,7 @@ public actor BridgeServer {
         mailDebounceTask?.cancel()
         snoozeTimerTask?.cancel()
         scheduledClockTask?.cancel()
+        calendarReloadTask?.cancel()
 
         for session in outlookSessions.values {
             session.cancel()
@@ -590,7 +592,8 @@ public actor BridgeServer {
 
     func listLiveAccounts(whenGogFails: [MailAccount]) async -> [(account: MailAccount, hidden: Bool)] {
         let home = config.homeDir
-        let gog = await GmailAccounts.list(home: home) ?? whenGogFails.filter { $0.kind == .gmail }
+        let detailed = await GmailAccounts.listDetailed(home: home)
+        let gog = detailed.merged(fallbackGog: whenGogFails)
         let overrides = settings.gmailOverrides()
         var listed: [(account: MailAccount, hidden: Bool)] = gog.map { account in
             var copy = account
@@ -655,12 +658,27 @@ public actor BridgeServer {
 
     func reloadLiveAccounts(renewing: Set<String> = [], forgetting: Set<String> = []) async {
         guard !config.isDemo, let live = liveMailService else { return }
-        let current = await live.accounts()
+        let current = await live.accounts().filter { !forgetting.contains($0.id) }
         let nextAccounts = await discoverLiveAccounts(whenGogFails: current)
         self.knownAccounts = nextAccounts
         let providers = makeLiveProviders(for: nextAccounts, home: config.homeDir)
         await live.replaceProviders(providers, renewing: renewing, forgetting: forgetting)
         self.calendarSource = makeLiveCalendarSource(for: nextAccounts, home: config.homeDir, googleAuth: liveGoogleAuth())
+        calendarReloadTask?.cancel()
+        if self.calendarSource == nil {
+            self.calendarsList = []
+            self.calendarEvents = []
+            self.calendarError = nil
+            try? FileManager.default.removeItem(at: config.homeDir.appendingPathComponent("calendar.json"))
+            emitCalendarUpdated(reason: "accounts")
+        } else {
+            self.calendarError = nil
+            emitCalendarUpdated(reason: "accounts")
+            calendarReloadTask = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                _ = try? await self.handleCalendarRefresh([:])
+            }
+        }
         await emitMailUpdatedNow(reason: "accounts")
         emitStatusChanged()
     }
@@ -861,7 +879,7 @@ public actor BridgeServer {
         case "accounts.gmail.signOut": return try await handleAccountsGmailSignOut(params)
         case "accounts.gmail.listNative": return await handleAccountsGmailListNative()
         case "accounts.gmail.signIn": return try await handleAccountsGmailSignIn(params)
-        case "accounts.gmail.importOAuthClient": return try handleAccountsGmailImportOAuthClient(params)
+        case "accounts.gmail.importOAuthClient": return try await handleAccountsGmailImportOAuthClient(params)
         case "accounts.outlookDeviceStart": return try await handleAccountsOutlookDeviceStart(params)
         case "accounts.outlookDevicePoll": return try await handleAccountsOutlookDevicePoll(params)
         case "accounts.testImap": return try await handleAccountsTestImap(params)

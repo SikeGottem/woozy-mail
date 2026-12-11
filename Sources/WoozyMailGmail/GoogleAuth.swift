@@ -72,24 +72,29 @@ public actor GoogleAuth {
 
     public typealias ClientResolver = @Sendable () -> GoogleOAuthClient?
     public typealias CallbackFactory = @Sendable () async throws -> any GoogleCallbackSession
+    public typealias StateAwareCallbackFactory = @Sendable (_ expectedState: String) async throws -> any GoogleCallbackSession
 
     private let resolveClient: ClientResolver
     private let requestedScopes: [String]
     private let http: GoogleHTTPSending
     private let store: GoogleTokenStore
-    private let callbackFactory: CallbackFactory
+    private let callbackFactory: StateAwareCallbackFactory
+    private let signInTimeoutDuration: TimeInterval
     private let now: @Sendable () -> Date
 
     private struct CachedToken { var value: String; var expiresAt: Date }
     private var cache: [String: CachedToken] = [:]
-    private var refreshing: [String: Task<String, Error>] = [:]
+    private var refreshing: [String: (id: UUID, task: Task<String, Error>)] = [:]
     private var signOutGeneration: [String: Int] = [:]
     private var revokedRefreshToken: [String: String] = [:]
 
     /// Shared live instance for Gmail & Google Calendar keyed to `$WOOZY_MAIL_HOME`.
-    public static func live(home: URL) -> GoogleAuth {
+    public static func live(
+        home: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> GoogleAuth {
         GoogleAuth(
-            resolveClient: { GoogleOAuthConfig.resolve(home: home) },
+            resolveClient: { GoogleOAuthConfig.resolve(home: home, environment: environment) },
             scopes: Self.scopes,
             http: GoogleURLSessionHTTP(),
             store: PlatformGoogleTokenStore()
@@ -97,9 +102,12 @@ public actor GoogleAuth {
     }
 
     /// Shared live instance for Google Gemini AI ("Continue with Google" in Settings → Writing).
-    public static func geminiLive(home: URL) -> GoogleAuth {
+    public static func geminiLive(
+        home: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> GoogleAuth {
         GoogleAuth(
-            resolveClient: { GoogleOAuthConfig.resolve(home: home) },
+            resolveClient: { GoogleOAuthConfig.resolve(home: home, environment: environment) },
             scopes: Self.geminiScopes,
             http: GoogleURLSessionHTTP(),
             store: PlatformGoogleTokenStore(service: Self.geminiKeychainService)
@@ -111,14 +119,20 @@ public actor GoogleAuth {
         scopes: [String] = GoogleAuth.scopes,
         http: GoogleHTTPSending = GoogleURLSessionHTTP(),
         store: GoogleTokenStore = PlatformGoogleTokenStore(),
-        callbackFactory: @escaping CallbackFactory = { try await GoogleLoopbackServer.start() },
+        callbackFactory: CallbackFactory? = nil,
+        signInTimeout: TimeInterval = GoogleAuth.signInTimeout,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.resolveClient = { client }
         self.requestedScopes = scopes
         self.http = http
         self.store = store
-        self.callbackFactory = callbackFactory
+        if let callbackFactory {
+            self.callbackFactory = { _ in try await callbackFactory() }
+        } else {
+            self.callbackFactory = { expectedState in try await GoogleLoopbackServer.start(expectedState: expectedState) }
+        }
+        self.signInTimeoutDuration = signInTimeout
         self.now = now
     }
 
@@ -127,14 +141,20 @@ public actor GoogleAuth {
         scopes: [String] = GoogleAuth.scopes,
         http: GoogleHTTPSending = GoogleURLSessionHTTP(),
         store: GoogleTokenStore = PlatformGoogleTokenStore(),
-        callbackFactory: @escaping CallbackFactory = { try await GoogleLoopbackServer.start() },
+        callbackFactory: CallbackFactory? = nil,
+        signInTimeout: TimeInterval = GoogleAuth.signInTimeout,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.resolveClient = resolveClient
         self.requestedScopes = scopes
         self.http = http
         self.store = store
-        self.callbackFactory = callbackFactory
+        if let callbackFactory {
+            self.callbackFactory = { _ in try await callbackFactory() }
+        } else {
+            self.callbackFactory = { expectedState in try await GoogleLoopbackServer.start(expectedState: expectedState) }
+        }
+        self.signInTimeoutDuration = signInTimeout
         self.now = now
     }
 
@@ -158,7 +178,7 @@ public actor GoogleAuth {
         let challenge = Self.pkceChallenge(for: verifier)
         let state = Self.randomBase64URL(byteCount: 24)
 
-        let session = try await callbackFactory()
+        let session = try await callbackFactory(state)
         let authURL = Self.authorizationURL(
             clientID: client.clientID,
             redirectURI: session.redirectURI,
@@ -171,10 +191,12 @@ public actor GoogleAuth {
 
         let callback: GoogleOAuthCallback
         do {
-            callback = try await withTimeout(Self.signInTimeout, onTimeout: {
-                session.cancel()
-            }) {
-                try await session.waitForCallback(expectedState: state)
+            callback = try await withTimeout(signInTimeoutDuration) {
+                try await withTaskCancellationHandler {
+                    try await session.waitForCallback(expectedState: state)
+                } onCancel: {
+                    session.cancel()
+                }
             }
         } catch is CancellationError {
             session.cancel()
@@ -188,11 +210,16 @@ public actor GoogleAuth {
         }
 
         if let errorCode = callback.error {
-            if errorCode == "access_denied" { throw GoogleAuthError.declined }
-            let detail = callback.errorDescription ?? errorCode
-            throw GoogleAuthError.google(detail)
+            let code = errorCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let desc = callback.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if code == "access_denied" && desc.isEmpty {
+                throw GoogleAuthError.declined
+            }
+            throw GoogleAuthError.google(Self.friendlyGoogleError(code: code, description: desc))
         }
-        guard callback.state == state else { throw GoogleAuthError.stateMismatch }
+        guard GoogleLoopbackServer.constantTimeEquals(callback.state ?? "", state) else {
+            throw GoogleAuthError.stateMismatch
+        }
         guard let code = callback.code, !code.isEmpty else {
             throw GoogleAuthError.google("Google returned no authorization code.")
         }
@@ -224,8 +251,34 @@ public actor GoogleAuth {
             throw GoogleAuthError.google("Google returned an unreadable token.")
         }
 
+        // Verify required scopes were actually granted on Google's granular consent screen.
+        if let grantedRaw = tokens.scope?.trimmingCharacters(in: .whitespacesAndNewlines), !grantedRaw.isEmpty {
+            let granted = Set(grantedRaw.split(whereSeparator: \.isWhitespace).map(String.init))
+            let gmailScope = "https://www.googleapis.com/auth/gmail.modify"
+            let geminiScope = "https://www.googleapis.com/auth/cloud-platform"
+            if requestedScopes.contains(gmailScope) && !granted.contains(gmailScope) {
+                let tokenToRevoke = (tokens.refresh_token?.isEmpty == false) ? tokens.refresh_token : tokens.access_token
+                if let tokenToRevoke, !tokenToRevoke.isEmpty {
+                    await revokeBestEffort(tokenToRevoke)
+                }
+                throw GoogleAuthError.google("Gmail access wasn't checked on Google's permission screen. Try again and tick the Gmail checkbox.")
+            }
+            if requestedScopes.contains(geminiScope) && !granted.contains(geminiScope) {
+                let tokenToRevoke = (tokens.refresh_token?.isEmpty == false) ? tokens.refresh_token : tokens.access_token
+                if let tokenToRevoke, !tokenToRevoke.isEmpty {
+                    await revokeBestEffort(tokenToRevoke)
+                }
+                throw GoogleAuthError.google("Google Gemini access wasn't checked on Google's permission screen. Try again and allow access.")
+            }
+        }
+
         let email = try await fetchUserEmail(accessToken: tokens.access_token)
         let key = email.lowercased()
+
+        // Fence any in-flight refresh() for this account so an older revoked refresh cannot clobber fresh tokens.
+        signOutGeneration[key, default: 0] += 1
+        refreshing[key]?.task.cancel()
+        refreshing[key] = nil
 
         // If Google did not issue a new refresh_token (rare with prompt=consent, but possible), keep any existing one.
         if let refresh = tokens.refresh_token, !refresh.isEmpty {
@@ -237,6 +290,20 @@ public actor GoogleAuth {
         revokedRefreshToken[key] = nil
         let expiresIn = TimeInterval(tokens.expires_in ?? 3600)
         cache[key] = CachedToken(value: tokens.access_token, expiresAt: now().addingTimeInterval(expiresIn))
+        return key
+    }
+
+    /// Interactive sign-in for single-account services (e.g. Google Gemini): keeps any previous token intact if sign-in
+    /// is cancelled or fails, and removes all other accounts in this store once the new account succeeds.
+    public func signInSingleAccount(
+        loginHint: String? = nil,
+        progress: @escaping @Sendable (GoogleSignInProgress) -> Void
+    ) async throws -> String {
+        let email = try await signIn(loginHint: loginHint, progress: progress)
+        let key = email.lowercased()
+        for existing in store.signedInEmails() where existing.lowercased() != key {
+            try? await signOut(existing)
+        }
         return key
     }
 
@@ -253,25 +320,31 @@ public actor GoogleAuth {
 
     private func resolveToken(for email: String, forceRefresh: Bool, failedToken: String?) async throws -> String {
         let key = email.lowercased()
-        if !forceRefresh,
-           let cached = cache[key],
-           cached.value != failedToken,
-           cached.expiresAt.timeIntervalSince(now()) > Self.refreshMargin {
+        if forceRefresh {
+            cache[key] = nil
+        } else if let failedToken, cache[key]?.value == failedToken {
+            // Immediately evict a known-401 access token so a failed refresh never leaves it cached.
+            cache[key] = nil
+        } else if let cached = cache[key],
+                  cached.expiresAt.timeIntervalSince(now()) > Self.refreshMargin {
             return cached.value
         }
         if let running = refreshing[key] {
-            return try await running.value
+            return try await running.task.value
         }
         let generation = signOutGeneration[key, default: 0]
-        let task = Task { try await self.refresh(key, generation: generation) }
-        refreshing[key] = task
-        defer {
-            if refreshing[key] == task { refreshing[key] = nil }
-        }
+        let taskID = UUID()
+        let task = Task { try await self.refresh(key, generation: generation, taskID: taskID) }
+        refreshing[key] = (id: taskID, task: task)
         return try await task.value
     }
 
-    private func refresh(_ key: String, generation: Int) async throws -> String {
+    private func refresh(_ key: String, generation: Int, taskID: UUID) async throws -> String {
+        defer {
+            if refreshing[key]?.id == taskID {
+                refreshing[key] = nil
+            }
+        }
         guard signOutGeneration[key, default: 0] == generation else {
             throw GoogleAuthError.notSignedIn(email: key)
         }
@@ -279,9 +352,11 @@ public actor GoogleAuth {
             throw GoogleAuthError.missingClientConfig
         }
         guard let refreshToken = try store.refreshToken(for: key), !refreshToken.isEmpty else {
+            cache[key] = nil
             throw GoogleAuthError.notSignedIn(email: key)
         }
         if revokedRefreshToken[key] == refreshToken {
+            cache[key] = nil
             throw GoogleAuthError.notSignedIn(email: key)
         }
 
@@ -305,7 +380,10 @@ public actor GoogleAuth {
         }
         guard response.isSuccess else {
             let err = Self.parseTokenError(response, email: key)
-            if case .notSignedIn = err { revokedRefreshToken[key] = refreshToken }
+            if case .notSignedIn = err {
+                cache[key] = nil
+                revokedRefreshToken[key] = refreshToken
+            }
             throw err
         }
         guard let body = try? JSONDecoder().decode(GoogleTokenResponse.self, from: response.body),
@@ -354,19 +432,23 @@ public actor GoogleAuth {
         let key = email.lowercased()
         let existing = try? store.refreshToken(for: key)
         signOutGeneration[key, default: 0] += 1
-        refreshing[key]?.cancel()
+        refreshing[key]?.task.cancel()
         refreshing[key] = nil
         cache[key] = nil
         revokedRefreshToken[key] = nil
         try store.removeRefreshToken(for: key)
         if let existing, !existing.isEmpty {
-            _ = try? await http.send(GoogleHTTPRequest(
-                method: "POST",
-                url: URL(string: Self.revokeEndpoint)!,
-                headers: ["Content-Type": "application/x-www-form-urlencoded"],
-                body: GoogleURLBuilder.form([("token", existing)])
-            ))
+            await revokeBestEffort(existing)
         }
+    }
+
+    private func revokeBestEffort(_ token: String) async {
+        _ = try? await http.send(GoogleHTTPRequest(
+            method: "POST",
+            url: URL(string: Self.revokeEndpoint)!,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: GoogleURLBuilder.form([("token", token)])
+        ))
     }
 
     // MARK: - Helpers
@@ -452,30 +534,54 @@ public actor GoogleAuth {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    static func friendlyGoogleError(code: String, description: String) -> String {
+        let lower = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let desc = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch lower {
+        case "invalid_client", "unauthorized_client":
+            let detail = desc.isEmpty ? lower : desc
+            return "Google rejected the OAuth client credentials (\(detail)). Check that your Desktop OAuth client_id and client_secret match Google Cloud Console."
+        case "redirect_uri_mismatch":
+            return "Google rejected the local callback URL (redirect_uri_mismatch). Make sure your OAuth client in Google Cloud Console is a Desktop app client, not a Web application client."
+        case "org_internal":
+            return "This Google OAuth client is restricted to a single Google Workspace organization. Switch its OAuth consent screen to External in Google Cloud Console."
+        case "admin_policy_enforced":
+            return desc.isEmpty
+                ? "Your Google Workspace administrator has restricted access to this app."
+                : "Your Google Workspace administrator has restricted access to this app (\(desc))."
+        case "disallowed_useragent":
+            return "Google blocked sign-in in this browser. Try setting Chrome, Safari, or Edge as your default browser."
+        default:
+            if !desc.isEmpty { return desc }
+            return lower.isEmpty ? "Unknown Google OAuth error" : lower
+        }
+    }
+
     static func parseTokenError(_ response: GoogleHTTPResponse, email: String?) -> GoogleAuthError {
         struct ErrorBody: Decodable { var error: String?; var error_description: String? }
         let body = try? JSONDecoder().decode(ErrorBody.self, from: response.body)
-        let code = body?.error?.lowercased() ?? ""
-        let desc = body?.error_description ?? ""
-        if let email, code == "invalid_grant" || response.status == 401 {
+        let code = body?.error?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let desc = body?.error_description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if code == "invalid_client" || code == "unauthorized_client" {
+            return .google(friendlyGoogleError(code: code, description: desc))
+        }
+        if let email, code == "invalid_grant" || (response.status == 401 && code.isEmpty) {
             return .notSignedIn(email: email)
         }
-        if code == "access_denied" { return .declined }
-        let message = desc.isEmpty ? (code.isEmpty ? "HTTP \(response.status)" : code) : desc
+        if code == "access_denied" && desc.isEmpty { return .declined }
+        let message = (code.isEmpty && desc.isEmpty) ? "HTTP \(response.status)" : friendlyGoogleError(code: code, description: desc)
         return .google(message)
     }
 
     private func withTimeout<T: Sendable>(
         _ seconds: TimeInterval,
-        onTimeout: @escaping @Sendable () -> Void,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let minutes = max(1, Int((seconds / 60).rounded()))
         return try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask { try await operation() }
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(max(0.1, seconds) * 1_000_000_000))
-                onTimeout()
+                try await Task.sleep(nanoseconds: UInt64(max(0.01, seconds) * 1_000_000_000))
                 throw GoogleAuthError.timedOut(minutes: minutes)
             }
             defer { group.cancelAll() }
@@ -488,4 +594,5 @@ private struct GoogleTokenResponse: Decodable {
     var access_token: String
     var refresh_token: String?
     var expires_in: Int?
+    var scope: String?
 }

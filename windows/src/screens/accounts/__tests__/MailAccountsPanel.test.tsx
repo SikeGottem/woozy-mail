@@ -5,6 +5,7 @@ import { BridgeClient } from '../../../bridge/client';
 import { AppProvider } from '../../../state/AppContext';
 import { ThemeProvider } from '../../../theme/ThemeProvider';
 import { MailAccountsPanel } from '../index';
+import { rpcGmailImportOAuthClient } from '../../settings/v14Bridge';
 
 function renderAccountsPanel(client?: BridgeClient) {
   const bridge = client ?? new BridgeClient({ preferredMode: 'demo' });
@@ -353,5 +354,180 @@ describe('MailAccountsPanel — Native Google OAuth, authMode Removal, Outlook &
       expect(screen.getByTestId('account-row-hello@example.org')).toBeTruthy();
     });
     expect(passwordInput.value).toBe('');
+  });
+
+  it('rejects Web OAuth JSON and secret-less JSON in demo import fallback and keeps JSON picker visible on import failure', async () => {
+    const client = new BridgeClient({ preferredMode: 'demo' });
+    await expect(
+      rpcGmailImportOAuthClient(
+        client,
+        '{"web":{"client_id":"123.apps.googleusercontent.com","client_secret":"sec"}}'
+      )
+    ).rejects.toThrow(/Desktop app/i);
+    await expect(
+      rpcGmailImportOAuthClient(client, '{"installed":{"client_id":"123.apps.googleusercontent.com"}}')
+    ).rejects.toThrow(/client_secret/i);
+
+    const origRpc = client.rpc.bind(client);
+    vi.spyOn(client, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'accounts.gmail.startOAuth') {
+        return {
+          sessionId: null,
+          status: 'needsClientConfig',
+          authUrl: null,
+          clientConfigured: false,
+          error: 'No Google OAuth client configured.',
+        };
+      }
+      if (method === 'accounts.gmail.importOAuthClient') {
+        throw new Error('This is a Web application OAuth client JSON. Create a Desktop app client instead.');
+      }
+      return origRpc(method, params);
+    });
+
+    renderAccountsPanel(client);
+    const googleCard = await screen.findByTestId('gmail-native-oauth-card');
+    fireEvent.click(within(googleCard).getByRole('button', { name: /Continue with Google/i }));
+
+    const importBox = await screen.findByTestId('gmail-oauth-client-import');
+    fireEvent.click(within(importBox).getByRole('button', { name: 'Paste JSON instead' }));
+    fireEvent.change(within(importBox).getByLabelText('Google OAuth client JSON'), {
+      target: { value: '{"web":{"client_id":"bad.apps.googleusercontent.com","client_secret":"s"}}' },
+    });
+    fireEvent.click(within(importBox).getByRole('button', { name: 'Import JSON' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('gmail-oauth-status').textContent).toMatch(/Desktop app/i);
+    });
+    // Picker remains mounted so the user can retry immediately.
+    expect(screen.getByTestId('gmail-oauth-client-import')).toBeTruthy();
+  });
+
+  it('cancels in-flight startOAuth if Cancel is clicked before RPC resolves', async () => {
+    const client = new BridgeClient({ preferredMode: 'demo' });
+    const openExternal = vi.fn().mockResolvedValue({ ok: true });
+    const focusMain = vi.fn().mockResolvedValue(undefined);
+    (window as unknown as { woozy?: unknown }).woozy = {
+      openExternal,
+      windowControls: { focusMain },
+    };
+
+    let resolveStart!: (val: unknown) => void;
+    const cancelCalls: unknown[] = [];
+    const origRpc = client.rpc.bind(client);
+    vi.spyOn(client, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'accounts.gmail.startOAuth') {
+        return new Promise((resolve) => {
+          resolveStart = resolve;
+        });
+      }
+      if (method === 'accounts.gmail.oauthStatus') {
+        if ((params as { cancel?: boolean } | undefined)?.cancel) {
+          cancelCalls.push(params);
+          return { sessionId: (params as { sessionId?: string }).sessionId, status: 'cancelled' };
+        }
+        return { sessionId: 's-late', status: 'waitingBrowser', authUrl: null };
+      }
+      return origRpc(method, params);
+    });
+
+    renderAccountsPanel(client);
+    const googleCard = await screen.findByTestId('gmail-native-oauth-card');
+    fireEvent.click(within(googleCard).getByRole('button', { name: /Continue with Google/i }));
+    fireEvent.click(within(googleCard).getByRole('button', { name: 'Cancel' }));
+
+    // Resolve startOAuth AFTER Cancel was clicked -> must cancel returned session and NEVER open browser.
+    resolveStart({
+      sessionId: 's-late',
+      status: 'waitingBrowser',
+      authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=s-late',
+      clientConfigured: true,
+      error: null,
+    });
+
+    await waitFor(() => {
+      expect(cancelCalls).toContainEqual({ sessionId: 's-late', cancel: true });
+    });
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('polls handleReconnectGoogle through waitingBrowser -> exchangingToken -> completed, refocuses window, and refreshes calendar', async () => {
+    const client = new BridgeClient({ preferredMode: 'demo' });
+    const openExternal = vi.fn().mockResolvedValue({ ok: true });
+    const focusMain = vi.fn().mockResolvedValue(undefined);
+    (window as unknown as { woozy?: unknown }).woozy = {
+      openExternal,
+      windowControls: { focusMain },
+    };
+
+    const origList = client.accounts.list.bind(client.accounts);
+    vi.spyOn(client.accounts, 'list').mockImplementation(async () => {
+      const res = await origList();
+      return {
+        ...res,
+        accounts: res.accounts.map((entry) =>
+          entry.account.id === 'studio@woozy.example'
+            ? { ...entry, error: 'Google sign-in expired' }
+            : entry
+        ),
+      };
+    });
+
+    const calRefreshSpy = vi.spyOn(client.calendar, 'refresh');
+    let pollCount = 0;
+    const origRpc = client.rpc.bind(client);
+    vi.spyOn(client, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'accounts.gmail.startOAuth') {
+        return {
+          sessionId: 'reconn-1',
+          status: 'pending',
+          authUrl: null,
+          clientConfigured: true,
+          error: null,
+        };
+      }
+      if (method === 'accounts.gmail.oauthStatus' && (params as { sessionId?: string })?.sessionId === 'reconn-1') {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return {
+            sessionId: 'reconn-1',
+            status: 'waitingBrowser',
+            authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=reconn-1',
+            email: null,
+            account: null,
+            error: null,
+            clientConfigured: true,
+            nativeEmails: ['studio@woozy.example'],
+            gogInstalled: false,
+          };
+        }
+        return {
+          sessionId: 'reconn-1',
+          status: 'completed',
+          authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=reconn-1',
+          email: 'studio@woozy.example',
+          account: null,
+          error: null,
+          clientConfigured: true,
+          nativeEmails: ['studio@woozy.example'],
+          gogInstalled: false,
+        };
+      }
+      return origRpc(method, params);
+    });
+
+    renderAccountsPanel(client);
+    const gmailRow = await screen.findByTestId('account-row-studio@woozy.example');
+    fireEvent.click(within(gmailRow).getByRole('button', { name: 'Sign in again' }));
+
+    await waitFor(
+      () => {
+        expect(pollCount).toBeGreaterThanOrEqual(2);
+        expect(openExternal).toHaveBeenCalledTimes(1);
+        expect(focusMain).toHaveBeenCalled();
+        expect(calRefreshSpy).toHaveBeenCalled();
+      },
+      { timeout: 4000 }
+    );
   });
 });

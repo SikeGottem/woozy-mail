@@ -24,6 +24,7 @@ import type {
 export const MAX_JSONRPC_FRAME_BYTES = 16 * 1024 * 1024; // 16 MiB (matches Transport.swift)
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export const LONG_RPC_TIMEOUT_MS = 120_000;
+export const GOG_SIGNIN_RPC_TIMEOUT_MS = 310_000; // Matches GmailSignIn.timeout (5 min) + slack
 export const MAX_STDERR_LOG_LINES = 500;
 export const DEFAULT_MAX_RESTARTS = 5;
 export const DEFAULT_HEALTHY_RESET_MS = 30_000;
@@ -51,6 +52,57 @@ const LONG_RUNNING_METHODS = new Set([
   'ai.subscriptions.login',
   'calendar.refresh',
 ]);
+
+export function resolveRpcTimeoutMs(
+  method: string,
+  explicitTimeoutMs?: number,
+  defaultTimeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+): number {
+  if (explicitTimeoutMs !== undefined) return explicitTimeoutMs;
+  if (method === 'accounts.addGmail') return GOG_SIGNIN_RPC_TIMEOUT_MS;
+  if (LONG_RUNNING_METHODS.has(method)) return LONG_RPC_TIMEOUT_MS;
+  return defaultTimeoutMs;
+}
+
+/**
+ * Finds an optional release-bundled `google-oauth.json` packaged alongside `WoozyMailBridge`
+ * or inside Electron's `resources/` directory so fresh Windows installs support one-click
+ * "Continue with Google" without overriding a user's local `google-oauth.json`.
+ */
+export function resolveBundledGoogleOAuthFile(
+  binaryPath: string,
+  options: Pick<BridgeHostOptions, 'resourcesPath' | 'appRootDir'> = {}
+): string | null {
+  const candidates: string[] = [];
+  if (binaryPath) {
+    const binDir = path.dirname(binaryPath);
+    candidates.push(path.join(binDir, 'google-oauth.json'));
+    candidates.push(path.join(binDir, '..', 'google-oauth.json'));
+  }
+  if (options.resourcesPath) {
+    candidates.push(path.join(options.resourcesPath, 'bin', 'google-oauth.json'));
+    candidates.push(path.join(options.resourcesPath, 'google-oauth.json'));
+  }
+  if (options.appRootDir) {
+    candidates.push(path.join(options.appRootDir, 'resources', 'bin', 'google-oauth.json'));
+    candidates.push(path.join(options.appRootDir, 'resources', 'google-oauth.json'));
+  }
+
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const normalized = path.normalize(candidate);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    try {
+      if (fs.statSync(normalized).isFile()) {
+        return normalized;
+      }
+    } catch {
+      // Candidate does not exist
+    }
+  }
+  return null;
+}
 
 export interface BridgeHostOptions {
   /** Run bridge in offline --demo mode (zero disk writes). */
@@ -706,11 +758,11 @@ export class BridgeHost {
 
     const id = this.nextRequestId++;
     const clientRequestId = options?.requestId;
-    const timeoutMs =
-      options?.timeoutMs ??
-      (LONG_RUNNING_METHODS.has(method)
-        ? LONG_RPC_TIMEOUT_MS
-        : this.options.defaultTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
+    const timeoutMs = resolveRpcTimeoutMs(
+      method,
+      options?.timeoutMs,
+      this.options.defaultTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
+    );
 
     const payload: Record<string, unknown> = {
       jsonrpc: '2.0',
@@ -986,7 +1038,19 @@ export class BridgeHost {
   }
 
   private buildChildEnv(binaryPath: string): NodeJS.ProcessEnv {
-    return buildBridgeChildEnv(binaryPath, process.env, this.options.env ?? {});
+    const extraEnv: NodeJS.ProcessEnv = { ...(this.options.env ?? {}) };
+    const hasBundledEnv = (env: NodeJS.ProcessEnv) =>
+      Object.keys(env).some((k) => k.toLowerCase() === 'woozy_google_bundled_oauth_file');
+    if (!hasBundledEnv(process.env) && !hasBundledEnv(extraEnv)) {
+      const bundledOAuth = resolveBundledGoogleOAuthFile(binaryPath, {
+        resourcesPath: this.options.resourcesPath,
+        appRootDir: this.options.appRootDir,
+      });
+      if (bundledOAuth) {
+        extraEnv.WOOZY_GOOGLE_BUNDLED_OAUTH_FILE = bundledOAuth;
+      }
+    }
+    return buildBridgeChildEnv(binaryPath, process.env, extraEnv);
   }
 
   private handleStdoutChunk(chunk: Buffer): void {

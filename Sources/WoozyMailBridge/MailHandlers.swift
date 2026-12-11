@@ -1478,6 +1478,11 @@ extension BridgeServer {
             if isNative {
                 try? await liveGoogleAuth().signOut(existing.account.email)
                 try? GmailAccounts.removeNative(existing.account.email, home: config.homeDir)
+                let remaining = await GmailAccounts.listDetailed(home: config.homeDir)
+                if remaining.gog?.contains(where: { $0.id == accountId }) == true {
+                    try? settings.setGmailMeta(existing.account.email, hidden: true)
+                    manualRevoke = "gog auth remove '\(existing.account.email)'"
+                }
             } else {
                 try settings.setGmailMeta(existing.account.email, hidden: true)
                 manualRevoke = "gog auth remove '\(existing.account.email)'"

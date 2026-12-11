@@ -206,10 +206,14 @@ export interface GmailOAuthStartResult {
     | 'waitingBrowser'
     | 'exchangingToken'
     | 'completed'
+    | 'declined'
+    | 'cancelled'
+    | 'timedOut'
     | 'needsClientConfig'
     | 'failed';
   readonly authUrl: string | null;
   readonly clientConfigured: boolean;
+  readonly hasUserOverride?: boolean;
   readonly error: string | null;
 }
 
@@ -231,6 +235,7 @@ export interface GmailOAuthStatusResult {
   readonly account: MailAccount | null;
   readonly error: string | null;
   readonly clientConfigured: boolean;
+  readonly hasUserOverride?: boolean;
   readonly nativeEmails: readonly string[];
   readonly gogInstalled: boolean;
 }
@@ -251,8 +256,10 @@ export interface GmailListNativeResult {
 
 export interface GmailImportClientResult {
   readonly imported: boolean;
-  readonly clientId: string;
+  readonly reset?: boolean;
+  readonly clientId?: string;
   readonly clientConfigured: boolean;
+  readonly hasUserOverride?: boolean;
 }
 
 export interface GeminiOAuthStartResult {
@@ -262,10 +269,14 @@ export interface GeminiOAuthStartResult {
     | 'waitingBrowser'
     | 'exchangingToken'
     | 'completed'
+    | 'declined'
+    | 'cancelled'
+    | 'timedOut'
     | 'needsClientConfig'
     | 'failed';
   readonly authUrl: string | null;
   readonly clientConfigured: boolean;
+  readonly hasUserOverride?: boolean;
   readonly error: string | null;
 }
 
@@ -1831,6 +1842,98 @@ export async function rpcGmailListNative(bridge: BridgeClient): Promise<GmailLis
   }
 }
 
+const GOOGLE_CLIENT_ID_SUFFIX = '.apps.googleusercontent.com';
+const PLACEHOLDER_CLIENT_PREFIXES = [
+  'your_',
+  'your-',
+  'replace',
+  'example',
+  'placeholder',
+  'client_id',
+  'client-id',
+];
+
+function validateGoogleDesktopOAuthJson(rawJson: string): { clientId: string; clientSecret: string } {
+  const cleaned = rawJson.replace(/^\uFEFF/, '');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      "That file isn't valid JSON. Download a Desktop app OAuth 2.0 Client JSON from Google Cloud Console."
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      "That file isn't valid JSON. Download a Desktop app OAuth 2.0 Client JSON from Google Cloud Console."
+    );
+  }
+  const root = parsed as Record<string, unknown>;
+  let body: Record<string, unknown>;
+  if (root.installed && typeof root.installed === 'object' && !Array.isArray(root.installed)) {
+    body = root.installed as Record<string, unknown>;
+  } else if (root.web && typeof root.web === 'object') {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      'This is a Web application OAuth client JSON. Create a Desktop app OAuth 2.0 Client ID in Google Cloud Console instead (Web clients fail with redirect_uri_mismatch on local sign-in).'
+    );
+  } else {
+    body = root;
+  }
+
+  const cid = typeof body.client_id === 'string' ? body.client_id.trim() : '';
+  const secret = typeof body.client_secret === 'string' ? body.client_secret.trim() : '';
+  if (!cid.endsWith(GOOGLE_CLIENT_ID_SUFFIX) || cid.length <= GOOGLE_CLIENT_ID_SUFFIX.length) {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      'That JSON has an invalid Google OAuth client_id (expected a Desktop client ID ending in .apps.googleusercontent.com).'
+    );
+  }
+  const prefix = cid.slice(0, -GOOGLE_CLIENT_ID_SUFFIX.length);
+  const lowerPrefix = prefix.toLowerCase();
+  if (
+    !/^[A-Za-z0-9._-]+$/.test(prefix) ||
+    prefix.startsWith('.') ||
+    prefix.endsWith('.') ||
+    prefix.includes('..') ||
+    PLACEHOLDER_CLIENT_PREFIXES.some((p) => lowerPrefix.startsWith(p))
+  ) {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      'That JSON has an invalid or placeholder Google OAuth client_id.'
+    );
+  }
+  const lowerSecret = secret.toLowerCase();
+  if (
+    !secret ||
+    /\s/.test(secret) ||
+    lowerSecret === '...' ||
+    lowerSecret === 'your_client_secret' ||
+    lowerSecret === 'client_secret' ||
+    lowerSecret === 'placeholder' ||
+    lowerSecret.startsWith('your_') ||
+    lowerSecret.startsWith('replace')
+  ) {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      'That JSON is missing client_secret. Google requires both client_id and client_secret from a Desktop app OAuth client JSON.'
+    );
+  }
+  return { clientId: cid, clientSecret: secret };
+}
+
+export function focusMainWindowSafe(): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.woozy?.windowControls?.focusMain === 'function') {
+      void window.woozy.windowControls.focusMain().catch(() => {});
+    }
+  } catch {
+    // Ignore in non-Electron environments
+  }
+}
+
 export async function rpcGmailImportOAuthClient(
   bridge: BridgeClient,
   json: string
@@ -1839,22 +1942,31 @@ export async function rpcGmailImportOAuthClient(
     return await bridge.rpc<GmailImportClientResult>('accounts.gmail.importOAuthClient', { json });
   } catch (err) {
     if (!isMethodMissingError(err)) throw err;
-    const parsed = JSON.parse(json) as {
-      installed?: { client_id?: string };
-      web?: { client_id?: string };
-      client_id?: string;
-    };
-    const cid = parsed.installed?.client_id ?? parsed.web?.client_id ?? parsed.client_id ?? '';
-    if (!cid || !cid.includes('.apps.googleusercontent.com')) {
-      throw new BridgeRpcError(
-        RPC_ERROR_CODE.INVALID_PARAMS,
-        'File does not look like a Google Cloud Desktop OAuth client JSON (.apps.googleusercontent.com).'
-      );
-    }
+    const { clientId } = validateGoogleDesktopOAuthJson(json);
     const store = getDemoV14Store(bridge);
     store.googleClientConfigured = true;
     notifyDemoStore(store);
-    return { imported: true, clientId: cid, clientConfigured: true };
+    return { imported: true, clientId, clientConfigured: true, hasUserOverride: false };
+  }
+}
+
+export async function rpcGmailResetOAuthClient(
+  bridge: BridgeClient
+): Promise<GmailImportClientResult> {
+  try {
+    return await bridge.rpc<GmailImportClientResult>('accounts.gmail.importOAuthClient', {
+      reset: true,
+    });
+  } catch (err) {
+    if (!isMethodMissingError(err)) throw err;
+    const store = getDemoV14Store(bridge);
+    notifyDemoStore(store);
+    return {
+      imported: false,
+      reset: true,
+      clientConfigured: store.googleClientConfigured,
+      hasUserOverride: false,
+    };
   }
 }
 

@@ -367,6 +367,55 @@ New-Item -ItemType Directory -Force -Path $BundleDir | Out-Null
 Copy-Item -Force $BridgeExe (Join-Path $BundleDir "WoozyMailBridge.exe")
 Copy-SwiftRuntimeDLLs -SwiftBinDir $SwiftBinDir -TargetDir $BundleDir
 
+# 4b. Stage bundled Google Desktop OAuth config (when available, never tracked in git)
+$StagedOAuthPath = Join-Path $BundleDir "google-oauth.json"
+if (Test-Path $StagedOAuthPath) { Remove-Item -Force $StagedOAuthPath }
+if ($env:WOOZY_SKIP_GOOGLE_OAUTH -ne "1") {
+    $oauthClientId = $null
+    $oauthClientSecret = $null
+    if (-not [string]::IsNullOrWhiteSpace($env:WOOZY_GOOGLE_CLIENT_ID) -or -not [string]::IsNullOrWhiteSpace($env:WOOZY_GOOGLE_CLIENT_SECRET)) {
+        $oauthClientId = "$($env:WOOZY_GOOGLE_CLIENT_ID)".Trim()
+        $oauthClientSecret = "$($env:WOOZY_GOOGLE_CLIENT_SECRET)".Trim()
+    } else {
+        $oauthCandidates = @()
+        if (-not [string]::IsNullOrWhiteSpace($env:WOOZY_GOOGLE_OAUTH_FILE)) {
+            if (-not (Test-Path $env:WOOZY_GOOGLE_OAUTH_FILE)) {
+                throw "WOOZY_GOOGLE_OAUTH_FILE does not exist: $($env:WOOZY_GOOGLE_OAUTH_FILE)"
+            }
+            $oauthCandidates += $env:WOOZY_GOOGLE_OAUTH_FILE
+        } else {
+            $localOAuth = Join-Path $RepoRoot "Scripts\google-oauth.local.json"
+            if (Test-Path $localOAuth) { $oauthCandidates += $localOAuth }
+        }
+        foreach ($cand in $oauthCandidates) {
+            $rawJson = [System.IO.File]::ReadAllText($cand, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+            $parsed = $rawJson | ConvertFrom-Json
+            if ($null -ne $parsed.PSObject.Properties["installed"]) {
+                $body = $parsed.installed
+            } elseif ($null -ne $parsed.PSObject.Properties["web"]) {
+                throw "Google OAuth JSON at $cand is a Web application client; use a Desktop app ('installed') OAuth client JSON instead."
+            } else {
+                $body = $parsed
+            }
+            $oauthClientId = "$($body.client_id)".Trim()
+            $oauthClientSecret = "$($body.client_secret)".Trim()
+            break
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($oauthClientId) -or -not [string]::IsNullOrWhiteSpace($oauthClientSecret)) {
+        if (-not $oauthClientId.EndsWith(".apps.googleusercontent.com") -or $oauthClientId.Length -le ".apps.googleusercontent.com".Length -or ($oauthClientId -match '\s')) {
+            throw "Invalid Google Desktop OAuth client_id: must be a non-empty *.apps.googleusercontent.com identifier."
+        }
+        if ([string]::IsNullOrWhiteSpace($oauthClientSecret) -or ($oauthClientSecret -match '\s')) {
+            throw "Missing or invalid Google Desktop OAuth client_secret (required by Google even with PKCE)."
+        }
+        $payload = @{ client_id = $oauthClientId; client_secret = $oauthClientSecret } | ConvertTo-Json -Compress
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($StagedOAuthPath, $payload, $utf8NoBom)
+        Write-Host "  Staged bundled Google Desktop OAuth config at $StagedOAuthPath" -ForegroundColor DarkGray
+    }
+}
+
 # 5. Build, test, and package the Windows Electron + React desktop app
 if (-not $SkipElectron) {
     $packageJson = Join-Path $WindowsAppDir "package.json"
