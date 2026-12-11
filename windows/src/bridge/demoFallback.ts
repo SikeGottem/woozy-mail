@@ -71,6 +71,10 @@ import {
   type MailBriefAllResult,
   type MailBriefSingleResult,
   type MailDraftResult,
+  type MailLabel,
+  type MailLabelsApplyResponse,
+  type MailLabelsListResponse,
+  type MailLabelsThreadsResponse,
   type MailMessage,
   type MailSnapshot,
   type MailSnapshotGroups,
@@ -614,6 +618,139 @@ const BUILT_IN_AI_KINDS = new Set<AIProviderKind>([
   'customOpenAI',
 ]);
 
+const DEMO_FORBIDDEN_LABEL_IDS = new Set([
+  'TRASH',
+  'BIN',
+  'SPAM',
+  'JUNK',
+  'DRAFT',
+  'DRAFTS',
+  'DELETED',
+  '\\DELETED',
+  'DELETED ITEMS',
+  'JUNK EMAIL',
+]);
+
+const DEMO_RESERVED_SYSTEM_LABEL_IDS = new Set([
+  'INBOX',
+  'SENT',
+  'UNREAD',
+  'STARRED',
+  'IMPORTANT',
+  'CHAT',
+  'CATEGORY_PERSONAL',
+  'CATEGORY_SOCIAL',
+  'CATEGORY_PROMOTIONS',
+  'CATEGORY_UPDATES',
+  'CATEGORY_FORUMS',
+  '\\SEEN',
+  '\\FLAGGED',
+  '\\ANSWERED',
+  '\\DRAFT',
+  '\\RECENT',
+]);
+
+function isDemoForbiddenLabel(id: string): boolean {
+  return DEMO_FORBIDDEN_LABEL_IDS.has(id.trim().toUpperCase());
+}
+
+function isDemoSystemLabel(id: string): boolean {
+  const upper = id.trim().toUpperCase();
+  if (!upper) return true;
+  if (upper.startsWith('CATEGORY_') || upper.startsWith('\\')) return true;
+  return DEMO_FORBIDDEN_LABEL_IDS.has(upper) || DEMO_RESERVED_SYSTEM_LABEL_IDS.has(upper);
+}
+
+function normalizeDemoColorHex(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  const body = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (!/^[0-9a-f]{6}$/.test(body)) return null;
+  return `#${body}`;
+}
+
+function normalizeDemoLabelIds(raw: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of raw) {
+    const trimmed = String(id).trim();
+    if (!trimmed || isDemoSystemLabel(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.sort();
+}
+
+function validateDemoLabelName(raw: unknown): string {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name) {
+    throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, 'Enter a label name.', {
+      errorType: 'INVALID_PARAMS',
+    });
+  }
+  if (name.length > 80) {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      'Label name must be 80 characters or fewer.',
+      { errorType: 'INVALID_PARAMS' }
+    );
+  }
+  if (/[\x00-\x1f\x7f]/.test(name)) {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      'Label name contains invalid characters.',
+      { errorType: 'INVALID_PARAMS' }
+    );
+  }
+  if (isDemoForbiddenLabel(name)) {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.SAFETY_VIOLATION,
+      `'${name}' is a reserved mailbox folder and cannot be created as a label.`,
+      { errorType: 'SAFETY_VIOLATION', forbiddenLabelId: name }
+    );
+  }
+  if (isDemoSystemLabel(name)) {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      `'${name}' is a reserved system label name.`,
+      { errorType: 'INVALID_PARAMS' }
+    );
+  }
+  return name;
+}
+
+function validateDemoLabelMutation(add: readonly string[], remove: readonly string[]): void {
+  for (const raw of [...add, ...remove]) {
+    const trimmed = String(raw).trim();
+    if (!trimmed) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, 'Label ID cannot be empty.', {
+        errorType: 'INVALID_PARAMS',
+      });
+    }
+    if (isDemoForbiddenLabel(trimmed)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.SAFETY_VIOLATION,
+        'Woozy Mail never moves mail to Trash, Spam, or Drafts via labels. Use Archive instead.',
+        { errorType: 'SAFETY_VIOLATION', forbiddenLabelId: trimmed }
+      );
+    }
+    if (isDemoSystemLabel(trimmed)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        `System label '${trimmed}' cannot be changed here. Use Archive, Star, or Mark as unread instead.`,
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        'Label ID contains invalid control characters.',
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+  }
+}
+
 function validateAiBaseUrlOrThrow(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
@@ -867,6 +1004,7 @@ export class DemoBridgeAdapter {
   private inboxThreads: MailThread[] = [];
   private archivedThreads: MailThread[] = [];
   private sentThreads: MailThread[] = [];
+  private userLabels: MailLabel[] = [];
   private briefs = new Map<string, Brief>();
   private cannedDrafts = new Map<string, Record<string, string>>();
   private rawHtmlBodies = new Map<string, string>();
@@ -1148,6 +1286,16 @@ export class DemoBridgeAdapter {
         return this.handleMailClearFollowUp(params) as TResult;
       case 'mail.setSenderRule':
         return this.handleMailSetSenderRule(params) as TResult;
+      case 'mail.labels.list':
+        return this.handleMailLabelsList(params) as TResult;
+      case 'mail.labels.create':
+        return this.handleMailLabelsCreate(params) as TResult;
+      case 'mail.labels.update':
+        return this.handleMailLabelsUpdate(params) as TResult;
+      case 'mail.labels.apply':
+        return this.handleMailLabelsApply(params) as TResult;
+      case 'mail.labels.threads':
+        return this.handleMailLabelsThreads(params) as TResult;
       case 'mail.scheduled.list':
         return { items: deepClone(this.scheduledSends), clockArmed: true } as TResult;
       case 'mail.scheduled.create':
@@ -1663,6 +1811,8 @@ export class DemoBridgeAdapter {
       followUpsObj[k] = { ...v };
     }
 
+    const labelStats = this.computeLabelStats();
+
     return {
       seq: this.nextSeq(),
       rows: activeRows,
@@ -1679,6 +1829,9 @@ export class DemoBridgeAdapter {
       smartAutoSort: this.preferences.smartAutoSort,
       promoAutoFold: this.preferences.promoAutoFold,
       groups,
+      labels: labelStats.labels,
+      labelCounts: labelStats.counts,
+      labelUnreadCounts: labelStats.unreadCounts,
     };
   }
 
@@ -1828,6 +1981,25 @@ export class DemoBridgeAdapter {
             (m.from.name ?? '').toLowerCase().includes(needle)
         )
       );
+    }
+
+    const labelMatch = /(-?)label:(?:"([^"]+)"|(\S+))/gi;
+    let lm: RegExpExecArray | null;
+    while ((lm = labelMatch.exec(query)) !== null) {
+      const negated = lm[1] === '-';
+      const needle = (lm[2] ?? lm[3] ?? '').trim().toLowerCase();
+      if (!needle) continue;
+      pool = pool.filter((t) => {
+        const ids = t.labelIds ?? [];
+        const hasMatch = ids.some((lid) => {
+          if (lid.toLowerCase() === needle) return true;
+          const lbl = this.userLabels.find((l) => l.accountId === t.accountId && l.id === lid);
+          if (!lbl) return false;
+          const nameLower = lbl.name.toLowerCase();
+          return nameLower === needle || nameLower.replace(/\s+/g, '-') === needle;
+        });
+        return negated ? !hasMatch : hasMatch;
+      });
     }
 
     const words = lower.split(/\s+/).filter((w) => w && !w.includes(':'));
@@ -2552,6 +2724,232 @@ export class DemoBridgeAdapter {
     }
     this.emitMailUpdated('mutation');
     return { ok: true, address, rule };
+  }
+
+  private computeLabelStats(accountIdFilter?: string | null): {
+    labels: MailLabel[];
+    counts: Record<string, number>;
+    unreadCounts: Record<string, number>;
+  } {
+    const visibleAccountIds = new Set(
+      this.accounts
+        .filter((a) => !this.hiddenAccounts.has(a.id))
+        .map((a) => a.id)
+    );
+    const normalizedFilter = accountIdFilter?.trim().toLowerCase() || null;
+
+    const labels = this.userLabels
+      .filter((l) => {
+        if (!visibleAccountIds.has(l.accountId)) return false;
+        if (normalizedFilter && l.accountId !== normalizedFilter) return false;
+        return true;
+      })
+      .map((l) => ({ ...l }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id));
+
+    const counts: Record<string, number> = {};
+    const unreadCounts: Record<string, number> = {};
+    const seenThreadKeys = new Set<string>();
+    for (const thread of [...this.inboxThreads, ...this.archivedThreads, ...this.sentThreads]) {
+      if (seenThreadKeys.has(thread.key)) continue;
+      seenThreadKeys.add(thread.key);
+      if (!visibleAccountIds.has(thread.accountId)) continue;
+      if (normalizedFilter && thread.accountId !== normalizedFilter) continue;
+      for (const lid of thread.labelIds ?? []) {
+        const key = `${thread.accountId}/${lid}`;
+        counts[key] = (counts[key] ?? 0) + 1;
+        if (thread.isUnread) {
+          unreadCounts[key] = (unreadCounts[key] ?? 0) + 1;
+        }
+      }
+    }
+
+    return { labels, counts, unreadCounts };
+  }
+
+  private handleMailLabelsList(params: Record<string, unknown>): MailLabelsListResponse {
+    const accountId =
+      typeof params.accountId === 'string' && params.accountId.trim().length > 0
+        ? params.accountId.trim().toLowerCase()
+        : null;
+    const stats = this.computeLabelStats(accountId);
+    return {
+      labels: stats.labels,
+      counts: stats.counts,
+      unreadCounts: stats.unreadCounts,
+    };
+  }
+
+  private handleMailLabelsCreate(params: Record<string, unknown>): { label: MailLabel } {
+    const accountId = String(params.accountId ?? '').trim().toLowerCase();
+    const account = this.accountById(accountId);
+    if (!account) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Account '${accountId}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    const cleanName = validateDemoLabelName(params.name);
+    const duplicate = this.userLabels.some(
+      (l) => l.accountId === account.id && l.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    if (duplicate) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        `A label named "${cleanName}" already exists.`,
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    const colorHex = normalizeDemoColorHex(params.colorHex);
+    const slug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 24) || 'label';
+    const seqNum = this.idCounter++;
+    const id =
+      account.kind === 'outlook'
+        ? cleanName
+        : account.kind === 'imap'
+          ? `$woozy_${slug}_${seqNum}`
+          : `Label_${slug}_${seqNum}`;
+    const label: MailLabel = {
+      id,
+      accountId: account.id,
+      key: `${account.id}/${id}`,
+      name: cleanName,
+      colorHex,
+      kind: 'user',
+      isLocalOnly: account.kind === 'imap',
+    };
+    this.userLabels.push(label);
+    this.emitMailUpdated('labels');
+    return { label: { ...label } };
+  }
+
+  private handleMailLabelsUpdate(params: Record<string, unknown>): { label: MailLabel } {
+    const accountId = String(params.accountId ?? '').trim().toLowerCase();
+    const labelId = String(params.labelId ?? '').trim();
+    if (!accountId || !labelId) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        "Missing required parameters 'accountId' and 'labelId'.",
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    if (isDemoForbiddenLabel(labelId)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.SAFETY_VIOLATION,
+        'Woozy Mail never moves mail to Trash, Spam, or Drafts via labels. Use Archive instead.',
+        { errorType: 'SAFETY_VIOLATION', forbiddenLabelId: labelId }
+      );
+    }
+    if (isDemoSystemLabel(labelId)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        `System label '${labelId}' cannot be modified.`,
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    const cleanName = validateDemoLabelName(params.name);
+    const existing = this.userLabels.find(
+      (l) => l.accountId === accountId && l.id === labelId
+    );
+    if (!existing) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Label '${labelId}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    const duplicate = this.userLabels.some(
+      (l) =>
+        l.accountId === accountId &&
+        l.id !== labelId &&
+        l.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    if (duplicate) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        `A label named "${cleanName}" already exists.`,
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    existing.name = cleanName;
+    if (params.colorHex !== undefined) {
+      existing.colorHex = normalizeDemoColorHex(params.colorHex);
+    }
+    this.emitMailUpdated('labels');
+    return { label: { ...existing } };
+  }
+
+  private handleMailLabelsApply(params: Record<string, unknown>): MailLabelsApplyResponse {
+    const threadKey = String(params.threadKey ?? '').trim();
+    const addLabelIds = Array.isArray(params.addLabelIds)
+      ? params.addLabelIds.map((v) => String(v))
+      : [];
+    const removeLabelIds = Array.isArray(params.removeLabelIds)
+      ? params.removeLabelIds.map((v) => String(v))
+      : [];
+    validateDemoLabelMutation(addLabelIds, removeLabelIds);
+
+    const thread = this.findThreadAnywhere(threadKey);
+    if (!thread) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Thread '${threadKey}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    const next = new Set(thread.labelIds ?? []);
+    for (const id of addLabelIds) next.add(id.trim());
+    for (const id of removeLabelIds) next.delete(id.trim());
+    thread.labelIds = normalizeDemoLabelIds(Array.from(next));
+    this.emitMailUpdated('labels');
+    return {
+      threadKey: thread.key,
+      labelIds: [...thread.labelIds],
+    };
+  }
+
+  private handleMailLabelsThreads(params: Record<string, unknown>): MailLabelsThreadsResponse {
+    const accountId = String(params.accountId ?? '').trim().toLowerCase();
+    const labelId = String(params.labelId ?? '').trim();
+    if (!accountId || !labelId) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        "Missing required parameters 'accountId' and 'labelId'.",
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    if (isDemoForbiddenLabel(labelId)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.SAFETY_VIOLATION,
+        'Woozy Mail never moves mail to Trash, Spam, or Drafts via labels. Use Archive instead.',
+        { errorType: 'SAFETY_VIOLATION', forbiddenLabelId: labelId }
+      );
+    }
+    if (isDemoSystemLabel(labelId)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        `System label '${labelId}' cannot be queried via mail.labels.threads.`,
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    const rawLimit = Number(params.limit ?? 50);
+    const limit = Math.min(200, Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 50));
+    const seen = new Set<string>();
+    const rows: InboxRow[] = [];
+    for (const thread of [...this.inboxThreads, ...this.archivedThreads, ...this.sentThreads]) {
+      if (seen.has(thread.key)) continue;
+      if (thread.accountId !== accountId) continue;
+      if (!(thread.labelIds ?? []).includes(labelId)) continue;
+      const row = this.toInboxRow(thread);
+      if (row) {
+        seen.add(thread.key);
+        rows.push(row);
+      }
+    }
+    rows.sort((a, b) => Date.parse(b.thread.lastDate) - Date.parse(a.thread.lastDate));
+    return {
+      labelKey: `${accountId}/${labelId}`,
+      rows: rows.slice(0, limit),
+    };
   }
 
   private handleScheduledCreate(params: Record<string, unknown>): { item: ScheduledSend } {
@@ -4037,6 +4435,7 @@ export class DemoBridgeAdapter {
     } else {
       this.accounts.splice(idx, 1);
       this.imapConfigs.delete(account.id);
+      this.userLabels = this.userLabels.filter((l) => l.accountId !== account.id);
     }
     this.emitMailUpdated('accounts');
     return {
@@ -5694,6 +6093,7 @@ export class DemoBridgeAdapter {
       html?: string;
       listUnsubscribe?: string;
       target?: 'inbox' | 'archived' | 'sent';
+      labelIds?: string[];
     }): MailThread => {
       const msgId = `${opts.id}-1`;
       const attachments: MailAttachment[] = (opts.files ?? []).map((f, idx) => ({
@@ -5748,6 +6148,7 @@ export class DemoBridgeAdapter {
             : opts.account.kind === 'outlook'
               ? `https://outlook.office.com/mail/inbox/id/${opts.id}`
               : null,
+        labelIds: opts.labelIds ? normalizeDemoLabelIds(opts.labelIds) : [],
       };
       if (opts.target === 'archived') this.archivedThreads.push(thread);
       else if (opts.target === 'sent') this.sentThreads.push(thread);
@@ -5779,6 +6180,64 @@ export class DemoBridgeAdapter {
       }
     };
 
+    // Seed user-managed labels matching SampleMailService.swift & DemoData.swift
+    this.userLabels = [
+      {
+        id: 'Label_clients',
+        accountId: freelance.id,
+        key: `${freelance.id}/Label_clients`,
+        name: 'Clients',
+        colorHex: '#4986e7',
+        kind: 'user',
+        isLocalOnly: false,
+      },
+      {
+        id: 'Label_invoices',
+        accountId: freelance.id,
+        key: `${freelance.id}/Label_invoices`,
+        name: 'Invoices',
+        colorHex: '#16a766',
+        kind: 'user',
+        isLocalOnly: false,
+      },
+      {
+        id: 'Label_design',
+        accountId: freelance.id,
+        key: `${freelance.id}/Label_design`,
+        name: 'Design',
+        colorHex: '#a479e2',
+        kind: 'user',
+        isLocalOnly: false,
+      },
+      {
+        id: 'Label_travel',
+        accountId: personal.id,
+        key: `${personal.id}/Label_travel`,
+        name: 'Travel',
+        colorHex: '#2da2bb',
+        kind: 'user',
+        isLocalOnly: false,
+      },
+      {
+        id: 'Label_receipts',
+        accountId: personal.id,
+        key: `${personal.id}/Label_receipts`,
+        name: 'Receipts',
+        colorHex: '#eaa041',
+        kind: 'user',
+        isLocalOnly: false,
+      },
+      {
+        id: 'University',
+        accountId: northfield.id,
+        key: `${northfield.id}/University`,
+        name: 'University',
+        colorHex: '#653e9b',
+        kind: 'user',
+        isLocalOnly: false,
+      },
+    ];
+
     // 1. Nadia (Needs you, deadline tomorrow)
     const nadia = addThread({
       id: 'nadia',
@@ -5789,6 +6248,7 @@ export class DemoBridgeAdapter {
       minutesAgo: 28,
       important: true,
       starred: true,
+      labelIds: ['Label_clients'],
       body: [
         'Hey Alex — can you send over the three December hero posts by tomorrow 5pm so we can lock the scheduler?',
         'If we can lead with the new oat cleanser shot first that would be ideal. Happy to jump on a 15-min call Thursday afternoon if anything is unclear.',
@@ -5826,6 +6286,7 @@ export class DemoBridgeAdapter {
       subject: 'Signage proof v2',
       minutesAgo: 95,
       important: true,
+      labelIds: ['Label_clients', 'Label_design'],
       body: [
         'Hi Alex, attached is v2 of the entrance signage proof from the printer.',
         'Could you double-check the sage green swatch and let us know by Wednesday morning if we are good to go to press?',
@@ -5858,6 +6319,7 @@ export class DemoBridgeAdapter {
       subject: 'Site Studio interim crit times',
       minutesAgo: 170,
       important: true,
+      labelIds: ['University'],
       body: [
         'Hi Alex,',
         'Please confirm whether Thursday 2:00pm–2:45pm in Studio 2 works for your Site Studio interim crit.',
@@ -5983,6 +6445,7 @@ export class DemoBridgeAdapter {
       subject: 'Saturday swell looks clean',
       minutesAgo: 420,
       unread: false,
+      labelIds: ['Label_travel'],
       body: [
         'Forecast for Maroubra Saturday 6:30am is 3ft offshore. I will bring the spare thermos.',
       ],
@@ -6038,6 +6501,7 @@ export class DemoBridgeAdapter {
       minutesAgo: 780,
       unread: false,
       bulk: true,
+      labelIds: ['Label_receipts'],
       body: ['Thanks for your order #CE-48219. Total paid: $114.60 AUD. Dispatched via Express Post.'],
     });
     addBrief(servoReceipt, {
@@ -6110,6 +6574,7 @@ export class DemoBridgeAdapter {
       subject: 'Invoice #204 — Saltline summer shoot',
       minutesAgo: 4320,
       unread: false,
+      labelIds: ['Label_invoices'],
       body: ['Hi Tessa, attaching Invoice #204 for the Saltline summer photo set. Let me know if you need a PO number added.'],
     });
     followUpThread.messages[0].isFromMe = true;

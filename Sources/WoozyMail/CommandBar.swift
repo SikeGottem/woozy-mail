@@ -184,6 +184,8 @@ extension AppModel.CommandItem {
         case .newEmail: "square.and.pencil"
         case .open, .showMail: "envelope"
         case .star: "star"
+        case .openLabelPicker: "tag"
+        case .filterLabel: "tag.fill"
         case .unread: "envelope.badge"
         case .handled: "text.badge.checkmark"
         case .forward: "arrowshape.turn.up.right"

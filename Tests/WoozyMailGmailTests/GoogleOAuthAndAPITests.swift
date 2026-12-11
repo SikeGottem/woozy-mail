@@ -378,6 +378,7 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         let declineServer = try await GoogleLoopbackServer.start(expectedState: "st-dec")
         defer { declineServer.cancel() }
         let declineTask = Task { try await declineServer.waitForCallback(expectedState: "st-dec") }
+        while !declineServer.hasExpectedState { await Task.yield() }
         let decResp = try await http.send(GoogleHTTPRequest(
             method: "GET",
             url: URL(string: "\(declineServer.redirectURI)?error=access_denied&state=st-dec")!

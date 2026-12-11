@@ -16,8 +16,9 @@ extension OutlookGraphProvider {
     /// Graph's `$search` on messages takes no `$orderby` and no `$filter`, and hands hits back newest sent first, so: one
     /// `$search` with `$top`, at most `searchPages` pages; is:unread and dates are checked here on each hit; the hits'
     /// conversations are then fetched whole (so the user's own replies are in them) three at a time, and each batch is
-    /// sorted by its newest message. A search Graph can't be asked as written (is:starred, labels, nothing but flags) finds
-    /// nothing and sends nothing. A conversation that can't be fetched is left out, as in the inbox.
+    /// sorted by its newest message. Single `label:` queries use `$filter=categories/any(...)`; compound `label:` + `$search`
+    /// queries and unsupported terms return nothing so local filtering handles them cleanly. A conversation that can't be
+    /// fetched is left out, as in the inbox.
     public func searchProgressively(_ query: String, limit: Int) -> AsyncThrowingStream<[MailThread], Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -106,26 +107,38 @@ extension OutlookGraphProvider {
 
     // MARK: Building the request
 
-    /// The `$search` or folder/flag listing request for a parsed search, or nil when Graph can't be asked it as written.
+    /// The `$search` or folder/flag/category listing request for a parsed search, or nil when Graph can't be asked it as written.
     static func searchURL(_ query: MailQuery, top: Int) -> URL? {
         guard query.unsupported.isEmpty, !query.important, let path = folderPath(query) else { return nil }
         if let kql = kql(query) {
+            // Graph disallows combining `$search` with `$filter` (categories); fall back cleanly to local filtering.
+            guard query.labels.isEmpty, query.excludedLabels.isEmpty else { return nil }
             return URLBuilder.url(graphBase + path, [
                 ("$search", "\"" + kql + "\""),
                 ("$select", GraphParsing.messageFields),
                 ("$top", String(top)),
             ])
         }
-        // Folder views (Sent, Archived), Starred (`is:starred`), or unread/date filters with no search words:
-        // list via Graph's folder endpoint instead of returning permanently empty views.
-        let hasFolderOrFilter = path != "/me/messages" || query.starred || query.unread != nil
+        // Multiple `label:` terms fall back cleanly to local filtering.
+        guard query.labels.count <= 1 else { return nil }
+        // Single `label:` queries via `$filter=categories/any(...)`, folder views (Sent, Archived),
+        // Starred (`is:starred`), or unread/date filters with no search words.
+        let hasLabelFilter = query.labels.count == 1
+        let hasFolderOrFilter = hasLabelFilter || path != "/me/messages" || query.starred || query.unread != nil
             || query.earliest(now: Date()) != nil || query.latest != nil
         guard hasFolderOrFilter, query.excluded.isEmpty else { return nil }
         var params: [(String, String)] = [
             ("$select", GraphParsing.messageFields),
             ("$top", String(top)),
         ]
-        if query.starred {
+        if let label = query.labels.first {
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let escaped = trimmed.replacingOccurrences(of: "'", with: "''")
+            // No `$orderby`: Graph v1.0 rejects `$orderby=receivedDateTime desc` combined with `$filter=categories/any(...)`
+            // as HTTP 400 InefficientFilter; results are sorted client-side by `lastDate`.
+            params.append(("$filter", "categories/any(c:c eq '\(escaped)')"))
+        } else if query.starred {
             params.append(("$filter", "flag/flagStatus eq 'flagged'"))
         } else {
             params.append(("$orderby", "receivedDateTime desc"))
@@ -174,13 +187,29 @@ extension OutlookGraphProvider {
         return "/me/messages"
     }
 
-    /// What `$search` can't say, checked on each hit: is:unread or is:read, is:starred, and the days asked for.
+    /// What `$search` can't say, checked on each hit: is:unread or is:read, is:starred, labels, and the days asked for.
     static func keeps(_ message: GraphMessage, _ query: MailQuery, now: Date) -> Bool {
         if message.isDraft == true { return false }
         if query.starred, message.flag?.flagStatus?.lowercased() != "flagged" { return false }
         if let unread = query.unread, (message.isRead == false) != unread { return false }
         if let earliest = query.earliest(now: now), message.date < earliest { return false }
         if let latest = query.latest, message.date >= latest { return false }
+        if !query.excludedLabels.isEmpty {
+            let categories = MailLabelSafety.normalizeUserLabelIDs(message.categories ?? [])
+            for excluded in query.excludedLabels {
+                if categories.contains(where: { $0.compare(excluded, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }) {
+                    return false
+                }
+            }
+        }
+        if !query.labels.isEmpty, let rawCategories = message.categories {
+            let categories = MailLabelSafety.normalizeUserLabelIDs(rawCategories)
+            for required in query.labels {
+                if !categories.contains(where: { $0.compare(required, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }) {
+                    return false
+                }
+            }
+        }
         return true
     }
 }

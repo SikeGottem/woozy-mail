@@ -12,6 +12,7 @@ import {
   KeyCap,
   MailIcon,
   MenuWord,
+  ProgressDot,
   SectionHeader,
   TabRow,
   TextButton,
@@ -30,7 +31,7 @@ import {
 import { resolveRoleTypography } from '../../theme/themes';
 import { FloodPane, InkScope, useInk } from '../../theme/ThemeProvider';
 import { EDGE, ICON_SIZE, SPACE } from '../../theme/types';
-import type { InboxRow, MailFilter, ScheduledSend } from '../../types/models';
+import type { InboxRow, MailFilter, MailLabel, ScheduledSend } from '../../types/models';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
 import { AIHealthAlertBanner } from '../compose/AIHealthAlertBanner';
 import { buildForwardPrefill } from '../compose/composeHelpers';
@@ -41,6 +42,9 @@ import {
   type BriefLabel,
 } from '../compose/v14WritingBridge';
 import { computeRowSurface } from '../shell/shellChrome';
+import { resolveLabelSwatchColor, resolveLabelsForRow } from './labelPalette';
+import { MailLabelPill } from './MailLabelPill';
+import { MailLabelsSection } from './MailLabelsSection';
 import {
   buildAccountStatusBanners,
   computeFollowUpPresets,
@@ -250,6 +254,12 @@ export function InboxPane({
     pushToast,
     preferences,
     isBootstrapping,
+    userLabels,
+    activeUserLabelKey,
+    setActiveUserLabelKey,
+    userLabelRows,
+    loadingUserLabelKey,
+    openLabelPicker,
   } = app;
 
   const v14Prefs = getV14Prefs(preferences);
@@ -400,8 +410,55 @@ export function InboxPane({
     }
   }, [selectedMailKey]);
 
-  // Operator-aware local filtering (fixes `from:`, `has:attachment`, `after:`, `is:unread`, `"phrase"`, `-negation`)
+  // Operator-aware local filtering (fixes `from:`, `has:attachment`, `after:`, `is:unread`, `label:`, `"phrase"`, `-negation`)
   const parsedQuery = useMemo(() => parseMailQuery(searchQuery), [searchQuery]);
+
+  const labelNamesByID = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const l of userLabels) {
+      map[l.key] = l.name;
+      if (!map[l.id]) map[l.id] = l.name;
+    }
+    return map;
+  }, [userLabels]);
+
+  const activeUserLabel = useMemo(
+    () =>
+      activeUserLabelKey ? userLabels.find((l) => l.key === activeUserLabelKey) ?? null : null,
+    [activeUserLabelKey, userLabels]
+  );
+
+  const userLabelBaseRows = useMemo<InboxRow[] | null>(() => {
+    if (!activeUserLabelKey || !activeUserLabel) return null;
+    const byId = new Map<string, InboxRow>();
+    for (const r of userLabelRows[activeUserLabelKey] ?? []) {
+      byId.set(r.id, r);
+    }
+    for (const r of [...mailRows, ...snoozedRows, ...archivedRows]) {
+      if (
+        r.account.id === activeUserLabel.accountId &&
+        (r.thread.labelIds ?? []).includes(activeUserLabel.id)
+      ) {
+        byId.set(r.id, r);
+      } else if (byId.has(r.id)) {
+        byId.delete(r.id);
+      }
+    }
+    let merged = Array.from(byId.values());
+    if (accountFilter) {
+      merged = merged.filter((r) => r.account.id === accountFilter);
+    }
+    merged.sort((a, b) => Date.parse(b.thread.lastDate) - Date.parse(a.thread.lastDate));
+    return merged;
+  }, [
+    activeUserLabelKey,
+    activeUserLabel,
+    userLabelRows,
+    mailRows,
+    snoozedRows,
+    archivedRows,
+    accountFilter,
+  ]);
 
   const tabBaseRows = useMemo(() => {
     let source: readonly InboxRow[];
@@ -451,15 +508,41 @@ export function InboxPane({
 
   const operatorAwareRows = useMemo(() => {
     const trimmed = searchQuery.trim();
+    if (userLabelBaseRows !== null) {
+      if (!trimmed) return userLabelBaseRows;
+      if (parsedQuery.hasOperators && !isMailQueryEmpty(parsedQuery)) {
+        return userLabelBaseRows.filter((r) =>
+          matchesMailQuery(r, parsedQuery, { inInbox: null, now, labelNamesByID })
+        );
+      }
+      const lower = trimmed.toLowerCase();
+      return userLabelBaseRows.filter((r) => {
+        const hay = `${r.thread.subject} ${r.brief?.ask ?? ''} ${r.thread.messages
+          .map((m) => `${m.from.displayName} ${m.from.email} ${m.snippet}`)
+          .join(' ')}`.toLowerCase();
+        return lower.split(/\s+/).every((term) => hay.includes(term));
+      });
+    }
     if (!trimmed) {
       return mailFilter === 'needsYou' ? tabBaseRows : filteredMailRows;
     }
     if (parsedQuery.hasOperators && !isMailQueryEmpty(parsedQuery)) {
       const inInbox = mailFilter !== 'archived' && mailFilter !== 'sent';
-      return tabBaseRows.filter((r) => matchesMailQuery(r, parsedQuery, { inInbox, now }));
+      return tabBaseRows.filter((r) =>
+        matchesMailQuery(r, parsedQuery, { inInbox, now, labelNamesByID })
+      );
     }
     return filteredMailRows;
-  }, [searchQuery, mailFilter, tabBaseRows, filteredMailRows, parsedQuery, now]);
+  }, [
+    searchQuery,
+    userLabelBaseRows,
+    mailFilter,
+    tabBaseRows,
+    filteredMailRows,
+    parsedQuery,
+    now,
+    labelNamesByID,
+  ]);
 
   // Discover available Smart Auto-Sort labels in current rows for quick filter pills
   const availableSmartLabels = useMemo(() => {
@@ -603,6 +686,9 @@ export function InboxPane({
       } else if (lower === 'h') {
         event.preventDefault();
         void toggleHandled(targetKey);
+      } else if (lower === 'l') {
+        event.preventDefault();
+        openLabelPicker(targetKey, rowRefs.current.get(targetKey)?.getBoundingClientRect() ?? null);
       }
     };
 
@@ -628,6 +714,7 @@ export function InboxPane({
     markThreadRead,
     markThreadUnread,
     toggleHandled,
+    openLabelPicker,
   ]);
 
   const dateStrings = useMemo(() => formatInboxDateHeader(now), [now]);
@@ -751,6 +838,9 @@ export function InboxPane({
   const emptyWords = useMemo(() => {
     if (isBootstrapping) return 'Getting your mail';
     if (searchQuery.trim()) return `Nothing here matches “${searchQuery.trim()}”.`;
+    if (activeUserLabel) {
+      return `No emails labelled “${activeUserLabel.name}”.`;
+    }
     if (activeLabelFilter) {
       return `No ${SMART_LABEL_CATALOG[activeLabelFilter].displayName.toLowerCase()} emails here.`;
     }
@@ -774,7 +864,7 @@ export function InboxPane({
       case 'archived':
         return 'Nothing archived.';
     }
-  }, [isBootstrapping, searchQuery, activeLabelFilter, mailFilter, accounts.length]);
+  }, [isBootstrapping, searchQuery, activeUserLabel, activeLabelFilter, mailFilter, accounts.length]);
 
   const handleOpenRow = useCallback(
     (row: InboxRow) => {
@@ -837,6 +927,7 @@ export function InboxPane({
     const followUp = row.followUp ?? followUps[row.id] ?? null;
     const archivedRow = isArchivedRow(row);
     const promoFolded = section === 'bulk' && isPromoAutoFoldedRow(row, promoAutoFold);
+    const rowUserLabels = resolveLabelsForRow(row, userLabels);
 
     return (
       <div
@@ -857,6 +948,7 @@ export function InboxPane({
           showSecondLine={preferences.secondLine}
           smartAutoSort={smartAutoSort}
           isPromoAutoFolded={promoFolded}
+          userLabels={rowUserLabels}
           hasDraft={hasDraft}
           scheduled={scheduled}
           followUp={followUp}
@@ -1052,6 +1144,9 @@ export function InboxPane({
           />
         </div>
 
+        {/* User-Managed Email Labels Section (clearly separated from AI Smart Auto-Sort pills) */}
+        <MailLabelsSection />
+
         {/* Smart Auto-Sort Label Filter Pills (sleek single-row horizontal scroll strip) */}
         {smartAutoSort && availableSmartLabels.length > 0 && (
           <div
@@ -1211,7 +1306,7 @@ export function InboxPane({
                   textOverflow: 'ellipsis',
                 }}
               >
-                from: &nbsp;has:attachment &nbsp;after:2026/10/01 &nbsp;is:unread work too
+                from: &nbsp;label: &nbsp;has:attachment &nbsp;after:2026/10/01 &nbsp;is:unread work too
               </div>
             )}
           </div>
@@ -1337,6 +1432,48 @@ export function InboxPane({
           </div>
         )}
 
+        {/* Active User Label Filter Banner */}
+        {activeUserLabel && (
+          <div
+            data-testid="active-user-label-banner"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: SPACE.s,
+              padding: `${SPACE.xs + 2}px ${SPACE.s}px ${SPACE.xs + 2}px ${marginLeft}px`,
+              marginBottom: SPACE.xs,
+              borderRadius: ink.style.squareShapes ? 0 : ink.radius.compact,
+              backgroundColor: rgbaToCss(ink.wash),
+            }}
+          >
+            <Dot color={resolveLabelSwatchColor(activeUserLabel.colorHex, ink)} size={7} />
+            <span
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontFamily: smallTypo.fontFamily,
+                fontSize: 12,
+                fontWeight: 600,
+                color: rgbaToCss(ink.primary),
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Label: {activeUserLabel.name}
+            </span>
+            {loadingUserLabelKey === activeUserLabel.key && <ProgressDot decorative />}
+            <IconButton
+              icon="xmark"
+              label="Clear label filter"
+              help="Clear label filter"
+              size="compact"
+              data-testid="clear-user-label-filter"
+              onClick={() => setActiveUserLabelKey(null)}
+            />
+          </div>
+        )}
+
         {/* Scheduled Filter View */}
         {mailFilter === 'scheduled' ? (
           <div style={{ paddingTop: SPACE.s }}>
@@ -1349,23 +1486,34 @@ export function InboxPane({
           <div style={{ paddingLeft: marginLeft, paddingRight: SPACE.m, paddingTop: SPACE.l }}>
             <EmptyState
               title={emptyWords}
-              busy={isBootstrapping}
+              busy={
+                isBootstrapping ||
+                (activeUserLabelKey !== null && loadingUserLabelKey === activeUserLabelKey)
+              }
               actionTitle={
                 accounts.length === 0 && mailFilter === 'all' && !searchQuery.trim()
                   ? 'Add a mail account'
-                  : activeLabelFilter
-                    ? 'Show all labels'
-                    : undefined
+                  : activeUserLabel
+                    ? 'Clear label filter'
+                    : activeLabelFilter
+                      ? 'Show all labels'
+                      : undefined
               }
               onAction={
                 accounts.length === 0 && mailFilter === 'all' && !searchQuery.trim()
                   ? () => openSettings('accounts')
-                  : activeLabelFilter
-                    ? () => setActiveLabelFilter(null)
-                    : undefined
+                  : activeUserLabel
+                    ? () => setActiveUserLabelKey(null)
+                    : activeLabelFilter
+                      ? () => setActiveLabelFilter(null)
+                      : undefined
               }
             />
           </div>
+        ) : activeUserLabel ? (
+          <>
+            {displayRows.map((row) => renderRow(row, 'flat'))}
+          </>
         ) : mailFilter === 'all' ? (
           <>
             {/* Section 0: No reply yet (active follow-ups lead the inbox) */}
@@ -1700,6 +1848,18 @@ export function InboxPane({
                           />
                         );
                       })()}
+                      <ContextMenuItem
+                        label="Labels…"
+                        shortcut="L"
+                        onClick={() => {
+                          const r = contextMenu.row;
+                          setContextMenu(null);
+                          openLabelPicker(
+                            r.id,
+                            rowRefs.current.get(r.id)?.getBoundingClientRect() ?? null
+                          );
+                        }}
+                      />
 
                       <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 6px' }} />
 
@@ -1837,6 +1997,7 @@ interface InboxRowItemProps {
   readonly showSecondLine: boolean;
   readonly smartAutoSort: boolean;
   readonly isPromoAutoFolded: boolean;
+  readonly userLabels: readonly MailLabel[];
   readonly hasDraft: boolean;
   readonly scheduled: ScheduledSend | null;
   readonly followUp: { due: string; since: string } | null;
@@ -1864,6 +2025,7 @@ function InboxRowItem({
   showSecondLine,
   smartAutoSort,
   isPromoAutoFolded,
+  userLabels,
   hasDraft,
   scheduled,
   followUp,
@@ -2256,6 +2418,58 @@ function InboxRowItem({
                 onClick={onWakeNow}
               />
             </div>
+          )}
+        </div>
+      )}
+
+      {/* User-managed label pills (up to 2 compact chips + +N overflow badge) */}
+      {userLabels.length > 0 && (
+        <div
+          data-testid={`row-user-labels-${row.id}`}
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 4,
+            marginTop: 2,
+          }}
+        >
+          {userLabels.slice(0, 2).map((lbl) => (
+            <MailLabelPill
+              key={lbl.key}
+              label={lbl}
+              compact
+              invertedForeground={surface.foregroundOverride}
+              testId={`row-user-label-${lbl.id}`}
+            />
+          ))}
+          {userLabels.length > 2 && (
+            <span
+              data-testid={`row-user-label-overflow-${row.id}`}
+              title={userLabels
+                .slice(2)
+                .map((l) => l.name)
+                .join(', ')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 18,
+                padding: '0 5px',
+                borderRadius: ink.style.squareShapes ? 0 : 9999,
+                backgroundColor: rgbaToCss(
+                  surface.foregroundOverride
+                    ? withAlpha(surface.foregroundOverride, 0.16)
+                    : ink.wash
+                ),
+                fontFamily: smallTypo.fontFamily,
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: rgbaToCss(secondaryFg),
+                whiteSpace: 'nowrap',
+              }}
+            >
+              +{userLabels.length - 2}
+            </span>
           )}
         </div>
       )}

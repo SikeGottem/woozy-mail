@@ -26,12 +26,15 @@ export interface ParsedMailQuery {
   readonly olderThanDays: number | null;
   readonly inBoxes: Set<MailQueryBox>;
   readonly notInBoxes: Set<MailQueryBox>;
+  /** `label:work` or `label:"Tax 2026"` — matches label ID or name (case/diacritic insensitive). */
+  readonly labels: string[];
+  /** `-label:receipts` — excludes threads carrying this label. */
+  readonly excludedLabels: string[];
   readonly unsupported: string[];
   readonly hasOperators: boolean;
 }
 
 const GMAIL_ONLY_KEYS = new Set([
-  'label',
   'category',
   'filename',
   'cc',
@@ -52,6 +55,7 @@ const GMAIL_ONLY_KEYS = new Set([
 
 const KNOWN_KEYS = new Set([
   ...GMAIL_ONLY_KEYS,
+  'label',
   'from',
   'to',
   'subject',
@@ -161,6 +165,8 @@ export function parseMailQuery(raw: string): ParsedMailQuery {
   let olderThanDays: number | null = null;
   const inBoxes = new Set<MailQueryBox>();
   const notInBoxes = new Set<MailQueryBox>();
+  const labels: string[] = [];
+  const excludedLabels: string[] = [];
   const unsupported: string[] = [];
   let hasOperators = false;
 
@@ -200,7 +206,10 @@ export function parseMailQuery(raw: string): ParsedMailQuery {
     hasOperators = true;
     const lower = value.toLowerCase();
 
-    if (token.key === 'from' && !token.negated) {
+    if (token.key === 'label') {
+      if (token.negated) excludedLabels.push(value);
+      else labels.push(value);
+    } else if (token.key === 'from' && !token.negated) {
       from.push(value);
     } else if (token.key === 'to' && !token.negated) {
       to.push(value);
@@ -271,6 +280,8 @@ export function parseMailQuery(raw: string): ParsedMailQuery {
     olderThanDays,
     inBoxes,
     notInBoxes,
+    labels,
+    excludedLabels,
     unsupported,
     hasOperators,
   };
@@ -294,6 +305,8 @@ export function isMailQueryEmpty(q: ParsedMailQuery): boolean {
     q.olderThanDays === null &&
     q.inBoxes.size === 0 &&
     q.notInBoxes.size === 0 &&
+    q.labels.length === 0 &&
+    q.excludedLabels.length === 0 &&
     q.unsupported.length === 0
   );
 }
@@ -325,17 +338,52 @@ function messageText(msg: MailMessage, thread: MailThread): string {
   ].join('\n');
 }
 
+function threadMatchesLabelNeedle(
+  thread: MailThread,
+  needle: string,
+  labelNamesByID: Record<string, string>
+): boolean {
+  const ids = thread.labelIds ?? [];
+  if (ids.length === 0) return false;
+  const foldedNeedle = normalizeFold(needle.trim());
+  if (!foldedNeedle) return false;
+  const dashNeedle = foldedNeedle.replace(/\s+/g, '-');
+  return ids.some((id) => {
+    if (normalizeFold(id) === foldedNeedle) return true;
+    const rawName = labelNamesByID[`${thread.accountId}/${id}`] ?? labelNamesByID[id] ?? '';
+    if (!rawName) return false;
+    const foldedName = normalizeFold(rawName);
+    return (
+      foldedName === foldedNeedle ||
+      foldedName.replace(/\s+/g, '-') === dashNeedle ||
+      foldedName.replace(/\//g, '-') === dashNeedle
+    );
+  });
+}
+
 /** Evaluates a parsed Gmail-style query against an `InboxRow` matching `MailQuery.matches`. */
 export function matchesMailQuery(
   row: InboxRow,
   query: ParsedMailQuery,
-  opts: { inInbox?: boolean | null; now?: Date } = {}
+  opts: { inInbox?: boolean | null; now?: Date; labelNamesByID?: Record<string, string> } = {}
 ): boolean {
   if (query.unsupported.length > 0 || isMailQueryEmpty(query)) return false;
 
   const { thread } = row;
   const now = opts.now ?? new Date();
   const inInbox = opts.inInbox ?? null;
+  const labelNamesByID = opts.labelNamesByID ?? {};
+
+  if (query.labels.length > 0) {
+    if (!query.labels.every((needle) => threadMatchesLabelNeedle(thread, needle, labelNamesByID))) {
+      return false;
+    }
+  }
+  if (query.excludedLabels.length > 0) {
+    if (query.excludedLabels.some((needle) => threadMatchesLabelNeedle(thread, needle, labelNamesByID))) {
+      return false;
+    }
+  }
 
   if (query.unread !== null && thread.isUnread !== query.unread) return false;
   if (query.starred && !thread.isStarred) return false;

@@ -12,6 +12,11 @@ struct GraphEmailAddress: Decodable { var name: String?; var address: String? }
 struct GraphRecipient: Decodable { var emailAddress: GraphEmailAddress? }
 struct GraphBody: Decodable { var contentType: String?; var content: String? }
 struct GraphFollowupFlag: Decodable { var flagStatus: String? }
+struct GraphMasterCategory: Decodable, Sendable {
+    var id: String
+    var displayName: String
+    var color: String?
+}
 
 struct GraphMessage: Decodable {
     var id: String
@@ -35,6 +40,7 @@ struct GraphMessage: Decodable {
     var parentFolderId: String?
     var changeKey: String?
     var lastModifiedDateTime: String?
+    var categories: [String]?
 
     var conversation: String { conversationId ?? id }
     var date: Date { GraphParsing.date(receivedDateTime) ?? GraphParsing.date(sentDateTime) ?? .distantPast }
@@ -45,12 +51,12 @@ enum GraphParsing {
     /// Every field a thread needs, for `$select`.
     static let messageFields = [
         "id", "conversationId", "subject", "from", "sender", "toRecipients", "ccRecipients", "replyTo", "receivedDateTime", "sentDateTime",
-        "bodyPreview", "body", "uniqueBody", "isRead", "isDraft", "flag", "inferenceClassification", "webLink", "parentFolderId",
+        "bodyPreview", "body", "uniqueBody", "isRead", "isDraft", "flag", "inferenceClassification", "webLink", "parentFolderId", "categories",
     ].joined(separator: ",")
 
     /// Lightweight metadata for the inbox listing pass, enough to group conversations and detect changes without downloading bodies.
     static let inboxListFields = [
-        "id", "conversationId", "changeKey", "lastModifiedDateTime", "receivedDateTime", "sentDateTime", "isRead", "isDraft", "flag",
+        "id", "conversationId", "changeKey", "lastModifiedDateTime", "receivedDateTime", "sentDateTime", "isRead", "isDraft", "flag", "categories",
     ].joined(separator: ",")
 
     static func page(_ data: Data) throws -> GraphPage<GraphMessage> {
@@ -142,8 +148,9 @@ enum GraphParsing {
             return last.inferenceClassification?.lowercased() == "other" || isNoReply(messages[index].from.email)
         }()
         let link = (lastIncomingGraph ?? kept.last)?.webLink.flatMap(URL.init(string:))
+        let labelIDs = MailLabelSafety.normalizeUserLabelIDs(kept.flatMap { $0.categories ?? [] })
         return MailThread(id: conversationID, accountID: account.id, subject: subject, messages: messages,
-                          isUnread: isUnread, isBulk: isBulk, webURL: link, isStarred: isStarred)
+                          isUnread: isUnread, isBulk: isBulk, webURL: link, isStarred: isStarred, labelIDs: labelIDs)
     }
 
     /// Conversation ids in first-seen order (the inbox is newest first), with their messages.

@@ -48,7 +48,7 @@ import WoozyMailCore
     }
 
     @Test func whatItCannotHonourIsKeptAsUnsupported() {
-        #expect(MailQuery("label:work invoice").unsupported == ["label:work"])
+        #expect(MailQuery("category:promotions invoice").unsupported == ["category:promotions"])
         #expect(MailQuery("invoice OR receipt").unsupported == ["OR"])
         #expect(MailQuery("before:yesterday").unsupported == ["before:yesterday"])
         #expect(MailQuery("has:drive").unsupported == ["has:drive"])

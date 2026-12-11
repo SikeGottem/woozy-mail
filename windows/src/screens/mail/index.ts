@@ -19,6 +19,24 @@ export type { EmailHtmlFrameProps } from './EmailHtmlFrame';
 export { TodayStrip, TasksList } from './TodayStrip';
 export type { TodayStripProps, TasksListProps } from './TodayStrip';
 
+export { MailLabelPill, MailLabelBar } from './MailLabelPill';
+export type { MailLabelPillProps, MailLabelBarProps } from './MailLabelPill';
+
+export { MailLabelsSection } from './MailLabelsSection';
+export type { MailLabelsSectionProps } from './MailLabelsSection';
+
+export { MailLabelPicker } from './MailLabelPicker';
+export type { MailLabelPickerProps } from './MailLabelPicker';
+
+export {
+  MAIL_LABEL_SWATCHES,
+  FORBIDDEN_LABEL_NAMES,
+  RESERVED_SYSTEM_LABEL_NAMES,
+  validateLabelNameClient,
+  resolveLabelSwatchColor,
+  resolveLabelsForRow,
+} from './labelPalette';
+
 export * from './mailHelpers';
 export * from './mailQuery';
 export * from './linkSafety';

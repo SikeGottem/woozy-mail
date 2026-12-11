@@ -317,6 +317,10 @@
       {
         "id": "untrusted-email-zero-tools",
         "description": "Email text is untrusted data; AI calls reading mail run with zero tools and strict JSON validation, and HTML renders inside a sandboxed frame with scripting disabled."
+      },
+      {
+        "id": "never-trash-via-labels",
+        "description": "Email label APIs (mail.labels.apply, MailLabelSafety) must explicitly reject TRASH, SPAM, and DRAFT mutations with JSON-RPC error -32022 (SAFETY_VIOLATION) across Core, Providers, Bridge, and Windows BridgeClient."
       }
     ]
   },
@@ -466,6 +470,21 @@
       "bridge": [
         "Sources/WoozyMailBridge/MailHandlers.swift",
         "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AppModel+Labels.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/state/AppContext.tsx",
+        "windows/src/bridge/client.ts",
+        "windows/src/bridge/demoFallback.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/BridgeServer.swift",
+        "Sources/WoozyMailBridge/MailHandlers.swift",
+        "Sources/WoozyMailBridge/Protocol.swift"
       ]
     },
     {
@@ -1096,6 +1115,31 @@
       "bridge": [
         "Sources/WoozyMailBridge/MailHandlers.swift",
         "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/MailLabelPicker.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/MailLabelPicker.tsx",
+        "windows/src/screens/mail/labelPalette.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/MailLabelUI.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/MailLabelPill.tsx",
+        "windows/src/screens/mail/MailLabelsSection.tsx",
+        "windows/src/screens/mail/labelPalette.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
       ]
     },
     {
@@ -1793,7 +1837,8 @@
         "windows/electron/main.ts",
         "windows/electron/preload.ts",
         "windows/src/main.tsx",
-        "windows/src/App.tsx"
+        "windows/src/App.tsx",
+        "windows/src/utils/shortcuts.ts"
       ]
     },
     {

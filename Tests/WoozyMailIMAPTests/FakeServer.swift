@@ -188,19 +188,40 @@ final class FakeServer: @unchecked Sendable {
 
 /// Splits received bytes into CRLF lines, and literals when asked.
 final class LineBuffer {
-    var data = Data()
+    private static let crlf = Data([13, 10])
+    private var data = Data()
+    private var readOffset = 0
+    private var available: Int { data.count - readOffset }
+
     func append(_ d: Data) { data.append(d) }
+
     func nextLine() -> Data? {
-        guard let r = data.firstRange(of: Data([13, 10])) else { return nil }
-        let line = data[data.startIndex..<r.lowerBound]
-        data.removeSubrange(data.startIndex..<r.upperBound)
-        return Data(line)
+        let start = data.startIndex + readOffset
+        guard start < data.endIndex,
+              let r = data.range(of: Self.crlf, in: start..<data.endIndex) else { return nil }
+        let line = Data(data[start..<r.lowerBound])
+        readOffset = r.upperBound - data.startIndex
+        compactIfNeeded()
+        return line
     }
+
     func take(_ n: Int) -> Data? {
-        guard data.count >= n else { return nil }
-        let out = data.prefix(n)
-        data.removeFirst(n)
-        return Data(out)
+        guard available >= n else { return nil }
+        let start = data.startIndex + readOffset
+        let out = Data(data[start..<(start + n)])
+        readOffset += n
+        compactIfNeeded()
+        return out
+    }
+
+    private func compactIfNeeded() {
+        if readOffset >= data.count {
+            data.removeAll(keepingCapacity: data.count <= 65_536)
+            readOffset = 0
+        } else if readOffset > 4_096 && readOffset * 2 >= data.count {
+            data.removeSubrange(data.startIndex..<(data.startIndex + readOffset))
+            readOffset = 0
+        }
     }
 }
 #endif

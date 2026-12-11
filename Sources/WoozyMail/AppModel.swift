@@ -156,6 +156,7 @@ final class AppModel {
         case filterUnread, filterAll, toggleBulk, archiveBulk, newEmail
         case open(String)
         case star, unread, forward, handled
+        case openLabelPicker, filterLabel(String)
         case snooze(Date, String)
         case searchAll(String)
         case filter(ListFilter)
@@ -241,7 +242,7 @@ final class AppModel {
         case left, right, n, d, w, m, delete, h
         case commandD
         case commandLeftBracket, commandRightBracket
-        case s, u, f, b
+        case s, u, f, b, l
         case question, commandF
     }
 
@@ -479,6 +480,29 @@ final class AppModel {
         return out
     }
 
+    private func rebuildUserLabelRowsIndex() {
+        var out: [String: InboxRow] = [:]
+        for rows in userLabelRows.values {
+            for row in rows where out[row.id] == nil { out[row.id] = row }
+        }
+        userLabelRowsByID = out
+    }
+
+    /// Raw un-overlaid row lookup used by `AppModel+Labels` to compute exact optimistic count deltas.
+    func rawRowForLabels(_ key: String) -> InboxRow? {
+        if let row = snapshotRowsByID[key] { return row }
+        if let row = snoozedByID[key] { return row }
+        if let row = archivedRowsByID[key] { return row }
+        if let row = searchResultsByID[key] { return row }
+        if let row = sentRowsByID[key] { return row }
+        if let row = starredRowsByID[key] { return row }
+        if let row = importantRowsByID[key] { return row }
+        if let row = archivedMailRowsByID[key] { return row }
+        if let row = userLabelRowsByID[key] { return row }
+        if let openedRow, openedRow.id == key { return openedRow }
+        return nil
+    }
+
     private func rebuildSnapshotIndex() {
         var rowsByID: [String: InboxRow] = Dictionary(minimumCapacity: snapshot.rows.count)
         var ids = Set<String>(minimumCapacity: snapshot.rows.count)
@@ -517,9 +541,10 @@ final class AppModel {
         guard inboxOverride[key] == nil else { return false }
         _ = snapshot
         if snapshotRowsByID[key] != nil || snoozedByID[key] != nil { return false }
-        _ = archivedRows; _ = searchResults; _ = sentRows; _ = starredRows; _ = importantRows; _ = archivedMailRows
+        _ = archivedRows; _ = searchResults; _ = sentRows; _ = starredRows; _ = importantRows; _ = archivedMailRows; _ = userLabelRows
         return archivedRowsByID[key] != nil || searchResultsByID[key] != nil || sentRowsByID[key] != nil
             || starredRowsByID[key] != nil || importantRowsByID[key] != nil || archivedMailRowsByID[key] != nil
+            || userLabelRowsByID[key] != nil
     }
 
     /// Mail that is in Sent and nowhere else: a thread the user wrote that never left, or came to, the inbox. It is not archived
@@ -595,6 +620,74 @@ final class AppModel {
     var unreadKeys: Set<String> = [] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Stars set or taken off here, shown before the next snapshot says so.
     var starOverrides: [String: Bool] = [:] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
+    /// Selected user label key ("<accountID>/<labelID>") filtering the mail list, or nil.
+    var selectedLabelKey: String? {
+        didSet {
+            guard selectedLabelKey != oldValue else { return }
+            groupsVersion += 1
+            commandVersion += 1
+            cursorShown = false
+            if let key = selectedLabelKey {
+                Task { await loadUserLabel(key) }
+            }
+        }
+    }
+    /// UI navigation & inline-create state for the floating Label Picker so keyboard handling stays unified in `AppModel`.
+    struct LabelPickerState: Equatable {
+        var query: String = ""
+        var selection: Int = 0
+        var creating: Bool = false
+        var newName: String = ""
+        var newColorHex: String = MailLabelPalette.swatches[7].hex
+        var createError: String? = nil
+        var saving: Bool = false
+    }
+
+    /// Thread key for which the floating Label Picker popover is open; mutually exclusive with snooze and follow-up menus.
+    var labelPickerKey: String?
+    /// Active search/selection/inline-create state for `MailLabelPicker`.
+    var labelPicker = LabelPickerState()
+    /// Preferred anchor key inside ReadingPane ("toolbar" or "bar") for positioning the Label Picker popover.
+    var labelPickerAnchor: String = "toolbar"
+    /// Non-nil when renaming or recoloring a user label from the Labels section context menu.
+    var labelEditorTarget: MailLabel?
+    /// Optimistic per-thread `labelIDs` overlay applied in `withLink(_:)` alongside `starOverrides` and `unreadKeys`.
+    var labelOverrides: [String: [String]] = [:] {
+        didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 }
+    }
+    /// Labels just created or edited, shown immediately before the next snapshot arrives.
+    var optimisticLabels: [String: MailLabel] = [:] {
+        didSet { groupsVersion += 1; commandVersion += 1 }
+    }
+    /// Base `labelIDs` captured before optimistic `update(_:_:)` edits so `labelCount` / `labelUnreadCount` deltas stay exact.
+    @ObservationIgnored var labelOverrideBases: [String: [String]] = [:]
+    /// Per-thread in-flight `modifyLabels` reference counts so overlapping label toggles never clear in-flight protection early.
+    @ObservationIgnored var inFlightLabelCounts: [String: Int] = [:]
+    /// Monotonic per-thread label mutation sequence numbers so an older response never overwrites a newer optimistic toggle.
+    @ObservationIgnored var labelMutationSeq: [String: Int] = [:]
+    /// Thread keys currently carrying one or more in-flight `modifyLabels` requests.
+    var inFlightLabelKeys: Set<String> { Set(inFlightLabelCounts.keys) }
+    /// Cached + remotely fetched rows per `MailLabel.key`.
+    var userLabelRows: [String: [InboxRow]] = [:] {
+        didSet {
+            rebuildUserLabelRowsIndex()
+            groupsVersion += 1
+        }
+    }
+    @ObservationIgnored var userLabelRowsByID: [String: InboxRow] = [:]
+    /// Label keys currently fetching remote threads from the provider.
+    var userLabelLoading: Set<String> = []
+    /// Per-label fetch generation counters so stale fetches never overwrite newer ones.
+    @ObservationIgnored var userLabelGenerations: [String: Int] = [:]
+    /// Whether the sidebar Labels section is expanded (persisted via `AppState`).
+    var labelsSectionExpanded: Bool = true {
+        didSet {
+            guard labelsSectionExpanded != oldValue else { return }
+            rememberState()
+        }
+    }
+    /// Single active label toast id (mirrors `starToast`).
+    var labelToast: Int?
     /// Emails he marked handled, by thread: the newest incoming message each mark covers. Kept in `handledStore` across launches.
     var handledMarks: [String: HandledMark] = [:] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Where the marks are kept. Nil in the demo, tests and pictures unless a test hands one in.
@@ -651,7 +744,7 @@ final class AppModel {
     var followUpMenu = FollowUpMenuState()
 
     /// The open email as last seen, so it stays drawable if a snapshot drops it (archived elsewhere).
-    private var openedRow: InboxRow?
+    var openedRow: InboxRow?
     /// Links made or completed here, shown before the next snapshot carries them.
     private var recentLinks: [String: TaskLink] = [:] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Calendar events added here, shown before the next snapshot carries them.
@@ -1265,6 +1358,7 @@ final class AppModel {
             }
             if filtered != starOverrides { starOverrides = filtered }
         }
+        reconcileLabels(with: next)
         if case .email(let key) = screen, let row = snapshotRowsByID[key] {
             openedRow = row
             loadPages(for: row)
@@ -1287,7 +1381,7 @@ final class AppModel {
     /// Every row still in the inbox, grouped. The command bar searches this.
     var allGroups: InboxGroups {
         _ = snapshot; _ = inboxOverride; _ = hiddenKeys; _ = readKeys; _ = unreadKeys
-        _ = starOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents; _ = aiConfigRevision
+        _ = starOverrides; _ = labelOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents; _ = aiConfigRevision
         if let cached = cachedAllGroups, cached.version == allGroupsVersion { return cached.value }
         // Rows moved back or woken here count as in the inbox before the snapshot says so.
         let present = snapshotRowIDs
@@ -1302,7 +1396,8 @@ final class AppModel {
     var groups: InboxGroups {
         _ = filter; _ = accountFilter; _ = accounts; _ = listQuery
         _ = snapshot; _ = inboxOverride; _ = hiddenKeys; _ = readKeys; _ = unreadKeys
-        _ = starOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents
+        _ = starOverrides; _ = labelOverrides; _ = selectedLabelKey; _ = userLabelRows; _ = optimisticLabels
+        _ = handledMarks; _ = recentLinks; _ = recentEvents
         switch filter {
         case .archived: _ = archivedRows; _ = archivedMailRows
         case .starred: _ = archivedRows; _ = starredRows
@@ -1327,7 +1422,9 @@ final class AppModel {
             if let onlyAccount, row.account.id != onlyAccount { return false }
             if unreadOnly && !row.thread.isUnread { return false }
             guard !words.isEmpty else { return true }
-            if let operators { return Self.listKeeps(row, operators, ask: freshBrief(row)?.ask, now: currentNow) }
+            if let operators {
+                return Self.listKeeps(row, operators, ask: freshBrief(row)?.ask, now: currentNow, labelNamesByID: labelNamesByID(forAccount: row.account.id))
+            }
             let from = row.thread.lastIncoming?.from ?? row.thread.messages.first?.from
             let header = "\(from?.name ?? "") \(from?.email ?? "") \(row.thread.subject) \(freshBrief(row)?.ask ?? "") \(row.account.label)".lowercased()
             if words.allSatisfy({ header.contains($0) }) { return true }
@@ -1335,6 +1432,9 @@ final class AppModel {
             return words.allSatisfy { header.contains($0) || body.contains($0) }
         }
         let inbox = snapshotRowIDs
+        if let labelKey = selectedLabelKey, filter != .scheduled {
+            return InboxGroups(fyi: rowsForSelectedUserLabel(labelKey).filter(keep))
+        }
         switch filter {
         case .archived:
             // One flat list, newest first: archived mail is looked through, not acted on by group. The search narrows it.
@@ -1439,10 +1539,11 @@ final class AppModel {
     }
     /// The empty reading pane's words: the inbox headline in All, otherwise what the filter on show holds.
     var paneHeadline: String {
+        if let label = selectedLabel { return label.name }
         switch filter {
-        case .all: headlineText
-        case .unread: "Unread"
-        default: filter.rawValue
+        case .all: return headlineText
+        case .unread: return "Unread"
+        default: return filter.rawValue
         }
     }
     var paneSubline: String {
@@ -1501,6 +1602,8 @@ final class AppModel {
         if let row = importantRowsByID[key] { return withLink(row) }
         _ = archivedMailRows
         if let row = archivedMailRowsByID[key] { return withLink(row) }
+        _ = userLabelRows
+        if let row = userLabelRowsByID[key] { return withLink(row) }
         if let openedRow, openedRow.id == key { return withLink(openedRow) }
         return nil
     }
@@ -1519,6 +1622,7 @@ final class AppModel {
         if readKeys.contains(row.id) { row.thread.isUnread = false }
         if unreadKeys.contains(row.id) { row.thread.isUnread = true }
         if let star = starOverrides[row.id] { row.thread.isStarred = star }
+        if let overrideIDs = labelOverrides[row.id] { row.thread.labelIDs = overrideIDs }
         row = withHandled(row)
         if row.event == nil, let event = recentEvents[row.id] { row.event = event }
         guard let recent = recentLinks[row.id] else { return row }
@@ -1555,6 +1659,7 @@ final class AppModel {
         actionError = nil
         snoozeMenuKey = nil
         closeFollowUpMenu()
+        closeLabelPicker()
         // Settings' "Opening an email: Mark it as read". Off, only U and the menu mark it.
         if row.thread.isUnread, preferences.marksReadOnOpen {
             unreadKeys.remove(key)
@@ -1853,6 +1958,7 @@ final class AppModel {
     /// Esc: closes the command bar, else the open pane, else goes back to the inbox.
     func escape() {
         if commandOpen { closeCommandBar(); return }
+        if labelPickerKey != nil { closeLabelPicker(); return }
         if snoozeMenuKey != nil { snoozeMenuKey = nil; return }
         if followUpMenu.key != nil { closeFollowUpMenu(); return }
         if pane == .draft, draft.missingAttachment { draft.missingAttachment = false; return }
@@ -2949,6 +3055,9 @@ final class AppModel {
                 await self?.loadLabel(list, force: true)
             }
         }
+        if let labelKey = selectedLabelKey {
+            await loadUserLabel(labelKey, force: true)
+        }
     }
 
     var webLabel: String? {
@@ -3072,6 +3181,7 @@ final class AppModel {
             items.append(CommandItem(id: "back", label: "Back to inbox", hint: "Esc", action: .back, search: ""))
             items.append(CommandItem(id: "forward", label: "Forward", hint: "F", action: .forward, search: "send on fwd"))
             items.append(CommandItem(id: "star", label: open.thread.isStarred ? "Remove star" : "Star", hint: "S", action: .star, search: "star flag"))
+            items.append(CommandItem(id: "labels", label: "Labels…", hint: "L", action: .openLabelPicker, search: "label tag categorize organize"))
             items.append(CommandItem(id: "unread", label: "Mark as unread", hint: "U", action: .unread, search: "unread new"))
             if canToggleHandled(key) {
                 items.append(CommandItem(id: "handled", label: open.isHandled ? Verb.markNotHandled : Verb.markHandled, hint: "H", action: .handled,
@@ -3108,6 +3218,10 @@ final class AppModel {
         for other in [ListFilter.important, .starred, .snoozed, .scheduled, .sent, .archived] where other != filter {
             items.append(CommandItem(id: "filter-\(other.rawValue)", label: "Show \(other.rawValue.lowercased())", hint: "", action: .filter(other),
                                      search: "filter list \(other.rawValue)"))
+        }
+        for label in visibleLabels {
+            items.append(CommandItem(id: "label-filter-\(label.key)", label: "Label: \(label.name)", hint: selectedLabelKey == label.key ? "Active" : "",
+                                     action: .filterLabel(label.key), search: "label filter tag \(label.name)"))
         }
         items.append(CommandItem(id: "bulk", label: bulkOpen ? "Hide receipts and newsletters" : "Show receipts and newsletters", hint: "",
                                  action: .toggleBulk, search: "receipts newsletters fold"))
@@ -3181,6 +3295,8 @@ final class AppModel {
         case .newEmail: startCompose()
         case .open(let key): showEmail(key)
         case .star: await toggleStar()
+        case .openLabelPicker: openLabelPicker()
+        case .filterLabel(let key): selectUserLabel(key)
         case .unread: await toggleUnread()
         case .handled: if let key = openKey { toggleHandled(key) }
         case .forward: forward()
@@ -3268,6 +3384,9 @@ final class AppModel {
         // The snooze menu answers its own keys while it is open.
         if snoozeMenuKey != nil, !typing, let used = handleSnoozeMenu(key) { return used }
         if followUpMenu.key != nil, !typing, let used = handleFollowUpMenu(key) { return used }
+        if labelPickerKey != nil {
+            return handleLabelPicker(key, typing: typing)
+        }
         if compose.isOpen {
             // Only what the compose pane itself answers; the letter keys that act on mail do nothing while it is open.
             switch key {
@@ -3326,6 +3445,7 @@ final class AppModel {
             case .u: guard cursorShown else { return false }; Task { await toggleUnread() }
             case .f: guard cursorShown else { return false }; forward()
             case .b: guard cursorShown, let key = selectedKey, !isArchived(key) else { return false }; openSnoozeMenu(key)
+            case .l: guard cursorShown, let key = selectedKey else { return false }; openLabelPicker(for: key)
             case .h: guard cursorShown, let key = selectedKey, canToggleHandled(key) else { return false }; toggleHandled(key)
             case .w: guard cursorShown, let key = selectedKey, canRemind(key) || followUp(key) != nil else { return false }; openFollowUpMenu(key)
             case .n: return openNextNeeding()
@@ -3343,6 +3463,7 @@ final class AppModel {
             case .u where pane == .none: Task { await toggleUnread() }
             case .f where pane == .none: forward()
             case .b where pane == .none: guard let key = openKey, !isArchived(key) else { return false }; openSnoozeMenu(key)
+            case .l where pane == .none: guard let key = openKey else { return false }; openLabelPicker(for: key)
             case .h where pane == .none: guard let key = openKey, canToggleHandled(key) else { return false }; toggleHandled(key)
             case .w where pane == .none: guard let key = openKey, canRemind(key) || followUp(key) != nil else { return false }; openFollowUpMenu(key)
             case .returnKey where pane == .task: Task { await addTask() }

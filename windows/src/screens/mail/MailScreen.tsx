@@ -15,6 +15,7 @@ import { buildForwardPrefill } from '../compose/composeHelpers';
 import { getV14Prefs, type AIHealthAlert } from '../compose/v14WritingBridge';
 import { getShownQuotedMessageIds } from './EmailHtmlFrame';
 import { InboxPane, getOrderedInboxRows } from './InboxPane';
+import { MailLabelPicker } from './MailLabelPicker';
 import { is24HourClock, isRowNeedsYou } from './mailHelpers';
 import { buildPrintableEmailHtml, printEmailDocument } from './printEmail';
 import {
@@ -100,6 +101,11 @@ export function MailScreen({
     ftueOpen,
     linkWarning,
     setLinkWarning,
+    userLabelRows,
+    labelPickerThreadKey,
+    labelPickerAnchorRect,
+    openLabelPicker,
+    closeLabelPicker,
   } = app;
 
   const v14Prefs = getV14Prefs(preferences);
@@ -146,14 +152,19 @@ export function MailScreen({
 
   const openRow = useMemo(() => {
     if (!openThreadKey) return null;
-    return (
+    const direct =
       mailRows.find((r) => r.id === openThreadKey) ??
       snoozedRows.find((r) => r.id === openThreadKey) ??
       archivedRows.find((r) => r.id === openThreadKey) ??
       remoteSearchRows?.find((r) => r.id === openThreadKey) ??
-      (openThreadDetail?.row.id === openThreadKey ? openThreadDetail.row : null)
-    );
-  }, [openThreadKey, mailRows, snoozedRows, archivedRows, remoteSearchRows, openThreadDetail]);
+      (openThreadDetail?.row.id === openThreadKey ? openThreadDetail.row : null);
+    if (direct) return direct;
+    for (const rows of Object.values(userLabelRows)) {
+      const hit = rows.find((r) => r.id === openThreadKey);
+      if (hit) return hit;
+    }
+    return null;
+  }, [openThreadKey, mailRows, snoozedRows, archivedRows, remoteSearchRows, openThreadDetail, userLabelRows]);
 
   const hasEventSuggestion = Boolean(openRow && !openRow.event && openRow.brief?.event);
 
@@ -212,14 +223,22 @@ export function MailScreen({
   );
 
   const findRowByKey = useCallback(
-    (key: string): InboxRow | null =>
-      orderedRows.find((r) => r.id === key) ??
-      mailRows.find((r) => r.id === key) ??
-      snoozedRows.find((r) => r.id === key) ??
-      archivedRows.find((r) => r.id === key) ??
-      remoteSearchRows?.find((r) => r.id === key) ??
-      (openThreadDetail?.row.id === key ? openThreadDetail.row : null),
-    [orderedRows, mailRows, snoozedRows, archivedRows, remoteSearchRows, openThreadDetail]
+    (key: string): InboxRow | null => {
+      const direct =
+        orderedRows.find((r) => r.id === key) ??
+        mailRows.find((r) => r.id === key) ??
+        snoozedRows.find((r) => r.id === key) ??
+        archivedRows.find((r) => r.id === key) ??
+        remoteSearchRows?.find((r) => r.id === key) ??
+        (openThreadDetail?.row.id === key ? openThreadDetail.row : null);
+      if (direct) return direct;
+      for (const rows of Object.values(userLabelRows)) {
+        const hit = rows.find((r) => r.id === key);
+        if (hit) return hit;
+      }
+      return null;
+    },
+    [orderedRows, mailRows, snoozedRows, archivedRows, remoteSearchRows, openThreadDetail, userLabelRows]
   );
 
   const isArchivedKey = useCallback(
@@ -327,6 +346,11 @@ export function MailScreen({
           setLinkWarning(null);
           return;
         }
+        if (labelPickerThreadKey) {
+          event.preventDefault();
+          closeLabelPicker();
+          return;
+        }
         if (listActionPopover) {
           event.preventDefault();
           setListActionPopover(null);
@@ -367,6 +391,14 @@ export function MailScreen({
       if (typing) return;
 
       const lower = event.key.toLowerCase();
+
+      if (labelPickerThreadKey) {
+        if (lower === 'l') {
+          event.preventDefault();
+          closeLabelPicker();
+        }
+        return;
+      }
 
       if (event.key === '/' && !event.shiftKey) {
         event.preventDefault();
@@ -511,6 +543,28 @@ export function MailScreen({
             );
           }
           break;
+        case 'l': {
+          event.preventDefault();
+          setSnoozeMenuOpen(false);
+          setFollowUpMenuOpen(false);
+          setListActionPopover(null);
+          if (labelPickerThreadKey === targetKey) {
+            closeLabelPicker();
+          } else {
+            let rect: DOMRect | null = null;
+            if (typeof document !== 'undefined') {
+              const anchorEl =
+                openThreadKey === targetKey
+                  ? document.querySelector('[data-testid="toolbar-labels-btn"]')
+                  : Array.from(document.querySelectorAll('[data-testid]')).find(
+                      (el) => el.getAttribute('data-testid') === `inbox-row-${targetKey}`
+                    ) ?? null;
+              rect = anchorEl ? anchorEl.getBoundingClientRect() : null;
+            }
+            openLabelPicker(targetKey, rect);
+          }
+          break;
+        }
         case 'f': {
           event.preventDefault();
           if (targetRow) {
@@ -534,6 +588,9 @@ export function MailScreen({
     undoNewestToast,
     linkWarning,
     setLinkWarning,
+    labelPickerThreadKey,
+    openLabelPicker,
+    closeLabelPicker,
     listActionPopover,
     snoozeMenuOpen,
     followUpMenuOpen,
@@ -659,6 +716,7 @@ export function MailScreen({
           <div style={{ position: 'relative', flex: 1, minWidth: 0, height: '100%' }}>
             <ReadingPane
               compact
+              hostsLabelPicker={false}
               snoozeMenuOpen={snoozeMenuOpen}
               onSnoozeMenuOpenChange={setSnoozeMenuOpen}
               followUpMenuOpen={followUpMenuOpen}
@@ -686,6 +744,11 @@ export function MailScreen({
           </div>
         )}
         {renderListActionOverlay()}
+        <MailLabelPicker
+          row={labelPickerThreadKey ? findRowByKey(labelPickerThreadKey) : null}
+          anchorRect={labelPickerAnchorRect}
+          onClose={closeLabelPicker}
+        />
       </div>
     );
   }
@@ -766,6 +829,7 @@ export function MailScreen({
       >
         <ReadingPane
           compact={false}
+          hostsLabelPicker={false}
           snoozeMenuOpen={snoozeMenuOpen}
           onSnoozeMenuOpenChange={setSnoozeMenuOpen}
           followUpMenuOpen={followUpMenuOpen}
@@ -807,6 +871,11 @@ export function MailScreen({
       )}
 
       {renderListActionOverlay()}
+      <MailLabelPicker
+        row={labelPickerThreadKey ? findRowByKey(labelPickerThreadKey) : null}
+        anchorRect={labelPickerAnchorRect}
+        onClose={closeLabelPicker}
+      />
     </div>
   );
 }

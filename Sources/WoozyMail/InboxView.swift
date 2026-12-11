@@ -94,6 +94,29 @@ struct ListColumn: View {
                 .animation(Moves.snappy(reduce: reduceMotion), value: activeKey)
             }
         }
+        // The Label Picker for a row picked with L or right-click Labels…: smart auto-flipping + click-outside dismissal.
+        .overlayPreferenceValue(LabelPickerAnchorKey.self) { anchors in
+            GeometryReader { proxy in
+                let activeKey = (model.labelPickerKey != nil && model.openKey != model.labelPickerKey) ? model.labelPickerKey : nil
+                ZStack(alignment: .topLeading) {
+                    if let key = activeKey, let anchor = anchors[key] {
+                        FloatingMenuHost(
+                            anchor: proxy[anchor],
+                            container: proxy.size,
+                            width: MailLabelPicker.width,
+                            initialHeight: 280,
+                            gap: 2,
+                            margin: Edge.box,
+                            alignLeadingInset: -24,
+                            dismiss: { model.closeLabelPicker() }
+                        ) {
+                            MailLabelPicker(model: model, threadKey: key)
+                        }
+                    }
+                }
+                .animation(Moves.snappy(reduce: reduceMotion), value: activeKey)
+            }
+        }
         // The window must not open with the caret in search, or J, K and E would type into it.
         .onAppear { DispatchQueue.main.async { searchFocused = false; NSApp.keyWindow?.makeFirstResponder(nil) } }
     }
@@ -133,6 +156,9 @@ struct ListColumn: View {
                 .padding(.leading, Edge.text)
                 .padding(.trailing, Edge.box + Space.xs)
                 .padding(.vertical, -Space.xs)
+            MailLabelsSection(model: model)
+                .padding(.leading, Edge.text)
+                .padding(.trailing, Edge.box + Space.xs)
             if searchOpen {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     search.padding(.horizontal, Edge.box)
@@ -236,6 +262,11 @@ struct ListColumn: View {
     /// What an empty list says, for each filter. A list still on its way says so before anything else: nothing is "matched" or
     /// "empty" while Gmail has not answered.
     private var emptyWords: String {
+        if let label = model.selectedLabel {
+            if model.userLabelLoading.contains(label.key) { return "Getting \(label.name)" }
+            if model.searching { return "Nothing in \(label.name) matches “\(model.listQuery)”." }
+            return "No emails labelled “\(label.name)”."
+        }
         if let list = model.filter.list, loading(list) {
             return list == .important ? "Getting what Gmail marks important" : "Getting \(list.mailWords)"
         }
@@ -284,7 +315,8 @@ struct ListColumn: View {
             }
             // With nothing here matching, the all-mail line or its results stand in for the empty sentence.
             if nothing && !(model.searching && model.allMailState != .idle) {
-                EmptyState(title: emptyWords, busy: (model.isFirstSync && model.filter == .all && !model.searching) || (list.map(loading) ?? false), action: emptyAction)
+                let loadingSelectedLabel = model.selectedLabelKey.map { model.userLabelLoading.contains($0) } ?? false
+                EmptyState(title: emptyWords, busy: loadingSelectedLabel || (model.isFirstSync && model.filter == .all && !model.searching) || (list.map(loading) ?? false), action: emptyAction)
                     .padding(.leading, Edge.text - Edge.box)
                     .padding(.trailing, Space.m)
                     .padding(.top, Space.m)
@@ -302,7 +334,22 @@ struct ListColumn: View {
                 ForEach(groups.unread) { row in rowView(row, style: .unread) }
             }
             if !groups.fyi.isEmpty {
-                SectionHeader(title: model.filter.heading ?? "Just for reading", count: groups.fyi.count).padding(.leading, Edge.text - Edge.box)
+                if let label = model.selectedLabel {
+                    SectionHeader(title: label.name, count: groups.fyi.count) {
+                        HStack(spacing: Space.s) {
+                            if model.userLabelLoading.contains(label.key) {
+                                ProgressDot()
+                            }
+                            TextButton(title: "Clear", tone: .quiet, help: "Show all mail") {
+                                model.clearUserLabelFilter()
+                            }
+                        }
+                    }
+                    .padding(.leading, Edge.text - Edge.box)
+                    .padding(.trailing, Space.m)
+                } else {
+                    SectionHeader(title: model.filter.heading ?? "Just for reading", count: groups.fyi.count).padding(.leading, Edge.text - Edge.box)
+                }
                 ForEach(groups.fyi) { row in rowView(row, style: .fyi) }
             }
             if !groups.bulk.isEmpty {
@@ -457,6 +504,8 @@ struct InboxRowState: Equatable {
     var isSelected: Bool
     var hasSnoozeMenu: Bool
     var hasFollowUpMenu: Bool
+    var hasLabelPicker: Bool
+    var userLabels: [MailLabel]
     var isArchived: Bool
     var movesToInbox: Bool
     var canToggleHandled: Bool
@@ -488,6 +537,8 @@ struct InboxRowState: Equatable {
             isSelected: model.selectedKey == key && model.cursorShown,
             hasSnoozeMenu: model.snoozeMenuKey == key,
             hasFollowUpMenu: model.followUpMenu.key == key,
+            hasLabelPicker: model.labelPickerKey == key,
+            userLabels: model.labels(for: row),
             isArchived: archived,
             movesToInbox: moves,
             canToggleHandled: canHandle,
@@ -718,6 +769,35 @@ struct InboxRowView: View {
                             if wakes { Color.clear.frame(width: Self.wakeSlot, height: 1) }
                         }
                     }
+                    if !state.userLabels.isEmpty {
+                        let shown = Array(state.userLabels.prefix(2))
+                        let overflow = state.userLabels.count - shown.count
+                        let invertedRow = open && ink.style.selection == .inverted
+                        HStack(spacing: Space.xs) {
+                            ForEach(shown, id: \.key) { label in
+                                MailLabelPill(label: label, compact: true, inInvertedRow: invertedRow)
+                            }
+                            if overflow > 0 {
+                                Text("+\(overflow)")
+                                    .type(.tiny, .medium, role: .label)
+                                    .monospacedDigit()
+                                    .foregroundStyle(ink.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : 999, style: .continuous)
+                                            .fill(ink.style.controls == .lined ? .clear : ink.wash)
+                                    )
+                                    .overlay {
+                                        if ink.style.controls == .lined || ink.increaseContrast {
+                                            RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : 999, style: .continuous)
+                                                .strokeBorder(ink.rule, lineWidth: Stroke.outline)
+                                        }
+                                    }
+                            }
+                        }
+                        .padding(.top, Space.hair)
+                    }
                     // Nudge and Done waiting get a line of their own under it, so the second line keeps its width.
                     if style == .noReply { Color.clear.frame(height: Height.compact) }
                 }
@@ -778,7 +858,8 @@ struct InboxRowView: View {
             }
         }
         .anchorPreference(key: FollowUpAnchorKey.self, value: .bounds) { state.hasFollowUpMenu ? [row.id: $0] : [:] }
-        .zIndex(state.hasSnoozeMenu || state.hasFollowUpMenu ? 1 : 0)
+        .anchorPreference(key: LabelPickerAnchorKey.self, value: .bounds) { state.hasLabelPicker ? [row.id: $0] : [:] }
+        .zIndex(state.hasSnoozeMenu || state.hasFollowUpMenu || state.hasLabelPicker ? 1 : 0)
         .onHover { hovering = $0 }
         .animation(Moves.hover, value: hovering)
         .contextMenu {
@@ -791,6 +872,7 @@ struct InboxRowView: View {
             } else if state.movesToInbox {
                 Button(Verb.moveToInbox) { Task { await model.unarchive(row.id) } }
             }
+            Button("Labels…") { model.openLabelPicker(for: row.id) }
             Divider()
             Button(row.thread.isStarred ? "Remove star" : "Star") { Task { await model.toggleStar(row.id) } }
             Button(row.thread.isUnread ? "Mark as read" : "Mark as unread") { Task { await model.toggleUnread(row.id) } }
@@ -948,6 +1030,7 @@ struct InboxRowView: View {
         if replied { parts.append("replied") }
         if let link = row.link { parts.append(link.done ? "task done in \(state.todoName)" : "task in \(state.todoName)") }
         if row.thread.hasAttachments { parts.append("has attachments") }
+        if !state.userLabels.isEmpty { parts.append("labels: \(state.userLabels.map(\.name).joined(separator: ", "))") }
         parts.append(timeText)
         return parts.joined(separator: ", ")
     }

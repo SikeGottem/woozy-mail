@@ -105,6 +105,7 @@ public final class GoogleLoopbackServer: GoogleCallbackSession, @unchecked Senda
     private var stopped = false
 
     private var isStopped: Bool { lock.withLock { stopped } }
+    var hasExpectedState: Bool { lock.withLock { expectedState != nil } }
 
     private func acquireClientSlot() -> Bool {
         lock.withLock {

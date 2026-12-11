@@ -59,6 +59,8 @@ import { getV14Prefs } from '../compose/v14WritingBridge';
 import { ScheduledReplyLine, WaitingReplyCard } from '../compose/WaitingReplyCard';
 import { EmailHtmlFrame, getShownQuotedMessageIds } from './EmailHtmlFrame';
 import { findLinkWarningForClickedUrl } from './linkSafety';
+import { MailLabelPicker } from './MailLabelPicker';
+import { MailLabelBar } from './MailLabelPill';
 import {
   briefEventToRange,
   checkCalendarConflict,
@@ -105,6 +107,8 @@ export interface ReadingPaneProps {
   readonly renderDraftPane?: (row: InboxRow) => React.ReactNode;
   /** Optional key of thread currently being predrafted in background (Phase 4 compat). */
   readonly predraftingKey?: string | null;
+  /** Whether ReadingPane itself mounts the portalled MailLabelPicker (MailScreen passes false to host a single shared picker). */
+  readonly hostsLabelPicker?: boolean;
   readonly className?: string;
   readonly style?: React.CSSProperties;
 }
@@ -135,6 +139,7 @@ export function ReadingPane({
   onShowToday,
   renderDraftPane,
   predraftingKey = null,
+  hostsLabelPicker = true,
   className,
   style,
 }: ReadingPaneProps): React.ReactElement {
@@ -206,6 +211,10 @@ export function ReadingPane({
     linkWarning,
     setLinkWarning,
     pushToast,
+    labelPickerThreadKey,
+    labelPickerAnchorRect,
+    openLabelPicker,
+    closeLabelPicker,
   } = app;
 
   const is24 = is24HourClock(preferences);
@@ -219,6 +228,7 @@ export function ReadingPane({
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const snoozeWrapRef = useRef<HTMLDivElement | null>(null);
   const followUpWrapRef = useRef<HTMLDivElement | null>(null);
+  const labelsWrapRef = useRef<HTMLDivElement | null>(null);
 
   const [paneWidth, setPaneWidth] = useState(760);
   const [now, setNow] = useState<Date>(() => new Date());
@@ -955,6 +965,7 @@ export function ReadingPane({
   const toolButtonCount =
     1 + // Archive / Move to inbox
     (!isArchivedRow ? 2 : 1) + // Snooze + Follow-up
+    1 + // Labels
     (canMarkHandled ? 1 : 0) +
     (!row.link ? 1 : 0) +
     (showToolbarAddCalendar ? 1 : 0);
@@ -1116,6 +1127,28 @@ export function ReadingPane({
                       }}
                     />
                   )}
+                </div>
+
+                {/* Labels ToolButton directly in primary ToolGroup (L) */}
+                <div ref={labelsWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                  <ToolButton
+                    title="Labels"
+                    icon="tag"
+                    shortcutKey="L"
+                    compact={!toolbarShowsWords}
+                    help="Labels, L"
+                    data-testid="toolbar-labels-btn"
+                    onClick={() => {
+                      setSnoozeOpen(false);
+                      setFollowUpOpen(false);
+                      setMoreMenuOpen(false);
+                      if (labelPickerThreadKey === row.id) {
+                        closeLabelPicker();
+                      } else {
+                        openLabelPicker(row.id, labelsWrapRef.current?.getBoundingClientRect() ?? null);
+                      }
+                    }}
+                  />
                 </div>
 
                 {canMarkHandled && (
@@ -1303,6 +1336,9 @@ export function ReadingPane({
               onClick={() => void toggleStarred(row.id)}
             />
           </div>
+
+          {/* User-managed email label pills + `+ Label` trigger */}
+          <MailLabelBar row={row} />
 
           {/* Sender / Time / Address / Account line */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs, marginTop: SPACE.s }}>
@@ -2461,6 +2497,14 @@ export function ReadingPane({
             </FloatingCard>
           </div>
         </div>
+      )}
+
+      {hostsLabelPicker && labelPickerThreadKey === row.id && (
+        <MailLabelPicker
+          row={row}
+          anchorRect={labelPickerAnchorRect}
+          onClose={closeLabelPicker}
+        />
       )}
     </div>
   );

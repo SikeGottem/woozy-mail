@@ -99,6 +99,9 @@ extension BridgeServer {
             "accountErrors": .object(errorsJSON),
             "olderNotFetched": .int(latestMailSnapshot.olderNotFetched),
             "followUps": .object(followUpsJSON),
+            "labels": .array(latestMailSnapshot.labels.map(BridgeWire.mailLabel)),
+            "labelCounts": .object(latestMailSnapshot.labelCounts.mapValues(AnyCodable.int)),
+            "labelUnreadCounts": .object(latestMailSnapshot.labelUnreadCounts.mapValues(AnyCodable.int)),
             "smartAutoSort": .bool(smartAutoSort),
             "promoAutoFold": .bool(promoAutoFold),
             "groups": .object([
@@ -376,6 +379,236 @@ extension BridgeServer {
             "ok": .bool(true),
             "threadKey": .string(threadKey),
             "handledMessageId": .optString(messageID),
+        ])
+    }
+
+    // MARK: - Email Labels (Zero-Delete Safety Enforced)
+
+    func handleMailLabelsList(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        syncDemoSnapshotIfNeeded()
+        let filterAccountID: String?
+        if let raw = params["accountId"], !raw.isNull {
+            guard let text = raw.stringValue else {
+                throw BridgeRPCError.invalidParams("Parameter 'accountId' must be a string.")
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            filterAccountID = trimmed.isEmpty ? nil : trimmed
+        } else {
+            filterAccountID = nil
+        }
+
+        let allLabels = await mailService?.labels() ?? latestMailSnapshot.labels
+        let labels: [MailLabel]
+        let counts: [String: Int]
+        let unreadCounts: [String: Int]
+        if let acct = filterAccountID {
+            let prefix = "\(acct)/"
+            labels = allLabels.filter { $0.accountID == acct }
+            counts = latestMailSnapshot.labelCounts.filter { $0.key.hasPrefix(prefix) }
+            unreadCounts = latestMailSnapshot.labelUnreadCounts.filter { $0.key.hasPrefix(prefix) }
+        } else {
+            labels = allLabels
+            counts = latestMailSnapshot.labelCounts
+            unreadCounts = latestMailSnapshot.labelUnreadCounts
+        }
+
+        return .object([
+            "labels": .array(labels.map(BridgeWire.mailLabel)),
+            "counts": .object(counts.mapValues(AnyCodable.int)),
+            "unreadCounts": .object(unreadCounts.mapValues(AnyCodable.int)),
+        ])
+    }
+
+    func handleMailLabelsCreate(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        let accountId = try RPCParams.requiredString("accountId", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !accountId.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'accountId' cannot be empty.")
+        }
+        let rawName = try RPCParams.requiredString("name", in: params)
+        let colorHex: String?
+        if let raw = params["colorHex"], !raw.isNull {
+            guard let text = raw.stringValue else {
+                throw BridgeRPCError.invalidParams("Parameter 'colorHex' must be a string or null.")
+            }
+            colorHex = text
+        } else {
+            colorHex = nil
+        }
+
+        let cleanName: String
+        do {
+            cleanName = try MailLabelSafety.validateLabelName(rawName)
+        } catch let safety as MailLabelSafetyError {
+            throw safety
+        } catch {
+            throw BridgeRPCError.invalidParams(error.localizedDescription)
+        }
+
+        guard let service = mailService else {
+            throw BridgeRPCError.storeUnavailable("Mail service is still starting.")
+        }
+        let created = try await service.createLabel(accountID: accountId, name: cleanName, colorHex: colorHex)
+        syncDemoSnapshotIfNeeded()
+        await emitMailUpdatedNow(reason: "labels")
+        return .object([
+            "label": BridgeWire.mailLabel(created),
+        ])
+    }
+
+    func handleMailLabelsUpdate(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        let accountId = try RPCParams.requiredString("accountId", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !accountId.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'accountId' cannot be empty.")
+        }
+        let labelId = try RPCParams.requiredString("labelId", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !labelId.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'labelId' cannot be empty.")
+        }
+        if MailLabelSafety.isForbiddenSafetyLabel(labelId) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts labels.",
+                forbiddenLabelID: labelId
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(labelId) {
+            throw BridgeRPCError.invalidParams("System label '\(labelId)' cannot be changed.")
+        }
+
+        let rawName = try RPCParams.requiredString("name", in: params)
+        let cleanName: String
+        do {
+            cleanName = try MailLabelSafety.validateLabelName(rawName)
+        } catch let safety as MailLabelSafetyError {
+            throw safety
+        } catch {
+            throw BridgeRPCError.invalidParams(error.localizedDescription)
+        }
+
+        let colorHex: String?
+        if let raw = params["colorHex"], !raw.isNull {
+            guard let text = raw.stringValue else {
+                throw BridgeRPCError.invalidParams("Parameter 'colorHex' must be a string or null.")
+            }
+            colorHex = text
+        } else {
+            colorHex = nil
+        }
+
+        guard let service = mailService else {
+            throw BridgeRPCError.storeUnavailable("Mail service is still starting.")
+        }
+        let updated = try await service.updateLabel(accountID: accountId, labelID: labelId, name: cleanName, colorHex: colorHex)
+        syncDemoSnapshotIfNeeded()
+        await emitMailUpdatedNow(reason: "labels")
+        return .object([
+            "label": BridgeWire.mailLabel(updated),
+        ])
+    }
+
+    func handleMailLabelsApply(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        let threadKey = try RPCParams.requiredString("threadKey", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !threadKey.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'threadKey' cannot be empty.")
+        }
+
+        let addLabelIds: [String]
+        if let rawAdd = params["addLabelIds"], !rawAdd.isNull {
+            guard let list = rawAdd.stringArrayValue else {
+                throw BridgeRPCError.invalidParams("Parameter 'addLabelIds' must be an array of strings.")
+            }
+            addLabelIds = list
+        } else {
+            addLabelIds = []
+        }
+
+        let removeLabelIds: [String]
+        if let rawRemove = params["removeLabelIds"], !rawRemove.isNull {
+            guard let list = rawRemove.stringArrayValue else {
+                throw BridgeRPCError.invalidParams("Parameter 'removeLabelIds' must be an array of strings.")
+            }
+            removeLabelIds = list
+        } else {
+            removeLabelIds = []
+        }
+
+        // Hard safety gate (-32022 SAFETY_VIOLATION) before invoking MailService or any provider.
+        do {
+            try MailLabelSafety.validateMutation(add: addLabelIds, remove: removeLabelIds)
+        } catch let safety as MailLabelSafetyError {
+            throw safety
+        } catch {
+            throw BridgeRPCError.invalidParams(error.localizedDescription)
+        }
+
+        guard let service = mailService else {
+            throw BridgeRPCError.storeUnavailable("Mail service is still starting.")
+        }
+        let labelIDs = try await service.modifyLabels(threadKey: threadKey, add: addLabelIds, remove: removeLabelIds)
+        syncDemoSnapshotIfNeeded()
+        await emitMailUpdatedNow(reason: "labels")
+        return .object([
+            "threadKey": .string(threadKey),
+            "labelIds": .array(labelIDs.map(AnyCodable.string)),
+        ])
+    }
+
+    func handleMailLabelsThreads(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        let accountId = try RPCParams.requiredString("accountId", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !accountId.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'accountId' cannot be empty.")
+        }
+        let labelId = try RPCParams.requiredString("labelId", in: params)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !labelId.isEmpty else {
+            throw BridgeRPCError.invalidParams("Parameter 'labelId' cannot be empty.")
+        }
+        if MailLabelSafety.isForbiddenSafetyLabel(labelId) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never reads Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: labelId
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(labelId) {
+            throw BridgeRPCError.invalidParams("System label '\(labelId)' cannot be queried here.")
+        }
+
+        let rawLimit: Int
+        if let raw = params["limit"], !raw.isNull {
+            guard let n = raw.intValue else {
+                throw BridgeRPCError.invalidParams("Parameter 'limit' must be an integer.")
+            }
+            rawLimit = n
+        } else {
+            rawLimit = 50
+        }
+        let limit = min(max(rawLimit, 1), 200)
+
+        guard let service = mailService else {
+            throw BridgeRPCError.storeUnavailable("Mail service is still starting.")
+        }
+        let rows = try await service.threads(withLabel: labelId, accountID: accountId, limit: limit)
+        let handled = settings.allHandledMarks()
+        let smartAutoSort = settings.smartAutoSort() && aiConfig.current.smartAutoSort
+        let promoAutoFold = settings.promoAutoFold()
+        return .object([
+            "labelKey": .string("\(accountId)/\(labelId)"),
+            "rows": .array(rows.map {
+                BridgeWire.inboxRow(
+                    $0,
+                    handledMessageID: handled[$0.id],
+                    htmlMessageIDs: demoMailService?.htmlMessageIDs(for: $0.id) ?? [],
+                    smartAutoSort: smartAutoSort,
+                    promoAutoFold: promoAutoFold
+                )
+            }),
         ])
     }
 

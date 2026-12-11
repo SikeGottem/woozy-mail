@@ -233,6 +233,7 @@ export const SHORTCUT_CATALOG: readonly ShortcutCatalogEntry[] = [
   { id: 'mail-search', group: 'mailList', chord: '/', description: 'Search the list' },
   { id: 'mail-next', group: 'mailList', chord: 'N', description: 'Open the next one that needs you' },
   { id: 'mail-archive', group: 'mailList', chord: 'E', description: 'Archive the picked email (never deletes)' },
+  { id: 'mail-labels', group: 'mailList', chord: 'L', description: 'Labels' },
   { id: 'mail-star', group: 'mailList', chord: 'S', description: 'Star or unstar it' },
   { id: 'mail-unread', group: 'mailList', chord: 'U', description: 'Mark it read or unread' },
   { id: 'mail-forward', group: 'mailList', chord: 'F', description: 'Forward it' },
@@ -243,6 +244,7 @@ export const SHORTCUT_CATALOG: readonly ShortcutCatalogEntry[] = [
 
   // Open Email
   { id: 'email-reply', group: 'openEmail', chord: 'R', description: 'Reply' },
+  { id: 'email-labels', group: 'openEmail', chord: 'L', description: 'Labels' },
   { id: 'email-forward', group: 'openEmail', chord: 'F', description: 'Forward' },
   { id: 'email-task', group: 'openEmail', chord: 'T', description: 'Add a task from it' },
   { id: 'email-task-confirm', group: 'openEmail', chord: 'Enter', description: 'Add the task, in the task strip' },
@@ -332,6 +334,7 @@ const RAW_SETTINGS_SHORTCUT_GROUPS: readonly RawShortcutGroupDef[] = [
       { id: 'ml-nav', chords: ['J', 'K', 'Down', 'Up'], description: 'Next and previous email' },
       { id: 'ml-open', chords: ['Enter'], description: 'Open it' },
       { id: 'ml-archive', chords: ['E'], description: 'Archive the picked email' },
+      { id: 'ml-labels', chords: ['L'], description: 'Labels' },
       { id: 'ml-star', chords: ['S'], description: 'Star or unstar it' },
       { id: 'ml-unread', chords: ['U'], description: 'Mark it read or unread' },
       { id: 'ml-fwd', chords: ['F'], description: 'Forward it' },
@@ -363,6 +366,7 @@ const RAW_SETTINGS_SHORTCUT_GROUPS: readonly RawShortcutGroupDef[] = [
       { id: 'oe-fwd', chords: ['F'], description: 'Forward' },
       { id: 'oe-task', chords: ['T'], description: 'Add a task from it' },
       { id: 'oe-archive', chords: ['E'], description: 'Archive' },
+      { id: 'oe-labels', chords: ['L'], description: 'Labels' },
       { id: 'oe-snooze', chords: ['B'], description: 'Snooze' },
       { id: 'oe-followup', chords: ['W'], description: 'Remind me if no reply' },
       { id: 'oe-star', chords: ['S'], description: 'Star or unstar' },

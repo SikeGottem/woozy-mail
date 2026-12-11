@@ -27,6 +27,24 @@ struct GmailAPIPart: Decodable {
 struct GmailAPIHeader: Decodable { var name: String?; var value: String? }
 struct GmailAPIBody: Decodable { var data: String?; var size: Int?; var attachmentId: String? }
 
+struct GmailAPILabelList: Decodable {
+    var labels: [GmailAPILabel]?
+}
+
+struct GmailAPILabelColor: Decodable {
+    var backgroundColor: String?
+    var textColor: String?
+}
+
+struct GmailAPILabel: Decodable {
+    var id: String
+    var name: String
+    var type: String?
+    var color: GmailAPILabelColor?
+    var labelListVisibility: String?
+    var messageListVisibility: String?
+}
+
 enum GmailParsing {
     /// `gog gmail thread get --json` prints {"thread": {...}}; a bare thread object is accepted too.
     static func decodeThread(_ json: String) throws -> GmailAPIThread {
@@ -85,11 +103,15 @@ enum GmailParsing {
         var anyUnread = false
         var anyStarred = false
         var anyImportant = false
+        var rawUserLabels: [String] = []
         for raw in raws {
             let labels = Set(raw.labelIds ?? [])
             if labels.contains("UNREAD") { anyUnread = true }
             if labels.contains("STARRED") { anyStarred = true }
             if labels.contains("IMPORTANT") { anyImportant = true }
+            for lid in raw.labelIds ?? [] where !MailLabelSafety.isSystemLabelID(lid) {
+                rawUserLabels.append(lid)
+            }
             let from = addresses(header("From", in: raw) ?? "").first ?? MailAddress(email: "unknown")
             let fromMe = from.email.lowercased() == account.email.lowercased() || labels.contains("SENT")
             let (text, isHTML, html) = bodies(raw.payload)
@@ -126,8 +148,51 @@ enum GmailParsing {
             isBulk: isBulk(raws: raws, messages: messages),
             webURL: webURL(account: account, threadID: threadID),
             isStarred: anyStarred,
-            isImportant: anyImportant
+            isImportant: anyImportant,
+            labelIDs: MailLabelSafety.normalizeUserLabelIDs(rawUserLabels)
         )
+    }
+
+    // MARK: Labels
+
+    /// Converts a Gmail API label wire record to a user `MailLabel`, returning nil for system or forbidden labels.
+    static func parseLabel(_ raw: GmailAPILabel, accountID: String) -> MailLabel? {
+        let cleanID = raw.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = raw.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.type?.lowercased() == "system" || MailLabelSafety.isSystemLabelID(cleanID) || cleanName.isEmpty {
+            return nil
+        }
+        return MailLabel(
+            id: cleanID,
+            accountID: accountID,
+            name: cleanName,
+            colorHex: raw.color?.backgroundColor,
+            kind: .user,
+            isLocalOnly: false
+        )
+    }
+
+    /// Decodes either `{"labels": [...]}` (Gmail REST API & gog) or a bare `[...]` array of Gmail labels.
+    static func decodeLabels(_ data: Data) throws -> [GmailAPILabel] {
+        let decoder = JSONDecoder()
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object.keys.contains("labels"),
+           let list = try? decoder.decode(GmailAPILabelList.self, from: data) {
+            return list.labels ?? []
+        }
+        if let array = try? decoder.decode([GmailAPILabel].self, from: data) {
+            return array
+        }
+        throw MailError("Gmail returned something unreadable for labels.")
+    }
+
+    /// Decodes a single Gmail label from either `{"label": {...}}` or a bare label object.
+    static func decodeLabel(_ data: Data) -> GmailAPILabel? {
+        struct Envelope: Decodable { var label: GmailAPILabel? }
+        let decoder = JSONDecoder()
+        if let env = try? decoder.decode(Envelope.self, from: data), let label = env.label { return label }
+        if let label = try? decoder.decode(GmailAPILabel.self, from: data) { return label }
+        return nil
     }
 
     // MARK: Attachments

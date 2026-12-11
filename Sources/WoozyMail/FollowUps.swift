@@ -34,6 +34,7 @@ extension AppModel {
     func openFollowUpMenu(_ key: String) {
         guard canRemind(key) || followUp(key) != nil else { return }
         snoozeMenuKey = nil
+        closeLabelPicker()
         followUpMenu = FollowUpMenuState(key: key, selection: 1)
     }
 

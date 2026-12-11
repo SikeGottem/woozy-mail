@@ -76,6 +76,24 @@ final class SpyService: MailService, @unchecked Sendable {
     func findEvent(threadKey: String) async throws -> BriefEvent? { bump("findEvent"); return try await inner.findEvent(threadKey: threadKey) }
     func removeEvent(threadKey: String) async throws { bump("removeEvent"); try await inner.removeEvent(threadKey: threadKey) }
     func readEventPage(threadKey: String, url: URL) async throws -> BriefEvent? { bump("readEventPage"); return try await inner.readEventPage(threadKey: threadKey, url: url) }
+    func labels() async -> [MailLabel] { await inner.labels() }
+    func createLabel(accountID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        bump("createLabel")
+        return try await inner.createLabel(accountID: accountID, name: name, colorHex: colorHex)
+    }
+    func updateLabel(accountID: String, labelID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        bump("updateLabel")
+        return try await inner.updateLabel(accountID: accountID, labelID: labelID, name: name, colorHex: colorHex)
+    }
+    @discardableResult
+    func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String] {
+        bump("modifyLabels")
+        return try await inner.modifyLabels(threadKey: threadKey, add: add, remove: remove)
+    }
+    func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] {
+        bump("threadsWithLabel")
+        return try await inner.threads(withLabel: labelID, accountID: accountID, limit: limit)
+    }
 }
 
 @MainActor

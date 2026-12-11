@@ -26,6 +26,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
     private var snoozes: [String: Snooze] = [:]
     private var followUps: [String: FollowUp] = [:]
     private var senderRules: [String: SenderRule] = [:]
+    private var userLabels: [MailLabel] = []
+    private var nextLabelID = 100
     private var cannedDrafts: [String: [String: String]] = [:]
     private var htmlBodies: [String: String] = [:]
     private var engine: EngineStatus = .ready
@@ -99,6 +101,7 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 hiddenAccounts.insert(key)
             } else {
                 accountList.remove(at: idx)
+                userLabels.removeAll { $0.accountID == key }
             }
             threads.removeAll { $0.accountID == key }
             archivedThreads.removeAll { $0.accountID == key }
@@ -564,6 +567,155 @@ final class DemoMailService: MailService, @unchecked Sendable {
         )
     }
 
+    // MARK: - User Labels
+
+    func labels() async -> [MailLabel] {
+        lock.withLock { sortedVisibleLabelsLocked() }
+    }
+
+    func createLabel(accountID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let acct = accountID.lowercased()
+        let created: MailLabel = try lock.withLock {
+            guard let account = accountList.first(where: { $0.id == acct && !hiddenAccounts.contains($0.id) }) else {
+                throw MailError("That account isn't set up any more.")
+            }
+            if userLabels.contains(where: { $0.accountID == acct && $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+                throw MailError("A label named \"\(cleanName)\" already exists.")
+            }
+            nextLabelID += 1
+            let labelID: String
+            let isLocalOnly: Bool
+            switch account.kind {
+            case .gmail:
+                labelID = "Label_demo_\(nextLabelID)"
+                isLocalOnly = false
+            case .outlook:
+                labelID = cleanName
+                isLocalOnly = false
+            case .imap:
+                labelID = "$woozy_demo_\(nextLabelID)"
+                isLocalOnly = true
+            }
+            let label = MailLabel(
+                id: labelID,
+                accountID: acct,
+                name: cleanName,
+                colorHex: MailLabel.normalizedHex(colorHex),
+                kind: .user,
+                isLocalOnly: isLocalOnly
+            )
+            userLabels.append(label)
+            return label
+        }
+        publish()
+        return created
+    }
+
+    func updateLabel(accountID: String, labelID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be changed.")
+        }
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let acct = accountID.lowercased()
+        let updated: MailLabel = try lock.withLock {
+            guard accountList.contains(where: { $0.id == acct && !hiddenAccounts.contains($0.id) }) else {
+                throw MailError("That account isn't set up any more.")
+            }
+            guard let idx = userLabels.firstIndex(where: { $0.accountID == acct && $0.id == trimmedID }) else {
+                throw MailError("Label '\(trimmedID)' was not found.")
+            }
+            if userLabels.contains(where: { $0.accountID == acct && $0.id != trimmedID && $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+                throw MailError("A label named \"\(cleanName)\" already exists.")
+            }
+            userLabels[idx].name = cleanName
+            userLabels[idx].colorHex = MailLabel.normalizedHex(colorHex)
+            return userLabels[idx]
+        }
+        publish()
+        return updated
+    }
+
+    @discardableResult
+    func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String] {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
+        let cleanAdd = Set(add.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let cleanRemove = Set(remove.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let added = cleanAdd.subtracting(cleanRemove)
+        let removed = cleanRemove
+        var nextIDs: [String] = []
+        try editThread(threadKey) { thread in
+            let updated = MailLabelSafety.normalizeUserLabelIDs(
+                Array(Set(thread.labelIDs).union(added).subtracting(removed))
+            )
+            thread.labelIDs = updated
+            nextIDs = updated
+        }
+        return nextIDs
+    }
+
+    func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] {
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never reads Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be queried here.")
+        }
+        let acct = accountID.lowercased()
+        let cappedLimit = max(1, min(limit, 200))
+        return lock.withLock {
+            guard let account = accountList.first(where: { $0.id == acct && !hiddenAccounts.contains($0.id) }) else {
+                return []
+            }
+            var seen = Set<String>()
+            let matched = (threads + archivedThreads + olderThreads + sentThreads).filter {
+                $0.accountID == acct && $0.labelIDs.contains(trimmedID) && seen.insert($0.key).inserted
+            }
+            return matched.sorted { $0.lastDate > $1.lastDate }
+                .prefix(cappedLimit)
+                .map { thread in
+                    let (ruledThread, rule) = InboxRow.applying(senderRules, to: thread)
+                    let brief = briefs[thread.key].map { AutomatedMail.guarded($0, for: ruledThread) }
+                    var row = InboxRow(
+                        thread: ruledThread,
+                        account: account,
+                        brief: brief,
+                        link: links[thread.key],
+                        event: events[thread.key]
+                    )
+                    row.senderRule = rule
+                    row.snooze = snoozes[thread.key]
+                    row.followUp = followUps[thread.key]
+                    return row
+                }
+        }
+    }
+
+    private func sortedVisibleLabelsLocked() -> [MailLabel] {
+        let visible = Set(accountList.filter { !hiddenAccounts.contains($0.id) }.map(\.id))
+        return userLabels
+            .filter { visible.contains($0.accountID) }
+            .sorted { a, b in
+                let cmp = a.name.caseInsensitiveCompare(b.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                if a.accountID != b.accountID { return a.accountID < b.accountID }
+                return a.id < b.id
+            }
+    }
+
     // MARK: - Internals & Seeding
 
     private func publish() {
@@ -588,13 +740,46 @@ final class DemoMailService: MailService, @unchecked Sendable {
         }
         let waiting = FollowingUp.apply(followUps, to: split.rows, kept: kept, now: clock())
         for key in waiting.answered { followUps[key] = nil }
-        var snapshot = InboxSnapshot(rows: waiting.rows, engine: engine, lastSync: lastSync, readUpTo: readUpTo, accountErrors: accountErrors, snoozed: split.snoozed)
+        var labelCounts: [String: Int] = [:]
+        var labelUnreadCounts: [String: Int] = [:]
+        var seenLabelKeys = Set<String>()
+        for thread in threads + archivedThreads + olderThreads + sentThreads {
+            guard visibleAccounts[thread.accountID] != nil,
+                  seenLabelKeys.insert(thread.key).inserted,
+                  !thread.labelIDs.isEmpty else { continue }
+            for labelID in thread.labelIDs {
+                let key = "\(thread.accountID)/\(labelID)"
+                labelCounts[key, default: 0] += 1
+                if thread.isUnread {
+                    labelUnreadCounts[key, default: 0] += 1
+                }
+            }
+        }
+        var snapshot = InboxSnapshot(
+            rows: waiting.rows,
+            engine: engine,
+            lastSync: lastSync,
+            readUpTo: readUpTo,
+            accountErrors: accountErrors,
+            snoozed: split.snoozed,
+            labels: sortedVisibleLabelsLocked(),
+            labelCounts: labelCounts,
+            labelUnreadCounts: labelUnreadCounts
+        )
         snapshot.followUps = followUps
         return snapshot
     }
 
     private func seed(scenario: String, now: Date) {
         accountList = [Self.freelance, Self.personal, Self.northfield, Self.fastmail]
+        userLabels = [
+            MailLabel(id: "Label_clients", accountID: Self.freelance.id, name: "Clients", colorHex: "#4986e7", kind: .user, isLocalOnly: false),
+            MailLabel(id: "Label_invoices", accountID: Self.freelance.id, name: "Invoices", colorHex: "#16a766", kind: .user, isLocalOnly: false),
+            MailLabel(id: "Label_design", accountID: Self.freelance.id, name: "Design", colorHex: "#a479e2", kind: .user, isLocalOnly: false),
+            MailLabel(id: "Label_travel", accountID: Self.personal.id, name: "Travel", colorHex: "#2da2bb", kind: .user, isLocalOnly: false),
+            MailLabel(id: "Label_receipts", accountID: Self.personal.id, name: "Receipts", colorHex: "#eaa041", kind: .user, isLocalOnly: false),
+            MailLabel(id: "University", accountID: Self.northfield.id, name: "University", colorHex: "#653e9b", kind: .user, isLocalOnly: false),
+        ]
         let calendar = LocalTime.calendar
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
         let inTwoDays = calendar.date(byAdding: .day, value: 2, to: now) ?? now
@@ -611,7 +796,7 @@ final class DemoMailService: MailService, @unchecked Sendable {
         func addThread(
             _ id: String, _ account: MailAccount, name: String, email: String, subject: String, minutesAgo: Int,
             body: [String], unread: Bool = true, bulk: Bool = false, starred: Bool = false, important: Bool = false,
-            files: [(String, Int, String)] = [], cc: [MailAddress] = [],
+            files: [(String, Int, String)] = [], cc: [MailAddress] = [], labelIDs: [String] = [],
             list: ReferenceWritableKeyPath<DemoMailService, [MailThread]> = \.threads
         ) -> MailThread {
             let attachments = files.enumerated().map { idx, file in
@@ -631,7 +816,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
             case .imap: nil
             }
             let thread = MailThread(id: id, accountID: account.id, subject: subject, messages: [msg],
-                                    isUnread: unread, isBulk: bulk, webURL: url, isStarred: starred, isImportant: important)
+                                    isUnread: unread, isBulk: bulk, webURL: url, isStarred: starred, isImportant: important,
+                                    labelIDs: MailLabelSafety.normalizeUserLabelIDs(labelIDs))
             self[keyPath: list].append(thread)
             return thread
         }
@@ -663,7 +849,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 "I would love one of them to feature the new cleanser, the other three are up to you.",
                 "Thanks so much,\nNadia",
             ],
-            important: true
+            important: true,
+            labelIDs: ["Label_clients"]
         )
         addBrief(
             nadia, .needsYou, ask: "Draft the 4 December posts",
@@ -691,7 +878,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
             ],
             important: true,
             files: [("Fernhill signage proof v2.pdf", 2_400_000, "application/pdf"), ("Front elevation.jpg", 640_000, "image/jpeg")],
-            cc: [MailAddress(name: "Priya", email: "priya@fernhillearlylearning.example")]
+            cc: [MailAddress(name: "Priya", email: "priya@fernhillearlylearning.example")],
+            labelIDs: ["Label_clients", "Label_design"]
         )
         addBrief(
             maren, .needsYou, ask: "Approve or change the signage proof",
@@ -762,7 +950,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 "We are assigning interim critique slots for Studio 2 next week. Let me know whether you prefer the 1:30pm or 3:00pm slot by \(inTwoDay).",
                 "Regards,\nLiam",
             ],
-            important: true
+            important: true,
+            labelIDs: ["University"]
         )
         addBrief(
             prof, .needsYou, ask: "Choose a Site studio critique slot",
@@ -786,7 +975,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 "They are all in https://drive.example/folders/saltline-boards-2026.",
                 "J",
             ],
-            unread: false, starred: true
+            unread: false, starred: true,
+            labelIDs: ["Label_travel"]
         )
         if let idx = threads.firstIndex(where: { $0.id == jonah.id }) {
             let earlier: [(String, Bool, Int, String)] = [
@@ -824,7 +1014,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 "New students are invited to the welcome session: https://events.northfield.example/welcome.",
                 "Northfield Student Services",
             ],
-            unread: false
+            unread: false,
+            labelIDs: ["University"]
         )
         addBrief(
             timetable, .fyi, ask: "Term 1 timetable is out",
@@ -859,7 +1050,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 "Hi Alex Chen,",
                 "Your flight QF427 from Sydney (SYD) to Melbourne (MEL) is confirmed for \(inFiveDay) at 08:15am.",
             ],
-            unread: false
+            unread: false,
+            labelIDs: ["Label_travel"]
         )
         addBrief(
             flight, .fyi, ask: "Flight QF427 to Melbourne confirmed",
@@ -934,8 +1126,13 @@ final class DemoMailService: MailService, @unchecked Sendable {
             ("Notion", "New in Notion", "team@notion.example", Self.freelance),
         ]
         for (idx, item) in bulkItems.enumerated() {
+            let bulkLabels: [String] = switch idx {
+            case 0: ["Label_receipts"]
+            case 1: ["Label_design"]
+            default: []
+            }
             let t = addThread("bulk-\(idx)", item.3, name: item.0, email: item.2, subject: item.1, minutesAgo: 460 + idx * 140,
-                              body: ["\(item.1). Summary details enclosed."], unread: false, bulk: true)
+                              body: ["\(item.1). Summary details enclosed."], unread: false, bulk: true, labelIDs: bulkLabels)
             if idx == 1 {
                 htmlBodies["\(t.key)#\(t.id)-1"] = Self.sampleNewsletterHTML
                 if let pos = threads.firstIndex(where: { $0.id == t.id }) {
@@ -973,7 +1170,7 @@ final class DemoMailService: MailService, @unchecked Sendable {
         _ = addThread("arch-logo", Self.freelance, name: "Maren Holt", email: "maren@fernhillearlylearning.example",
                       subject: "Logo stage approved", minutesAgo: 60 * 24 * 5,
                       body: ["Hi Alex,", "Logo stage is signed off and invoice 0142 has been paid.", "Maren"],
-                      unread: false, list: \.archivedThreads)
+                      unread: false, labelIDs: ["Label_clients", "Label_invoices"], list: \.archivedThreads)
         _ = addThread("old-juniper", Self.freelance, name: "Nadia Lim", email: "nadia@juniperskincare.example",
                       subject: "October posts sign-off", minutesAgo: 60 * 24 * 28,
                       body: ["All four October posts are approved. Ready for invoicing.", "Nadia"],

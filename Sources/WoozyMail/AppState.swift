@@ -13,6 +13,8 @@ struct AppState: Codable, Equatable {
     var savedAt: Date
     /// The account the list was narrowed to. Optional, so a state saved before there was an account filter still loads.
     var account: String? = nil
+    /// Whether the sidebar Labels section was expanded. Optional, defaulting to expanded when absent.
+    var labelsSectionExpanded: Bool? = nil
 
     static let key = "app.state"
     /// After this long the calendar opens on today rather than where it was left.
@@ -49,7 +51,8 @@ extension AppModel {
     /// The state as it is now, to be saved.
     var currentState: AppState {
         AppState(mode: mode == .home ? "home" : mode == .calendar ? "calendar" : mode == .tasks ? "tasks" : "mail", filter: filter.rawValue, bulkOpen: bulkOpen,
-                 span: calendar.chosenSpan.rawValue, periodStart: calendar.periodStart, savedAt: now, account: accountFilter)
+                 span: calendar.chosenSpan.rawValue, periodStart: calendar.periodStart, savedAt: now, account: accountFilter,
+                 labelsSectionExpanded: labelsSectionExpanded)
     }
 
     /// Saves where the user is. Called on each change of side, filter or fold, and when the app goes to the back or quits.
@@ -81,6 +84,7 @@ extension AppModel {
         }
         guard let saved else { return }
         accountFilter = saved.account
+        if let expanded = saved.labelsSectionExpanded { labelsSectionExpanded = expanded }
         // A fixed "Opens on" was applied when the calendar got its store; only "Where you left off" puts the saved span back.
         if preferences.calendarOpensOn == .lastUsed, let span = CalendarSpan(rawValue: saved.span), span != .threeDays { calendar.setSpan(span) }
         if let period = saved.period(now: now) { calendar.show(period) }

@@ -27,6 +27,7 @@ export interface IconButtonProps {
   readonly onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   readonly className?: string;
   readonly style?: CSSProperties;
+  readonly 'data-testid'?: string;
 }
 
 export function IconButton({
@@ -43,6 +44,7 @@ export function IconButton({
   onClick,
   className,
   style,
+  'data-testid': testId,
 }: IconButtonProps): React.ReactElement {
   const ink = useInk();
   const [hovering, setHovering] = useState(false);
@@ -69,6 +71,7 @@ export function IconButton({
   return (
     <button
       type="button"
+      data-testid={testId}
       disabled={disabled}
       aria-label={label}
       aria-pressed={on || undefined}
@@ -208,6 +211,7 @@ export interface ToolButtonProps {
   readonly onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   readonly className?: string;
   readonly style?: CSSProperties;
+  readonly 'data-testid'?: string;
 }
 
 export function ToolButton({
@@ -223,6 +227,7 @@ export function ToolButton({
   onClick,
   className,
   style,
+  'data-testid': testId,
 }: ToolButtonProps): React.ReactElement {
   const ink = useInk();
   const [hovering, setHovering] = useState(false);
@@ -236,6 +241,7 @@ export function ToolButton({
   return (
     <button
       type="button"
+      data-testid={testId}
       disabled={disabled}
       aria-label={title}
       aria-busy={busy || undefined}

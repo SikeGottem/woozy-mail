@@ -718,6 +718,209 @@ public actor LiveMailService: MailService {
         publish()
     }
 
+    // MARK: Labels
+
+    public func labels() async -> [MailLabel] {
+        hub.snapshot.labels
+    }
+
+    public func createLabel(accountID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let acct = accountID.lowercased()
+        guard let provider = providers[acct] else {
+            throw MailError("That account isn't set up any more.")
+        }
+        let existing = try store.labelsThrowing(for: acct)
+        if existing.contains(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+            throw MailError("A label named \"\(cleanName)\" already exists.")
+        }
+        let normalizedColor = MailLabel.normalizedHex(colorHex)
+        var created = try await provider.createLabel(name: cleanName, colorHex: normalizedColor)
+        created.accountID = acct
+        if created.colorHex == nil { created.colorHex = normalizedColor }
+        try store.upsertLabel(created, now: now())
+        publish()
+        return created
+    }
+
+    public func updateLabel(accountID: String, labelID: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be changed.")
+        }
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        let acct = accountID.lowercased()
+        guard let provider = providers[acct] else {
+            throw MailError("That account isn't set up any more.")
+        }
+        let normalizedColor = MailLabel.normalizedHex(colorHex)
+        let existingLabels = try store.labelsThrowing(for: acct)
+        if existingLabels.contains(where: { $0.id != trimmedID && $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+            throw MailError("A label named \"\(cleanName)\" already exists.")
+        }
+        if var existing = existingLabels.first(where: { $0.id == trimmedID }), existing.isLocalOnly {
+            existing.name = cleanName
+            existing.colorHex = normalizedColor
+            try store.upsertLabel(existing, now: now())
+            publish()
+            return existing
+        }
+        var updated = try await provider.updateLabel(id: trimmedID, name: cleanName, colorHex: normalizedColor)
+        updated.accountID = acct
+        if updated.colorHex == nil { updated.colorHex = normalizedColor }
+        try store.migrateLabel(accountID: acct, oldID: trimmedID, to: updated, now: now())
+        publish()
+        return updated
+    }
+
+    @discardableResult
+    public func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String] {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
+        let (thread, provider) = try lookup(threadKey)
+        let accountID = thread.accountID.lowercased()
+        let cleanAdd = Set(add.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let cleanRemove = Set(remove.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let added = cleanAdd.subtracting(cleanRemove)
+        let removed = cleanRemove
+        guard !added.isEmpty || !removed.isEmpty else { return thread.labelIDs }
+
+        let previousSet = Set(thread.labelIDs)
+        let effectiveAdded = added.subtracting(previousSet)
+        let effectiveRemoved = removed.intersection(previousSet)
+        guard !effectiveAdded.isEmpty || !effectiveRemoved.isEmpty else { return thread.labelIDs }
+
+        beginEdit(threadKey)
+        defer { endEdit(threadKey) }
+
+        let accountLabels = (try? store.labelsThrowing(for: accountID)) ?? []
+        var localOnlySet = Set(accountLabels.filter(\.isLocalOnly).map(\.id))
+        if let existingLocal = try? store.localOnlyLabelIDs(for: [threadKey])[threadKey] {
+            localOnlySet.formUnion(existingLocal)
+        }
+
+        let nextIDs = MailLabelSafety.normalizeUserLabelIDs(
+            Array(previousSet.union(effectiveAdded).subtracting(effectiveRemoved))
+        )
+        try store.setThreadLabels(
+            threadKey: threadKey,
+            accountID: accountID,
+            labelIDs: nextIDs,
+            localOnlyIDs: localOnlySet
+        )
+        publish()
+
+        let remoteAdd = effectiveAdded.filter { !localOnlySet.contains($0) }.sorted()
+        let remoteRemove = effectiveRemoved.filter { !localOnlySet.contains($0) }.sorted()
+        if !remoteAdd.isEmpty || !remoteRemove.isEmpty {
+            do {
+                try await provider.modifyLabels(threadID: thread.id, add: remoteAdd, remove: remoteRemove)
+            } catch {
+                // Surgical rollback: revert ONLY the added/removed IDs on the latest cached thread
+                // so concurrent star/unread/other-label edits are preserved.
+                if let latest = try? store.threadsThrowing(keys: [threadKey])[threadKey] {
+                    let reverted = MailLabelSafety.normalizeUserLabelIDs(
+                        Array(Set(latest.labelIDs).subtracting(effectiveAdded).union(effectiveRemoved))
+                    )
+                    noteEdit(threadKey)
+                    try? store.setThreadLabels(
+                        threadKey: threadKey,
+                        accountID: accountID,
+                        labelIDs: reverted,
+                        localOnlyIDs: localOnlySet
+                    )
+                    publish()
+                }
+                throw error
+            }
+        }
+        return nextIDs
+    }
+
+    public func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] {
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never reads Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be queried here.")
+        }
+        let acct = accountID.lowercased()
+        let cappedLimit = max(1, min(limit, 200))
+        guard accounts[acct] != nil else { return [] }
+
+        let cachedThreads = try store.threadsWithLabelThrowing(accountID: acct, labelID: trimmedID, limit: cappedLimit)
+        let accountLabels = (try? store.labelsThrowing(for: acct)) ?? []
+        let labelRecord = accountLabels.first { $0.id == trimmedID }
+        let isLocalOnly = labelRecord?.isLocalOnly ?? false
+
+        var remoteUpserted: [MailThread] = []
+        if let provider = providers[acct], provider.labelSyncMode == .remote, !isLocalOnly {
+            let searchName = labelRecord?.name ?? trimmedID
+            let escapedName = searchName.replacingOccurrences(of: "\"", with: "\\\"")
+            do {
+                let remote = try await provider.search("label:\"\(escapedName)\"", limit: cappedLimit)
+                let clean = remote.filter { !$0.messages.isEmpty }.map { thread -> MailThread in
+                    var copy = thread
+                    copy.accountID = acct
+                    return copy
+                }
+                if !clean.isEmpty, providers[acct] != nil {
+                    remoteUpserted = (try? store.upsertSearchBatch(clean)) ?? clean.map(Self.stripBodyHTML)
+                }
+            } catch {
+                Log.failure("mail", "remote label fetch fell back to cache", error)
+            }
+        }
+
+        if !remoteUpserted.isEmpty { publish() }
+
+        var mergedByKey: [String: MailThread] = [:]
+        mergedByKey.reserveCapacity(cachedThreads.count + remoteUpserted.count)
+        for thread in cachedThreads { mergedByKey[thread.key] = thread }
+        for thread in remoteUpserted { mergedByKey[thread.key] = thread }
+        return Array(enrichRows(Array(mergedByKey.values)).prefix(cappedLimit))
+    }
+
+    private func enrichRows(_ threads: [MailThread]) -> [InboxRow] {
+        guard !threads.isEmpty else { return [] }
+        let active = threads.compactMap { thread -> (MailThread, MailAccount)? in
+            guard let account = accounts[thread.accountID] else { return nil }
+            return (thread, account)
+        }
+        guard !active.isEmpty else { return [] }
+        let keys = active.map { $0.0.key }
+        let rules = store.senderRules()
+        let briefs = store.briefs(for: keys)
+        let links = store.links(for: keys)
+        let events = store.eventLinks(for: keys)
+        let snoozes = store.snoozes()
+        let followUps = store.followUps()
+        let at = now()
+        let rows = active.map { stored, account -> InboxRow in
+            let (thread, rule) = InboxRow.applying(rules, to: stored)
+            let brief = briefs[thread.key].flatMap { $0.messageID == thread.lastIncoming?.id ? AutomatedMail.guarded($0, for: thread) : nil }
+            var row = InboxRow(thread: thread, account: account, brief: brief, link: links[thread.key], event: events[thread.key])
+            row.senderRule = rule
+            row.snooze = snoozes[thread.key]
+            if let followUp = followUps[thread.key], FollowingUp.isDue(followUp, now: at) {
+                row.followUp = followUp
+            }
+            return row
+        }
+        return Self.sorted(rows)
+    }
+
     // MARK: Search and attachments
 
     /// Every account at once. What comes back is kept like archived mail, without ever moving a thread in or out of the inbox,
@@ -950,14 +1153,23 @@ public actor LiveMailService: MailService {
         let providers = providerList
         struct InboxFetchOutcome: Sendable {
             let accountID: String
+            let labelSyncMode: MailLabelSyncMode
             let result: Result<[MailThread], Error>
+            let labelsResult: Result<[MailLabel], Error>
         }
         let results = await withTaskGroup(of: InboxFetchOutcome.self) { group in
             for provider in providers {
                 let accountID = provider.account.id
-                group.addTask { [accountID, provider] in
-                    do { return InboxFetchOutcome(accountID: accountID, result: .success(try await provider.fetchInbox(limit: Self.fetchLimit))) }
-                    catch { return InboxFetchOutcome(accountID: accountID, result: .failure(error)) }
+                let labelSyncMode = provider.labelSyncMode
+                group.addTask { [accountID, labelSyncMode, provider] in
+                    async let inboxFetch = Self.fetchInboxResult(from: provider, limit: Self.fetchLimit)
+                    async let labelsFetch = Self.fetchLabelsResult(from: provider)
+                    return InboxFetchOutcome(
+                        accountID: accountID,
+                        labelSyncMode: labelSyncMode,
+                        result: await inboxFetch,
+                        labelsResult: await labelsFetch
+                    )
                 }
             }
             var all: [InboxFetchOutcome] = []
@@ -974,6 +1186,21 @@ public actor LiveMailService: MailService {
         // An account removed while this fetch was out is not written back.
         for outcome in results where self.providers[outcome.accountID] != nil {
             let accountID = outcome.accountID
+            let accountKind = accounts[accountID]?.kind
+            var fetchedLabels: [MailLabel]?
+            switch outcome.labelsResult {
+            case .success(let labels):
+                fetchedLabels = labels
+                if outcome.labelSyncMode == .remote, !labels.isEmpty || accountKind != .outlook {
+                    Log.attempt("store", "replaceRemoteLabels") {
+                        try store.replaceRemoteLabels(accountID: accountID, with: labels, now: now())
+                    }
+                }
+            case .failure(let error):
+                // Non-fatal: retain cached labels without failing inbox sync.
+                Log.failure("sync", "\(accounts[accountID]?.label ?? "an account") labels were not read", error)
+            }
+
             let threads: [MailThread]
             var unread: [String] = []
             var partialError: Error?
@@ -996,6 +1223,15 @@ public actor LiveMailService: MailService {
                 var thread = thread
                 thread.accountID = accountID
                 return thread
+            }
+            if let labels = fetchedLabels,
+               (accountKind == .outlook || (labels.isEmpty && outcome.labelSyncMode != .localOnly && accountKind != .gmail)) {
+                let discoveredIDs = clean.flatMap(\.labelIDs)
+                if !discoveredIDs.isEmpty {
+                    Log.attempt("store", "ensureDiscoveredLabels") {
+                        try store.ensureDiscoveredLabels(accountID: accountID, ids: discoveredIDs, isLocalOnly: false, now: now())
+                    }
+                }
             }
             let keep = protected.union(unread.map { MailThread(id: $0, accountID: accountID, subject: "", messages: []).key })
             do {
@@ -1240,6 +1476,16 @@ public actor LiveMailService: MailService {
         Log.attempt("store", "recordWakeAndAnswered") {
             try store.recordWakeAndAnswered(woke: split.woke, answeredFollowUps: waiting.answered)
         }
+        let activeAccountIDs = Set(accounts.keys.map { $0.lowercased() })
+        let activeLabels = try store.labelsThrowing().filter { activeAccountIDs.contains($0.accountID) }
+        let labelCounts = try store.labelCountsThrowing().filter { key, _ in
+            guard let slash = key.firstIndex(of: "/") else { return false }
+            return activeAccountIDs.contains(String(key[..<slash]))
+        }
+        let labelUnreadCounts = try store.labelUnreadCountsThrowing().filter { key, _ in
+            guard let slash = key.firstIndex(of: "/") else { return false }
+            return activeAccountIDs.contains(String(key[..<slash]))
+        }
         var snapshot = InboxSnapshot(
             rows: waiting.rows,
             engine: meta.engine,
@@ -1247,7 +1493,10 @@ public actor LiveMailService: MailService {
             readUpTo: rows.compactMap { $0.brief?.generatedAt }.max(),
             accountErrors: meta.accountErrors.filter { accounts[$0.key] != nil },
             snoozed: split.snoozed,
-            olderNotFetched: try store.olderInboxCountThrowing(accounts: Set(accounts.keys))
+            olderNotFetched: try store.olderInboxCountThrowing(accounts: Set(accounts.keys)),
+            labels: activeLabels,
+            labelCounts: labelCounts,
+            labelUnreadCounts: labelUnreadCounts
         )
         snapshot.followUps = followUps.filter { !waiting.answered.contains($0.key) }
         return snapshot
@@ -1281,6 +1530,16 @@ public actor LiveMailService: MailService {
         guard let thread = store.thread(key: threadKey) else { throw Self.missingThread }
         guard let provider = providers[thread.accountID] else { throw MailError("The account for that email isn't set up any more.") }
         return (thread, provider)
+    }
+
+    private static func fetchInboxResult(from provider: MailProvider, limit: Int) async -> Result<[MailThread], Error> {
+        do { return .success(try await provider.fetchInbox(limit: limit)) }
+        catch { return .failure(error) }
+    }
+
+    private static func fetchLabelsResult(from provider: MailProvider) async -> Result<[MailLabel], Error> {
+        do { return .success(try await provider.fetchLabels()) }
+        catch { return .failure(error) }
     }
 
     private static let missingThread = MailError("That email isn't in the cache any more. Refresh and try again.")

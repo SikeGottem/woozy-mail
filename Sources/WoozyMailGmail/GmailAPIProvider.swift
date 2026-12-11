@@ -33,6 +33,8 @@ public struct GmailAPIProvider: MailProvider {
 
     // MARK: - MailProvider
 
+    public var labelSyncMode: MailLabelSyncMode { .remote }
+
     public func fetchInbox(limit: Int) async throws -> [MailThread] {
         guard limit > 0 else { return [] }
         try checkCooldown()
@@ -237,6 +239,103 @@ public struct GmailAPIProvider: MailProvider {
         try await modifyThread(threadID, add: on ? ["STARRED"] : [], remove: on ? [] : ["STARRED"])
     }
 
+    public func fetchLabels() async throws -> [MailLabel] {
+        let url = URL(string: "\(Self.apiBase)/labels")!
+        let response = try await authorizedRequest(method: "GET", url: url, respectCooldown: true)
+        let rawLabels = try GmailParsing.decodeLabels(response.body)
+        return rawLabels
+            .compactMap { GmailParsing.parseLabel($0, accountID: account.id) }
+            .sorted { lhs, rhs in
+                let cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.id < rhs.id
+            }
+    }
+
+    public func createLabel(name: String, colorHex: String?) async throws -> MailLabel {
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        var body: [String: Any] = [
+            "name": cleanName,
+            "labelListVisibility": "labelShow",
+            "messageListVisibility": "show",
+        ]
+        let swatch = MailLabelPalette.nearestSwatch(for: colorHex)
+        if let swatch {
+            body["color"] = [
+                "backgroundColor": swatch.hex,
+                "textColor": swatch.gmailTextHex,
+            ]
+        }
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        let response = try await authorizedRawRequest(
+            method: "POST",
+            url: URL(string: "\(Self.apiBase)/labels")!,
+            headers: ["Content-Type": "application/json", "Accept": "application/json"],
+            body: payload,
+            respectCooldown: false
+        )
+        if response.status == 409 {
+            throw MailError("A label named \"\(cleanName)\" already exists.")
+        }
+        let checked = try verifyResponse(response)
+        guard let raw = GmailParsing.decodeLabel(checked.body),
+              var label = GmailParsing.parseLabel(raw, accountID: account.id) else {
+            throw MailError("Gmail didn't return the created label.")
+        }
+        if label.colorHex == nil, let swatch { label.colorHex = swatch.hex }
+        return label
+    }
+
+    public func updateLabel(id: String, name: String, colorHex: String?) async throws -> MailLabel {
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be modified.")
+        }
+        let safeID = try Self.validateID(trimmedID)
+        let cleanName = try MailLabelSafety.validateLabelName(name)
+        var body: [String: Any] = ["name": cleanName]
+        let swatch = MailLabelPalette.nearestSwatch(for: colorHex)
+        if let swatch {
+            body["color"] = [
+                "backgroundColor": swatch.hex,
+                "textColor": swatch.gmailTextHex,
+            ]
+        }
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        let url = URL(string: "\(Self.apiBase)/labels/\(GoogleURLBuilder.encode(safeID))")!
+        let response = try await authorizedRawRequest(
+            method: "PATCH",
+            url: url,
+            headers: ["Content-Type": "application/json", "Accept": "application/json"],
+            body: payload,
+            respectCooldown: false
+        )
+        if response.status == 409 {
+            throw MailError("A label named \"\(cleanName)\" already exists.")
+        }
+        let checked = try verifyResponse(response)
+        guard let raw = GmailParsing.decodeLabel(checked.body),
+              var label = GmailParsing.parseLabel(raw, accountID: account.id) else {
+            throw MailError("Gmail didn't return the updated label.")
+        }
+        if label.colorHex == nil, let swatch { label.colorHex = swatch.hex }
+        return label
+    }
+
+    public func modifyLabels(threadID: String, add: [String], remove: [String]) async throws {
+        try MailLabelSafety.validateMutation(add: add, remove: remove)
+        let cleanAdd = try add.map { try Self.validateID($0) }
+        let cleanRemove = try remove.map { try Self.validateID($0) }
+        guard !cleanAdd.isEmpty || !cleanRemove.isEmpty else { return }
+        try await modifyThread(threadID, add: cleanAdd, remove: cleanRemove)
+    }
+
     public func attachment(messageID: String, attachmentID: String, name: String) async throws -> URL {
         let folder = files.appendingPathComponent(AttachmentNames.safe(messageID) + "-" + GmailGogProvider.shortHash(attachmentID), isDirectory: true)
         let file = folder.appendingPathComponent(AttachmentNames.safe(name))
@@ -378,6 +477,12 @@ public struct GmailAPIProvider: MailProvider {
     }
 
     private func modifyThread(_ threadID: String, add: [String], remove: [String]) async throws {
+        for lid in add + remove where MailLabelSafety.isForbiddenSafetyLabel(lid) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never moves mail to Trash, Spam, or Drafts.",
+                forbiddenLabelID: lid
+            )
+        }
         let safeID = GoogleURLBuilder.encode(try Self.validateID(threadID))
         let url = URL(string: "\(Self.apiBase)/threads/\(safeID)/modify")!
         var body: [String: Any] = [:]
@@ -394,7 +499,7 @@ public struct GmailAPIProvider: MailProvider {
         state.forget(id: threadID)
     }
 
-    private func authorizedRequest(
+    private func authorizedRawRequest(
         method: String,
         url: URL,
         headers: [String: String] = ["Accept": "application/json"],
@@ -413,7 +518,10 @@ public struct GmailAPIProvider: MailProvider {
             reqHeaders["Authorization"] = "Bearer \(token)"
             response = try await http.send(GoogleHTTPRequest(method: method, url: url, headers: reqHeaders, body: body))
         }
+        return response
+    }
 
+    private func verifyResponse(_ response: GoogleHTTPResponse) throws -> GoogleHTTPResponse {
         if response.isSuccess { return response }
         if Self.isRateLimit(response) {
             state.noteRateLimit(now: now(), retryAfter: Self.retryAfter(response, now: now()))
@@ -421,6 +529,23 @@ public struct GmailAPIProvider: MailProvider {
             throw err
         }
         throw Self.error(from: response, email: account.email)
+    }
+
+    private func authorizedRequest(
+        method: String,
+        url: URL,
+        headers: [String: String] = ["Accept": "application/json"],
+        body: Data? = nil,
+        respectCooldown: Bool
+    ) async throws -> GoogleHTTPResponse {
+        let response = try await authorizedRawRequest(
+            method: method,
+            url: url,
+            headers: headers,
+            body: body,
+            respectCooldown: respectCooldown
+        )
+        return try verifyResponse(response)
     }
 
     // MARK: - Error & Rate Limit Handling
@@ -437,7 +562,10 @@ public struct GmailAPIProvider: MailProvider {
     }
 
     private static func validateID(_ id: String) throws -> String {
-        guard !id.isEmpty, !id.hasPrefix("-"), !id.contains(where: \.isWhitespace) else {
+        guard !id.isEmpty,
+              !id.hasPrefix("-"),
+              !id.contains(where: \.isWhitespace),
+              !id.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
             throw MailError("Invalid Gmail message or thread identifier.")
         }
         return id
