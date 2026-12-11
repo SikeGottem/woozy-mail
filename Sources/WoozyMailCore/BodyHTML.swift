@@ -50,8 +50,13 @@ public enum BodyHTML {
     /// then forbidden again by the page's content security policy, so neither layer is trusted alone.
     public static func document(for html: String) -> String {
         let mutable = NSMutableString(string: html)
-        for regex in stripPatterns {
-            regex.replaceMatches(in: mutable, range: NSRange(location: 0, length: mutable.length), withTemplate: "")
+        // Run stripPatterns to a bounded fixed point so nested obfuscated tags (e.g. `<scr<script>ipt>`) cannot survive.
+        for _ in 0..<4 {
+            var replaced = 0
+            for regex in stripPatterns {
+                replaced += regex.replaceMatches(in: mutable, range: NSRange(location: 0, length: mutable.length), withTemplate: "")
+            }
+            if replaced == 0 { break }
         }
         let body = dropTrackingPixels(mutable as String)
         // A reply's quoted earlier mail is hidden, as in the plain-text view. A forward is the message itself, so it stays.

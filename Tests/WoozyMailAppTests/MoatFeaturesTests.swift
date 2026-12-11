@@ -86,6 +86,8 @@ struct MoatFeaturesTests {
         let dual = FreeTimes.format(slots, now: now, localZone: Self.sydney, secondZone: Self.sf, clock: .twelveHour)
         #expect(dual?.contains("I'm free (") == true)
         #expect(dual?.contains("PST") == true || dual?.contains("GMT-8") == true)
+        // Sydney Thu 9:00am AEDT is Wed 2:00pm PST — must include the other zone's day label to prevent 24h booking errors.
+        #expect(dual?.contains("Wed 9 Dec") == true)
     }
 
     @Test func freeTimesNextThreeWorkdaysSkipsWeekend() {

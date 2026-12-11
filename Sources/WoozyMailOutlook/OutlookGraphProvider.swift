@@ -79,8 +79,10 @@ final class OutlookSyncState: @unchecked Sendable {
         }
     }
 
-    func clearCooldown() {
-        lock.withLock { cooldownUntil = nil }
+    func clearCooldown(now: Date) {
+        lock.withLock {
+            if let until = cooldownUntil, until <= now { cooldownUntil = nil }
+        }
     }
 
     /// Stable fingerprint of a conversation's inbox messages from lightweight listing fields.
@@ -96,6 +98,7 @@ final class OutlookSyncState: @unchecked Sendable {
                     m.sentDateTime ?? "",
                     m.isRead.map { $0 ? "1" : "0" } ?? "",
                     m.isDraft.map { $0 ? "1" : "0" } ?? "",
+                    m.flag?.flagStatus ?? "",
                 ].joined(separator: "\u{1F}")
             }
             .joined(separator: "\u{1E}")
@@ -462,7 +465,7 @@ public struct OutlookGraphProvider: MailProvider {
                 throw error
             }
             if response.isSuccess {
-                state.clearCooldown()
+                state.clearCooldown(now: now())
                 return response
             }
             if response.status != 401 || refreshed {

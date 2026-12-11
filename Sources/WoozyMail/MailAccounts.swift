@@ -215,14 +215,17 @@ struct MailAccountsView: View {
 /// page. Reads the list when it appears; lets go of a typed password and a waiting sign-in when it goes.
 struct MailAccountsContent: View {
     @Bindable var model: MailAccountsModel
+    var showsIntro = true
     @Environment(\.ink) private var ink
     @FocusState private var focus: MailAccountsView.Field?
     typealias Field = MailAccountsView.Field
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.l) {
-            Text("Every account here feeds the one inbox. Each row's dot is the dot its mail carries in the list.")
-                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if showsIntro {
+                Text("Every account here feeds the one inbox. Each row's dot is the dot its mail carries in the list.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if !model.listed.isEmpty { list }
             if let note = model.removalNote { removal(note) }
             adding
@@ -241,6 +244,13 @@ struct MailAccountsContent: View {
             ForEach(Array(model.listed.enumerated()), id: \.element.account.id) { index, entry in
                 if index > 0 { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
                 AccountRow(model: model, entry: entry)
+            }
+            if model.listed.contains(where: { !$0.hidden }) {
+                Text("Signatures appear under new emails, replies, and forwards from each account, and can be edited before sending.")
+                    .type(.small)
+                    .foregroundStyle(ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Space.xs)
             }
         }
     }

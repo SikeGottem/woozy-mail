@@ -550,7 +550,7 @@ struct WeekSheet: View {
                 let isShown = daySet.contains(day)
                 VStack(alignment: .leading, spacing: Space.xs) {
                     DayName(calendar: calendar, day: day, isToday: day == today, focused: day == calendar.focusDay)
-                    if shownHaveAllDay || calendar.scrollFraction != 0 || isShown {
+                    if shownHaveAllDay || calendar.isHorizontallyScrolling || isShown {
                         AllDayStack(model: model, day: day).padding(.horizontal, 2)
                     }
                     // Always there under a day on show: a click makes an all-day event on that day.

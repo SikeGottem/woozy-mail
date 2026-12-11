@@ -103,6 +103,7 @@ struct CalendarSetsBar: View {
 /// Settings › Writing section for managing local reply snippets (~/.woozy-mail/snippets.json).
 struct SnippetsSettingsSection: View {
     @Bindable var model: AppModel
+    var embedded = false
     @Environment(\.ink) private var ink
     @FocusState private var focus: Field?
     @State private var name = ""
@@ -117,56 +118,66 @@ struct SnippetsSettingsSection: View {
     }
 
     var body: some View {
-        SettingsSection(title: "Snippets") {
-            Text("Reusable blurbs kept on this Mac. Pick one from the quote button in a reply, ⌘K, or type its ;shortcut followed by a space.")
-                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
-
-            if !model.snippets.items.isEmpty {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    ForEach(model.snippets.items) { snippet in
-                        HStack(alignment: .top, spacing: Space.m) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: Space.s) {
-                                    Text(snippet.name).type(.body, .semibold).foregroundStyle(ink.primary)
-                                    if !snippet.shortcut.isEmpty {
-                                        Text(snippet.shortcut).type(.small).monospaced().foregroundStyle(ink.secondary)
-                                    }
-                                }
-                                Text(snippet.body).type(.note).foregroundStyle(ink.secondary).lineLimit(2)
-                            }
-                            Spacer(minLength: Space.s)
-                            TextButton(title: "Remove", tone: .destructive) {
-                                model.snippets.remove(id: snippet.id)
-                            }
-                        }
-                        .padding(.vertical, Space.xs)
-                    }
-                }
+        if embedded {
+            VStack(alignment: .leading, spacing: Space.m) {
+                snippetsBody
             }
-
-            SettingRow(label: "Name") {
-                LineField(label: "Snippet name", text: $name, placeholder: "Zoom link", focus: $focus, field: .name, width: nil)
+        } else {
+            SettingsSection(title: "Snippets") {
+                Text("Reusable blurbs kept on this Mac. Pick one from the quote button in a reply, ⌘K, or type its ;shortcut followed by a space.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+                snippetsBody
             }
-            SettingRow(label: "Shortcut", note: "Optional. Type it with a space after to expand while writing.") {
-                LineField(label: "Snippet shortcut", text: $shortcut, placeholder: ";zoom", focus: $focus, field: .shortcut, width: nil)
-            }
-            SettingRow(label: "Text") {
-                LineField(label: "Snippet text", text: $bodyText, placeholder: "What gets inserted", focus: $focus, field: .body,
-                          width: nil, style: .note, lines: 2...5)
-            }
-            HStack(spacing: Space.s) {
-                MailButton(title: "Add snippet", role: .primary) {
-                    if model.snippets.add(name: name, shortcut: shortcut, body: bodyText) != nil {
-                        name = ""
-                        shortcut = ""
-                        bodyText = ""
-                    }
-                }
-                .disabled(!canAdd)
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, SettingRow<EmptyView>.labelWidth + Space.l)
-            .padding(.top, Space.xs)
         }
+    }
+
+    @ViewBuilder
+    private var snippetsBody: some View {
+        if !model.snippets.items.isEmpty {
+            VStack(alignment: .leading, spacing: Space.s) {
+                ForEach(model.snippets.items) { snippet in
+                    HStack(alignment: .top, spacing: Space.m) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: Space.s) {
+                                Text(snippet.name).type(.body, .semibold).foregroundStyle(ink.primary)
+                                if !snippet.shortcut.isEmpty {
+                                    Text(snippet.shortcut).type(.small).monospaced().foregroundStyle(ink.secondary)
+                                }
+                            }
+                            Text(snippet.body).type(.note).foregroundStyle(ink.secondary).lineLimit(2)
+                        }
+                        Spacer(minLength: Space.s)
+                        TextButton(title: "Remove", tone: .destructive) {
+                            model.snippets.remove(id: snippet.id)
+                        }
+                    }
+                    .padding(.vertical, Space.xs)
+                }
+            }
+        }
+
+        SettingRow(label: "Name") {
+            LineField(label: "Snippet name", text: $name, placeholder: "Zoom link", focus: $focus, field: .name, width: nil)
+        }
+        SettingRow(label: "Shortcut", note: "Optional. Type it with a space after to expand while writing.") {
+            LineField(label: "Snippet shortcut", text: $shortcut, placeholder: ";zoom", focus: $focus, field: .shortcut, width: nil)
+        }
+        SettingRow(label: "Text") {
+            LineField(label: "Snippet text", text: $bodyText, placeholder: "What gets inserted", focus: $focus, field: .body,
+                      width: nil, style: .note, lines: 2...5)
+        }
+        HStack(spacing: Space.s) {
+            MailButton(title: "Add snippet", role: .primary) {
+                if model.snippets.add(name: name, shortcut: shortcut, body: bodyText) != nil {
+                    name = ""
+                    shortcut = ""
+                    bodyText = ""
+                }
+            }
+            .disabled(!canAdd)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, SettingRow<EmptyView>.labelWidth + Space.l)
+        .padding(.top, Space.xs)
     }
 }

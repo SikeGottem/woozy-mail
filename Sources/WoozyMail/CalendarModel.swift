@@ -158,7 +158,15 @@ final class CalendarModel {
     /// Goes up on every jump (a step, Today, a picked day), so the days slide in. A sideways scroll leaves it alone.
     private(set) var jumpSerial = 0
     /// How far a sideways scroll has pushed the first day off the leading edge, in day widths: 0 up to 1.
-    private(set) var scrollFraction: Double = 0
+    private(set) var scrollFraction: Double = 0 {
+        didSet {
+            let active = scrollFraction != 0
+            if active != isHorizontallyScrolling { isHorizontallyScrolling = active }
+        }
+    }
+    /// Coarse scroll flag that only toggles when a horizontal swipe starts or settles, so views like `WeekSheet.dayHeader`
+    /// don't invalidate at 60–120 Hz on every trackpad frame.
+    private(set) var isHorizontallyScrolling = false
     /// True when the period sits where a jump would put it: not scrolled part of a day, and a week starting on its first day.
     private(set) var isAligned = true
     private(set) var calendars: [CalendarInfo] = [] {

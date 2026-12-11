@@ -15,6 +15,7 @@ final class FullscreenWatcher {
     }
 
     func start() {
+        stop()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -22,6 +23,20 @@ final class FullscreenWatcher {
             })
         }
         evaluate()
+    }
+
+    func stop() {
+        settleCheck?.cancel()
+        settleCheck = nil
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in observers { center.removeObserver(observer) }
+        observers.removeAll()
+    }
+
+    deinit {
+        settleCheck?.cancel()
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in observers { center.removeObserver(observer) }
     }
 
     func evaluate() {

@@ -278,7 +278,7 @@ struct GeneralSettings: View {
                 VisualPillBar(
                     selection: prefs.eventAlertMinutes,
                     options: AlertSettings.eventMinuteChoices.map {
-                        VisualPillOption(value: $0, title: "\($0) min before", icon: "bell")
+                        VisualPillOption(value: $0, title: "\($0) min", icon: "bell", help: "\($0) min before")
                     },
                     label: "Alert before an event",
                     enabled: Preferences.isWired(.eventAlertMinutes)
@@ -585,7 +585,7 @@ struct AccountsSettings: View {
             SettingsCardSection(
                 icon: "at",
                 title: "Your Mail Accounts",
-                subtitle: "Add Gmail, Outlook, iCloud, Fastmail, or IMAP — every account feeds one unified inbox."
+                subtitle: "Add Gmail, Outlook, iCloud, Fastmail, or IMAP. Each account's dot marks its mail in your unified inbox."
             ) {
                 SettingsBadgePill(
                     connectedCount == 0
@@ -596,7 +596,7 @@ struct AccountsSettings: View {
                 )
             } content: {
                 if let accounts = model.accountsSettings {
-                    MailAccountsContent(model: accounts)
+                    MailAccountsContent(model: accounts, showsIntro: false)
                 } else {
                     unavailableAccountsNotice
                 }

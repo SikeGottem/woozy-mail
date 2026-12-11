@@ -1,4 +1,5 @@
 // Decides whether a clicked link is worth a warning (its words name one site but it goes to another, or it goes to a punycode or raw-IP address) and shortens an address for the hover line.
+import Darwin
 import Foundation
 import WoozyMailCore
 
@@ -40,7 +41,9 @@ enum LinkSafety {
     /// Words that are anything else ("Click here", "Mr. Smith", "v2.0", "Read more.") name no site. A file name such as
     /// "report.pdf" does not either, because its ending is not a domain ending.
     static func shownHost(in words: String) -> String? {
-        var text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip invisible Unicode format scalars (zero-width spaces, soft hyphens, bidi overrides) before checking.
+        let cleaned = String(words.unicodeScalars.filter { $0.properties.generalCategory != .format })
+        var text = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 200, !text.contains(where: \.isWhitespace) else { return nil }
         if let range = text.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*://"#, options: .regularExpression) { text.removeSubrange(range) }
         if let at = text.firstIndex(of: "@"), let slash = text.firstIndex(of: "/"), at < slash { text = String(text[text.index(after: at)...]) }
@@ -76,15 +79,23 @@ enum LinkSafety {
     }
 
     static func isPunycode(_ host: String) -> Bool {
-        host.split(separator: ".").contains { $0.hasPrefix("xn--") }
+        if host.split(separator: ".").contains(where: { $0.hasPrefix("xn--") }) { return true }
+        // Non-ASCII IDN labels or percent-encoded host bytes can spoof ASCII lookalikes too.
+        return host.unicodeScalars.contains { !$0.isASCII } || host.contains("%")
     }
 
-    /// A dotted IPv4 address, a single-number or hex address (browsers accept those too), or an IPv6 address.
+    /// A dotted IPv4 address (including octal/hex/shorthand forms accepted by resolvers like `127.1` or `0177.0.0.1`),
+    /// a single-number or hex address, or an IPv6 address.
     static func isRawIP(_ host: String) -> Bool {
+        guard !host.isEmpty else { return false }
         if host.contains(":") { return true }
+        var v4 = in_addr()
+        if inet_aton(host, &v4) != 0 { return true }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 { return true }
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
         if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) { return true }
-        if !host.isEmpty, host.allSatisfy(\.isNumber) { return true }
+        if host.allSatisfy(\.isNumber) { return true }
         return host.hasPrefix("0x") && host.count > 2 && host.dropFirst(2).allSatisfy(\.isHexDigit)
     }
 

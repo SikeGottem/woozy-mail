@@ -777,6 +777,11 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
             _ = try await preferred.brief(for: thread("hello"), account: account, today: today)
         }
         #expect(claude.briefs == 0, "tripped local circuit does not cascade the thread onto Claude")
+        // Subsequent inbox threads during the cooldown window must also fail fast rather than cascading onto Claude.
+        await #expect(throws: MailError.self) {
+            _ = try await preferred.brief(for: thread("second thread"), account: account, today: today)
+        }
+        #expect(claude.briefs == 0, "subsequent threads while local circuit is tripped must not cascade onto Claude")
         guard case .failing = await local.status() else {
             Issue.record("expected local status to trip to .failing")
             return

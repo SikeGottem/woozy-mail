@@ -262,18 +262,20 @@ struct MoodPresetStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s) {
-                ForEach(AppearanceMood.all) { mood in
-                    MoodChip(mood: mood, active: mood.matches(model)) {
-                        withAnimation(Moves.snappy(reduce: reduceMotion)) {
-                            mood.apply(to: model)
-                        }
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 160), spacing: Space.s)],
+            alignment: .leading,
+            spacing: Space.s
+        ) {
+            ForEach(AppearanceMood.all) { mood in
+                MoodChip(mood: mood, active: mood.matches(model)) {
+                    withAnimation(Moves.snappy(reduce: reduceMotion)) {
+                        mood.apply(to: model)
                     }
                 }
             }
-            .padding(.vertical, 2)
         }
+        .padding(.vertical, 2)
     }
 }
 
@@ -296,13 +298,17 @@ private struct MoodChip: View {
                     Text(mood.name)
                         .type(.small, active ? .semibold : .medium)
                         .foregroundStyle(ink.primary)
+                        .lineLimit(1)
                     Text(mood.subtitle)
                         .type(.small)
                         .foregroundStyle(ink.secondary)
+                        .lineLimit(1)
                 }
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, Space.m)
             .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 shape.fill(active ? ink.selection : (hovering ? ink.hover : ink.wash))
             }

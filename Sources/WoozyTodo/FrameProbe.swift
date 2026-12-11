@@ -99,8 +99,8 @@ final class FrameProbe: NSObject {
 
     func flush() {
         guard !lines.isEmpty, let handle = FileHandle(forWritingAtPath: path) else { return }
-        handle.seekToEndOfFile()
-        handle.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
         try? handle.close()
         lines.removeAll(keepingCapacity: true)
     }

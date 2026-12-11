@@ -189,7 +189,7 @@ struct MailSettings: View {
                             VisualChoiceOption(
                                 value: .reply,
                                 title: "Only the sender",
-                                subtitle: "Reply directly to just the person who wrote you",
+                                subtitle: "Reply directly to just the sender",
                                 help: ReplyDefault.reply.title
                             ),
                         ],
@@ -575,7 +575,7 @@ struct CalendarSettings: View {
                 VisualCardDivider()
 
                 VisualActionRow(
-                    icon: "clock.badge.plus",
+                    icon: "clock",
                     title: "Starts at",
                     subtitle: "Default start hour on a day that isn't today.",
                     key: .newEventHour

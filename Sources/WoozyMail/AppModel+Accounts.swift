@@ -32,9 +32,11 @@ extension AppModel {
     /// strand it, so Mail Accounts asks to wait.
     func isWaitingToSend(from accountID: String) -> Bool {
         let id = accountID.lowercased()
+        if let sendingKey, sendingKey.lowercased().hasPrefix(id + "/") { return true }
         if heldSends.contains(where: { $0.key.lowercased().hasPrefix(id + "/") }) { return true }
         // Past its Undo time and with the provider: it is in neither held list any more, but it is still going.
         if deliveringKeys.contains(where: { $0.lowercased().hasPrefix(id + "/") }) { return true }
+        if scheduled.items.contains(where: { $0.accountID.lowercased() == id && ($0.state == .waiting || $0.state == .sending) }) { return true }
         if compose.heldAccountID?.lowercased() == id { return true }
         if compose.delivering?.accountID.lowercased() == id { return true }
         return compose.sending && compose.accountID.lowercased() == id

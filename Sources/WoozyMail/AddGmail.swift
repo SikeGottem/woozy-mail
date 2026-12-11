@@ -151,7 +151,7 @@ struct AddGmailView: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text("Woozy Mail signs in to Gmail through gog. Your browser opens on Google's own page; Woozy Mail never sees your password.")
+            Text("Your browser opens on Google's own sign-in page. Woozy Mail never sees your password.")
                 .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Gmail address").type(.note, .semibold).foregroundStyle(ink.secondary)
@@ -162,7 +162,7 @@ struct AddGmailView: View {
             }
             HStack(spacing: Space.m) {
                 MailButton(title: model.isRunning ? "Waiting for Google…" : "Add Gmail account", busy: model.isRunning,
-                           help: "Runs gog's sign-in. Your browser opens for Google") { model.add() }
+                           help: "Opens Google's sign-in page in your browser") { model.add() }
                     .disabled(!model.canAdd && !model.isRunning)
                 if model.isRunning {
                     TextButton(title: "Cancel", tone: .quiet, size: .regular, help: "Stops the sign-in. Nothing is added") { model.cancel() }
@@ -177,7 +177,7 @@ struct AddGmailView: View {
     @ViewBuilder private var status: some View {
         switch model.state {
         case .checking:
-            note("Checking gog…", problem: false)
+            note("Checking Gmail sign-in…", problem: false)
         case .waiting(let opening, let page):
             VStack(alignment: .leading, spacing: Space.xs) {
                 note(opening || page == nil ? "Your browser will open so you can sign in to Google. Pick \(GmailSignIn.validAddress(model.address) ?? "the account") there, then come back here."

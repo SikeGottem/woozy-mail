@@ -669,6 +669,8 @@ final class AppModel {
     /// Threads whose event is on its way into the calendar right now.
     private(set) var addingEvent: Set<String> = []
     var draftGeneration = 0
+    /// Cancels the active AI reply draft / adjust task when switching emails, closing the pane, or starting a new draft.
+    @ObservationIgnored var cancelDraftWork: (() -> Void)?
     /// Cached account ID for the open reply pane so `replySignature` does not observe all row arrays during `watchDrafts()`.
     @ObservationIgnored var openDraftAccountID: String?
     /// The toast offering to take back the last star, so the next star replaces it.
@@ -1351,6 +1353,8 @@ final class AppModel {
         taskForm = nil
         taskError = nil
         draft = DraftState()
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
         donePromptKey = nil
         nextPromptKey = nil
@@ -1678,6 +1682,8 @@ final class AppModel {
         taskForm = nil
         taskError = nil
         draft = DraftState()
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
     }
 
@@ -2072,9 +2078,16 @@ final class AppModel {
         // From beside the week the reply opens in the beside column: the calendar stays in use.
         pane = .draft
         if autoDraft, !draftHasWords, let targetRow, let first = Self.autoDirection(targetRow) {
+            // Cancel an overlapping background predraft for the same thread so it doesn't hold the local model gate.
+            if predraftingKey == targetRow.id {
+                predraftTask?.cancel()
+                predraftTask = nil
+                predraftingKey = nil
+            }
             // A draft nobody chose still says what it assumed: "Reply to Tobias, saying a short answer".
             if first.chip == nil { draft.line = "a short answer" }
-            Task { await write(direction: first.direction, chip: first.chip) }
+            let autoTask = Task { await write(direction: first.direction, chip: first.chip) }
+            cancelDraftWork = { autoTask.cancel() }
         }
     }
 
@@ -2090,6 +2103,8 @@ final class AppModel {
     /// words already in the box stay.
     func stopDrafting() {
         guard draft.writing else { return }
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
         draft.writing = false
     }
@@ -2134,6 +2149,8 @@ final class AppModel {
 
     private func write(direction: String, chip: String?) async {
         guard let key = openKey, pane == .draft, !draft.sending else { return }
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
         let generation = draftGeneration
         draft.direction = chip
@@ -2145,6 +2162,8 @@ final class AppModel {
         if draftHasWords, typed != draft.written {
             showToast("Writing a new reply", action: "Undo", duration: undoTime) { [weak self] in
                 guard let self, self.openKey == key, self.pane == .draft, !self.draft.sending else { return }
+                self.cancelDraftWork?()
+                self.cancelDraftWork = nil
                 self.draftGeneration += 1
                 self.draft.writing = false
                 self.draft.error = nil
@@ -2156,8 +2175,13 @@ final class AppModel {
         draft.adjusting = nil
         draft.error = nil
         draft.text = ""
+        let facts = row(key).map { calendarFacts(for: $0).facts } ?? []
+        let service = self.service
+        let work = Task { try await service.draft(threadKey: key, direction: direction, facts: facts) }
+        cancelDraftWork = { work.cancel() }
+        defer { if generation == draftGeneration { cancelDraftWork = nil } }
         do {
-            let text = try await service.draft(threadKey: key, direction: direction, facts: row(key).map { calendarFacts(for: $0).facts } ?? [])
+            let text = try await work.value
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
             // With a signature set, it is the one sign-off: the model's name under its closing phrase gives way to it.
             let signed = signedDraft(text, accountID: row(key)?.thread.accountID)
@@ -2168,6 +2192,7 @@ final class AppModel {
         } catch {
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
             draft.writing = false
+            if error is CancellationError { return }
             // The box was emptied for the draft: the signature goes back, so a failed draft leaves the reply as it was opened.
             if draft.text.isEmpty, let account = row(key)?.thread.accountID { draft.text = SignatureText.attach("", signature: signature(account)) }
             Log.failure("draft", "a reply was not written", error)
@@ -2362,10 +2387,13 @@ final class AppModel {
 
     // MARK: Quit and sleep
 
-    /// True while something is waiting to reach the provider: a held send, an archive or batch in its Undo time, a calendar delete
-    /// or write.
+    /// True while something is waiting to reach the provider: a held or in-flight send, an archive or batch in its Undo time,
+    /// a calendar delete or write, or a scheduled send currently delivering.
     var hasPending: Bool {
-        !heldSends.isEmpty || compose.isHolding || pendingArchive != nil || pendingBatch != nil || calendar.hasPending
+        !heldSends.isEmpty || sendingKey != nil || !deliveringKeys.isEmpty
+            || compose.isHolding || compose.sending || compose.delivering != nil
+            || scheduled.items.contains { $0.state == .sending }
+            || pendingArchive != nil || pendingBatch != nil || calendar.hasPending
     }
 
     /// Runs `work`, returning when it is done or when `cap` has passed, whichever is first. Cancels the sleep timer as soon

@@ -257,7 +257,9 @@ struct AccountRow: View {
                 }
                 .padding(.leading, 9 + Space.s)
                 if !entry.hidden {
-                    SignatureEditor(model: model, account: account).padding(.leading, 9 + Space.s).padding(.top, Space.xs)
+                    SignatureEditor(model: model, account: account, showsHelper: false)
+                        .padding(.leading, 9 + Space.s)
+                        .padding(.top, Space.xs)
                 }
             }
         }
@@ -344,6 +346,7 @@ struct AccountRow: View {
 struct SignatureEditor: View {
     @Bindable var model: MailAccountsModel
     var account: MailAccount
+    var showsHelper = true
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var text = ""
@@ -380,8 +383,10 @@ struct SignatureEditor: View {
                 .contentShape(Rectangle())
                 .onTapGesture { focused = true }
             }
-            Text("Goes under new emails, replies and forwards from this account. You can change it before you send.")
-                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if showsHelper {
+                Text("Goes under new emails, replies and forwards from this account. You can change it before you send.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: 420, alignment: .leading)
         .onAppear { text = model.savedSignature(for: account) }

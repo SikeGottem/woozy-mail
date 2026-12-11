@@ -75,6 +75,12 @@ public final class LocalModelEngine: BriefEngine {
         }
     }
 
+    /// True when the on-device engine is temporarily cooling down after repeated infrastructure failures
+    /// (distinct from permanently unavailable hardware/Apple Intelligence off).
+    public func isCircuitTripped() async -> Bool {
+        await state.failingStatus(now: now()) != nil
+    }
+
     // MARK: Brief
 
     static let briefInstructions = """

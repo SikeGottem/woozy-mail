@@ -37,7 +37,7 @@ struct WritingSettings: View {
         let needsRequired = !(model.setup?.canSave ?? false)
 
         return SettingsCardSection(
-            icon: "signature",
+            icon: "quote.bubble",
             title: "Your voice",
             subtitle: "Replies are drafted in your name and signed the way you sign. Nothing is ever sent without your click."
         ) {
@@ -116,7 +116,7 @@ struct WritingSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Flow(spacing: Space.s, lineSpacing: Space.s) {
+                Flow(spacing: 6, lineSpacing: 6) {
                     ForEach(ToneStarter.all) { starter in
                         ToneStarterChip(starter: starter, active: isSelected(starter)) {
                             withAnimation(Moves.snappy(reduce: reduceMotion)) {
@@ -250,8 +250,7 @@ struct WritingSettings: View {
                 SettingsBadgePill(count == 1 ? "1 snippet" : "\(count) snippets", tone: .neutral)
             }
         } content: {
-            SnippetsSettingsSection(model: model)
-                .padding(.top, -Space.xl)
+            SnippetsSettingsSection(model: model, embedded: true)
         }
     }
 
@@ -314,7 +313,7 @@ private struct ToneStarterChip: View {
         let inverted = active && ink.style.selection == .inverted
 
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: starter.icon)
                     .icon(IconSize.inline, .semibold)
                     .foregroundStyle(inverted ? ink.paper : (active ? ink.accentGlyph : ink.secondary))
@@ -323,7 +322,7 @@ private struct ToneStarterChip: View {
                     .type(.small, active ? .semibold : .medium, role: .label)
                     .foregroundStyle(inverted ? ink.paper : (active || hovering ? ink.primary : ink.secondary))
             }
-            .padding(.horizontal, 11)
+            .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .background {
                 let fill: Color = {
@@ -444,24 +443,6 @@ private struct WritingLiveReplyPreview: View {
                     shape.strokeBorder(ink.rule, lineWidth: ink.increaseContrast ? Stroke.outline : ink.hairline)
                 }
             }
-
-            // Side-by-side live casual & formal sign-off summary
-            HStack(spacing: Space.s) {
-                signOffSummaryChip(
-                    label: "Casual",
-                    value: SetupState.oneLine(casualDisplay),
-                    active: !previewFormal
-                ) {
-                    withAnimation(Moves.snappy(reduce: reduceMotion)) { previewFormal = false }
-                }
-                signOffSummaryChip(
-                    label: "Formal",
-                    value: SetupState.oneLine(formalDisplay),
-                    active: previewFormal
-                ) {
-                    withAnimation(Moves.snappy(reduce: reduceMotion)) { previewFormal = true }
-                }
-            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Live reply preview")
@@ -490,41 +471,6 @@ private struct WritingLiveReplyPreview: View {
         .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
     }
 
-    private func signOffSummaryChip(label: String, value: String, active: Bool, action: @escaping () -> Void) -> some View {
-        let radius: CGFloat = ink.style.squareShapes ? 0 : ink.radius.compact
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return Button(action: action) {
-            HStack(spacing: 6) {
-                Text(label)
-                    .type(.tiny, .semibold, role: .label)
-                    .foregroundStyle(active ? ink.accentText : ink.secondary)
-                Text(value)
-                    .type(.small, active ? .medium : .regular)
-                    .foregroundStyle(ink.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, Space.s)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                if ink.style.controls != .lined {
-                    shape.fill(active ? ink.selection.opacity(0.6) : ink.wash.opacity(0.4))
-                }
-            }
-            .overlay {
-                shape.strokeBorder(
-                    active ? ink.choiceMark.opacity(0.75) : ink.rule,
-                    lineWidth: active ? Stroke.outline : ink.hairline
-                )
-            }
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(label) sign-off: \(value)")
-        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
-    }
-
     private func sampleBody(for starterID: String?, formal: Bool) -> String {
         let greeting = formal ? "Hi Elena," : "Hi Maya,"
         switch starterID {
@@ -535,7 +481,7 @@ private struct WritingLiveReplyPreview: View {
         case "formal-polished":
             return "\(greeting)\n\nThank you for sharing the Friday launch deck. I will review the presentation this afternoon and provide my feedback prior to 2:00 pm."
         default:
-            return "\(greeting)\n\nSounds good — I'll look through the deck this afternoon and send notes before 2 pm."
+            return "\(greeting)\n\nSounds good, I'll look through the deck this afternoon and send notes before 2 pm."
         }
     }
 }

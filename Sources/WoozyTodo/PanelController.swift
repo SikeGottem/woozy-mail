@@ -151,6 +151,18 @@ final class PanelController: NSObject {
         if keepOpen { setForm(.panel) }
     }
 
+    func stop() {
+        fullscreen.stop()
+        let center = NotificationCenter.default
+        for observer in observers { center.removeObserver(observer) }
+        observers.removeAll()
+    }
+
+    deinit {
+        let center = NotificationCenter.default
+        for observer in observers { center.removeObserver(observer) }
+    }
+
     /// Test-only, for the demo runner: a key as the panel's key handler would get it, with nothing sent to the system.
     func pressForTest(_ event: NSEvent) -> Bool { router.handle(event) }
 

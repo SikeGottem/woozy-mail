@@ -35,7 +35,7 @@ extension OutlookGraphProvider {
                         let kept = answer.value.filter { Self.keeps($0, parsed, now: now) }
                         hits += kept
                         for m in kept { seenConversations.insert(m.conversation) }
-                        next = answer.nextLink.flatMap(URL.init(string:))
+                        next = answer.nextLink.flatMap(Self.validatedGraphURL)
                         pages += 1
                     }
                     let conversations = Array(GraphParsing.group(hits).prefix(limit))
@@ -106,14 +106,31 @@ extension OutlookGraphProvider {
 
     // MARK: Building the request
 
-    /// The `$search` request for a parsed search, or nil when Graph can't be asked it as written.
+    /// The `$search` or folder/flag listing request for a parsed search, or nil when Graph can't be asked it as written.
     static func searchURL(_ query: MailQuery, top: Int) -> URL? {
-        guard query.unsupported.isEmpty, !query.starred, !query.important, let kql = kql(query), let path = folderPath(query) else { return nil }
-        return URLBuilder.url(graphBase + path, [
-            ("$search", "\"" + kql + "\""),
+        guard query.unsupported.isEmpty, !query.important, let path = folderPath(query) else { return nil }
+        if let kql = kql(query) {
+            return URLBuilder.url(graphBase + path, [
+                ("$search", "\"" + kql + "\""),
+                ("$select", GraphParsing.messageFields),
+                ("$top", String(top)),
+            ])
+        }
+        // Folder views (Sent, Archived), Starred (`is:starred`), or unread/date filters with no search words:
+        // list via Graph's folder endpoint instead of returning permanently empty views.
+        let hasFolderOrFilter = path != "/me/messages" || query.starred || query.unread != nil
+            || query.earliest(now: Date()) != nil || query.latest != nil
+        guard hasFolderOrFilter, query.excluded.isEmpty else { return nil }
+        var params: [(String, String)] = [
             ("$select", GraphParsing.messageFields),
             ("$top", String(top)),
-        ])
+        ]
+        if query.starred {
+            params.append(("$filter", "flag/flagStatus eq 'flagged'"))
+        } else {
+            params.append(("$orderby", "receivedDateTime desc"))
+        }
+        return URLBuilder.url(graphBase + path, params)
     }
 
     /// The KQL inside `$search`'s quotes, from the properties Graph documents for messages: plain words (from, subject and
@@ -157,9 +174,10 @@ extension OutlookGraphProvider {
         return "/me/messages"
     }
 
-    /// What `$search` can't say, checked on each hit: is:unread or is:read, and the days asked for.
+    /// What `$search` can't say, checked on each hit: is:unread or is:read, is:starred, and the days asked for.
     static func keeps(_ message: GraphMessage, _ query: MailQuery, now: Date) -> Bool {
         if message.isDraft == true { return false }
+        if query.starred, message.flag?.flagStatus?.lowercased() != "flagged" { return false }
         if let unread = query.unread, (message.isRead == false) != unread { return false }
         if let earliest = query.earliest(now: now), message.date < earliest { return false }
         if let latest = query.latest, message.date >= latest { return false }

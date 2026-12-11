@@ -716,7 +716,7 @@ struct ContrastVisualCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Space.m)
-            SwitchToggle(title: "Increase contrast", on: on, help: "For this app only") { toggle() }
+            SwitchToggle(title: "Increase contrast", on: on, help: "For this app only", showsLabel: false) { toggle() }
                 .disabled(macForced)
         }
         .padding(.horizontal, Space.m)

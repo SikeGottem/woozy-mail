@@ -408,6 +408,7 @@ struct SwitchToggle: View {
     var title: String
     var on: Bool
     var help: String?
+    var showsLabel = true
     var action: () -> Void
     @Environment(\.ink) private var ink
     @Environment(\.isEnabled) private var enabled
@@ -422,7 +423,9 @@ struct SwitchToggle: View {
         Button(action: action) {
             HStack(spacing: Space.s) {
                 face
-                Text(title).type(.note, role: .label).foregroundStyle(ink.primary)
+                if showsLabel {
+                    Text(title).type(.note, role: .label).foregroundStyle(ink.primary)
+                }
             }
             .frame(minHeight: Height.compact)
             .contentShape(Rectangle())

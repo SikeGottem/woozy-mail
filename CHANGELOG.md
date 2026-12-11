@@ -1,6 +1,24 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.12.0
+
+Pass 2 platform performance, AI task cancellation, Outlook/IMAP sync parity, Woozy Todo reliability, and link/timezone hardening.
+
+### Performance & AI Stability
+- **Smoother calendar scrolling & faster project lists:** Added a coarse `isHorizontallyScrolling` state on `CalendarModel` so 60–120 Hz trackpad swipes no longer rebuild `WeekSheet` and its toolbar on every frame; cached `ProjectsModel.taskIndex()` per snapshot mutation to eliminate O(N²) rebuilds across task standings and Home projects.
+- **Instant AI cancellation & circuit-breaker isolation:** Cancelled in-flight reply draft, adjust, compose, and overlapping predraft tasks immediately on Stop, email switch, or close so abandoned jobs no longer block the concurrency-1 on-device model gate; prevented a tripped local circuit breaker from cascading subsequent inbox threads onto Claude CLI.
+
+### Outlook, IMAP & Send-Safety Parity
+- **Outlook stars & Sent/Archived/Starred views:** Selected and fingerprinted Microsoft Graph `flag` status so Outlook stars persist across syncs, enabled Graph folder/flag listing so Sent, Archived, and Starred views populate cleanly, validated search pagination `nextLink` URLs, and prevented active 429 cooldowns from being cleared early.
+- **IMAP sequence accuracy:** Applied untagged `EXISTS` and `EXPUNGE` updates to `selected.info.exists` on every command and cleared `selected` on `BYE`/disconnect.
+- **Quit & account-removal send guards:** Included in-flight replies, composing sends, and active scheduled sends in `hasPending` and `isWaitingToSend(from:)` so quitting or removing an account mid-delivery never strands mail.
+
+### Security, Timezones & Woozy Todo Reliability
+- **Link & HTML hardening:** Hardened `LinkSafety` against zero-width/format characters, shorthand/octal IPv4 addresses (`127.1`, `0177.0.0.1`), and non-ASCII/percent-encoded IDN hosts; ran `BodyHTML.stripPatterns` to a bounded fixed point so nested obfuscated tags cannot survive.
+- **DST & cross-day timezone accuracy:** Computed second-timezone gutter labels from wall-clock hours so DST transitions never shift hours by ±1h, and included the second timezone's weekday/date in Share Free Times whenever a slot crosses midnight.
+- **Woozy Todo undo-race, teardown & Projects fixes:** Fixed the in-flight completion Undo race so cancelling while SQLite is still writing still restores all completed subtasks; added clean observer/hotkey teardown on `FullscreenWatcher`, `PanelController`, and `HotKey`; guarded `ProjectsModel.reopen` against partial failures and added dirty tracking to `ProjectStepCard`; and replaced deprecated non-throwing `FileHandle` writes with safe throwing calls.
+
 ## 0.11.0
 
 Platform-wide security, durability, theme contrast, accessibility, and Visual Settings & onboarding upgrade.

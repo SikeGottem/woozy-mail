@@ -33,7 +33,20 @@ public struct PreferredEngine: BriefEngine {
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
         try Task.checkCancellation()
-        guard await local.status() == .ready else { return try await claude.brief(for: thread, account: account, today: today) }
+        let localStatus = await local.status()
+        if localStatus != .ready {
+            // If the local engine tripped its transient circuit breaker, fail fast instead of cascading an entire
+            // inbox batch onto Claude CLI. Only fall back when local is permanently unavailable and Claude is ready.
+            if let localModel = local as? LocalModelEngine, await localModel.isCircuitTripped() {
+                if case .failing(let msg) = localStatus { throw MailError(msg) }
+                throw MailError("The on-device model is temporarily cooling down.")
+            }
+            guard await claude.status() == .ready else {
+                if case .failing(let msg) = localStatus { throw MailError(msg) }
+                throw MailError("No model is available to read mail right now.")
+            }
+            return try await claude.brief(for: thread, account: account, today: today)
+        }
         do {
             return try await local.brief(for: thread, account: account, today: today)
         } catch {

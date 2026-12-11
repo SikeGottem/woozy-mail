@@ -208,7 +208,7 @@ struct FTUEView: View {
         case .voice:
             return visited.contains(.voice) && (model.setup?.canSave ?? false)
         case .accounts:
-            return !model.accounts.isEmpty || (model.accountsSettings?.listed.isEmpty == false) || (visited.contains(.accounts) && step.rawValue > item.rawValue)
+            return visited.contains(.accounts) && (!model.accounts.isEmpty || (model.accountsSettings?.listed.isEmpty == false) || step.rawValue > item.rawValue)
         default:
             return visited.contains(item) && step.rawValue > item.rawValue
         }
@@ -435,7 +435,7 @@ private struct FTUERailRow: View {
                         .foregroundStyle(active ? ink.primary : (hovering ? ink.primary : ink.secondary))
                         .lineLimit(1)
                     if active {
-                        Text(step.shortTitle == step.title ? "Current step" : step.shortTitle)
+                        Text("Current step")
                             .type(.tiny)
                             .foregroundStyle(ink.accentText)
                             .lineLimit(1)
@@ -499,6 +499,7 @@ private struct FTUEWelcomeStep: View {
                     detail: "Replies are pre-written in your tone and signed your way — never auto-sent."
                 )
             }
+            .fixedSize(horizontal: false, vertical: true)
 
             // Quick 2-minute roadmap strip
             VStack(alignment: .leading, spacing: Space.s) {
@@ -707,7 +708,7 @@ private struct FTUEAccountsStep: View {
                 Spacer(minLength: 0)
             }
             .padding(Space.m)
-            .ftueCard(active: connectedCount > 0)
+            .ftueStatusBanner(positive: connectedCount > 0)
 
             // Live accounts badges if already connected on model
             if !model.accounts.isEmpty {
@@ -732,7 +733,7 @@ private struct FTUEAccountsStep: View {
             // Embedded live MailAccountsContent when available, else visual provider guide cards
             if let accounts = model.accountsSettings {
                 VStack(alignment: .leading, spacing: Space.s) {
-                    MailAccountsContent(model: accounts)
+                    MailAccountsContent(model: accounts, showsIntro: false)
                 }
                 .padding(Space.l)
                 .ftueCard(active: false)
@@ -805,6 +806,7 @@ private struct FTUEAccountsStep: View {
 private struct FTUEVoiceStep: View {
     @Bindable var model: AppModel
     @Environment(\.ink) private var ink
+    @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: Field?
     @State private var previewFormal = false
@@ -888,12 +890,12 @@ private struct FTUEVoiceStep: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .fixedSize()
                         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                     }
                 }
 
-                LineField(label: "How you write", text: styleBinding, placeholder: "A few lines on how your emails sound",
-                          focus: $focus, field: .style, width: nil, style: .note, lines: 3...6)
+                voiceStyleEditor
             }
             .padding(Space.m)
             .ftueCard(active: false)
@@ -939,10 +941,47 @@ private struct FTUEVoiceStep: View {
                             subtitle: "100% local drafting — email text never leaves this Mac."
                         )
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(Space.m)
             .ftueCard(active: false)
+        }
+    }
+
+    @ViewBuilder
+    private var voiceStyleEditor: some View {
+        let placeholder = "A few lines on how your emails sound"
+        let currentText = model.setup?.style ?? ""
+        if isSnapshot {
+            Text(currentText.isEmpty ? placeholder : currentText)
+                .type(.note)
+                .lineSpacing(3)
+                .foregroundStyle(currentText.isEmpty ? ink.secondary : ink.primary)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .fixedSize(horizontal: false, vertical: true)
+                .boxField(multiline: true, minHeight: 84)
+        } else {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: styleBinding)
+                    .scrollContentBackground(.hidden)
+                    .font(ink.font(.note))
+                    .lineSpacing(3)
+                    .foregroundStyle(ink.primary)
+                    .focused($focus, equals: .style)
+                    .accessibilityLabel("How you write")
+                    .padding(.horizontal, -5)
+                if currentText.isEmpty {
+                    Text(placeholder)
+                        .type(.note)
+                        .foregroundStyle(ink.secondary)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .boxField(focused: focus == .style, multiline: true, minHeight: 84)
+            .contentShape(Rectangle())
+            .onTapGesture { focus = .style }
         }
     }
 
@@ -1062,7 +1101,7 @@ private struct FTUEVoiceStep: View {
         case "formal-polished":
             return "\(greeting)\n\nThank you for sharing the Friday launch deck. I will review the presentation this afternoon and provide my feedback prior to 2:00 pm."
         default:
-            return "\(greeting)\n\nSounds good — I'll look through the deck this afternoon and send notes before 2 pm."
+            return "\(greeting)\n\nSounds good, I'll look through the deck this afternoon and send notes before 2 pm."
         }
     }
 
@@ -1255,6 +1294,7 @@ private struct FTUEWorkspaceStep: View {
                 }
             }
             .padding(Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .ftueCard(active: false)
 
             // Inbox Layout Visual Wireframes
@@ -1277,6 +1317,7 @@ private struct FTUEWorkspaceStep: View {
                         preview: AnyView(todayStripWireframe(on: prefs.todayBesideMail))
                     ) { prefs.todayBesideMail.toggle() }
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
                 // Receipts & newsletters fold behavior
                 HStack(spacing: Space.m) {
@@ -1507,6 +1548,7 @@ private struct FTUEFocusStep: View {
                         subtitle: "Zero interruptions — check mail on your own schedule."
                     )
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
                 if permission != .allowed && prefs.notifications != .off {
                     HStack(spacing: Space.s) {
@@ -1598,6 +1640,7 @@ private struct FTUEFocusStep: View {
                         badge: prefs.remoteImages == .block ? "Blocked" : "Loaded"
                     ) { prefs.remoteImages = prefs.remoteImages == .load ? .block : .load }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             // Send Safety & Snooze Morning
@@ -1774,7 +1817,7 @@ private struct FTUEReadyStep: View {
                 Spacer(minLength: 0)
             }
             .padding(Space.m)
-            .ftueCard(active: voiceReady)
+            .ftueStatusBanner(positive: voiceReady)
 
             // 2-Column Readiness Checklist across all 6 configured pillars
             LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)], spacing: Space.m) {
@@ -1819,6 +1862,7 @@ private struct FTUEReadyStep: View {
 
                 summaryCard(
                     step: .focus,
+                    icon: "lock.shield",
                     title: "Privacy & Safety",
                     summary: "\(prefs.blockTrackers ? "Trackers blocked" : "Trackers allowed") · Undo send: \(prefs.undoSendSeconds == 0 ? "Off" : "\(prefs.undoSendSeconds)s").",
                     status: .ready
@@ -1830,7 +1874,7 @@ private struct FTUEReadyStep: View {
                 Image(systemName: "arrow.counterclockwise")
                     .icon(IconSize.inline, .semibold)
                     .foregroundStyle(ink.secondary)
-                Text("You can replay this setup anytime from Help → Restart First-Time Setup or the Command Bar (⌘K).")
+                Text("You can replay this setup anytime from Settings → General, Help → Restart First-Time Setup, or the Command Bar (⌘K).")
                     .type(.small)
                     .foregroundStyle(ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1850,13 +1894,13 @@ private struct FTUEReadyStep: View {
 
     private enum SummaryStatus { case ready, optional, attention }
 
-    private func summaryCard(step target: FTUEStep, title: String, summary: String, status: SummaryStatus) -> some View {
+    private func summaryCard(step target: FTUEStep, icon: String? = nil, title: String, summary: String, status: SummaryStatus) -> some View {
         Button {
             model.ftueGo(to: target)
         } label: {
             VStack(alignment: .leading, spacing: Space.s) {
                 HStack(spacing: Space.s) {
-                    Image(systemName: target.icon)
+                    Image(systemName: icon ?? target.icon)
                         .icon(IconSize.inline, .semibold)
                         .foregroundStyle(ink.accentText)
                     Text(title)
@@ -1888,6 +1932,7 @@ private struct FTUEReadyStep: View {
                     .type(.small)
                     .foregroundStyle(ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     Text("Edit")
                         .type(.tiny, .semibold)
@@ -2000,8 +2045,44 @@ private struct FTUECardSurface: ViewModifier {
     }
 }
 
+private struct FTUEStatusBannerSurface: ViewModifier {
+    var positive: Bool
+    @Environment(\.ink) private var ink
+
+    func body(content: Content) -> some View {
+        let radius: CGFloat = ink.style.squareShapes ? 0 : max(ink.radius.card, 8)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background {
+                if ink.style.cards == .ruled {
+                    shape.fill(ink.paper)
+                } else if positive {
+                    shape.fill(ink.green.opacity(ink.isDark ? 0.14 : 0.08))
+                } else {
+                    shape.fill(ink.wash.opacity(0.55))
+                }
+            }
+            .overlay {
+                if let outline = ink.style.outline {
+                    shape.strokeBorder(outline.colour, lineWidth: outline.width)
+                } else if positive {
+                    shape.strokeBorder(
+                        ink.green.opacity(ink.isDark ? 0.45 : 0.35),
+                        lineWidth: ink.increaseContrast ? Stroke.outline : ink.hairline
+                    )
+                } else {
+                    shape.strokeBorder(ink.rule, lineWidth: ink.increaseContrast ? Stroke.outline : ink.hairline)
+                }
+            }
+    }
+}
+
 private extension View {
     func ftueCard(active: Bool, compact: Bool = false) -> some View {
         modifier(FTUECardSurface(active: active, compact: compact))
+    }
+
+    func ftueStatusBanner(positive: Bool) -> some View {
+        modifier(FTUEStatusBannerSurface(positive: positive))
     }
 }
