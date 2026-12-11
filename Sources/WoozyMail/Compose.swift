@@ -510,7 +510,9 @@ struct ComposeView: View {
     var gutter: CGFloat = Edge.gutter
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: Focus?
+    @State private var hoveredSuggestion: String?
 
     private enum Focus: Hashable { case to, cc, bcc, subject, body, line }
 
@@ -637,14 +639,19 @@ struct ComposeView: View {
                 }
                 if compose.showsCc {
                     row("Cc") { field("Cc", prompt: "Name or address", text: $compose.cc, focus: .cc) { if !compose.pickFirst(for: .cc) { focus = compose.showsBcc ? .bcc : .subject } } }
+                        .transition(Moves.view(reduce: reduceMotion))
                     suggestions(.cc)
                 }
                 if compose.showsBcc {
                     row("Bcc") { field("Bcc", prompt: "Nobody else sees these", text: $compose.bcc, focus: .bcc) { if !compose.pickFirst(for: .bcc) { focus = .subject } } }
+                        .transition(Moves.view(reduce: reduceMotion))
                     suggestions(.bcc)
                 }
                 row("Subject") { field("Subject", prompt: "What it is about", text: $compose.subject, focus: .subject) { focus = .line } }
             }
+            .animation(Moves.snappy(reduce: reduceMotion), value: compose.showsCc)
+            .animation(Moves.snappy(reduce: reduceMotion), value: compose.showsBcc)
+            .animation(Moves.snappy(reduce: reduceMotion), value: compose.suggesting)
 
             // The same sentence as the reply's: optional, and it only ever fills the box below.
             DraftSentence(label: "Say what the email should say", line: $compose.line, placeholder: "what you want to say",
@@ -671,14 +678,19 @@ struct ComposeView: View {
                 .onChange(of: compose.body) { _, text in model.checkComposeSnippetExpansion(text) }
 
             if !compose.files.isEmpty {
-                FileList(files: compose.files) { compose.removeFile($0) }.padding(.top, Space.m)
+                FileList(files: compose.files) { compose.removeFile($0) }
+                    .padding(.top, Space.m)
+                    .transition(Moves.view(reduce: reduceMotion))
             }
             if let error = compose.error {
-                Text(error).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true).padding(.top, Space.m)
+                Text(error).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Space.m)
+                    .transition(Moves.view(reduce: reduceMotion))
             }
             if compose.missingAttachment {
                 MissingAttachmentLine(attach: { FilePanels.pickFiles { compose.addFiles($0) } }, sendAnyway: { Task { await compose.sendAnyway() } })
                     .padding(.top, Space.m)
+                    .transition(Moves.view(reduce: reduceMotion))
             }
 
             SendRow(title: compose.gettingFiles ? "Getting files…" : (compose.sending ? Verb.sending : Verb.send), busy: compose.sending,
@@ -695,6 +707,9 @@ struct ComposeView: View {
             }
             .padding(.top, Space.m)
         }
+        .animation(Moves.snappy(reduce: reduceMotion), value: compose.files.count)
+        .animation(Moves.snappy(reduce: reduceMotion), value: compose.error != nil)
+        .animation(Moves.snappy(reduce: reduceMotion), value: compose.missingAttachment)
         .frame(maxWidth: ReadingPane.column, alignment: .leading)
         .padding(.horizontal, gutter)
         .padding(.top, Space.l)
@@ -735,6 +750,8 @@ struct ComposeView: View {
         if !found.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(found.enumerated()), id: \.offset) { index, contact in
+                    let isHovered = hoveredSuggestion == contact.email
+                    let highlighted = isHovered || (hoveredSuggestion == nil && index == 0)
                     Button { compose.pick(contact, for: which) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                             Text(contact.displayName).type(.body).foregroundStyle(ink.primary).lineLimit(1)
@@ -744,15 +761,18 @@ struct ComposeView: View {
                         }
                         .padding(.horizontal, Edge.word)
                         .frame(minHeight: Height.regular)
-                        .background(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous).fill(index == 0 ? ink.wash : .clear))
+                        .background(RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous).fill(highlighted ? ink.wash : .clear))
                         .contentShape(Rectangle())
+                        .animation(Moves.hover, value: highlighted)
                     }
                     .buttonStyle(RowPressStyle())
+                    .onHover { over in hoveredSuggestion = over ? contact.email : (hoveredSuggestion == contact.email ? nil : hoveredSuggestion) }
                     .accessibilityLabel("Add \(contact.displayName), \(contact.email)")
                 }
             }
             // The names on the field's text edge; the highlight hangs past it like a word's.
             .padding(.leading, Self.labelWidth + Space.m - Edge.word)
+            .transition(Moves.view(reduce: reduceMotion))
         }
     }
 }

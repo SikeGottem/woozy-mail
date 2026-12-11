@@ -18,7 +18,7 @@ private func makeModel() -> (AppModel, SpyService, SampleMailService) {
 
 @MainActor
 private func waitFor(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<400 {
+    for _ in 0..<700 {
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(5))
     }
@@ -31,7 +31,7 @@ private let nadia = "\(SampleMailService.freelance.id)/nadia"
 @Suite struct MoreFlow {
     @Test func aRefreshThatRunsPastItsTimeoutSaysSoAndALateOneClearsIt() async {
         let (model, spy, _) = makeModel()
-        spy.refreshDelay = .milliseconds(900)
+        spy.refreshDelay = .seconds(2)
         model.refreshTimeout = .milliseconds(40)
         await model.refresh()
         #expect(model.refreshTimedOut, "the banner says it couldn't check for mail")

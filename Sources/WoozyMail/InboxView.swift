@@ -432,9 +432,10 @@ private struct ListFooterView: View {
     }
 
     private func footerLine(_ words: (lead: String, checked: String?, late: Bool)) -> some View {
-        var line = Text(words.lead)
-        if words.late, let checked = words.checked {
-            line = line + Text(words.lead.isEmpty ? checked : ", \(checked)").foregroundStyle(ink.amber)
+        let line: Text = if words.late, let checked = words.checked {
+            Text("\(Text(words.lead))\(Text(words.lead.isEmpty ? checked : ", \(checked)").foregroundStyle(ink.amber))")
+        } else {
+            Text(words.lead)
         }
         return line
             .type(.note)
@@ -851,20 +852,23 @@ struct InboxRowView: View {
         var text = Text("")
         if let snooze {
             // Semibold, not accent: accent is only for what can be clicked.
-            text = text + Text(snooze.woke ? "Back from snooze. " : "Wakes \(SnoozeTimes.words(snooze.until, now: now)). ")
+            let prefix = Text(snooze.woke ? "Back from snooze. " : "Wakes \(SnoozeTimes.words(snooze.until, now: now)). ")
                 .fontWeight(.semibold)
+            text = Text("\(text)\(prefix)")
         }
         if style == .noReply, let followUp = row.followUp {
             // What he wrote about, not the old ask he has already answered.
-            return text + Text(FollowingUp.lead(followUp, now: now)).fontWeight(.semibold) + Text(row.thread.subject)
+            let lead = Text(FollowingUp.lead(followUp, now: now)).fontWeight(.semibold)
+            return Text("\(text)\(lead)\(Text(row.thread.subject))")
         }
         if state.isSentFilter || row.thread.messages.allSatisfy(\.isFromMe) {
-            return text + Text("You wrote. ") + Text(row.thread.subject)
+            return Text("\(text)You wrote. \(row.thread.subject)")
         }
         if let label = dueLabel {
-            text = text + Text("Due \(label.short). ").foregroundStyle(ink.tone(label.tone)).fontWeight(label.tone == .plain ? .regular : .semibold)
+            let due = Text("Due \(label.short). ").foregroundStyle(ink.tone(label.tone)).fontWeight(label.tone == .plain ? .regular : .semibold)
+            text = Text("\(text)\(due)")
         }
-        return text + Text(title)
+        return Text("\(text)\(Text(title))")
     }
 
     private func spoken(now: Date, timeText: String, snooze: Snooze?, scheduled: ScheduledEmail?, dueLabel: DeadlineLabel?) -> String {

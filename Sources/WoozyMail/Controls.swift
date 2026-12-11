@@ -674,7 +674,7 @@ struct Dropdown<Items: View>: View {
     var body: some View {
         let face = HStack(spacing: Space.s) {
             if let dot { Dot(color: dot) }
-            (Text(title).foregroundStyle(ink.primary) + Text(tail ?? "").foregroundStyle(ink.secondary))
+            Text("\(Text(title).foregroundStyle(ink.primary))\(Text(tail ?? "").foregroundStyle(ink.secondary))")
                 .type(.body).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.up.chevron.down").icon(IconSize.inline).foregroundStyle(ink.secondary).accessibilityHidden(true)

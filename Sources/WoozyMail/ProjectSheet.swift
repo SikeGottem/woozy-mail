@@ -21,6 +21,7 @@ struct ProjectSheet: View {
     var close: () -> Void
 
     @Environment(\.ink) private var ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: Field?
     @State private var name = ""
     @State private var goal = ""
@@ -47,22 +48,24 @@ struct ProjectSheet: View {
     private var shownIcon: String? { isNew ? (iconPicked ? icon : (icon ?? ProjectGlyphs.suggestion(forName: name))) : (project?.icon ?? icon) }
 
     var body: some View {
-        // A scroll view in the window; laid out flat in a still, which can't draw one.
-        SheetScroll {
+        // Hugs its natural height instead of inflating to 640pt; scrolls only when AI steps overflow.
+        AdaptiveCardBody(maxHeight: 640, inset: 0) {
             VStack(alignment: .leading, spacing: Space.l) {
                 header
                 look
                 if let project { statusRow(project) }
                 if isNew, model.canPlan { planBlock }
-                if isNew, !model.proposedSteps.isEmpty { stepsBlock }
+                if isNew, !model.proposedSteps.isEmpty {
+                    stepsBlock
+                        .transition(Moves.view(reduce: reduceMotion))
+                }
                 footer
             }
             .padding(.horizontal, Edge.gutter)
             .padding(.vertical, Space.xl)
+            .animation(Moves.snappy(reduce: reduceMotion), value: model.proposedSteps.count)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(width: 480)
-        .frame(maxHeight: 640)
+        .frame(width: 480, alignment: .top)
         .background(ink.paper)
         .inked()
         .onAppear(perform: start)

@@ -54,9 +54,12 @@ struct AccountServices {
     /// The real thing, for the window in the running app.
     @MainActor
     static func live(home: URL, app: AppModel) -> AccountServices {
-        AccountServices(
-            listAccounts: { [weak app] in
-                let current = await MainActor.run { app?.accounts ?? [] }
+        let currentAccounts: @Sendable () async -> [MailAccount] = { @MainActor [weak app] in
+            app?.accounts ?? []
+        }
+        return AccountServices(
+            listAccounts: {
+                let current = await currentAccounts()
                 return await MailAccounts.listed(home: home, whenGogFails: current)
             },
             tokens: KeychainTokenStore(), gmail: GmailSignIn(),

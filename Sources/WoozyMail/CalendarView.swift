@@ -2070,7 +2070,7 @@ struct EventFormCard: View {
             } else {
                 HStack(spacing: Space.s) {
                     Dot(color: colour)
-                    (Text(name).foregroundStyle(ink.primary) + Text(tail).foregroundStyle(ink.secondary))
+                    Text("\(Text(name).foregroundStyle(ink.primary))\(Text(tail).foregroundStyle(ink.secondary))")
                         .type(.body).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(minHeight: Height.compact)

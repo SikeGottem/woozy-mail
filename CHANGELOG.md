@@ -1,6 +1,11 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.8.6
+
+- **Tighter Project sheets & smoother Compose/Reading motion.** Fixed the New/Edit Project sheet so it hugs its real height instead of stretching into blank whitespace; added smooth hover highlights and spring choreography to Compose recipient suggestions, Cc/Bcc rows, attachments, and folded email thread expansion; and updated email switching to respect Reduce Motion.
+- **Cleaner macOS 26 & Swift 6 builds.** Cleared deprecated `Text` concatenation and concurrency capture warnings across Inbox, Calendar, Controls, and Accounts, and stabilized refresh timeout test timing under parallel load.
+
 ## 0.8.5
 
 - **App-wide Swift 6.3 release-build hardening.** Replaced all remaining `withTaskGroup` tuple returns across Gmail, Outlook, Projects, and Mail sync with concrete `Sendable` structs so every concurrent fetch is immune to the Swift 6.3 `-O` optimizer bug.

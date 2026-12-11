@@ -53,7 +53,7 @@ struct ReadingPane: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .animation(.easeOut(duration: 0.12), value: model.openRow?.id)
+        .animation(Moves.snappy(reduce: reduceMotion), value: model.openRow?.id)
         .overlay(alignment: .bottomLeading) { LinkStatusLine() }
         .overlay { LinkWarningCard() }
         .onChange(of: model.openRow?.id) { _, _ in LinkStatus.shared.reset() }
@@ -656,6 +656,7 @@ struct MessagesView: View {
     var ruled = false
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -676,10 +677,16 @@ struct MessagesView: View {
                         .padding(.bottom, Space.s)
                 }
                 ForEach(lines, id: \.message.id) { line in
-                    if line.folded { foldedLine(line.message) } else { whole(line.message) }
+                    if line.folded {
+                        foldedLine(line.message)
+                    } else {
+                        whole(line.message)
+                            .transition(Moves.view(reduce: reduceMotion))
+                    }
                 }
             }
         }
+        .animation(Moves.snappy(reduce: reduceMotion), value: model.unfoldedMessages)
     }
 
     /// One folded message: who, its first sentence and when, in quiet ink. A click opens it.
