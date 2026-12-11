@@ -85,17 +85,18 @@ struct MailByHandProviderTests {
                 let current = lock.withLock { attempt += 1; return attempt }
                 if let out = arguments.first(where: { $0.hasPrefix("--out=") }) {
                     let path = String(out.dropFirst("--out=".count))
+                    let outURL = URL(fileURLWithPath: path)
                     if current == 1 {
                         // Simulate gog writing truncated data before exiting non-zero.
-                        FileManager.default.createFile(atPath: path, contents: Data("partial".utf8))
+                        try Data("partial".utf8).write(to: outURL)
                         return fail("connection reset")
                     }
                     if current == 2 {
                         // Simulate gog writing partial data before timing out.
-                        FileManager.default.createFile(atPath: path, contents: Data("half".utf8))
+                        try Data("half".utf8).write(to: outURL)
                         throw CommandTimedOut(tool: "gog", seconds: 90)
                     }
-                    FileManager.default.createFile(atPath: path, contents: Data("complete-pdf".utf8))
+                    try Data("complete-pdf".utf8).write(to: outURL)
                 }
                 return ok("{}")
             }

@@ -254,11 +254,11 @@ struct RateLimitTests {
         #expect(counter.maxObserved <= 2)
 
         // Cancelling a waiter does not leak permits.
-        let blocker1 = Task { try await gate.withPermit { try await Task.sleep(nanoseconds: 100_000_000) } }
-        let blocker2 = Task { try await gate.withPermit { try await Task.sleep(nanoseconds: 100_000_000) } }
-        try await Task.sleep(nanoseconds: 15_000_000)
+        let blocker1 = Task { try await gate.withPermit { try await Task.sleep(nanoseconds: 400_000_000) } }
+        let blocker2 = Task { try await gate.withPermit { try await Task.sleep(nanoseconds: 400_000_000) } }
+        try await Task.sleep(nanoseconds: 30_000_000)
         let waiter = Task { try await gate.withPermit { 42 } }
-        try await Task.sleep(nanoseconds: 15_000_000)
+        try await Task.sleep(nanoseconds: 30_000_000)
         waiter.cancel()
         await #expect(throws: CancellationError.self) { _ = try await waiter.value }
         _ = try? await blocker1.value

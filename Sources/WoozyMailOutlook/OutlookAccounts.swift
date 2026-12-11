@@ -1,5 +1,8 @@
 // Reads and writes the "outlook" part of accounts.json in the Woozy Mail home: the app's client id, tenant and Outlook mailboxes.
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 import WoozyMailCore
 
 /// The "outlook" object in accounts.json:
@@ -97,7 +100,11 @@ public enum OutlookAccounts {
         root["outlook"] = outlook
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        #if os(Windows)
+        try writeAtomicallyWindows(data, to: url)
+        #else
         try data.write(to: url, options: .atomic)
+        #endif
     }
 
     // MARK: Changes made from the Mail Accounts window and --outlook-signin
@@ -193,4 +200,70 @@ public enum OutlookAccounts {
         }
         return root
     }
+
+    #if os(Windows)
+    /// Writes to a sibling temporary file and atomically replaces `destination` via `MoveFileExW`, retrying briefly on
+    /// `ERROR_SHARING_VIOLATION` / `ERROR_ACCESS_DENIED` (e.g. transient Defender scans) without leaving `.dat.nosync*` files.
+    private static func writeAtomicallyWindows(_ data: Data, to destination: URL) throws {
+        let temp = destination.deletingLastPathComponent().appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
+        let tempW: [WCHAR] = Array(nativePath(of: temp).replacingOccurrences(of: "/", with: "\\").utf16) + [0]
+        let destW: [WCHAR] = Array(nativePath(of: destination).replacingOccurrences(of: "/", with: "\\").utf16) + [0]
+
+        let created: HANDLE? = tempW.withUnsafeBufferPointer { ptr in
+            CreateFileW(
+                ptr.baseAddress,
+                DWORD(GENERIC_WRITE),
+                0,
+                nil,
+                DWORD(CREATE_NEW),
+                DWORD(FILE_ATTRIBUTE_NORMAL),
+                nil
+            )
+        }
+        guard let handle = created, handle != INVALID_HANDLE_VALUE else {
+            throw MailError("Couldn't write \(destination.lastPathComponent) (Win32 error \(GetLastError())).")
+        }
+
+        var writeOK = true
+        if !data.isEmpty {
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { writeOK = false; return }
+                var offset = 0
+                while offset < raw.count {
+                    let chunk = min(raw.count - offset, 64 * 1024)
+                    var written: DWORD = 0
+                    let ok = WriteFile(handle, base.advanced(by: offset), DWORD(chunk), &written, nil)
+                    if !ok || written == 0 { writeOK = false; return }
+                    offset += Int(written)
+                }
+            }
+        }
+        if writeOK { _ = FlushFileBuffers(handle) }
+        CloseHandle(handle)
+
+        guard writeOK else {
+            tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
+            throw MailError("Couldn't write \(destination.lastPathComponent).")
+        }
+
+        let moveFlags = DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        var lastError: DWORD = 0
+        for attempt in 0..<6 {
+            let moved: Bool = tempW.withUnsafeBufferPointer { src in
+                destW.withUnsafeBufferPointer { dst in
+                    MoveFileExW(src.baseAddress, dst.baseAddress, moveFlags)
+                }
+            }
+            if moved { return }
+            lastError = GetLastError()
+            if (lastError == DWORD(ERROR_SHARING_VIOLATION) || lastError == DWORD(ERROR_ACCESS_DENIED)) && attempt < 5 {
+                Thread.sleep(forTimeInterval: 0.025 * Double(attempt + 1))
+                continue
+            }
+            break
+        }
+        tempW.withUnsafeBufferPointer { _ = DeleteFileW($0.baseAddress) }
+        throw MailError("Couldn't save \(destination.lastPathComponent) (Win32 error \(lastError)).")
+    }
+    #endif
 }

@@ -136,6 +136,18 @@ final class SQLiteConnection {
         guard FileManager.default.fileExists(atPath: nativePath) else { throw TodoError.unavailable }
         let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX
         let identity = Self.fileIdentity(for: nativePath)
+        // A WAL database whose last connection has already removed -wal and -shm has all committed data in the main file.
+        // Opening with immutable=1 avoids both SQLITE_CANTOPEN (older SQLite) and creating a stray -shm file beside the
+        // database during a read-only open (SQLite 3.49+ on Windows), while rollback-journal databases and live WAL writers
+        // still take the normal locking path.
+        if readOnly,
+           Self.walIsMissingOrEmpty(url),
+           !FileManager.default.fileExists(atPath: nativePath + "-shm"),
+           Self.isWALHeader(nativePath) {
+            let uri = "\(url.absoluteString)?mode=ro&immutable=1"
+            try open(uri, flags: flags | SQLITE_OPEN_URI, readOnly: readOnly, identity: identity, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
+            return
+        }
         do {
             try open(nativePath, flags: flags, readOnly: readOnly, identity: identity, busyTimeoutMilliseconds: busyTimeoutMilliseconds)
         } catch {
@@ -214,6 +226,15 @@ final class SQLiteConnection {
         let walPath = TodoPlatformPaths.nativePath(for: url) + "-wal"
         let size = TodoPlatformPaths.fileSize(atPath: walPath) ?? 0
         return size == 0
+    }
+
+    /// Reads the 20-byte SQLite header prefix to detect WAL format (bytes 18 and 19 both equal to 2 per SQLite file format spec).
+    private static func isWALHeader(_ path: String) -> Bool {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? fh.close() }
+        guard let header = try? fh.read(upToCount: 20), header.count >= 20 else { return false }
+        let magic = Data("SQLite format 3\0".utf8)
+        return header.prefix(16) == magic && header[18] == 2 && header[19] == 2
     }
 
     deinit {
