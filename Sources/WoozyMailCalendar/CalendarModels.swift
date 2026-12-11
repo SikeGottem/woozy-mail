@@ -154,6 +154,8 @@ public protocol CalendarSource: Sendable {
     func calendars() async throws -> [CalendarInfo]
     /// Every event that overlaps [from, to) in the given calendars, sorted by start then title. Cancelled events are left out.
     func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent]
+    /// Same as `events(in:from:to:)`, plus which calendars succeeded vs failed so partial failures never blank cached events.
+    func fetchEvents(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> CalendarEventsBatch
     func create(_ draft: EventDraft, in calendar: CalendarInfo) async throws -> CalendarEvent
     /// Changes title, time, place and notes. For an occurrence of a repeating event, only that occurrence changes.
     func update(_ event: CalendarEvent, to draft: EventDraft) async throws -> CalendarEvent
@@ -173,7 +175,30 @@ public protocol CalendarSource: Sendable {
     func delete(_ event: CalendarEvent, scope: SeriesScope) async throws
 }
 
+/// Result of reading events across several calendars: distinguishes calendars that genuinely returned zero events from
+/// calendars whose fetch failed, so callers can keep cached events for failed calendars instead of blanking them.
+public struct CalendarEventsBatch: Sendable {
+    public var events: [CalendarEvent]
+    public var succeededCalendarIDs: Set<String>
+    public var failedCalendarIDs: Set<String>
+    public var firstError: String?
+
+    public init(events: [CalendarEvent], succeededCalendarIDs: Set<String>, failedCalendarIDs: Set<String> = [], firstError: String? = nil) {
+        self.events = events
+        self.succeededCalendarIDs = succeededCalendarIDs
+        self.failedCalendarIDs = failedCalendarIDs
+        self.firstError = firstError
+    }
+}
+
 public extension CalendarSource {
+    /// Reads events and reports which calendars succeeded vs failed. Sources that don't override this treat all requested
+    /// calendars as succeeded when `events(in:from:to:)` returns.
+    func fetchEvents(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> CalendarEventsBatch {
+        let found = try await events(in: calendars, from: from, to: to)
+        return CalendarEventsBatch(events: found, succeededCalendarIDs: Set(calendars.map(\.id)))
+    }
+
     /// A source with no way to answer (test stand-ins) says so.
     func respond(_ event: CalendarEvent, answer: InviteAnswer, wholeSeries: Bool) async throws {
         throw MailError("This calendar can't take an answer from Woozy Mail.")

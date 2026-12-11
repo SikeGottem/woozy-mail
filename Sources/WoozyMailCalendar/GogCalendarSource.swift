@@ -49,8 +49,12 @@ public struct GogCalendarSource: CalendarSource {
     }
 
     public func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent] {
+        try await fetchEvents(in: calendars, from: from, to: to).events
+    }
+
+    public func fetchEvents(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> CalendarEventsBatch {
         let account = try account()
-        guard !calendars.isEmpty else { return [] }
+        guard !calendars.isEmpty else { return CalendarEventsBatch(events: [], succeededCalendarIDs: []) }
         var perCalendar: [[CalendarEvent]?] = Array(repeating: nil, count: calendars.count)
         var failures: [(index: Int, calendar: CalendarInfo, error: Error)] = []
         await withTaskGroup(of: (Int, Result<[CalendarEvent], Error>).self) { group in
@@ -73,13 +77,46 @@ public struct GogCalendarSource: CalendarSource {
             }
         }
         try Task.checkCancellation()
+
+        // Retry any failed calendars once serially after a short pause so transient rate limits or OAuth refresh races self-heal.
+        if !failures.isEmpty {
+            let toRetry = failures.sorted(by: { $0.index < $1.index })
+            failures = []
+            try? await Task.sleep(for: .milliseconds(250))
+            try Task.checkCancellation()
+            for item in toRetry {
+                do {
+                    perCalendar[item.index] = try await self.events(in: item.calendar, account: account, from: from, to: to)
+                } catch {
+                    if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                    failures.append((item.index, item.calendar, error))
+                }
+            }
+        }
+
+        try Task.checkCancellation()
         if perCalendar.allSatisfy({ $0 == nil }), let firstError = failures.min(by: { $0.index < $1.index })?.error {
             throw firstError
         }
-        for failure in failures.sorted(by: { $0.index < $1.index }) {
+        var succeededIDs = Set<String>()
+        var failedIDs = Set<String>()
+        for (index, calendar) in calendars.enumerated() {
+            if perCalendar[index] != nil {
+                succeededIDs.insert(calendar.id)
+            } else {
+                failedIDs.insert(calendar.id)
+            }
+        }
+        let sortedFailures = failures.sorted(by: { $0.index < $1.index })
+        for failure in sortedFailures {
             Log.failure("calendar", "partial calendar refresh skipped \"\(failure.calendar.title)\"", failure.error)
         }
-        return perCalendar.compactMap { $0 }.flatMap { $0 }.sorted(by: Self.inOrder)
+        return CalendarEventsBatch(
+            events: perCalendar.compactMap { $0 }.flatMap { $0 }.sorted(by: Self.inOrder),
+            succeededCalendarIDs: succeededIDs,
+            failedCalendarIDs: failedIDs,
+            firstError: sortedFailures.first?.error.localizedDescription
+        )
     }
 
     public func create(_ draft: EventDraft, in calendar: CalendarInfo) async throws -> CalendarEvent {
@@ -171,7 +208,17 @@ public struct GogCalendarSource: CalendarSource {
                 try await self.run(arguments, failure: "Couldn't read the events on \"\(calendar.title)\"")
             }
             guard let object = Self.jsonObject(result.stdout) else { throw MailError("The events on \"\(calendar.title)\" couldn't be read.") }
-            let list = object["events"] as? [[String: Any]] ?? []
+            if let errorField = object["error"] {
+                throw MailError("Couldn't read the events on \"\(calendar.title)\": \(errorField)")
+            }
+            let list: [[String: Any]]
+            if let raw = object["events"] as? [[String: Any]] {
+                list = raw
+            } else if object["events"] is NSNull {
+                list = []
+            } else {
+                throw MailError("The events on \"\(calendar.title)\" had an unexpected reply.")
+            }
             found += list.compactMap { Self.parseEvent($0, calendar: calendar.id, account: self.accountEmail) }
             token = Self.nextToken(object)
             if token == nil { break }

@@ -160,4 +160,40 @@ struct AccountsCalendarSourceTests {
         #expect(runner.tracker.peak >= 2, "expected concurrent execution up to the limit")
         #expect(events.count == 12)
     }
+
+    @Test func partialFailureRetriesOnceAndReportsFailedCalendarIDsWithoutSilentlyAcceptingMalformedJSON() async throws {
+        final class FlakyRunner: CommandRunning, @unchecked Sendable {
+            private let lock = NSLock()
+            private var attempts: [String: Int] = [:]
+
+            func run(_ executable: String, _ arguments: [String], stdin: String?, environment: [String: String]?, timeout: TimeInterval) async throws -> ShellResult {
+                let calID = arguments.last ?? ""
+                let count = lock.withLock {
+                    let next = (attempts[calID] ?? 0) + 1
+                    attempts[calID] = next
+                    return next
+                }
+                if calID == "transient" && count == 1 {
+                    return ShellResult(status: 1, stdout: "", stderr: "rate limit 429")
+                }
+                if calID == "malformed" {
+                    // Valid JSON, exit 0, but missing "events" key -> must be treated as failure, not 0 events.
+                    return ShellResult(status: 0, stdout: #"{"ok":true}"#, stderr: "")
+                }
+                let json = #"{"events":[{"id":"e_\#(calID)","summary":"Ev \#(calID)","start":{"dateTime":"2027-01-15T08:00:00Z"},"end":{"dateTime":"2027-01-15T09:00:00Z"}}]}"#
+                return ShellResult(status: 0, stdout: json, stderr: "")
+            }
+        }
+
+        let source = AccountsCalendarSource(accounts: ["a@example.com"], runner: FlakyRunner(), gogPath: "/fake/gog", maxConcurrentFetches: 4)
+        let cals = [
+            CalendarInfo(id: "ok", accountEmail: "a@example.com", title: "OK", isPrimary: true),
+            CalendarInfo(id: "transient", accountEmail: "a@example.com", title: "Transient"),
+            CalendarInfo(id: "malformed", accountEmail: "a@example.com", title: "Malformed"),
+        ]
+        let batch = try await source.fetchEvents(in: cals, from: from, to: from.addingTimeInterval(86_400))
+        #expect(batch.succeededCalendarIDs == ["ok", "transient"])
+        #expect(batch.failedCalendarIDs == ["malformed"])
+        #expect(batch.events.map(\.calendarID).sorted() == ["ok", "transient"])
+    }
 }

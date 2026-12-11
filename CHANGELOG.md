@@ -1,6 +1,10 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.8.3
+
+- **Never blank out calendars on partial sync hiccups.** When a calendar or account hits a transient error during refresh, Woozy Mail now retries failed calendars once automatically, preserves previously loaded/cached events for any calendar that still couldn't be read (instead of wiping them out or overwriting `calendar.json`), logs account-level calendar failures, rejects malformed replies instead of treating them as zero events, and cancels superseded `gog` fetches cleanly when a new refresh starts.
+
 ## 0.8.2
 
 - **Tighter calendar event cards & forms.** Fixed an issue where event popovers stretched vertically to fill the window height instead of hugging their content; scrolling now only activates when a form actually exceeds the window height.

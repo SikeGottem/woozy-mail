@@ -1206,16 +1206,20 @@ final class CalendarModel {
             if !periodIsLoaded {
                 let nearFrom = calendar.date(byAdding: .day, value: -7, to: base) ?? base
                 let nearTo = calendar.date(byAdding: .day, value: 8, to: last) ?? last
-                let near = try await source.events(in: shown, from: nearFrom, to: nearTo)
+                let near = try await source.fetchEvents(in: shown, from: nearFrom, to: nearTo)
                 guard !Task.isCancelled, generation == refreshGeneration else { return }
-                take(shown, near, from: nearFrom, to: nearTo, persist: false, mergeWithExisting: true)
+                take(shown, near.events, from: nearFrom, to: nearTo, persist: false, mergeWithExisting: true, failedCalendarIDs: near.failedCalendarIDs)
             }
-            let fetched = try await source.events(in: shown, from: from, to: to)
+            let fetched = try await source.fetchEvents(in: shown, from: from, to: to)
             guard !Task.isCancelled, generation == refreshGeneration else { return }
-            take(shown, fetched, from: from, to: to, persist: true, mergeWithExisting: false)
+            take(shown, fetched.events, from: from, to: to, persist: true, mergeWithExisting: false, failedCalendarIDs: fetched.failedCalendarIDs)
             status = .idle
-            retried = false
-            retryTask?.cancel()
+            if fetched.failedCalendarIDs.isEmpty {
+                retried = false
+                retryTask?.cancel()
+            } else {
+                retryOnce()
+            }
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), generation == refreshGeneration else { return }
             status = .failed(error.localizedDescription)
@@ -1231,24 +1235,30 @@ final class CalendarModel {
     }
 
     /// Draws what a fetch brought: the calendars, and the events with the writes still in their Undo time laid over them.
+    /// Calendars in `failedCalendarIDs` keep their previously loaded events instead of being blanked out by a partial failure.
     private func take(_ shown: [CalendarInfo], _ fetched: [CalendarEvent], from: Date, to: Date,
-                      persist: Bool = true, mergeWithExisting: Bool = false) {
+                      persist: Bool = true, mergeWithExisting: Bool = false, failedCalendarIDs: Set<String> = []) {
         let currentNow = now
         gone = gone.filter { currentNow.timeIntervalSince($0.value) <= Self.goneFor }
         calendars = shown.sorted { $0.isPrimary != $1.isPrimary ? $0.isPrimary : $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         // A delete still waiting out its Undo time stays gone; a move or change still in its Undo time keeps its new times.
         // A new event still on its way to Google stays drawn.
         let fresh = fetched.filter { pendingDeletes[$0.id] == nil && !isGone($0.id) && !isHeldBySeriesDelete($0) }.map { pendingWrites[$0.id] ?? $0 }
+        let freshIDs = Set(fresh.map(\.id))
+        let preservedFromFailed = failedCalendarIDs.isEmpty ? [] : events.filter {
+            failedCalendarIDs.contains($0.calendarID) && beingMade[$0.id] == nil && !freshIDs.contains($0.id)
+                && pendingDeletes[$0.id] == nil && !isGone($0.id) && !isHeldBySeriesDelete($0)
+        }.map { pendingWrites[$0.id] ?? $0 }
+        let preservedIDs = freshIDs.union(preservedFromFailed.map(\.id))
         let combined: [CalendarEvent]
         if mergeWithExisting {
-            let freshIDs = Set(fresh.map(\.id))
             let outer = events.filter {
-                beingMade[$0.id] == nil && !freshIDs.contains($0.id) && ($0.end <= from || $0.start >= to)
+                beingMade[$0.id] == nil && !preservedIDs.contains($0.id) && ($0.end <= from || $0.start >= to)
                     && pendingDeletes[$0.id] == nil && !isGone($0.id) && !isHeldBySeriesDelete($0)
             }
-            combined = outer + fresh + beingMade.values
+            combined = outer + preservedFromFailed + fresh + beingMade.values
         } else {
-            combined = fresh + beingMade.values
+            combined = preservedFromFailed + fresh + beingMade.values
         }
         loaded = (from, to)
         events = combined

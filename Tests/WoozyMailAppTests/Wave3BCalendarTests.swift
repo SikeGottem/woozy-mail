@@ -384,4 +384,50 @@ private final class GatedWriteSource: CalendarSource, @unchecked Sendable {
         relaunched.start()
         #expect(relaunched.calendars.isEmpty && relaunched.events.isEmpty)
     }
+
+    @Test func partialRefreshFailurePreservesCachedEventsForFailedCalendars() async {
+        final class PartialSource: CalendarSource, @unchecked Sendable {
+            private let lock = NSLock()
+            var failFamily = false
+            let cals = [
+                CalendarInfo(id: "work", accountEmail: "a@example.com", title: "Work", isPrimary: true, isSelected: true),
+                CalendarInfo(id: "family", accountEmail: "b@example.com", title: "Family", isPrimary: false, isSelected: true),
+            ]
+            func calendars() async throws -> [CalendarInfo] { cals }
+            func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent] {
+                try await fetchEvents(in: calendars, from: from, to: to).events
+            }
+            func fetchEvents(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> CalendarEventsBatch {
+                let fail = lock.withLock { failFamily }
+                let workEv = CalendarEvent(id: "work/1", eventID: "1", calendarID: "work", accountEmail: "a@example.com",
+                                           title: "Standup", start: snapshotNow, end: snapshotNow.addingTimeInterval(1800), isAllDay: false)
+                let famEv = CalendarEvent(id: "family/1", eventID: "1", calendarID: "family", accountEmail: "b@example.com",
+                                          title: "Dinner", start: snapshotNow.addingTimeInterval(3600), end: snapshotNow.addingTimeInterval(7200), isAllDay: false)
+                if fail {
+                    return CalendarEventsBatch(events: [workEv], succeededCalendarIDs: ["work"], failedCalendarIDs: ["family"], firstError: "temporary failure")
+                }
+                return CalendarEventsBatch(events: [workEv, famEv], succeededCalendarIDs: ["work", "family"])
+            }
+            func create(_ draft: EventDraft, in calendar: CalendarInfo) async throws -> CalendarEvent { fatalError() }
+            func update(_ event: CalendarEvent, to draft: EventDraft) async throws -> CalendarEvent { fatalError() }
+            func delete(_ event: CalendarEvent) async throws {}
+        }
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("partial-cal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let src = PartialSource()
+        let model = CalendarModel(source: src, cache: CalendarCacheFile(url: file), clock: { snapshotNow })
+        model.retryDelay = .seconds(60)
+        await model.refresh()
+        await model.flushPending()
+        #expect(Set(model.events.map(\.id)) == ["work/1", "family/1"])
+
+        // Now Family fails on refresh: Work updates, Family's cached event stays intact in memory and on disk.
+        src.failFamily = true
+        await model.refresh()
+        await model.flushPending()
+        #expect(Set(model.events.map(\.id)) == ["work/1", "family/1"], "failed calendar must never wipe its previously loaded events")
+        let cached = CalendarCacheFile(url: file).load()
+        #expect(Set(cached?.events.map(\.id) ?? []) == ["work/1", "family/1"], "calendar.json must keep failed calendar events")
+    }
 }

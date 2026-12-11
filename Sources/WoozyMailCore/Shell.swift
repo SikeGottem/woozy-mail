@@ -66,8 +66,12 @@ public struct ProcessRunner: CommandRunning {
             maxOutputBytes: maxOutputBytes,
             onOutput: nil
         )
-        return try await withCheckedThrowingContinuation { continuation in
-            session.start(continuation: continuation)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                session.start(continuation: continuation)
+            }
+        } onCancel: {
+            session.cancel()
         }
     }
 }

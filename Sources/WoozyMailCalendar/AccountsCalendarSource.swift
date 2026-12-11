@@ -86,7 +86,9 @@ public struct AccountsCalendarSource: CalendarSource {
             for await (index, result) in group {
                 switch result {
                 case .success(let found): lists[index] = found
-                case .failure(let error): firstError = firstError ?? error
+                case .failure(let error):
+                    Log.failure("calendar", "calendar list skipped an account", error)
+                    firstError = firstError ?? error
                 }
             }
         }
@@ -97,7 +99,11 @@ public struct AccountsCalendarSource: CalendarSource {
     }
 
     public func events(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> [CalendarEvent] {
-        guard !calendars.isEmpty else { return [] }
+        try await fetchEvents(in: calendars, from: from, to: to).events
+    }
+
+    public func fetchEvents(in calendars: [CalendarInfo], from: Date, to: Date) async throws -> CalendarEventsBatch {
+        guard !calendars.isEmpty else { return CalendarEventsBatch(events: [], succeededCalendarIDs: []) }
         var byAccount: [String: [CalendarInfo]] = [:]
         var order: [String] = []
         for calendar in calendars {
@@ -107,29 +113,46 @@ public struct AccountsCalendarSource: CalendarSource {
         }
         let groups = order.map { key in (byAccount[key]!.first!.accountEmail, byAccount[key]!) }
         var found: [CalendarEvent] = []
+        var succeededIDs = Set<String>()
+        var failedIDs = Set<String>()
         var failures = 0
         var firstError: Error?
-        await withTaskGroup(of: Result<[CalendarEvent], Error>.self) { group in
-            for (account, list) in groups {
+        var firstPartialError: String?
+        await withTaskGroup(of: (Int, Result<CalendarEventsBatch, Error>).self) { group in
+            for (index, (account, list)) in groups.enumerated() {
                 let source = source(for: account)
                 group.addTask {
                     do {
-                        return .success(try await self.runBounded(source) { try await source.events(in: list, from: from, to: to) })
+                        return (index, .success(try await self.runBounded(source) { try await source.fetchEvents(in: list, from: from, to: to) }))
                     } catch {
-                        return .failure(error)
+                        return (index, .failure(error))
                     }
                 }
             }
-            for await result in group {
+            for await (index, result) in group {
                 switch result {
-                case .success(let events): found += events
-                case .failure(let error): failures += 1; firstError = firstError ?? error
+                case .success(let batch):
+                    found += batch.events
+                    succeededIDs.formUnion(batch.succeededCalendarIDs)
+                    failedIDs.formUnion(batch.failedCalendarIDs)
+                    if firstPartialError == nil { firstPartialError = batch.firstError }
+                case .failure(let error):
+                    failures += 1
+                    firstError = firstError ?? error
+                    for cal in groups[index].1 { failedIDs.insert(cal.id) }
+                    Log.failure("calendar", "account calendar refresh skipped \(groups[index].1.count) calendars", error)
                 }
             }
         }
         try Task.checkCancellation()
         if failures > 0, failures == groups.count, let firstError { throw firstError }
-        return found.sorted { $0.start != $1.start ? $0.start < $1.start : $0.title < $1.title }
+        let sorted = found.sorted { $0.start != $1.start ? $0.start < $1.start : $0.title < $1.title }
+        return CalendarEventsBatch(
+            events: sorted,
+            succeededCalendarIDs: succeededIDs,
+            failedCalendarIDs: failedIDs,
+            firstError: firstPartialError ?? firstError?.localizedDescription
+        )
     }
 
     public func create(_ draft: EventDraft, in calendar: CalendarInfo) async throws -> CalendarEvent {
