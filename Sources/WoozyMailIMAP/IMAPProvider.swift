@@ -412,6 +412,9 @@ public struct IMAPProvider: MailProvider {
         guard let ref = AttachmentRef(token: attachmentID) else { throw MailError("Couldn't find that file.") }
         let folder = files.appendingPathComponent(AttachmentNames.safe(String(ref.location.uid)) + "-" + Self.shortHash(attachmentID), isDirectory: true)
         let file = folder.appendingPathComponent(AttachmentNames.safe(name))
+        guard file.standardizedFileURL.deletingLastPathComponent() == folder.standardizedFileURL else {
+            throw MailError("Couldn't save the file safely.")
+        }
         if FileManager.default.fileExists(atPath: file.nativeFilePath) { return file }
         let data: Data = try await mapped("get the file") {
             try await session.perform(userInitiated: true) { client in
@@ -441,27 +444,40 @@ public struct IMAPProvider: MailProvider {
                 return MIME.decodeTransfer(bytes, encoding: ref.encoding)
             }
         }
+        let temp = folder.appendingPathComponent(".\(UUID().uuidString).part")
+        defer { try? FileManager.default.removeItem(at: temp) }
         do {
+            #if os(Windows)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let temp = folder.appendingPathComponent(".\(UUID().uuidString).part")
-            defer { try? FileManager.default.removeItem(at: temp) }
             try data.write(to: temp)
-            // Marked as downloaded before moving into place, so no un-quarantined file ever lands at `file`.
+            #else
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard FileManager.default.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+                throw MailError("Couldn't save the file safely.")
+            }
+            #endif
+            // Marked as downloaded before moving into the cache, so no un-quarantined file ever lands at `file`.
             try Quarantine.mark(temp)
-            do {
-                try FileManager.default.linkItem(at: temp, to: file)
-            } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: file.nativeFilePath) {
-                return file
-            } catch {
-                if FileManager.default.fileExists(atPath: file.nativeFilePath) { return file }
+            #if os(Windows)
+            if !FileManager.default.fileExists(atPath: file.nativeFilePath) {
                 do {
                     try FileManager.default.moveItem(at: temp, to: file)
                 } catch CocoaError.fileWriteFileExists where FileManager.default.fileExists(atPath: file.nativeFilePath) {
                     return file
+                } catch {
+                    if FileManager.default.fileExists(atPath: file.nativeFilePath) { return file }
+                    throw error
                 }
             }
+            #else
+            do {
+                try FileManager.default.linkItem(at: temp, to: file)
+            } catch CocoaError.fileWriteFileExists {
+                if FileManager.default.fileExists(atPath: file.path) { return file }
+                throw MailError("Couldn't save the file safely.")
+            }
+            #endif
         } catch {
-            try? FileManager.default.removeItem(at: file)
             throw MailError("Couldn't save the file: \(error.localizedDescription)")
         }
         return file

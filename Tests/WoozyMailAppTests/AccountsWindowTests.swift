@@ -93,16 +93,76 @@ private final class Clock: @unchecked Sendable {
     func sleep(_ seconds: TimeInterval) { lock.withLock { current += seconds } }
 }
 
+/// Fake Google HTTP + loopback callback for native "Continue with Google" tests.
+private final class FakeGoogleHTTP: GoogleHTTPSending, @unchecked Sendable {
+    private let lock = NSLock()
+    private var routes: [(match: String, response: GoogleHTTPResponse)] = []
+    private var log: [String] = []
+    func on(_ match: String, _ response: GoogleHTTPResponse) { lock.withLock { routes.append((match, response)) } }
+    var paths: [String] { lock.withLock { log } }
+
+    func send(_ request: GoogleHTTPRequest) async throws -> GoogleHTTPResponse {
+        lock.withLock {
+            log.append(request.url.absoluteString)
+            return routes.first(where: { request.url.absoluteString.contains($0.match) })?.response ?? GoogleHTTPResponse(status: 599, json: "{}")
+        }
+    }
+}
+
+private final class FakeGoogleCallback: GoogleCallbackSession, @unchecked Sendable {
+    enum Mode: Sendable { case succeed(code: String), decline, waitForCancel }
+    let mode: Mode
+    var redirectURI: String { "http://127.0.0.1:51234/callback" }
+    init(_ mode: Mode = .succeed(code: "AUTH-CODE-1")) { self.mode = mode }
+    func waitForCallback(expectedState: String) async throws -> GoogleOAuthCallback {
+        switch mode {
+        case .succeed(let code):
+            return GoogleOAuthCallback(code: code, state: expectedState)
+        case .decline:
+            return GoogleOAuthCallback(state: expectedState, error: "access_denied")
+        case .waitForCancel:
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+            throw CancellationError()
+        }
+    }
+    func cancel() {}
+}
+
 @MainActor
 private func window(home: URL, gog: FakeGog = FakeGog([alex.email, studio.email]), tokens: TokenStore = InMemoryTokenStore(),
-                    microsoft: FakeMicrosoft = FakeMicrosoft(), waiting: Set<String> = [], changes: Changes = Changes(),
+                    microsoft: FakeMicrosoft = FakeMicrosoft(),
+                    googleAuth: GoogleAuth? = nil,
+                    googleStore: GoogleTokenStore = InMemoryGoogleTokenStore(),
+                    googleCallback: FakeGoogleCallback.Mode = .succeed(code: "AUTH-CODE-1"),
+                    openedURLs: @escaping @MainActor (URL) -> Void = { _ in },
+                    waiting: Set<String> = [], changes: Changes = Changes(),
                     health: @escaping @MainActor (MailAccount) -> AccountHealth = { _ in .working }) -> MailAccountsModel {
     let clock = Clock()
+    let resolvedGoogle: GoogleAuth
+    if let googleAuth {
+        resolvedGoogle = googleAuth
+    } else {
+        let http = FakeGoogleHTTP()
+        http.on("/token", GoogleHTTPResponse(status: 200, json: #"{"access_token":"G-AT","refresh_token":"G-RT","expires_in":3600}"#))
+        http.on("/userinfo", GoogleHTTPResponse(status: 200, json: #"{"email":"sam@example.com"}"#))
+        http.on("/revoke", GoogleHTTPResponse(status: 200, json: "{}"))
+        resolvedGoogle = GoogleAuth(
+            client: GoogleOAuthClient(clientID: "1234567890-test.apps.googleusercontent.com", clientSecret: "test-secret"),
+            http: http,
+            store: googleStore,
+            callbackFactory: { FakeGoogleCallback(googleCallback) }
+        )
+    }
     let services = AccountServices(
-        listAccounts: { MailAccounts.listed(gmail: gog.accounts, home: home) },
-        tokens: tokens, gmail: GmailSignIn(runner: gog, gogPath: "/opt/homebrew/bin/gog"),
+        listAccounts: {
+            var combined = GmailAccounts.nativeAccounts(home: home)
+            var seen = Set(combined.map(\.id))
+            for account in gog.accounts where seen.insert(account.id).inserted { combined.append(account) }
+            return MailAccounts.listed(gmail: combined, home: home)
+        },
+        tokens: tokens, googleAuth: resolvedGoogle,
         makeAuth: { OutlookAuth(clientID: $0, tenant: $1, http: microsoft, store: tokens, now: { clock.now }, sleep: { clock.sleep($0); try await Task.sleep(for: .milliseconds(10)) }) },
-        changed: { changes.add($0, $1) }, health: health, isWaitingToSend: { waiting.contains($0) }, open: { _ in })
+        changed: { changes.add($0, $1) }, health: health, isWaitingToSend: { waiting.contains($0) }, open: openedURLs)
     return MailAccountsModel(home: home, passwords: InMemoryPasswordStore(), tester: { _, _ in }, services: services)
 }
 
@@ -209,90 +269,81 @@ private func writeOutlook(_ home: URL, accounts: [OutlookSettings.Account] = [],
 }
 
 @MainActor @Suite struct AddGmailTests {
-    @Test func addingRunsGogThenTheAppReadsItWithoutARelaunch() async throws {
+    @Test func continueWithGoogleConnectsAccountWithoutTypingEmailOrUsingGog() async throws {
         let home = tempHome()
         let gog = FakeGog([alex.email])
+        let googleStore = InMemoryGoogleTokenStore()
         let changes = Changes()
-        let model = window(home: home, gog: gog, changes: changes)
+        var opened: [URL] = []
+        let model = window(home: home, gog: gog, googleStore: googleStore, openedURLs: { opened.append($0) }, changes: changes)
         await model.refreshList()
         let add = model.gmailAdd
         await add.check()
         #expect(add.state == .ready)
-        add.address = "sam@example.com"
-        #expect(add.canAdd)
-        add.add()
+        #expect(add.canConnect)
+        add.continueWithGoogle()
         await settle { if case .added = add.state { true } else { false } }
         #expect(add.state == .added("sam@example.com"))
-        #expect(gog.calls.last == ["auth", "add", "sam@example.com", "--services", "gmail,calendar"])
+        #expect(opened.first?.host == "accounts.google.com")
+        #expect(try googleStore.refreshToken(for: "sam@example.com") == "G-RT")
         #expect(changes.all.last?.renew == ["sam@example.com"])
+        #expect(GmailAccounts.nativeAccounts(home: home).map(\.email) == ["sam@example.com"])
         #expect(model.listed.contains { $0.account.id == "sam@example.com" })
     }
 
-    @Test func whileWaitingItShowsTheLinkAndCanBeCancelled() async throws {
-        let gog = FakeGog([])
-        gog.ending = .waitForCancel
-        let model = window(home: tempHome(), gog: gog)
+    @Test func whileWaitingItOpensGoogleAndCanBeCancelled() async throws {
+        let model = window(home: tempHome(), gog: FakeGog([]), googleCallback: .waitForCancel)
         let add = model.gmailAdd
         await add.check()
-        add.address = "sam@example.com"
-        add.add()
-        await settle { if case .waiting(_, let page) = add.state { page != nil } else { false } }
-        #expect(add.state == .waiting(openingBrowser: true, page: URL(string: "https://accounts.google.com/o/oauth2/auth?client_id=made-up")))
-        #expect(add.isRunning && !add.canAdd)
+        add.continueWithGoogle()
+        await settle { if case .waiting(let page) = add.state { page != nil } else { false } }
+        guard case .waiting(let page) = add.state else { Issue.record("expected waiting state"); return }
+        #expect(page?.host == "accounts.google.com")
+        #expect(add.isRunning && !add.canConnect)
         add.cancel()
         await settle { !add.isRunning }
         #expect(add.state == .failed("Stopped. Nothing was added."))
     }
 
-    @Test func aHiddenAccountComesBackWithoutSigningInAgain() async throws {
+    @Test func removingNativeGmailForgetsItsTokensAndRemovesEntry() async throws {
         let home = tempHome()
-        try MailAccounts.setGmail(studio.email, hidden: true, home: home)
-        let gog = FakeGog([alex.email, studio.email])
+        try GmailAccounts.addNative("sam@example.com", home: home)
+        let googleStore = InMemoryGoogleTokenStore(["sam@example.com": "G-RT"])
         let changes = Changes()
-        let model = window(home: home, gog: gog, changes: changes)
+        let model = window(home: home, gog: FakeGog([]), googleStore: googleStore, changes: changes)
         await model.refreshList()
-        await model.gmailAdd.check()
-        model.gmailAdd.address = "Studio@example.com"
-        model.gmailAdd.add()
+        let sam = try #require(model.listed.first { $0.account.id == "sam@example.com" }?.account)
+        #expect(model.isNativeGmail(sam))
+        model.remove(sam)
         await settle { !changes.all.isEmpty }
-        #expect(!gog.calls.contains { $0.first == "auth" && $0.dropFirst().first == "add" })
-        #expect(MailAccounts.gmailOverrides(home: home)[studio.id]?.hidden == false)
-        // One already showing is said to be there.
-        model.gmailAdd.address = alex.email
-        model.gmailAdd.add()
-        #expect(model.gmailAdd.state == .failed("alex@example.com is already connected."))
+        #expect(try googleStore.refreshToken(for: "sam@example.com") == nil)
+        #expect(GmailAccounts.nativeAccounts(home: home).isEmpty)
+        #expect(model.removalNote?.command == nil)
+        #expect(changes.all.last?.forget == ["sam@example.com"])
     }
 
-    @Test func withoutGogOrItsKeyTheSetupStepsShow() async throws {
-        let missing = MailAccountsModel(home: tempHome(), passwords: InMemoryPasswordStore(), tester: { _, _ in })
+    @Test func withoutOAuthClientConfigItOffersJSONImport() async throws {
+        let home = tempHome()
+        let missing = MailAccountsModel(home: home, passwords: InMemoryPasswordStore(), tester: { _, _ in })
         await missing.gmailAdd.check()
-        #expect(missing.gmailAdd.state == .needsSetup(.gogMissing))
-        #expect(!missing.gmailAdd.canAdd)
+        #expect(missing.gmailAdd.state == .needsClientConfig)
+        #expect(!missing.gmailAdd.canConnect)
 
-        let gog = FakeGog([])
-        gog.ending = .fails("OAuth client credentials missing (OAuth client ID JSON).\n")
-        let model = window(home: tempHome(), gog: gog)
-        await model.gmailAdd.check()
-        model.gmailAdd.address = "sam@example.com"
-        model.gmailAdd.add()
-        await settle { !model.gmailAdd.isRunning }
-        #expect(model.gmailAdd.state == .needsSetup(.noCredentials))
-        #expect(AddGmailModel.credentialsCommand == "gog auth credentials set ~/Downloads/client_secret_*.json")
+        // Importing a valid Google Desktop OAuth JSON makes it immediately ready.
+        let jsonFile = home.appendingPathComponent("client_secret.json")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try Data(#"{"installed":{"client_id":"999-test.apps.googleusercontent.com","client_secret":"sec"}}"#.utf8).write(to: jsonFile)
+        missing.gmailAdd.importClientJSON(from: jsonFile)
+        #expect(missing.gmailAdd.state == .ready)
+        #expect(GoogleOAuthConfig.resolve(home: home, environment: [:], infoDictionary: nil, checkGogFallback: false)?.clientID == "999-test.apps.googleusercontent.com")
     }
 
-    @Test func gogsFailureIsSaidAndABadAddressIsNeverSent() async throws {
-        let gog = FakeGog([])
-        gog.ending = .fails("authorization canceled: access_denied\n")
-        let model = window(home: tempHome(), gog: gog)
+    @Test func declinedGoogleSignInIsReportedPlainly() async throws {
+        let model = window(home: tempHome(), gog: FakeGog([]), googleCallback: .decline)
         await model.gmailAdd.check()
-        model.gmailAdd.address = "-oops@example.com"
-        #expect(!model.gmailAdd.canAdd && model.gmailAdd.addressLooksWrong)
-        model.gmailAdd.add()
-        #expect(!gog.calls.contains { $0.contains("add") })
-        model.gmailAdd.address = "sam@example.com"
-        model.gmailAdd.add()
+        model.gmailAdd.continueWithGoogle()
         await settle { !model.gmailAdd.isRunning }
-        #expect(model.gmailAdd.state == .failed(GmailAddProblem.declined.localizedDescription))
+        #expect(model.gmailAdd.state == .failed(GoogleAuthError.declined.localizedDescription))
     }
 }
 

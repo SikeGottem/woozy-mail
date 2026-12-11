@@ -39,6 +39,7 @@ final class HotKey {
     deinit {
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         if let handlerRef { RemoveEventHandler(handlerRef) }
+        Self.handler = nil
     }
 }
 

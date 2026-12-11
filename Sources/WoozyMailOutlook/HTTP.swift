@@ -43,7 +43,22 @@ public protocol HTTPSending: Sendable {
     func send(_ request: HTTPRequest) async throws -> HTTPResponse
 }
 
-/// The live sender. No cookies, no cache, no logging of requests or bodies.
+/// Blocks cross-origin or non-HTTPS redirects so OAuth Bearer tokens can never leak to third-party hosts.
+private final class SameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let from = task.originalRequest?.url, let to = request.url,
+              to.scheme?.lowercased() == "https",
+              to.host?.lowercased() == from.host?.lowercased(),
+              to.port == from.port else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
+/// The live sender. No cookies, no cache, TLS 1.2+, same-origin redirect guard, no logging of requests or bodies.
 public struct URLSessionHTTP: HTTPSending {
     private let session: URLSession
 
@@ -59,7 +74,7 @@ public struct URLSessionHTTP: HTTPSending {
         #if !canImport(FoundationNetworking)
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
         #endif
-        session = URLSession(configuration: config)
+        session = URLSession(configuration: config, delegate: SameOriginRedirectGuard(), delegateQueue: nil)
     }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {

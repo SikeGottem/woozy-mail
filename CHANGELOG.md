@@ -1,6 +1,106 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.14.3
+
+Fixes **"Continue with Google"** failing with `Network.NWError error 22 - Invalid argument` on macOS.
+
+- **Rock-solid local OAuth loopback listener:** Replaced `NWListener` (which rejects `requiredLocalEndpoint` with `port: .any` on macOS with `EINVAL`) with a direct POSIX `127.0.0.1:0` loopback socket + `DispatchSource` in `GoogleLoopbackServer.swift`, verified with a live end-to-end HTTP callback test.
+
+## 0.14.2
+
+- **Deterministic promo auto-fold guardrail:** Any email classified as `promo` + `low` importance is now clamped to `fyi` (no reply suggestions) and automatically folded into *Everything else* (unless starred), even when a small local scanner mistakenly tags `kind: needsYou`.
+
+## 0.14.1
+
+One-click **Continue with Google** sign-in for Google Gemini AI — no API key pasting or CLI/Terminal setup needed.
+
+- **Seamless Google Gemini login in Settings → Writing:** Replaced the upfront "Paste API key" prompt on the **Google Gemini** card with a 1-click **Continue with Google** browser OAuth button (PKCE + Keychain token storage + automatic 401 refresh). An optional collapsed disclosure still lets power users paste a Google AI Studio API key if preferred.
+- **Unified Gemini subscription & writer picker:** Clicking **Continue with Google** on the Gemini row in **Settings → Writing** or First-Time Setup now signs in directly via browser OAuth with zero Terminal popups or CLI install required, and powers both scanning and reply drafting via direct HTTPS.
+
+## 0.14.0
+
+Rock-solid AI connection visibility (zero silent fallbacks), native Jev System 1 auto-sorting + free user-reliant alternatives (Groq Free, Gemini Free, Ollama Local), real sent-mail voice matching for smarter replies, and native Google OAuth + Gmail/Calendar REST API support.
+
+### AI Connection Stability & Clear Broken-Provider Alerts
+- **No more silent broken fallbacks:** Added live `AIConnectionHealth` tracking across all direct APIs and subscription CLIs. Whenever a chosen AI provider fails (or falls back to the smaller on-device model), an inline alert banner appears right in the Draft pane and Settings › Writing naming the exact provider and fix, with a 1-click **Fix AI** button.
+- **Fixed Gemini CLI Workspace auth:** Forwarded `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_PROJECT_ID` to Gemini CLI and surfaced a clear actionable message when Google Workspace requires a project ID instead of silently dropping replies to the tiny on-device model.
+
+### Jev System 1 Auto-Sorting & Free / User-Reliant Alternatives
+- **Native Jev (`TypeSafe AI`) System 1 triage:** Added native support for `POST https://api.typesafe.ai/v1/systemone` (`$0.042/1M` input tokens, `$0` output) with calibrated `needs_reply` and `is_noise` probabilities. Confident noise (`>= 85%`) auto-folds in ~150ms with zero generative LLM tokens spent, while uncertain mail (`< 80%`) is never buried.
+- **Free & user-reliant Jev-speed alternatives:** Added **Groq (Fast Free · ~150ms)** (`llama-3.1-8b-instant` / `llama-3.3-70b-versatile`) alongside **Google Gemini (Free tier)** and **Ollama ($0 Local)** with clear cost badges in Settings › Writing, plus a one-click **Re-sort inbox now** button to immediately re-scan and label existing inbox threads.
+
+### Smarter Replies That Sound Like You
+- **Real sent-mail voice examples:** Reply drafting now pulls up to 3 short, clean recent replies you actually sent from local `mail.db` (`<voice_examples>`) alongside up to 4 prior threads with the sender (`<related_history>`) so replies mirror your natural brevity and tone instead of sounding like generic templates.
+
+### Native Google Sign-In & APIs
+- Added built-in Google OAuth PKCE + native Gmail and Google Calendar REST API support alongside existing accounts and notarization scripts.
+
+## 0.13.0
+
+Multi-provider AI Connections (direct APIs, local Ollama/proxies, and subscription CLIs), Smart Auto-Sort & intelligent labels, and local Cross-Thread Context.
+
+### Multi-Provider AI Connections & Two-Role Routing (Mac + Windows Ready)
+- **Connect any cheap/fast scanner & smart writer:** Added native, zero-dependency HTTP AI support for **Google Gemini** (`gemini-2.5-flash-lite` / `gemini-2.5-flash`), **OpenAI** (`gpt-4.1-nano` / `gpt-4.1-mini`), **Anthropic API** (`claude-haiku-4-5` / `claude-sonnet-4-6`), **OpenRouter**, **Ollama (Local)** (`127.0.0.1:11434`), and **Custom / Antigravity Proxy** (any OpenAI-compatible endpoint) alongside Apple Intelligence and subscription CLIs (**Claude**, **ChatGPT/Codex**, **Gemini CLI**).
+- **Two-role split:** Independently pick a cheap, ultra-fast model for **Inbox scanning & auto-sorting** and a stronger model for **Reply & compose writing** in **Settings › Writing**, complete with live **Save & Test** latency verification and automatic fallback on non-Apple-Intelligence platforms (Windows / Intel Macs).
+- **Private credential hygiene:** API keys are stored strictly in the macOS Keychain (`Woozy Mail AI`), never written to JSON or URL query strings (`x-goog-api-key` header for Gemini), and non-loopback endpoints require HTTPS over TLS 1.2+ with same-origin redirect guards.
+
+### Cheapest, Smartest Auto-Sorting & Intelligent Labels
+- **Zero extra API calls:** Semantic labeling (`Action`, `Finance`, `Meeting`, `Travel`, `Delivery`, `Update`, `Personal`, `Promo`) and importance scoring (`high`, `normal`, `low`) are returned inside the exact same single brief scan pass, with bulk-mail skipping and local `mail.db` caching so no email is scanned twice.
+- **Smarter inbox focus:** High-importance requests automatically float to the top of *Needs you* with an importance marker, crisp semantic label pills appear on inbox rows, and low-importance promo/cold-outreach FYI mail automatically folds into *Everything else* (unless starred).
+
+### Greater Cross-Thread Context Understanding
+- **Local relationship memory:** When drafting a reply, Woozy Mail now pulls up to 4 compact, dated summaries of recent prior threads with the same person from your local `mail.db` (zero extra network calls) and passes them safely inside `<related_history>` so replies reflect past decisions and commitments.
+
+### Refined Settings, First-Time Setup & Inline Subscription Login
+- **Connect any AI subscription inline:** Added one-click subscription sign-in and zero-token status checks for **Claude** (Sonnet / Haiku), **ChatGPT** (`codex` CLI pinned to GPT mini with low reasoning), **Gemini** (`gemini` CLI pinned to 2.5 Flash), and **On-device Mac** in both First-Time Setup (Step 3) and **Settings › Writing**.
+- **Cleaner macOS typography & geometry:** Removed redundant header icon squares, eyebrows, replay pills, and filler cards across FTUE and Settings, unified zero-radius corners for square themes like Swiss, and fixed white-on-red accent contrast across buttons and toggles.
+- **Compact Accounts layout:** Removed duplicate account cards on FTUE Step 2, collapsed per-account signatures behind an inline toggle so the Add Account form stays visible above the fold, and toned down Rename beside destructive Remove.
+
+## 0.12.1
+
+Visual polish for Writing settings and the 7-step First-Time Setup tour.
+
+- **Writing settings tone starter chips:** Tightened chip spacing and icon sizing so all four tone starter chips fit cleanly on a single line without wrapping.
+- **FTUE Voice step layout:** Prevented multi-line writing style text from clipping in the Voice step's style box.
+
+## 0.12.0
+
+Pass 2 platform performance, AI task cancellation, Outlook/IMAP sync parity, Woozy Todo reliability, and link/timezone hardening.
+
+### Performance & AI Stability
+- **Smoother calendar scrolling & faster project lists:** Added a coarse `isHorizontallyScrolling` state on `CalendarModel` so 60–120 Hz trackpad swipes no longer rebuild `WeekSheet` and its toolbar on every frame; cached `ProjectsModel.taskIndex()` per snapshot mutation to eliminate O(N²) rebuilds across task standings and Home projects.
+- **Instant AI cancellation & circuit-breaker isolation:** Cancelled in-flight reply draft, adjust, compose, and overlapping predraft tasks immediately on Stop, email switch, or close so abandoned jobs no longer block the concurrency-1 on-device model gate; prevented a tripped local circuit breaker from cascading subsequent inbox threads onto Claude CLI.
+
+### Outlook, IMAP & Send-Safety Parity
+- **Outlook stars & Sent/Archived/Starred views:** Selected and fingerprinted Microsoft Graph `flag` status so Outlook stars persist across syncs, enabled Graph folder/flag listing so Sent, Archived, and Starred views populate cleanly, validated search pagination `nextLink` URLs, and prevented active 429 cooldowns from being cleared early.
+- **IMAP sequence accuracy:** Applied untagged `EXISTS` and `EXPUNGE` updates to `selected.info.exists` on every command and cleared `selected` on `BYE`/disconnect.
+- **Quit & account-removal send guards:** Included in-flight replies, composing sends, and active scheduled sends in `hasPending` and `isWaitingToSend(from:)` so quitting or removing an account mid-delivery never strands mail.
+
+### Security, Timezones & Woozy Todo Reliability
+- **Link & HTML hardening:** Hardened `LinkSafety` against zero-width/format characters, shorthand/octal IPv4 addresses (`127.1`, `0177.0.0.1`), and non-ASCII/percent-encoded IDN hosts; ran `BodyHTML.stripPatterns` to a bounded fixed point so nested obfuscated tags cannot survive.
+- **DST & cross-day timezone accuracy:** Computed second-timezone gutter labels from wall-clock hours so DST transitions never shift hours by ±1h, and included the second timezone's weekday/date in Share Free Times whenever a slot crosses midnight.
+- **Woozy Todo undo-race, teardown & Projects fixes:** Fixed the in-flight completion Undo race so cancelling while SQLite is still writing still restores all completed subtasks; added clean observer/hotkey teardown on `FullscreenWatcher`, `PanelController`, and `HotKey`; guarded `ProjectsModel.reopen` against partial failures and added dirty tracking to `ProjectStepCard`; and replaced deprecated non-throwing `FileHandle` writes with safe throwing calls.
+
+## 0.11.0
+
+Platform-wide security, durability, theme contrast, accessibility, and Visual Settings & onboarding upgrade.
+
+### Security & Attachment Hardening
+- **Attachment filename & quarantine safety:** Hardened `AttachmentNames.safe` against bidirectional Unicode (RLO) spoofing and multi-dot traversal (`". .."`), verified folder containment across Scheduled Sends, Gmail, and IMAP downloads, and applied `com.apple.quarantine` on `0600` temp files *before* linking IMAP attachments into place.
+- **Print/PDF CSP & process teardown:** Stopped Print / Save as PDF from scanning untrusted email bodies for `"img-src https: data:"` (passing explicit remote-image permission instead), and added timeout, provisional failure, and WebContent termination cleanup so `EmailPrinter` never leaks windows or processes.
+- **Provider & credential hardening:** Enforced TLS 1.2+, same-origin redirect guards, and `https://graph.microsoft.com` validation on Outlook `@odata.nextLink` pagination; hardened Outlook `accounts.json` writes to atomic `0600` in a `0700` directory; validated Gmail `gog` thread/attachment IDs against flag injection; and classified mid-flight Gmail timeouts/resets/5xx as ambiguous (`noAnswer`) to prevent duplicate sends.
+
+### Database & Draft Durability
+- **SQLite rollback & Todo locking:** Invalidated `MailStore` in-memory caches on transaction rollback so rolled-back rows are never skipped on future syncs; wrapped Woozy Todo snapshot/today reads in `BEGIN DEFERRED` with busy-timeout retries; upgraded WAL fingerprinting to nanosecond `stat()` timestamps + inodes; and scoped recurring task rollover deduplication per project while preserving `sort_order`.
+- **Draft preservation:** Backed up unreadable `drafts.json` files instead of deleting them and only marked drafts clean after disk writes succeed.
+
+### Contrast, UX, Calendar, Accessibility & Visual Settings
+- **Theme contrast & accessibility:** Fixed custom panel colours on all 8 frosted-glass themes so text always stays ≥ 4.5:1 readable, fixed invisible buttons on open `Inverted` rows, fixed ruled-to-filled card overrides, added keyboard focus rings and proper `.disabled` states across the Appearance studio, and exposed full conditional VoiceOver actions (`Wake now`, `Nudge`, `Done waiting`, `Mark as handled`, `Move to inbox`, `Archive`, `Star`) on inbox rows.
+- **Compose, Shortcuts & Navigation:** Prevented Command Bar (`⌘K`) from leaking shortcuts to underlying panes or closing Compose, preserved forwarded blocks during AI `write()`, showed explicit recipients on one-click `WaitingReplyCard`, made pinned `NavRail` projects scrollable so Search & Settings never clip, serialized To-Do Bar helper toggles, and deferred Sparkle updater start until after reading update preferences.
+- **Calendar accuracy:** Fixed Share Free Times dropping Friday on Sunday/Saturday week starts, excluded declined meetings from availability/today clashes, kept overnight events in Today, matched `accountEmail` when adopting links, and disabled Save/Add while an event time is unreadable.
+- **Visual Settings & 7-Step Onboarding:** Redesigned Settings tabs with visual cards and launched the guided 7-step FTUE onboarding flow.
+
 ## 0.10.0
 
 100% visual Appearance customization and five new architectural signature themes (20 total).

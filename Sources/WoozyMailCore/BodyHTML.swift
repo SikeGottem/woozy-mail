@@ -71,8 +71,13 @@ public enum BodyHTML {
     /// and reports accurate `trackersBlocked` and `blockedImageCount` metrics alongside the locked-down page.
     public static func render(for html: String, loadRemoteImages: Bool = true, blockTrackers: Bool = true) -> RenderResult {
         let mutable = NSMutableString(string: html)
-        for regex in stripPatterns {
-            regex.replaceMatches(in: mutable, range: NSRange(location: 0, length: mutable.length), withTemplate: "")
+        // Run stripPatterns to a bounded fixed point so nested obfuscated tags (e.g. `<scr<script>ipt>`) cannot survive.
+        for _ in 0..<4 {
+            var replaced = 0
+            for regex in stripPatterns {
+                replaced += regex.replaceMatches(in: mutable, range: NSRange(location: 0, length: mutable.length), withTemplate: "")
+            }
+            if replaced == 0 { break }
         }
         unsafeURLAttrRegex.replaceMatches(in: mutable, range: NSRange(location: 0, length: mutable.length), withTemplate: "$1=\"#\"")
         let stripped = mutable as String

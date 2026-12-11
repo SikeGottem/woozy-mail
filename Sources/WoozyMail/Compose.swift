@@ -55,6 +55,7 @@ final class ComposeModel {
     /// True while the line still says what the body was drafted from.
     var lineIsDrafted: Bool { draftedLine != nil && draftedLine == line.trimmingCharacters(in: .whitespacesAndNewlines) }
     private(set) var writing = false
+    @ObservationIgnored private var cancelWriteWork: (() -> Void)?
     private(set) var sending = false
     var error: String?
     private(set) var accounts: [MailAccount] = []
@@ -181,6 +182,8 @@ final class ComposeModel {
     /// Forward: the pane opens with "Fwd:" on the subject, the forwarded text under a blank line for the user's own words, the
     /// original's files as chips and nobody in To yet.
     func startForward(threadKey: String, thread: MailThread, message: MailMessage) {
+        cancelWriteWork?()
+        cancelWriteWork = nil
         generation += 1
         to = ""; cc = ""; bcc = ""; showsCc = false; showsBcc = false; line = ""; draftedLine = nil; error = nil; writing = false; missingAttachment = false
         subject = ForwardText.subject(message.subject.isEmpty ? thread.subject : message.subject)
@@ -195,6 +198,8 @@ final class ComposeModel {
 
     /// A new email already filled in (an unsubscribe address from a List-Unsubscribe mailto:). Nothing is sent: the user reads it and presses Send.
     func startPrefilled(accountID: String, to: String, subject: String, body: String) {
+        cancelWriteWork?()
+        cancelWriteWork = nil
         generation += 1
         cc = ""; bcc = ""; showsCc = false; showsBcc = false; line = ""; draftedLine = nil; error = nil; writing = false; missingAttachment = false
         self.to = to; self.subject = subject; self.body = body
@@ -220,6 +225,8 @@ final class ComposeModel {
     /// Throws the unsent email away.
     func discard(popSetAside: Bool = true) {
         guard !sending && !scheduling else { return }
+        cancelWriteWork?()
+        cancelWriteWork = nil
         generation += 1
         to = ""; cc = ""; bcc = ""; subject = ""; body = ""; line = ""; draftedLine = nil; showsCc = false; showsBcc = false; error = nil; writing = false
         files = []; missingAttachment = false; isForward = false
@@ -310,19 +317,38 @@ final class ComposeModel {
     func write() async {
         let direction = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isOpen, !direction.isEmpty, !sending, !writing else { return }
+        cancelWriteWork?()
+        cancelWriteWork = nil
         generation += 1
         let current = generation
         writing = true
         error = nil
-        defer { if generation == current { writing = false } }
+        defer {
+            if generation == current {
+                writing = false
+                cancelWriteWork = nil
+            }
+        }
+        let recipients = Recipients.read(to).valid
+        let subject = self.subject
+        let service = self.service
+        let work = Task { try await service.composeDraft(to: recipients, subject: subject, direction: direction) }
+        cancelWriteWork = { work.cancel() }
         do {
-            let text = try await service.composeDraft(to: Recipients.read(to).valid, subject: subject, direction: direction)
+            let text = try await work.value
             guard generation == current, isOpen else { return }
-            // With a signature set, it is the one sign-off: the model's name under its closing phrase gives way to it.
-            body = SignatureText.finish(text, signature: accountID.isEmpty ? nil : signature(accountID), profile: profile())
+            let drafted = SignatureText.finish(text, signature: accountID.isEmpty ? nil : signature(accountID), profile: profile())
+            // Preserve any forwarded message block when drafting a cover note for a forward.
+            if let markerRange = body.range(of: ForwardText.marker) {
+                let forwardedBlock = String(body[markerRange.lowerBound...])
+                body = drafted.trimmingCharacters(in: .newlines) + "\n\n" + forwardedBlock
+            } else {
+                body = drafted
+            }
             draftedLine = direction
         } catch {
             guard generation == current else { return }
+            if error is CancellationError { return }
             self.error = "Couldn't write this: \(error.localizedDescription) You can still type it yourself."
         }
     }
@@ -330,6 +356,8 @@ final class ComposeModel {
     /// Stop beside "Drafting…", or typing in the box while a draft is on its way: the draft is called off and the words stay.
     func stopWriting() {
         guard writing else { return }
+        cancelWriteWork?()
+        cancelWriteWork = nil
         generation += 1
         writing = false
     }

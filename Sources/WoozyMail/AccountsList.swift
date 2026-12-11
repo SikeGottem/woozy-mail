@@ -28,13 +28,13 @@ enum AccountHealth: Equatable {
     }
 }
 
-/// What Mail Accounts reaches outside itself. The live app wires gog, the Keychain, Microsoft and the running mail service;
+/// What Mail Accounts reaches outside itself. The live app wires Google OAuth, the Keychain, Microsoft and the running mail service;
 /// `offline` (tests, pictures, and the default) reaches none of them.
 struct AccountServices {
     var listAccounts: @Sendable () async -> [MailAccounts.Listed]
     /// Where Outlook refresh tokens are kept, so Remove can forget them.
     var tokens: TokenStore
-    var gmail: GmailSignIn
+    var googleAuth: GoogleAuth
     var makeAuth: @Sendable (_ clientID: String, _ tenant: String) -> OutlookAuth
     /// Tells the running app: accounts to read afresh, accounts removed (their cached mail goes).
     var changed: @MainActor (_ renew: Set<String>, _ forget: Set<String>) async -> Void
@@ -42,13 +42,17 @@ struct AccountServices {
     var isWaitingToSend: @MainActor (String) -> Bool
     var open: @MainActor (URL) -> Void
 
-    /// Nothing leaves the process: no gog (so Gmail shows its setup steps), tokens in memory, Microsoft unreachable, accounts.json
-    /// only.
+    /// Nothing leaves the process: tokens in memory, Google/Microsoft unreachable, accounts.json only.
     static func offline(home: URL) -> AccountServices {
-        AccountServices(listAccounts: { MailAccounts.listed(gmail: [], home: home) }, tokens: InMemoryTokenStore(),
-                        gmail: GmailSignIn(runner: RefusingRunner(), gogPath: nil),
-                        makeAuth: { OutlookAuth(clientID: $0, tenant: $1, http: RefusingHTTP(), store: InMemoryTokenStore()) },
-                        changed: { _, _ in }, health: { _ in .notReadYet }, isWaitingToSend: { _ in false }, open: { _ in })
+        let offlineGoogle = GoogleAuth(
+            resolveClient: { nil },
+            http: RefusingGoogleHTTP(),
+            store: InMemoryGoogleTokenStore()
+        )
+        return AccountServices(listAccounts: { MailAccounts.listed(gmail: [], home: home) }, tokens: InMemoryTokenStore(),
+                               googleAuth: offlineGoogle,
+                               makeAuth: { OutlookAuth(clientID: $0, tenant: $1, http: RefusingHTTP(), store: InMemoryTokenStore()) },
+                               changed: { _, _ in }, health: { _ in .notReadYet }, isWaitingToSend: { _ in false }, open: { _ in })
     }
 
     /// The real thing, for the window in the running app.
@@ -62,7 +66,7 @@ struct AccountServices {
                 let current = await currentAccounts()
                 return await MailAccounts.listed(home: home, whenGogFails: current)
             },
-            tokens: KeychainTokenStore(), gmail: GmailSignIn(),
+            tokens: KeychainTokenStore(), googleAuth: MailAccounts.googleAuth(home: home),
             makeAuth: { OutlookAuth(clientID: $0, tenant: $1) },
             changed: { [weak app] renew, forget in await app?.reloadAccounts(renewing: renew, forgetting: forget) },
             health: { [weak app] account in app?.health(of: account) ?? .notReadYet },
@@ -93,6 +97,11 @@ struct RefusingRunner: CommandStreaming {
 /// Sends nothing. Stands in for Microsoft where nothing may be reached.
 struct RefusingHTTP: HTTPSending {
     func send(_ request: HTTPRequest) async throws -> HTTPResponse { throw MailError("Nothing is sent from here.") }
+}
+
+/// Sends nothing. Stands in for Google where nothing may be reached.
+struct RefusingGoogleHTTP: GoogleHTTPSending {
+    func send(_ request: GoogleHTTPRequest) async throws -> GoogleHTTPResponse { throw MailError("Nothing is sent from here.") }
 }
 
 extension MailAccountsModel {
@@ -160,8 +169,12 @@ extension MailAccountsModel {
 
     func keep() { confirmingRemoval = nil }
 
-    /// Gmail: hidden here, gog keeps its sign-in. Outlook: its tokens are forgotten on this Mac. IMAP: its password goes from the
-    /// Keychain. Each one's mail leaves this Mac's cache. Refused while an email from it is waiting to go.
+    /// True when this Gmail account was connected via native "Continue with Google" (Keychain/OAuth) rather than legacy gog.
+    func isNativeGmail(_ account: MailAccount) -> Bool {
+        account.kind == .gmail && GmailAccounts.isNative(account.email, home: home)
+    }
+
+    /// Native Gmail: signs out and clears Keychain token + accounts.json. Legacy gog Gmail: hidden here. Outlook: tokens forgotten. IMAP: password removed.
     func remove(_ account: MailAccount) {
         confirmingRemoval = nil
         guard !services.isWaitingToSend(account.id) else {
@@ -171,6 +184,18 @@ extension MailAccountsModel {
         do {
             switch account.kind {
             case .gmail:
+                if GmailAccounts.isNative(account.email, home: home) {
+                    try GmailAccounts.removeNative(account.email, home: home)
+                    let auth = services.googleAuth
+                    let email = account.email
+                    removalNote = ("Removed \(account.email). Its Google sign-in has been cleared from this Mac and its mail has left your inbox.", nil)
+                    status = nil
+                    Task {
+                        try? await auth.signOut(email)
+                        await changed(forget: [account.id])
+                    }
+                    return
+                }
                 try MailAccounts.setGmail(account.email, hidden: true, home: home)
                 removalNote = ("\(account.email) is hidden from Woozy Mail and its mail has left this Mac. gog still keeps its Google sign-in, which other tools on this Mac may use. To sign it out of gog as well, run this in Terminal:",
                                "gog auth remove '\(account.email)'")
@@ -204,19 +229,24 @@ extension MailAccountsModel {
     }
 }
 
-/// One account in the list: dot, label (click to rename), kind, address and state; the colours and Remove under it.
+/// One account in the list: dot, label (click to rename), kind, address and state; the colours, signature and Remove under it.
 struct AccountRow: View {
     @Bindable var model: MailAccountsModel
     var entry: MailAccounts.Listed
+    /// When true, collapses empty signatures behind a clean inline toggle so multiple accounts and the Add form fit without scrolling.
+    var compactSignatures = false
     @Environment(\.ink) private var ink
     @State private var name = ""
     @State private var renaming = false
+    @State private var showSignature = false
     @FocusState private var nameFocus: Bool
 
     private var account: MailAccount { entry.account }
 
     var body: some View {
         let health = model.health(entry)
+        let savedSig = model.savedSignature(for: account).trimmingCharacters(in: .whitespacesAndNewlines)
+        let signatureExpanded = !compactSignatures || showSignature
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 Circle().fill(entry.hidden ? ink.secondary.opacity(0.4) : ink.accountDot(account)).frame(width: 9, height: 9)
@@ -232,7 +262,7 @@ struct AccountRow: View {
                 } else {
                     Text(account.label).type(.body, .semibold).foregroundStyle(entry.hidden ? ink.secondary : ink.primary)
                 }
-                Text(kindWords).type(.note).foregroundStyle(ink.secondary)
+                Text(kindWords).type(.small).foregroundStyle(ink.secondary)
                 Spacer(minLength: Space.s)
                 stateWords(health)
             }
@@ -241,12 +271,21 @@ struct AccountRow: View {
             if model.confirmingRemoval == account.id {
                 confirm.padding(.leading, 9 + Space.s)
             } else {
-                HStack(spacing: Space.l) {
+                HStack(spacing: Space.m) {
                     if entry.hidden {
                         TextButton(title: "Show again", tone: .accent, help: "Shows this Gmail account in Woozy Mail again") { model.showAgain(account) }
                     } else {
                         colours
-                        TextButton(title: "Rename", tone: .accent, help: "Changes the name beside its dot") {
+                        if compactSignatures {
+                            TextButton(
+                                title: showSignature ? "Hide signature" : (savedSig.isEmpty ? "Add signature" : "Edit signature"),
+                                tone: .quiet,
+                                help: "Edit the signature added under emails from \(account.label)"
+                            ) {
+                                showSignature.toggle()
+                            }
+                        }
+                        TextButton(title: "Rename", tone: .quiet, help: "Changes the name beside its dot") {
                             name = account.label
                             renaming = true
                             nameFocus = true
@@ -256,8 +295,10 @@ struct AccountRow: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 9 + Space.s)
-                if !entry.hidden {
-                    SignatureEditor(model: model, account: account).padding(.leading, 9 + Space.s).padding(.top, Space.xs)
+                if !entry.hidden && signatureExpanded {
+                    SignatureEditor(model: model, account: account, showsHelper: false)
+                        .padding(.leading, 9 + Space.s)
+                        .padding(.top, Space.xs)
                 }
             }
         }
@@ -276,7 +317,7 @@ struct AccountRow: View {
 
     private var removeHelp: String {
         switch account.kind {
-        case .gmail: "Hides it from Woozy Mail. gog keeps its sign-in"
+        case .gmail: model.isNativeGmail(account) ? "Removes this Gmail account and forgets its sign-in on this Mac" : "Hides it from Woozy Mail. gog keeps its sign-in"
         case .outlook: "Forgets its sign-in on this Mac"
         case .imap: "Removes it and its saved password from this Mac"
         }
@@ -287,9 +328,12 @@ struct AccountRow: View {
         case .problem(let why):
             Text(why).type(.note).foregroundStyle(ink.red).lineLimit(2).multilineTextAlignment(.trailing).frame(maxWidth: 240, alignment: .trailing)
         case .working:
-            Text(health.words).type(.note).foregroundStyle(ink.secondary)
+            HStack(spacing: 5) {
+                Circle().fill(ink.green).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(health.words).type(.small).foregroundStyle(ink.secondary)
+            }
         default:
-            Text(health.words).type(.note).foregroundStyle(ink.secondary)
+            Text(health.words).type(.small).foregroundStyle(ink.secondary)
         }
     }
 
@@ -317,7 +361,7 @@ struct AccountRow: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             Text(confirmWords).type(.note).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Space.l) {
-                TextButton(title: account.kind == .gmail ? "Hide it" : "Remove", tone: .destructive, help: removeHelp) { model.remove(account) }
+                TextButton(title: (account.kind == .gmail && !model.isNativeGmail(account)) ? "Hide it" : "Remove", tone: .destructive, help: removeHelp) { model.remove(account) }
                 TextButton(title: "Keep", tone: .quiet, help: "Leaves it as it is") { model.keep() }
                 Spacer(minLength: 0)
             }
@@ -326,9 +370,13 @@ struct AccountRow: View {
 
     private var confirmWords: String {
         switch account.kind {
-        case .gmail: "Hide \(account.label) from Woozy Mail? Its mail leaves this Mac's inbox. gog keeps its sign-in, so Show again brings it back without signing in."
-        case .outlook: "Remove \(account.label)? Its mail leaves this Mac's inbox and its sign-in is forgotten here. Adding it back means signing in again."
-        case .imap: "Remove \(account.label)? Its mail leaves this Mac's inbox and its app password is taken out of the Keychain."
+        case .gmail:
+            if model.isNativeGmail(account) {
+                return "Remove \(account.label)? Its mail leaves this Mac's inbox and its Google sign-in is forgotten here. Adding it back means clicking Continue with Google again."
+            }
+            return "Hide \(account.label) from Woozy Mail? Its mail leaves this Mac's inbox. gog keeps its sign-in, so Show again brings it back without signing in."
+        case .outlook: return "Remove \(account.label)? Its mail leaves this Mac's inbox and its sign-in is forgotten here. Adding it back means signing in again."
+        case .imap: return "Remove \(account.label)? Its mail leaves this Mac's inbox and its app password is taken out of the Keychain."
         }
     }
 
@@ -344,6 +392,7 @@ struct AccountRow: View {
 struct SignatureEditor: View {
     @Bindable var model: MailAccountsModel
     var account: MailAccount
+    var showsHelper = true
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var text = ""
@@ -380,8 +429,10 @@ struct SignatureEditor: View {
                 .contentShape(Rectangle())
                 .onTapGesture { focused = true }
             }
-            Text("Goes under new emails, replies and forwards from this account. You can change it before you send.")
-                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if showsHelper {
+                Text("Goes under new emails, replies and forwards from this account. You can change it before you send.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: 420, alignment: .leading)
         .onAppear { text = model.savedSignature(for: account) }

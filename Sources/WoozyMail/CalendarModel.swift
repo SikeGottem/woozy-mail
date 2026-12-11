@@ -158,7 +158,15 @@ final class CalendarModel {
     /// Goes up on every jump (a step, Today, a picked day), so the days slide in. A sideways scroll leaves it alone.
     private(set) var jumpSerial = 0
     /// How far a sideways scroll has pushed the first day off the leading edge, in day widths: 0 up to 1.
-    private(set) var scrollFraction: Double = 0
+    private(set) var scrollFraction: Double = 0 {
+        didSet {
+            let active = scrollFraction != 0
+            if active != isHorizontallyScrolling { isHorizontallyScrolling = active }
+        }
+    }
+    /// Coarse scroll flag that only toggles when a horizontal swipe starts or settles, so views like `WeekSheet.dayHeader`
+    /// don't invalidate at 60–120 Hz on every trackpad frame.
+    private(set) var isHorizontallyScrolling = false
     /// True when the period sits where a jump would put it: not scrolled part of a day, and a week starting on its first day.
     private(set) var isAligned = true
     private(set) var calendars: [CalendarInfo] = [] {
@@ -1000,7 +1008,9 @@ final class CalendarModel {
         let calendar = LocalTime.calendar
         let start = calendar.startOfDay(for: now)
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start
-        return timedEvents(on: start).filter { $0.end > now && $0.start < end && $0.start >= start }.sorted { $0.start < $1.start }
+        return timedEvents(on: start).filter {
+            $0.end > now && $0.start < end && $0.myResponse?.lowercased() != "declined"
+        }.sorted { $0.start < $1.start }
     }
 
     /// Visible events covering the next 48 hours for UpcomingAlerts, preserving the rolling 48h cache while browsing distant months.
@@ -1333,7 +1343,9 @@ final class CalendarModel {
             if let apart, other.eventID == apart { return true }
             return other.start == start && !title.isEmpty && other.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == title
         }
-        let clashes = visible.filter { !$0.isAllDay && !$0.isFree && $0.start < end && $0.end > start && !isItself($0) }
+        let clashes = visible.filter {
+            !$0.isAllDay && !$0.isFree && $0.myResponse?.lowercased() != "declined" && $0.start < end && $0.end > start && !isItself($0)
+        }
         guard let first = clashes.first else { return "You're free then." }
         let range = "\(clockTime(first.start)) to \(clockTime(first.end))"
         return clashes.count == 1 ? "Clashes with \(first.title), \(range)." : "Clashes with \(first.title), \(range), and \(clashes.count - 1) more."
@@ -1354,8 +1366,10 @@ final class CalendarModel {
             : (link.event.endTime.flatMap { Self.time($0, on: day) }.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(statedEventLength))
         let id = "\(link.created.calendarID)/\(link.created.id)"
         guard !events.contains(where: { $0.eventID == link.created.id }) else { return }
-        // "primary" is how the mail side names the main calendar; here it has its real id.
-        let home = calendars.first { $0.isPrimary } ?? calendars.first
+        // "primary" is how the mail side names the main calendar; match the event's account email first.
+        let home = calendars.first {
+            $0.isPrimary && (link.created.accountEmail.isEmpty || $0.accountEmail.lowercased() == link.created.accountEmail.lowercased())
+        } ?? calendars.first { $0.isPrimary } ?? calendars.first
         let event = CalendarEvent(id: home.map { "\($0.id)/\(link.created.id)" } ?? id, eventID: link.created.id, calendarID: home?.id ?? link.created.calendarID,
                                   accountEmail: link.created.accountEmail, title: link.event.title, start: start, end: end, isAllDay: allDay,
                                   location: link.event.place, notes: nil, webURL: link.created.webURL, isRecurring: false, originalStart: nil,

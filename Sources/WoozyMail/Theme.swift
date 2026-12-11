@@ -295,8 +295,10 @@ extension MailInk {
                 ink.sheet.glass = nil
                 if case .wash(let base, _) = ink.ground { ink.ground = .flat(base) }
                 ink.style.cards = .filled
+                if Contrast.RGBA(ink.card).a < 0.01 { ink.card = ink.wash }
             case .glass:
                 ink.style.cards = .filled
+                if Contrast.RGBA(ink.card).a < 0.01 { ink.card = ink.wash }
                 if !ink.increaseContrast, ink.sheet.glass == nil {
                     let base = Contrast.RGBA(ink.ground.base).over(.init(1, 1, 1))
                     let accent = Contrast.RGBA(ink.accent).over(base)

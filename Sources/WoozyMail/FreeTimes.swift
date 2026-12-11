@@ -73,9 +73,8 @@ enum FreeTimes {
 
         case .thisWeek:
             let startOfWeek = weekStart.firstDay(of: today)
-            let spanDays = includeWeekends ? 7 : 5
             var out: [Date] = []
-            for offset in 0..<spanDays {
+            for offset in 0..<7 {
                 if let candidate = calendar.date(byAdding: .day, value: offset, to: startOfWeek), candidate >= today {
                     if includeWeekends || !isWeekend(candidate) {
                         out.append(candidate)
@@ -209,14 +208,29 @@ enum FreeTimes {
             lines.append("I'm free (\(localAbbr)):")
         }
 
+        var otherCal: Calendar?
+        if let activeSecond {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = activeSecond
+            cal.locale = Locale(identifier: "en_AU")
+            otherCal = cal
+        }
+
         for entry in days {
             let dayLabel = formatDay(entry.day, calendar: localCal)
+            let localYMD = localCal.dateComponents([.year, .month, .day], from: entry.day)
             let slotStrings = entry.slots.map { slot -> String in
                 let localRange = formatRange(slot.start, slot.end, zone: localZone, clock: clock)
-                if let activeSecond {
+                if let activeSecond, let otherCal {
+                    let slotLocalAbbr = SecondTimeZone.abbreviation(for: localZone, at: slot.start)
                     let otherRange = formatRange(slot.start, slot.end, zone: activeSecond, clock: clock)
                     let otherAbbr = SecondTimeZone.abbreviation(for: activeSecond, at: slot.start)
-                    return "\(localRange) \(localAbbr) (\(otherRange) \(otherAbbr))"
+                    let otherYMD = otherCal.dateComponents([.year, .month, .day], from: slot.start)
+                    if otherYMD != localYMD {
+                        let otherDay = formatDay(slot.start, calendar: otherCal)
+                        return "\(localRange) \(slotLocalAbbr) (\(otherDay) \(otherRange) \(otherAbbr))"
+                    }
+                    return "\(localRange) \(slotLocalAbbr) (\(otherRange) \(otherAbbr))"
                 }
                 return localRange
             }

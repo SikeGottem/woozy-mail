@@ -152,8 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             FileManager.default.createFile(atPath: log, contents: nil)
             let handle = FileHandle(forWritingAtPath: log)
             model.testLog = { line in
-                handle?.seekToEndOfFile()
-                handle?.write(Data("\(line)\n".utf8))
+                _ = try? handle?.seekToEnd()
+                try? handle?.write(contentsOf: Data("\(line)\n".utf8))
             }
         }
         // A launch whose first read leaves the tutorial at its first step opens the list, with the caret in the field, so the welcome is
@@ -222,8 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.opener = { url in
                 let line = "\(url.absoluteString)\n"
                 if let handle = FileHandle(forWritingAtPath: log) {
-                    handle.seekToEndOfFile()
-                    handle.write(Data(line.utf8))
+                    _ = try? handle.seekToEnd()
+                    try? handle.write(contentsOf: Data(line.utf8))
                     try? handle.close()
                 } else {
                     try? Data(line.utf8).write(to: URL(fileURLWithPath: log))

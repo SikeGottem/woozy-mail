@@ -36,14 +36,18 @@ struct NavRail: View {
                 RailCell(icon: "checklist", title: "Tasks", help: "Tasks, ⌘3", on: model.mode == .tasks) { model.show(.tasks) }
             }
             if model.listsProjectsInRail, !pinned.isEmpty {
-                VStack(spacing: Space.hair) {
-                    ForEach(pinned) { project in
-                        RailProject(project: project, on: model.mode == .tasks && model.projects.selectedProjectID == project.id) { open(project) }
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: Space.hair) {
+                        ForEach(pinned) { project in
+                            RailProject(project: project, on: model.mode == .tasks && model.projects.selectedProjectID == project.id) { open(project) }
+                        }
                     }
+                    .padding(.top, Space.s)
                 }
-                .padding(.top, Space.s)
+                .frame(maxHeight: .infinity)
+            } else {
+                Spacer(minLength: Space.l)
             }
-            Spacer(minLength: Space.l)
             if let version = model.updateOffer {
                 RailCell(icon: "arrow.down.circle", title: "Update", help: "Install Woozy Mail \(version) and reopen it", accent: true) { model.showUpdate() }
             }
@@ -105,7 +109,8 @@ private struct RailCell: View {
                 // Its own width, so a theme that sets labels in spaced capitals never cuts Calendar or Settings short.
                 Text(title).type(.tiny, on ? .semibold : .regular, role: .label)
                     .lineLimit(1)
-                    .fixedSize()
+                    .minimumScaleFactor(0.82)
+                    .padding(.horizontal, 2)
             }
             .foregroundStyle(accent ? ink.accentText : (on || hovering ? ink.primary : ink.secondary))
             .frame(width: Self.size.width, height: Self.size.height)

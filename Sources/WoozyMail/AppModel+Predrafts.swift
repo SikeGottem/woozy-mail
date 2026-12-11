@@ -101,13 +101,20 @@ extension AppModel {
             let known = calendarFacts(for: row)
             do {
                 let text = try await service.draft(threadKey: row.id, direction: first.direction, facts: known.facts)
-                // Written while he was away from it; if he has since opened the pane or typed a reply, his wins.
-                // Marked handled while it was being written: it is not wanted.
-                if !hasKeptDraft(row.id), !(openKey == row.id && pane == .draft), self.row(row.id)?.isHandled != true {
+                // Written while he was away from it; if he has since opened the pane, typed a reply, turned predrafting off,
+                // discarded/replied to the thread, or marked it handled, drop the background draft.
+                let latestRow = self.row(row.id)
+                if predrafting, !Task.isCancelled, !predraftSkipped.contains(incoming.id),
+                   !hasKeptDraft(row.id), !(openKey == row.id && pane == .draft),
+                   latestRow?.isHandled != true, latestRow?.thread.isReplied != true {
                     predrafts[row.id] = Predraft(text: text, line: first.chip.map(Self.inSentence) ?? "a short answer", chip: first.chip,
                                                  messageID: incoming.id, calendar: known.words)
                 }
             } catch {
+                if error is CancellationError || Task.isCancelled {
+                    predraftingKey = nil
+                    return
+                }
                 // Tried again later, a few times: what failed may be something that passes (the model busy, a login that lapsed).
                 // After that it is left: Reply still drafts it on request, and says why if it cannot.
                 let tries = (predraftFailures[incoming.id]?.tries ?? 0) + 1
@@ -165,6 +172,8 @@ extension AppModel {
     func adjustDraft(_ instruction: String) async {
         let instruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAdjust, let key = openKey, !instruction.isEmpty else { return }
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
         let generation = draftGeneration
         let before = draft.text
@@ -172,8 +181,12 @@ extension AppModel {
         let (words, tail) = SignatureText.split(before)
         draft.adjusting = instruction
         draft.error = nil
+        let service = self.service
+        let work = Task { try await service.adjustDraft(threadKey: key, draft: words, instruction: instruction) }
+        cancelDraftWork = { work.cancel() }
+        defer { if generation == draftGeneration { cancelDraftWork = nil } }
         do {
-            var text = try await service.adjustDraft(threadKey: key, draft: words, instruction: instruction)
+            var text = try await work.value
             if !tail.isEmpty { text = SignatureText.dropSignOffName(text, profile: currentProfile()) + tail }
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
             draft.adjusting = nil
@@ -189,6 +202,7 @@ extension AppModel {
         } catch {
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
             draft.adjusting = nil
+            if error is CancellationError { return }
             draft.error = "Couldn't change it: \(error.localizedDescription)"
         }
     }

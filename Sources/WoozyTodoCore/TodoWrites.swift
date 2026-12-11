@@ -84,17 +84,18 @@ extension TodoDatabase {
     /// The next repeat, in the same transaction as the completion (docs/TODO-PANEL.md, Rolling over). Nil when the task doesn't repeat.
     @discardableResult
     func rollOver(_ connection: SQLiteConnection, taskID: Int64, now: Date) throws -> Int64? {
-        guard let row = try connection.rows("SELECT title, due_date, recurring FROM tasks WHERE id = ?", [.int(taskID)], {
-            (title: $0.text(0) ?? "", due: $0.text(1), recurring: $0.text(2))
+        guard let row = try connection.rows("SELECT title, due_date, recurring, project_id FROM tasks WHERE id = ?", [.int(taskID)], {
+            (title: $0.text(0) ?? "", due: $0.text(1), recurring: $0.text(2), projectID: $0.isNull(3) ? nil : $0.int(3))
         }).first, let raw = row.recurring, let rule = RepeatRule(stored: raw, anchor: row.due),
               let next = rule.next(afterDue: row.due, today: isoDay(now)) else { return nil }
+        let projectVal: SQLValue = row.projectID.map(SQLValue.int) ?? .null
         let existing = try connection.rows(
             """
             SELECT id, due_date FROM tasks
-            WHERE lower(trim(title)) = lower(trim(?)) AND recurring IN (?, ?) AND status IN \(Self.openStatuses) AND id != ?
+            WHERE lower(trim(title)) = lower(trim(?)) AND project_id IS ? AND recurring IN (?, ?) AND status IN \(Self.openStatuses) AND id != ?
             ORDER BY id LIMIT 1
             """,
-            [.text(row.title), .text(raw), .text(rule.stored), .int(taskID)]
+            [.text(row.title), projectVal, .text(raw), .text(rule.stored), .int(taskID)]
         ) { (id: $0.int(0), due: $0.text(1)) }.first
         if let existing {
             try writeLog(connection, taskID: taskID, action: Self.recurredAction, from: "done", to: "done",
@@ -104,9 +105,9 @@ extension TodoDatabase {
         try connection.run(
             """
             INSERT INTO tasks (title, description, project_id, status, priority, due_date, due_time, estimated_minutes, section,
-                               category, context, assigned_to, is_focus, recurring)
+                               category, context, assigned_to, is_focus, sort_order, recurring)
             SELECT title, description, project_id, 'todo', priority, ?, due_time, estimated_minutes, 'this_week',
-                   category, context, assigned_to, 0, ?
+                   category, context, assigned_to, 0, sort_order, ?
             FROM tasks WHERE id = ?
             """,
             [.text(next), .text(rule.stored), .int(taskID)]

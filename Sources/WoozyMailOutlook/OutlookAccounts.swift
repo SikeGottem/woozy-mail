@@ -98,12 +98,26 @@ public enum OutlookAccounts {
             return entry
         }
         root["outlook"] = outlook
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let manager = FileManager.default
+        #if os(Windows)
+        try manager.createDirectory(at: home, withIntermediateDirectories: true)
+        #else
+        try manager.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        #endif
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         #if os(Windows)
         try writeAtomicallyWindows(data, to: url)
         #else
-        try data.write(to: url, options: .atomic)
+        let temp = home.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard manager.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw MailError("Could not write accounts.json privately.")
+        }
+        defer { try? manager.removeItem(at: temp) }
+        if manager.fileExists(atPath: url.path) {
+            _ = try manager.replaceItemAt(url, withItemAt: temp)
+        } else {
+            try manager.moveItem(at: temp, to: url)
+        }
         #endif
     }
 

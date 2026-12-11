@@ -57,6 +57,9 @@ import Testing
                     if ink.style.flood == nil {
                         #expect(ratio(ink.primary, on: ink.ground.base) >= 4.5, "words on the background: \(label)")
                     }
+                    if colours.panels != nil {
+                        #expect(ink.sheet.glass == nil, "custom panels replace translucent glass: \(label)")
+                    }
                 }
             }
         }

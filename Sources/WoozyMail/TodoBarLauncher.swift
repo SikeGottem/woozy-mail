@@ -37,30 +37,66 @@ final class TodoBarLauncher {
     /// SwiftPM's test runner sets none of Xcode's variables, but XCTest is loaded into the process, and never into the app.
     nonisolated static var runningUnderXCTest: Bool { NSClassFromString("XCTestCase") != nil }
 
+    private var needsReconcile = false
+
     func setOn(_ on: Bool) {
         isOn = on
         defaults.set(on, forKey: TodoBar.enabledKey)
         apply()
     }
 
-    /// As Mail opens and whenever the switch changes. The helper outlives Mail: quitting Mail leaves the pill where it is.
+    /// As Mail opens and whenever the switch changes. Serializes transitions and re-checks desired state
+    /// after each step so rapid toggles never drop the final preference.
     func apply() {
-        guard !working else { return }
+        if working {
+            needsReconcile = true
+            return
+        }
+        needsReconcile = false
         let action = todoBarAction(situation())
         switch action {
         case .none, .keep:
             return
         case .stop, .standDown:
-            if let running = runningHelper() { quit(running) { } }
             defaults.removeObject(forKey: TodoBar.launchRecordKey)
-        case .start:
-            start()
-        case .replace:
-            guard let running = runningHelper() else { return start() }
+            guard let running = runningHelper() else { return }
             working = true
             quit(running) { [weak self] in
-                self?.working = false
-                self?.start()
+                guard let self else { return }
+                self.working = false
+                if self.needsReconcile { self.apply() }
+            }
+        case .start:
+            working = true
+            start { [weak self] in
+                guard let self else { return }
+                self.working = false
+                if self.needsReconcile { self.apply() }
+            }
+        case .replace:
+            guard let running = runningHelper() else {
+                working = true
+                start { [weak self] in
+                    guard let self else { return }
+                    self.working = false
+                    if self.needsReconcile { self.apply() }
+                }
+                return
+            }
+            working = true
+            quit(running) { [weak self] in
+                guard let self else { return }
+                // Re-evaluate desired state in case the user toggled it off while quitting.
+                guard self.isOn else {
+                    self.working = false
+                    if self.needsReconcile { self.apply() }
+                    return
+                }
+                self.start { [weak self] in
+                    guard let self else { return }
+                    self.working = false
+                    if self.needsReconcile { self.apply() }
+                }
             }
         }
     }
@@ -94,7 +130,7 @@ final class TodoBarLauncher {
         return TodoBarLaunchRecord.Identity(build: build, path: helperURL.standardizedFileURL.path)
     }
 
-    private func start() {
+    private func start(then done: @escaping @MainActor () -> Void = {}) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.addsToRecentItems = false
@@ -108,6 +144,7 @@ final class TodoBarLauncher {
                 } else if let error {
                     NSLog("woozy-mail: the to-do bar didn't start: \(error.localizedDescription)")
                 }
+                done()
             }
         }
     }

@@ -52,11 +52,11 @@ final class DemoRunner {
 
     private func mark(_ text: String) {
         let line = "\(String(format: "%.3f", Date().timeIntervalSince1970)) \(text)\n"
-        FileHandle.standardOutput.write(Data(line.utf8))
+        try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
         FrameProbe.shared?.mark(text)
         if let markerPath, let handle = FileHandle(forWritingAtPath: markerPath) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
             try? handle.close()
         } else if let markerPath {
             try? Data(line.utf8).write(to: URL(fileURLWithPath: markerPath))

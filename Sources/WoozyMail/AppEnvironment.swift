@@ -29,16 +29,24 @@ func makeService(arguments: [String]) -> MailService {
 func makeCalendar(arguments: [String]) -> CalendarModel {
     if arguments.contains("--demo") { return CalendarModel(source: SampleCalendarSource(now: Date())) }
     let home = MailHome.url()
-    return CalendarModel(sourceMaker: { await calendarSource(for: MailAccounts.discover(home: home)) },
+    let googleAuth = MailAccounts.googleAuth(home: home)
+    return CalendarModel(sourceMaker: { await calendarSource(for: MailAccounts.discover(home: home), home: home, googleAuth: googleAuth) },
                          cache: CalendarCacheFile(url: home.appendingPathComponent("calendar.json")), defaults: .standard)
 }
 
-/// One calendar source over every Gmail account, or nil when there is none.
-func calendarSource(for accounts: [MailAccount], make: (@Sendable (String) -> any CalendarSource)? = nil) -> (any CalendarSource)? {
+/// One calendar source over every Gmail account, or nil when there is none. Native OAuth accounts use direct Google Calendar REST API; legacy gog accounts fall back to gog.
+func calendarSource(for accounts: [MailAccount], home: URL = MailHome.url(), googleAuth: GoogleAuth? = nil, make: (@Sendable (String) -> any CalendarSource)? = nil) -> (any CalendarSource)? {
     let gmail = accounts.filter { $0.kind == .gmail }.map(\.email)
     guard !gmail.isEmpty else { return nil }
     if let make { return AccountsCalendarSource(accounts: gmail, make: make) }
-    return AccountsCalendarSource(accounts: gmail)
+    let auth = googleAuth ?? MailAccounts.googleAuth(home: home)
+    let gogPath = Tool.find("gog")
+    return AccountsCalendarSource(accounts: gmail) { email in
+        if GmailAccounts.isNative(email, home: home) {
+            return GoogleCalendarSource(accountEmail: email, auth: auth)
+        }
+        return GogCalendarSource(accountEmail: email, gogPath: gogPath)
+    }
 }
 
 /// Today's tasks: made up for the demo, Woozy Todo's own list when its engine is on this Mac, else the to-do bar's Today lane from
@@ -130,9 +138,47 @@ enum MailAccounts {
         await listed(home: home, runner: runner, whenGogFails: whenGogFails).filter { !$0.hidden }.map(\.account)
     }
 
+    private static let googleAuthLock = NSLock()
+    private static var googleAuthInstances: [URL: GoogleAuth] = [:]
+    private static var googleGeminiAuthInstances: [URL: GoogleAuth] = [:]
+
+    /// Shared GoogleAuth actor per home directory so Gmail, Google Calendar, and Mail Accounts share cached OAuth tokens.
+    static func googleAuth(home: URL = MailHome.url()) -> GoogleAuth {
+        let key = home.standardizedFileURL
+        return googleAuthLock.withLock {
+            if let existing = googleAuthInstances[key] { return existing }
+            let created = GoogleAuth.live(home: key)
+            googleAuthInstances[key] = created
+            return created
+        }
+    }
+
+    /// Shared GoogleAuth actor for Google Gemini AI ("Continue with Google" in Settings → Writing).
+    static func googleGeminiAuth(home: URL = MailHome.url()) -> GoogleAuth {
+        let key = home.standardizedFileURL
+        return googleAuthLock.withLock {
+            if let existing = googleGeminiAuthInstances[key] { return existing }
+            let created = GoogleAuth.geminiLive(home: key)
+            googleGeminiAuthInstances[key] = created
+            return created
+        }
+    }
+
+    /// Adapts a Gemini `GoogleAuth` + token store into the lightweight `GeminiOAuthSession` seam used by `WoozyMailLocal`.
+    static func geminiOAuthSession(
+        auth: GoogleAuth,
+        tokenStore: GoogleTokenStore = KeychainGoogleTokenStore(service: GoogleAuth.geminiKeychainService)
+    ) -> GeminiOAuthSession {
+        GeminiOAuthSession(
+            signedInEmail: { tokenStore.signedInEmails().first },
+            accessToken: { try await auth.primaryAccessToken() },
+            refreshToken: { failed in try await auth.primaryAccessToken(failedToken: failed) }
+        )
+    }
+
     static func listed(home: URL = MailHome.url(), runner: CommandRunning = ProcessRunner(), whenGogFails: [MailAccount] = []) async -> [Listed] {
-        let gog = await GmailAccounts.list(runner: runner) ?? whenGogFails.filter { $0.kind == .gmail }
-        return listed(gmail: gog, home: home)
+        let gmail = await GmailAccounts.list(home: home, runner: runner) ?? whenGogFails.filter { $0.kind == .gmail }
+        return listed(gmail: gmail, home: home)
     }
 
     /// Everything from a known Gmail list: Gmail (with its labels, colours and hidden marks), then Outlook, then IMAP.
@@ -216,13 +262,18 @@ enum MailAccounts {
         try data.write(to: url, options: .atomic)
     }
 
-    /// One provider per account. Outlook accounts share one sign-in helper, which holds their access tokens in memory.
+    /// One provider per account. Native Gmail accounts use direct Gmail REST API; legacy gog accounts fall back to gog.
     static func providers(for accounts: [MailAccount], home: URL = MailHome.url()) -> [MailProvider] {
-        let auth = accounts.contains { $0.kind == .outlook } ? OutlookAccounts.makeAuth(home: home) : nil
+        let outlookAuth = accounts.contains { $0.kind == .outlook } ? OutlookAccounts.makeAuth(home: home) : nil
+        let googleAuth = accounts.contains { $0.kind == .gmail } ? self.googleAuth(home: home) : nil
         return accounts.compactMap { account -> MailProvider? in
             switch account.kind {
-            case .gmail: return GmailGogProvider(account: account)
-            case .outlook: return auth.map { OutlookGraphProvider(account: account, auth: $0) }
+            case .gmail:
+                if let googleAuth, GmailAccounts.isNative(account.email, home: home) {
+                    return GmailAPIProvider(account: account, auth: googleAuth)
+                }
+                return GmailGogProvider(account: account)
+            case .outlook: return outlookAuth.map { OutlookGraphProvider(account: account, auth: $0) }
             case .imap:
                 // The password is read from the Keychain only when the provider connects.
                 return IMAPAccounts.load(home: home).first { $0.email.lowercased() == account.id }.map { entry in
@@ -250,28 +301,66 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     private let reloads = ReloadQueue()
     /// Settings' "Written by", read by the engine at each job.
     let writer: WriterChoice
+    /// Direct HTTP / local AI provider config (`ai-connections.json`) shared live with Settings.
+    let aiConfig: AIConfigStore
+    /// Keychain store for direct AI API keys (never saved to JSON).
+    let aiKeys: AIKeyStore
+    /// Native "Continue with Google" OAuth for Google Gemini AI.
+    let googleGeminiAuth: GoogleAuth
+    /// Lightweight OAuth token bridge for `HTTPBriefEngine` & `RoutingEngine`.
+    let geminiOAuth: GeminiOAuthSession
 
     convenience init(home: URL = MailHome.url()) {
         let writer = WriterChoice()
+        let aiConfig = AIConfigStore(url: AIConfigStore.defaultURL(home: home))
+        let aiKeys: AIKeyStore = KeychainAIKeyStore()
+        let googleGeminiAuth = MailAccounts.googleGeminiAuth(home: home)
+        let geminiOAuth = MailAccounts.geminiOAuthSession(auth: googleGeminiAuth)
         self.init(home: home,
                   discover: { await MailAccounts.discover(home: home, whenGogFails: $0) },
                   makeProviders: { MailAccounts.providers(for: $0, home: home) },
                   writer: writer,
+                  aiConfig: aiConfig,
+                  aiKeys: aiKeys,
+                  googleGeminiAuth: googleGeminiAuth,
+                  geminiOAuth: geminiOAuth,
                   build: { providers in
-                      // The on-device model reads and sorts; Claude drafts replies when it is signed in and Settings lets it.
-                      let engine = PreferredEngine(local: LocalModelEngine(), claude: ClaudeCLIEngine(), writer: writer)
+                      // Built-in Apple Intelligence + subscription engines (Gemini prefers native Google OAuth, falling back to Gemini CLI),
+                      // wrapped by RoutingEngine so any configured fast/cheap API or Google Gemini OAuth handles scanning & replies immediately.
+                      let oauthGemini = HTTPBriefEngine(
+                          connection: AIConnection(kind: .gemini, enabled: true),
+                          apiKey: { try? aiKeys.apiKey(for: AIProviderKind.gemini.rawValue) },
+                          geminiOAuth: geminiOAuth
+                      )
+                      let hybridGemini = HybridGeminiEngine(oauth: oauthGemini, cli: GeminiCLIEngine())
+                      let preferred = PreferredEngine(
+                          local: LocalModelEngine(),
+                          claude: ClaudeCLIEngine(),
+                          codex: CodexCLIEngine(),
+                          gemini: hybridGemini,
+                          writer: writer
+                      )
+                      let engine = RoutingEngine(fallback: preferred, configStore: aiConfig, keyStore: aiKeys, geminiOAuth: geminiOAuth)
                       let todo = await TasksBackend.todoBridge()
+                      let calendarBridge = HybridCalendarBridge(auth: MailAccounts.googleAuth(home: home))
                       return LiveMailService(providers: providers, engine: engine, todo: todo,
-                                             calendar: GogCalendarBridge(), pages: EventPageReader(), storePath: MailHome.storePath(home: home))
+                                             calendar: calendarBridge, pages: EventPageReader(), storePath: MailHome.storePath(home: home))
                   })
     }
 
     /// The seams: tests pass their own discovery, providers and service.
     init(home: URL, discover: @escaping Discover, makeProviders: @escaping MakeProviders, writer: WriterChoice = WriterChoice(),
+         aiConfig: AIConfigStore = AIConfigStore(), aiKeys: AIKeyStore = InMemoryAIKeyStore(),
+         googleGeminiAuth: GoogleAuth? = nil, geminiOAuth: GeminiOAuthSession? = nil,
          build: @escaping @Sendable ([MailProvider]) async -> LiveMailService) {
         self.discover = discover
         self.makeProviders = makeProviders
         self.writer = writer
+        self.aiConfig = aiConfig
+        self.aiKeys = aiKeys
+        let resolvedGeminiAuth = googleGeminiAuth ?? GoogleAuth(resolveClient: { nil }, scopes: GoogleAuth.geminiScopes, http: RefusingGoogleHTTP(), store: InMemoryGoogleTokenStore())
+        self.googleGeminiAuth = resolvedGeminiAuth
+        self.geminiOAuth = geminiOAuth ?? MailAccounts.geminiOAuthSession(auth: resolvedGeminiAuth, tokenStore: InMemoryGoogleTokenStore())
         let noAccounts = LockedFlag()
         self.noAccounts = noAccounts
         ready = Task.detached {
@@ -298,7 +387,14 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     func pollInterval() async -> TimeInterval { await ready.value.pollInterval }
 
     /// Settings' "Written by": the next draft, change or new email is written by whom it says.
-    func setDraftWriter(_ choice: DraftWriter) { writer.onDeviceOnly = choice == .onDeviceOnly }
+    func setDraftWriter(_ choice: DraftWriter) {
+        switch choice {
+        case .claudeWhenAvailable: writer.provider = .claude
+        case .codexWhenAvailable: writer.provider = .codex
+        case .geminiWhenAvailable: writer.provider = .gemini
+        case .onDeviceOnly: writer.provider = .onDeviceOnly
+        }
+    }
 
     func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async {
         await reloads.run { [self] in
@@ -313,11 +409,9 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     }
 
     /// With no account there is nothing to sync, which must not read as "all caught up".
-    static let noAccountsKey = "gog"
+    static let noAccountsKey = "accounts"
     static var noAccountsMessage: String {
-        Tool.find("gog") == nil
-            ? "no mail account is connected: the gog tool isn't installed. The setup guide has the steps."
-            : "no mail account is connected yet. Add one in Woozy Mail > Mail Accounts…"
+        "No mail account is connected yet. Open Settings → Accounts to continue with Google or add another account."
     }
 
     static func markNoAccounts(_ snapshot: InboxSnapshot) -> InboxSnapshot {
@@ -344,6 +438,7 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     private var live: LiveMailService { get async { await ready.value } }
 
     func refreshNow() async { await live.refreshNow() }
+    func rebriefInbox() async { await live.rebriefInbox() }
     func draft(threadKey: String, direction: String) async throws -> String { try await live.draft(threadKey: threadKey, direction: direction) }
     func draft(threadKey: String, direction: String, facts: [String]) async throws -> String {
         try await live.draft(threadKey: threadKey, direction: direction, facts: facts)
@@ -403,6 +498,51 @@ final class LockedFlag: @unchecked Sendable {
     private var flag = false
     var value: Bool { lock.withLock { flag } }
     func set(_ on: Bool) { lock.withLock { flag = on } }
+}
+
+/// Prefers native Google OAuth Gemini HTTP calls whenever signed in with Google (or API key), falling back to `gemini` CLI.
+struct HybridGeminiEngine: BriefEngine {
+    let oauth: HTTPBriefEngine
+    let cli: BriefEngine
+
+    private func active() async -> BriefEngine {
+        if await oauth.status() == .ready { return oauth }
+        return cli
+    }
+
+    func status() async -> EngineStatus {
+        let s = await oauth.status()
+        if s == .ready { return .ready }
+        return await cli.status()
+    }
+
+    func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try await active().brief(for: thread, account: account, today: today)
+    }
+
+    func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile) async throws -> String {
+        try await active().draft(for: thread, brief: brief, direction: direction, voice: voice)
+    }
+
+    func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
+        try await active().draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
+    }
+
+    func adjust(draft: String, instruction: String, for thread: MailThread, voice: VoiceProfile) async throws -> String {
+        try await active().adjust(draft: draft, instruction: instruction, for: thread, voice: voice)
+    }
+
+    func compose(to name: String, subject: String, direction: String, known: Bool, voice: VoiceProfile) async throws -> String {
+        try await active().compose(to: name, subject: subject, direction: direction, known: known, voice: voice)
+    }
+
+    func event(in page: EventPage, today: Date) async throws -> BriefEvent? {
+        try await active().event(in: page, today: today)
+    }
+
+    func event(for thread: MailThread, account: MailAccount, today: Date) async throws -> BriefEvent? {
+        try await active().event(for: thread, account: account, today: today)
+    }
 }
 
 /// Runs reloads one after another, so two quick changes in Mail Accounts never hand the service their lists out of order.

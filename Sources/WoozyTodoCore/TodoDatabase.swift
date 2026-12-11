@@ -36,8 +36,16 @@ public struct TodoDatabase: Sendable {
             .appendingPathComponent("woozy.db")
     }
 
-    /// Cheap change detector: size and mtime of the database and its WAL, so triage rows show up without a restart.
+    /// Cheap change detector: inode, size, and nanosecond mtime of the database and its WAL via POSIX `stat` on Apple platforms
+    /// (and `FileManager` attributes on Windows/Linux), avoiding 1-second mtime collisions without tripping on `-shm` read-lock updates.
     public func fingerprint() -> String {
+        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+        [url.path, url.path + "-wal"].map { path -> String in
+            var st = stat()
+            guard stat(path, &st) == 0 else { return "-" }
+            return "\(st.st_ino):\(st.st_size)@\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)"
+        }.joined(separator: "|")
+        #else
         let basePath = TodoPlatformPaths.nativePath(for: url)
         return [basePath, basePath + "-wal"].map { path -> String in
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return "-" }
@@ -45,75 +53,82 @@ public struct TodoDatabase: Sendable {
             let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             return "\(size)@\(mtime)"
         }.joined(separator: "|")
+        #endif
     }
 
     // MARK: Reads
 
     public func loadSnapshot(now: Date = Date()) throws -> PanelSnapshot {
-        let connection = try connect(readOnly: true)
-        var snapshot = PanelSnapshot()
+        try SQLiteConnection.retryingBusy(budgetMilliseconds: busyTimeoutMilliseconds) {
+            let connection = try connect(readOnly: true)
+            try connection.execute("BEGIN DEFERRED")
+            defer { try? connection.execute("COMMIT") }
+            var snapshot = PanelSnapshot()
 
-        let open = try loadOpenTasks(connection)
-        let keptOut = try keptOutOfToday(connection, now: now)
-        // A step that waits on another open task (a project's tree says what it comes after) can't be started yet, so it stays
-        // off the list until what it waits on is done. One he put in Today by hand, or has started, is his call and stays.
-        let waiting = try openWaitingTaskIDs(connection)
-        let notYet = Set(open.map(\.task).filter { waiting.contains($0.id) && $0.section != "today" && $0.status != "in_progress" }.map(\.id))
-        let listed = open.filter { !notYet.contains($0.task.id) }
-        // Nothing is written: a task whose day has come only shows here, so nothing moves without a click.
-        let today = todayLaneTasks(listed.map(\.task), keptOut: keptOut, now: now)
-        let shownIDs = Set(today.map(\.id))
-        for entry in listed {
-            let task = entry.task
-            if shownIDs.contains(task.id) || task.section == "today" {
-                continue
-            } else if !(task.blockedReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
-                snapshot.waiting.append(task)
-            } else {
-                snapshot.later.append(task)
+            let open = try loadOpenTasks(connection)
+            let keptOut = try keptOutOfToday(connection, now: now)
+            // A step that waits on another open task (a project's tree says what it comes after) can't be started yet, so it stays
+            // off the list until what it waits on is done. One he put in Today by hand, or has started, is his call and stays.
+            let waiting = try openWaitingTaskIDs(connection)
+            let notYet = Set(open.map(\.task).filter { waiting.contains($0.id) && $0.section != "today" && $0.status != "in_progress" }.map(\.id))
+            let listed = open.filter { !notYet.contains($0.task.id) }
+            // Nothing is written: a task whose day has come only shows here, so nothing moves without a click.
+            let today = todayLaneTasks(listed.map(\.task), keptOut: keptOut, now: now)
+            let shownIDs = Set(today.map(\.id))
+            for entry in listed {
+                let task = entry.task
+                if shownIDs.contains(task.id) || task.section == "today" {
+                    continue
+                } else if !(task.blockedReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                    snapshot.waiting.append(task)
+                } else {
+                    snapshot.later.append(task)
+                }
             }
-        }
-        snapshot.openTaskIDs = Set(open.map(\.task.id))
-        snapshot.dueSoon = Self.dueWithinWindow(listed.map(\.task).filter { !shownIDs.contains($0.id) }, now: now)
-        snapshot.today = today
-        snapshot.keptOutOfToday = keptOut
-        let done = try doneToday(connection, now: now)
-        snapshot.doneToday = done.count
-        snapshot.lastCompletion = done.last
-        snapshot.subtasksDoneToday = done.subtasksByParent
-        snapshot.taskStickies = try taskStickies(connection)
-        // Any row at all, done or cancelled included, means he has been here before.
-        snapshot.isBrandNew = try connection.rows("SELECT NOT EXISTS (SELECT 1 FROM tasks)") { $0.int(0) }.first == 1
+            snapshot.openTaskIDs = Set(open.map(\.task.id))
+            snapshot.dueSoon = Self.dueWithinWindow(listed.map(\.task).filter { !shownIDs.contains($0.id) }, now: now)
+            snapshot.today = today
+            snapshot.keptOutOfToday = keptOut
+            let done = try doneToday(connection, now: now)
+            snapshot.doneToday = done.count
+            snapshot.lastCompletion = done.last
+            snapshot.subtasksDoneToday = done.subtasksByParent
+            snapshot.taskStickies = try taskStickies(connection)
+            // Any row at all, done or cancelled included, means he has been here before.
+            snapshot.isBrandNew = try connection.rows("SELECT NOT EXISTS (SELECT 1 FROM tasks)") { $0.int(0) }.first == 1
 
-        let intake = try connection.rows(
-            """
-            SELECT id, title, sender, classification, priority, reason, labels_json, occurred_at
-            FROM automation_intake
-            WHERE source = 'triage' AND state = 'new' AND is_current = 1
-            ORDER BY CASE classification WHEN 'new' THEN 0 ELSE 1 END, priority DESC, occurred_at DESC, id
-            """
-        ) { row in
-            Self.makeSuggestion(id: row.int(0), title: row.text(1) ?? "", sender: row.text(2), classification: row.text(3),
-                                priority: Int(row.int(4)), reason: row.text(5) ?? "", labelsJSON: row.text(6), occurredAt: row.text(7))
+            let intake = try connection.rows(
+                """
+                SELECT id, title, sender, classification, priority, reason, labels_json, occurred_at
+                FROM automation_intake
+                WHERE source = 'triage' AND state = 'new' AND is_current = 1
+                ORDER BY CASE classification WHEN 'new' THEN 0 ELSE 1 END, priority DESC, occurred_at DESC, id
+                """
+            ) { row in
+                Self.makeSuggestion(id: row.int(0), title: row.text(1) ?? "", sender: row.text(2), classification: row.text(3),
+                                    priority: Int(row.int(4)), reason: row.text(5) ?? "", labelsJSON: row.text(6), occurredAt: row.text(7))
+            }
+            snapshot.suggestions = Array(intake.prefix(suggestionDisplayLimit))
+            snapshot.suggestionsMore = max(0, intake.count - suggestionDisplayLimit)
+            snapshot.hiddenSuggestionIsReal = intake.dropFirst(suggestionDisplayLimit).contains { !$0.isQuestion }
+            return snapshot
         }
-        snapshot.suggestions = Array(intake.prefix(suggestionDisplayLimit))
-        snapshot.suggestionsMore = max(0, intake.count - suggestionDisplayLimit)
-        snapshot.hiddenSuggestionIsReal = intake.dropFirst(suggestionDisplayLimit).contains { !$0.isQuestion }
-        return snapshot
     }
 
     /// Lightweight Today-only read: returns the exact same Today lane tasks as `loadSnapshot(now:).today` while skipping
     /// `doneToday`, `taskStickies`, `isBrandNew`, and `automation_intake` suggestion queries.
     public func loadTodayTasks(now: Date = Date()) throws -> [TodoTask] {
-        let connection = try connect(readOnly: true)
-        try connection.execute("BEGIN")
-        defer { try? connection.execute("COMMIT") }
-        let candidates = try loadOpenTasks(connection, onlyTodayCandidatesFor: now)
-        guard !candidates.isEmpty else { return [] }
-        let keptOut = try keptOutOfToday(connection, now: now)
-        let waiting = try openWaitingTaskIDs(connection)
-        let listed = candidates.filter { !(waiting.contains($0.task.id) && $0.task.section != "today" && $0.task.status != "in_progress") }
-        return todayLaneTasks(listed.map(\.task), keptOut: keptOut, now: now)
+        try SQLiteConnection.retryingBusy(budgetMilliseconds: busyTimeoutMilliseconds) {
+            let connection = try connect(readOnly: true)
+            try connection.execute("BEGIN DEFERRED")
+            defer { try? connection.execute("COMMIT") }
+            let candidates = try loadOpenTasks(connection, onlyTodayCandidatesFor: now)
+            guard !candidates.isEmpty else { return [] }
+            let keptOut = try keptOutOfToday(connection, now: now)
+            let waiting = try openWaitingTaskIDs(connection)
+            let listed = candidates.filter { !(waiting.contains($0.task.id) && $0.task.section != "today" && $0.task.status != "in_progress") }
+            return todayLaneTasks(listed.map(\.task), keptOut: keptOut, now: now)
+        }
     }
 
     private func loadOpenTasks(_ connection: SQLiteConnection, onlyTodayCandidatesFor now: Date? = nil) throws -> [(task: TodoTask, sortOrder: Int64)] {

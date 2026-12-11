@@ -263,24 +263,31 @@ public struct GmailGogProvider: MailProvider {
         return id
     }
 
+    private static func validateID(_ id: String) throws -> String {
+        guard !id.isEmpty, !id.hasPrefix("-"), !id.contains(where: \.isWhitespace) else {
+            throw MailError("Invalid Gmail message or thread identifier.")
+        }
+        return id
+    }
+
     public func archive(threadID: String) async throws {
-        _ = try await gog(["gmail", "thread", "modify", threadID, "--remove", "INBOX"])
+        _ = try await gog(["gmail", "thread", "modify", try Self.validateID(threadID), "--remove", "INBOX"])
     }
 
     public func unarchive(threadID: String) async throws {
-        _ = try await gog(["gmail", "thread", "modify", threadID, "--add", "INBOX"])
+        _ = try await gog(["gmail", "thread", "modify", try Self.validateID(threadID), "--add", "INBOX"])
     }
 
     public func markRead(threadID: String) async throws {
-        _ = try await gog(["gmail", "thread", "modify", threadID, "--remove", "UNREAD"])
+        _ = try await gog(["gmail", "thread", "modify", try Self.validateID(threadID), "--remove", "UNREAD"])
     }
 
     public func markUnread(threadID: String) async throws {
-        _ = try await gog(["gmail", "thread", "modify", threadID, "--add", "UNREAD"])
+        _ = try await gog(["gmail", "thread", "modify", try Self.validateID(threadID), "--add", "UNREAD"])
     }
 
     public func setStarred(threadID: String, _ on: Bool) async throws {
-        _ = try await gog(["gmail", "thread", "modify", threadID, on ? "--add" : "--remove", "STARRED"])
+        _ = try await gog(["gmail", "thread", "modify", try Self.validateID(threadID), on ? "--add" : "--remove", "STARRED"])
     }
 
     /// Fetches one file into this launch's own folder under the system temp folder, named safely, and reuses it if it is already
@@ -288,6 +295,9 @@ public struct GmailGogProvider: MailProvider {
     public func attachment(messageID: String, attachmentID: String, name: String) async throws -> URL {
         let folder = files.appendingPathComponent(AttachmentNames.safe(messageID) + "-" + Self.shortHash(attachmentID), isDirectory: true)
         let file = folder.appendingPathComponent(AttachmentNames.safe(name))
+        guard file.standardizedFileURL.deletingLastPathComponent() == folder.standardizedFileURL else {
+            throw MailError("Couldn't save the file safely.")
+        }
         let filePath = Self.nativePath(for: file)
         if FileManager.default.fileExists(atPath: filePath) { return file }
         do {
@@ -507,9 +517,15 @@ public struct GmailGogProvider: MailProvider {
         if isRateLimit(result) {
             return MailError("Gmail is rate limiting \(account.email). Try again in a minute.")
         }
-        if lower.contains("no such host") || lower.contains("network is unreachable") || lower.contains("timeout") || lower.contains("connection")
-            || lower.contains("wsarecv") || lower.contains("wsasend") || lower.contains("connectex") || lower.contains("dial tcp") {
+        if lower.contains("no such host") || lower.contains("network is unreachable") || lower.contains("connection refused")
+            || lower.contains("connectex") || lower.contains("dial tcp") {
             return MailError("Could not reach Gmail. Check the internet connection.")
+        }
+        // Mid-flight timeouts, dropped connections, or 502/503/504 mean a send may already have reached Gmail.
+        let ambiguous = ["timeout", "deadline exceeded", "connection reset", "unexpected eof", "broken pipe", "eof",
+                         "wsarecv", "wsasend", "502 ", "503 ", "504 ", "(502)", "(503)", "(504)", "connection"]
+        if ambiguous.contains(where: { lower.contains($0) }) {
+            return MailError("Could not reach Gmail. Check the internet connection.", noAnswer: true)
         }
         let firstLine = detail.split(whereSeparator: \.isNewline).first.map(String.init) ?? "exit code \(result.status)"
         return MailError("Gmail failed for \(account.email): \(String(firstLine.prefix(160)))")

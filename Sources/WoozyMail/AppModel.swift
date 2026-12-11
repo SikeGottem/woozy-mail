@@ -5,6 +5,8 @@ import Network
 import Observation
 import WoozyMailCalendar
 import WoozyMailCore
+import WoozyMailGmail
+import WoozyMailLocal
 
 @MainActor
 @Observable
@@ -167,6 +169,7 @@ final class AppModel {
         case treeDirection(FlowAxis)
         case theme(String)
         case accentColour
+        case restartFTUE
         case shareFreeTimes(FreeTimes.RangeChoice)
         case useSnippet(String)
         case applyCalendarSet(String)
@@ -668,6 +671,33 @@ final class AppModel {
     /// Threads whose event is on its way into the calendar right now.
     private(set) var addingEvent: Set<String> = []
     var draftGeneration = 0
+    /// Cancels the active AI reply draft / adjust task when switching emails, closing the pane, or starting a new draft.
+    @ObservationIgnored var cancelDraftWork: (() -> Void)?
+    /// Direct HTTP / local AI connections & Keychain keys shared live with Settings and RoutingEngine.
+    @ObservationIgnored let aiConfig: AIConfigStore
+    @ObservationIgnored let aiKeys: AIKeyStore
+    @ObservationIgnored let googleGeminiAuth: GoogleAuth
+    @ObservationIgnored let geminiOAuth: GeminiOAuthSession
+    /// Bumped whenever Settings edits AI routing or Smart Auto-Sort so inbox grouping refreshes immediately.
+    var aiConfigRevision = 0 { didSet { allGroupsVersion += 1; groupsVersion += 1 } }
+    /// Live warning surfaced when a chosen AI provider fails or falls back to the tiny on-device model.
+    var aiHealthAlert: AIHealthAlert? = AIConnectionHealth.shared.activeAlert
+    @ObservationIgnored private var aiHealthObserver: NSObjectProtocol?
+
+    func syncAIHealth() {
+        let latest = AIConnectionHealth.shared.activeAlert
+        if aiHealthAlert != latest { aiHealthAlert = latest }
+    }
+
+    func dismissAIHealthAlert() {
+        AIConnectionHealth.shared.dismissAlert()
+        aiHealthAlert = nil
+    }
+
+    func rebriefInboxNow() async {
+        showToast("Re-sorting inbox with your active AI scanner…")
+        await service.rebriefInbox()
+    }
     /// Cached account ID for the open reply pane so `replySignature` does not observe all row arrays during `watchDrafts()`.
     @ObservationIgnored var openDraftAccountID: String?
     /// The toast offering to take back the last star, so the next star replaces it.
@@ -873,6 +903,13 @@ final class AppModel {
     init(service: MailService, calendar: CalendarModel? = nil, tasks: TasksModel? = nil, projects: ProjectsModel? = nil,
          clock: @escaping () -> Date = { Date() }, defaults: UserDefaults? = nil, drafts: DraftStore? = nil, handled: HandledStore? = nil) {
         self.service = service
+        let launching = service as? LaunchingMailService
+        self.aiConfig = launching?.aiConfig ?? AIConfigStore()
+        self.aiKeys = launching?.aiKeys ?? InMemoryAIKeyStore()
+        let fallbackGeminiAuth = GoogleAuth(resolveClient: { nil }, scopes: GoogleAuth.geminiScopes, http: RefusingGoogleHTTP(), store: InMemoryGoogleTokenStore())
+        self.googleGeminiAuth = launching?.googleGeminiAuth ?? fallbackGeminiAuth
+        self.geminiOAuth = launching?.geminiOAuth ?? MailAccounts.geminiOAuthSession(auth: fallbackGeminiAuth, tokenStore: InMemoryGoogleTokenStore())
+        self.aiHealthAlert = AIConnectionHealth.shared.activeAlert
         self.handledStore = handled
         self.handledMarks = handled?.load() ?? [:]
         self.tasks = tasks ?? TasksModel(clock: clock)
@@ -905,6 +942,13 @@ final class AppModel {
         self.calendar.toast = { [weak self] text, action, duration, run in
             self?.showToast(text, action: action, duration: duration, run: run)
         }
+        self.aiHealthObserver = NotificationCenter.default.addObserver(
+            forName: AIConnectionHealth.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.syncAIHealth() }
+        }
         self.calendar.isShowing = { [weak self] in self?.mode == .calendar }
         self.calendar.showCalendar = { [weak self] in self?.show(.calendar) }
         self.calendar.preferences = preferences
@@ -915,6 +959,12 @@ final class AppModel {
         if drafts != nil {
             loadDrafts()
             watchDrafts()
+        }
+    }
+
+    deinit {
+        if let aiHealthObserver {
+            NotificationCenter.default.removeObserver(aiHealthObserver)
         }
     }
 
@@ -1091,12 +1141,13 @@ final class AppModel {
     /// Every row still in the inbox, grouped. The command bar searches this.
     var allGroups: InboxGroups {
         _ = snapshot; _ = inboxOverride; _ = hiddenKeys; _ = readKeys; _ = unreadKeys
-        _ = starOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents
+        _ = starOverrides; _ = handledMarks; _ = recentLinks; _ = recentEvents; _ = aiConfigRevision
         if let cached = cachedAllGroups, cached.version == allGroupsVersion { return cached.value }
         // Rows moved back or woken here count as in the inbox before the snapshot says so.
         let present = snapshotRowIDs
         let added = inboxOverride.values.filter { !present.contains($0.id) }.sorted { $0.thread.lastDate > $1.thread.lastDate }
-        let computed = groupRows((snapshot.rows + added).filter { !hiddenKeys.contains($0.id) }.map(withLink))
+        let computed = groupRows((snapshot.rows + added).filter { !hiddenKeys.contains($0.id) }.map(withLink),
+                                 smartAutoSort: aiConfig.current.smartAutoSort)
         cachedAllGroups = (allGroupsVersion, computed)
         return computed
     }
@@ -1350,6 +1401,8 @@ final class AppModel {
         taskForm = nil
         taskError = nil
         draft = DraftState()
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
         donePromptKey = nil
         nextPromptKey = nil
@@ -1677,6 +1730,8 @@ final class AppModel {
         taskForm = nil
         taskError = nil
         draft = DraftState()
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
     }
 
@@ -2071,9 +2126,21 @@ final class AppModel {
         // From beside the week the reply opens in the beside column: the calendar stays in use.
         pane = .draft
         if autoDraft, !draftHasWords, let targetRow, let first = Self.autoDirection(targetRow) {
+            // Cancel an overlapping background predraft for the same thread so it doesn't hold the local model gate.
+            if predraftingKey == targetRow.id {
+                predraftTask?.cancel()
+                predraftTask = nil
+                predraftingKey = nil
+            }
             // A draft nobody chose still says what it assumed: "Reply to Tobias, saying a short answer".
             if first.chip == nil { draft.line = "a short answer" }
-            Task { await write(direction: first.direction, chip: first.chip) }
+            cancelDraftWork?()
+            cancelDraftWork = nil
+            let startGen = draftGeneration
+            Task { [weak self] in
+                guard let self, self.draftGeneration == startGen else { return }
+                await self.write(direction: first.direction, chip: first.chip)
+            }
         }
     }
 
@@ -2089,6 +2156,8 @@ final class AppModel {
     /// words already in the box stay.
     func stopDrafting() {
         guard draft.writing else { return }
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
         draft.writing = false
     }
@@ -2133,6 +2202,8 @@ final class AppModel {
 
     private func write(direction: String, chip: String?) async {
         guard let key = openKey, pane == .draft, !draft.sending else { return }
+        cancelDraftWork?()
+        cancelDraftWork = nil
         draftGeneration += 1
         let generation = draftGeneration
         draft.direction = chip
@@ -2144,6 +2215,8 @@ final class AppModel {
         if draftHasWords, typed != draft.written {
             showToast("Writing a new reply", action: "Undo", duration: undoTime) { [weak self] in
                 guard let self, self.openKey == key, self.pane == .draft, !self.draft.sending else { return }
+                self.cancelDraftWork?()
+                self.cancelDraftWork = nil
                 self.draftGeneration += 1
                 self.draft.writing = false
                 self.draft.error = nil
@@ -2155,8 +2228,13 @@ final class AppModel {
         draft.adjusting = nil
         draft.error = nil
         draft.text = ""
+        let facts = row(key).map { calendarFacts(for: $0).facts } ?? []
+        let service = self.service
+        let work = Task { try await service.draft(threadKey: key, direction: direction, facts: facts) }
+        cancelDraftWork = { work.cancel() }
+        defer { if generation == draftGeneration { cancelDraftWork = nil } }
         do {
-            let text = try await service.draft(threadKey: key, direction: direction, facts: row(key).map { calendarFacts(for: $0).facts } ?? [])
+            let text = try await work.value
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
             // With a signature set, it is the one sign-off: the model's name under its closing phrase gives way to it.
             let signed = signedDraft(text, accountID: row(key)?.thread.accountID)
@@ -2167,6 +2245,7 @@ final class AppModel {
         } catch {
             guard generation == draftGeneration, pane == .draft, openKey == key else { return }
             draft.writing = false
+            if error is CancellationError { return }
             // The box was emptied for the draft: the signature goes back, so a failed draft leaves the reply as it was opened.
             if draft.text.isEmpty, let account = row(key)?.thread.accountID { draft.text = SignatureText.attach("", signature: signature(account)) }
             Log.failure("draft", "a reply was not written", error)
@@ -2361,10 +2440,13 @@ final class AppModel {
 
     // MARK: Quit and sleep
 
-    /// True while something is waiting to reach the provider: a held send, an archive or batch in its Undo time, a calendar delete
-    /// or write.
+    /// True while something is waiting to reach the provider: a held or in-flight send, an archive or batch in its Undo time,
+    /// a calendar delete or write, or a scheduled send currently delivering.
     var hasPending: Bool {
-        !heldSends.isEmpty || compose.isHolding || pendingArchive != nil || pendingBatch != nil || calendar.hasPending
+        !heldSends.isEmpty || sendingKey != nil || !deliveringKeys.isEmpty
+            || compose.isHolding || compose.sending || compose.delivering != nil
+            || scheduled.items.contains { $0.state == .sending }
+            || pendingArchive != nil || pendingBatch != nil || calendar.hasPending
     }
 
     /// Runs `work`, returning when it is done or when `cap` has passed, whichever is first. Cancels the sleep timer as soon
@@ -2787,9 +2869,9 @@ final class AppModel {
         if mode != .calendar, let quick = quickAddCommandItem {
             if case .searchAll = items.last?.action { items.insert(quick, at: items.count - 1) } else { items.append(quick) }
         }
-        // Theme entries go before the last "Search all mail for…", which always comes last.
-        let themes = themeCommandItems(query: commandQuery)
-        if case .searchAll = items.last?.action { items.insert(contentsOf: themes, at: items.count - 1) } else { items += themes }
+        // Theme & setup entries go before the last "Search all mail for…", which always comes last.
+        let extras = themeCommandItems(query: commandQuery) + ftueCommandItems(query: commandQuery)
+        if case .searchAll = items.last?.action { items.insert(contentsOf: extras, at: items.count - 1) } else { items += extras }
         return items
     }
 
@@ -2888,7 +2970,7 @@ final class AppModel {
         closeCommandBar()
         // Each item acts on its own side, which comes forward first so the change is in sight. Refresh and Keys stay put.
         switch item.action {
-        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .showHome, .theme, .accentColour, .shareFreeTimes, .useSnippet: break
+        case .refresh, .keys, .showMail, .showCalendar, .showTasks, .showHome, .theme, .accentColour, .restartFTUE, .shareFreeTimes, .useSnippet: break
         default:
             if item.action.isCalendar { show(.calendar) } else if item.action.isTasks { show(.tasks) } else if mode != .mail { show(.mail) }
         }
@@ -2932,6 +3014,7 @@ final class AppModel {
         case .showHome: show(.home)
         case .theme(let id): setTheme(id)
         case .accentColour: openSetup(atAccent: true)
+        case .restartFTUE: restartFTUE()
         case .openProject(let id): openProject(id)
         case .treeDirection(let axis):
             projects.screen = .tree
@@ -2966,18 +3049,19 @@ final class AppModel {
         if key == .escape, LinkStatus.shared.pending != nil { LinkStatus.shared.cancel(); return true }
         // The key sheet answers first: Esc or ? closes it.
         if keysOpen, key == .escape || (key == .question && !typing) { keysOpen = false; return true }
-        if key == .question, !typing { toggleKeys(); return true }
-        if key == .commandF { find(); return true }
-        // The command bar answers next, on either side of the window: Up, Down, Return and Esc drive it.
+        // The command bar owns the window while open: no background shortcut (⌘F, ⌘R, ⌘D, Home keys) may leak behind it.
         if commandOpen {
             switch key {
+            case .commandK: closeCommandBar(); return true
             case .up: moveCommand(by: -1); return true
             case .down: moveCommand(by: 1); return true
             case .returnKey: Task { await runSelectedCommand() }; return true
             case .escape: closeCommandBar(); return true
-            default: break
+            default: return !typing
             }
         }
+        if key == .question, !typing { toggleKeys(); return true }
+        if key == .commandF { find(); return true }
         if mode == .calendar { return handleCalendar(key, typing: typing) }
         if mode == .tasks { return handleTasks(key, typing: typing) }
         if mode == .home { return handleHome(key, typing: typing) }
@@ -2997,7 +3081,7 @@ final class AppModel {
             switch key {
             case .escape: compose.close(); return true
             case .commandReturn: Task { if compose.missingAttachment { await compose.sendAnyway() } else { await compose.send() } }; return true
-            case .commandK: compose.close(); toggleCommandBar(); return true
+            case .commandK: toggleCommandBar(); return true
             default: return false
             }
         }

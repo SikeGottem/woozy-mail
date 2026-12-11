@@ -117,18 +117,25 @@ public enum AttachmentNames {
     ]
 
     /// A file name the sender chose, made safe to write on both macOS and Windows: no folders, no hidden-file dot at the front,
-    /// no trailing dots or spaces, no control or Windows-forbidden characters, no DOS reserved device names, and at most
-    /// 120 characters with the extension kept. Never empty.
+    /// no trailing dots or spaces, no control, bidirectional format, or Windows-forbidden characters, no DOS reserved device names,
+    /// and at most 120 characters with the extension kept. Never empty, "." or "..".
     public static func safe(_ name: String) -> String {
         let last = name.split(whereSeparator: { "/\\:".contains($0) }).last.map(String.init) ?? ""
-        var cleaned = String(last.unicodeScalars.filter {
-            !CharacterSet.controlCharacters.contains($0) && !windowsForbidden.contains($0)
+        var cleaned = String(last.unicodeScalars.filter { scalar in
+            !CharacterSet.controlCharacters.contains(scalar)
+                && scalar.properties.generalCategory != .format
+                && !windowsForbidden.contains(scalar)
         }.map(Character.init))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
-        while let tail = cleaned.last, tail == "." || tail == " " { cleaned.removeLast() }
-        cleaned = cleaned.trimmingCharacters(in: .whitespaces)
-        if cleaned.isEmpty { return "attachment" }
+        // Strip leading dots, trailing dots/spaces, and surrounding whitespace in a loop so inputs like ". .." never collapse to "..".
+        while true {
+            var next = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+            while next.hasPrefix(".") { next.removeFirst() }
+            while let tail = next.last, tail == "." || tail == " " { next.removeLast() }
+            next = next.trimmingCharacters(in: .whitespacesAndNewlines)
+            if next == cleaned { break }
+            cleaned = next
+        }
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." { return "attachment" }
 
         let stemBeforeFirstDot = String(cleaned.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
         if windowsReservedNames.contains(stemBeforeFirstDot.uppercased()) {
@@ -152,12 +159,12 @@ public enum AttachmentNames {
             stem = cleaned
         }
         let keep = ext.isEmpty ? "" : "." + ext
-        var prefix = String(stem.prefix(max(1, limit - keep.count)))
+        var prefix = String(stem.prefix(max(1, limit - keep.count))).trimmingCharacters(in: .whitespacesAndNewlines)
         if keep.isEmpty {
             while let tail = prefix.last, tail == "." || tail == " " { prefix.removeLast() }
         }
         let result = prefix + keep
-        return result.isEmpty ? "attachment" : result
+        return result.isEmpty || result == "." || result == ".." ? "attachment" : result
     }
 
     /// "240 KB", "1.2 MB", "900 bytes".

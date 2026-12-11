@@ -166,7 +166,10 @@ final class ProjectsModel {
 
     private(set) var status: Status = .idle
     /// What is drawn: the engine's answer with every write still on its way laid over it.
-    private(set) var shown = Snapshot()
+    private(set) var shown = Snapshot() {
+        didSet { cachedTaskIndex = nil }
+    }
+    @ObservationIgnored private var cachedTaskIndex: [Int: (status: StepStatus, title: String)]?
     var projectFilter: ProjectFilter = .active
     private(set) var selectedProjectID: Int?
     /// The open project's flow.
@@ -334,8 +337,9 @@ final class ProjectsModel {
     // MARK: Reading
 
     /// Reads the projects, every listed project's steps and the loose tasks again. A failed read keeps what is drawn and says why.
-    func refresh() async {
+    func refresh(force: Bool = false) async {
         guard let source else { return }
+        if force { lastSnapshotFingerprint = nil }
         startedRead += 1
         let read = startedRead
         do {
@@ -344,7 +348,7 @@ final class ProjectsModel {
                 // A slower read that started before one already shown is out of date.
                 guard read > appliedRead else { return }
                 appliedRead = read
-                if lastSnapshotFingerprint == snap.fingerprint, status == .ready {
+                if !force, lastSnapshotFingerprint == snap.fingerprint, status == .ready {
                     return
                 }
                 lastSnapshotFingerprint = snap.fingerprint
@@ -583,6 +587,7 @@ final class ProjectsModel {
 
     /// Every task's status and title this screen knows of, including tasks outside a project that something waits on.
     private func taskIndex() -> [Int: (status: StepStatus, title: String)] {
+        if let cachedTaskIndex { return cachedTaskIndex }
         var all: [Int: (status: StepStatus, title: String)] = [:]
         for detail in shown.details.values {
             for outside in detail.external { all[outside.id] = (outside.status, outside.title) }
@@ -591,6 +596,7 @@ final class ProjectsModel {
             for step in detail.steps { all[step.id] = (step.status, step.title) }
         }
         for step in shown.loose { all[step.id] = (step.status, step.title) }
+        cachedTaskIndex = all
         return all
     }
 
@@ -1059,15 +1065,24 @@ final class ProjectsModel {
             }
         }, body: { [weak self] changes in
             try await source.undo(changeID: completion.change)
+            if status != completion.before {
+                do {
+                    changes.add(try await source.setStatus(task: id, status: status))
+                } catch {
+                    // Undo already landed in SQLite; clear stale completion and reload so UI reflects the true DB state.
+                    self?.completions[id] = nil
+                    await self?.refresh(force: true)
+                    throw error
+                }
+            }
             self?.completions[id] = nil
-            if status != completion.before { changes.add(try await source.setStatus(task: id, status: status)) }
         }, done: { _ in ("Not done: " + Self.short(step.title, 44), false) })
     }
 
     /// Puts an idea on the tree (off) or back among the ideas (on).
     @discardableResult
     func setIdea(_ id: Int, idea: Bool) -> Task<Void, Never> {
-        guard let source, let step = step(id), step.isIdea != idea else { return Task {} }
+        guard id > 0, let source, let step = step(id), step.isIdea != idea else { return Task {} }
         return perform(failed: "Couldn't move it.", reload: reloadScope(forStep: step), draw: { $0.updateStep(id) { $0.isIdea = idea } }, body: { changes in
             changes.add(try await source.setIdea(task: id, idea: idea))
         }, done: { _ in (idea ? "Moved to ideas" : "Put on the tree", true) })

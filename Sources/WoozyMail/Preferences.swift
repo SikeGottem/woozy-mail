@@ -171,10 +171,21 @@ enum ReceiptsStart: String, PreferenceChoice, Sendable {
     }
 }
 
-/// Who writes replies ahead and on request.
+/// Who writes replies ahead and on request (subscription providers always use fast writing-tier models, never heavy reasoning tiers).
 enum DraftWriter: String, PreferenceChoice, Sendable {
-    case claudeWhenAvailable, onDeviceOnly
-    var title: String { self == .claudeWhenAvailable ? "Claude, when it's set up" : "Only the model on this Mac" }
+    case claudeWhenAvailable
+    case codexWhenAvailable
+    case geminiWhenAvailable
+    case onDeviceOnly
+
+    var title: String {
+        switch self {
+        case .claudeWhenAvailable: "Claude (Sonnet)"
+        case .codexWhenAvailable: "ChatGPT (GPT mini)"
+        case .geminiWhenAvailable: "Gemini (Flash)"
+        case .onDeviceOnly: "On-device Mac only"
+        }
+    }
 }
 
 enum WeekStart: String, PreferenceChoice, Sendable {

@@ -270,9 +270,11 @@ final class IMAPClient: @unchecked Sendable {
             if response.first == UInt8(ascii: "*") { keep(response, into: &untagged); continue }
             if response.first == UInt8(ascii: "+") { continue }
             if let result = Self.tagged(response, label: label, untagged: untagged) {
+                applyMailboxCounts(from: untagged)
                 if tooDeep { throw IMAPWire.TooDeep() }
                 if tooMuch { throw TooMuch() }
                 if result.status == "BYE" || untagged.contains(where: { $0.kind == "BYE" }) && result.status != "OK" {
+                    selected = nil
                     connection.close()
                 }
                 if throwing && result.status != "OK" {
@@ -418,16 +420,26 @@ final class IMAPClient: @unchecked Sendable {
         return info
     }
 
+    /// Applies untagged EXISTS and EXPUNGE updates delivered during any command so `selected.info.exists` never drifts.
+    private func applyMailboxCounts(from untagged: [UntaggedResponse]) {
+        guard var current = selected else { return }
+        var changed = false
+        for response in untagged {
+            if response.kind == "EXISTS", let n = response.number {
+                current.info.exists = n
+                changed = true
+            } else if response.kind == "EXPUNGE" {
+                current.info.exists = max(0, current.info.exists - 1)
+                changed = true
+            }
+        }
+        if changed { selected = current }
+    }
+
     /// A NOOP picks up new mail in the open mailbox.
     private func refresh(_ info: MailboxInfo) async throws -> MailboxInfo {
-        let result = try await command([.text("NOOP")])
-        var info = info
-        for response in result.untagged {
-            if response.kind == "EXISTS", let n = response.number { info.exists = n }
-            if response.kind == "EXPUNGE" { info.exists = max(0, info.exists - 1) }
-        }
-        if let current = selected { selected = (current.name, current.readOnly, info) }
-        return info
+        _ = try await command([.text("NOOP")])
+        return selected?.info ?? info
     }
 
     static func mailboxInfo(_ result: CommandResult) -> MailboxInfo {

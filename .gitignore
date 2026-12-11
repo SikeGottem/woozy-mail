@@ -5,6 +5,8 @@ dist/
 .data/
 .DS_Store
 .claude/
+Scripts/*.local.json
+Scripts/*.local.sh
 
 # Windows Electron + Vite build artifacts, dependencies and staged native binaries
 windows/node_modules/

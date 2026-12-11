@@ -11,6 +11,8 @@ package struct ValidatedBrief: Equatable {
     package var directions: [String]
     package var task: SuggestedTask
     package var event: BriefEvent?
+    package var label: BriefLabel?
+    package var importance: BriefImportance?
 }
 
 enum Text {
@@ -100,9 +102,9 @@ package enum BriefValidator {
         return (try? JSONSerialization.jsonObject(with: Data(slice.utf8))) as? [String: Any]
     }
 
-    static func validate(_ text: String, payload: ThreadPayload, today: Date) -> ValidatedBrief? {
+    package static func validate(_ text: String, payload: ThreadPayload, today: Date, repairDates: Bool = false) -> ValidatedBrief? {
         guard let object = jsonObject(in: text) else { return nil }
-        return validate(object, payload: payload, today: today)
+        return validate(object, payload: payload, today: today, repairDates: repairDates)
     }
 
     /// `repairDates` is for a small model that finds the right words but adds up dates badly: when the date or time it gives is
@@ -127,14 +129,21 @@ package enum BriefValidator {
         let priority = (taskObject["priority"] as? String).flatMap { TaskPriority(rawValue: $0.lowercased()) } ?? .medium
         let task = SuggestedTask(title: title, project: projectText.isEmpty ? nil : projectText, priority: priority)
 
+        let label = (object["label"] as? String).flatMap { BriefLabel(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+        let importance = (object["importance"] as? String).flatMap { BriefImportance(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+        // Deterministic guardrail: a low-importance promotional email never requires a human reply.
+        let effectiveKind: BriefKind = (label == .promo && importance == .low) ? .fyi : kind
+
         return ValidatedBrief(
-            kind: kind,
+            kind: effectiveKind,
             ask: ask,
             want: want,
             deadline: deadline(object["deadline"], payload: payload, today: today, repair: repairDates),
-            directions: kind == .fyi ? [] : directions(object["directions"]),
+            directions: effectiveKind == .fyi ? [] : directions(object["directions"]),
             task: task,
-            event: event(object["event"], payload: payload, today: today, repair: repairDates)
+            event: event(object["event"], payload: payload, today: today, repair: repairDates),
+            label: label,
+            importance: importance
         )
     }
 

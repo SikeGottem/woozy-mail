@@ -160,12 +160,23 @@ final class MailStore {
         }
     }
 
+    /// Clears in-memory write-skip caches after a rolled-back transaction so subsequent syncs always reconcile against `mail.db`.
+    private func invalidateInMemoryCaches() {
+        storedInboxThreads.removeAll(keepingCapacity: true)
+        storedHTMLDigests.removeAll(keepingCapacity: true)
+    }
+
     /// `fromSearch` marks a thread this cache has not seen before as found by a search, so it stays out of the Archived list
     /// until it is seen in the inbox.
     func upsert(_ thread: MailThread, inInbox: Bool, fromSearch: Bool = false) throws {
         let (stripped, htmlBodies) = stripHTML(thread)
-        try db.withinTransaction {
-            try upsertStripped(stripped, htmlBodies: htmlBodies, inInbox: inInbox, fromSearch: fromSearch)
+        do {
+            try db.withinTransaction {
+                try upsertStripped(stripped, htmlBodies: htmlBodies, inInbox: inInbox, fromSearch: fromSearch)
+            }
+        } catch {
+            invalidateInMemoryCaches()
+            throw error
         }
     }
 
@@ -207,29 +218,34 @@ final class MailStore {
     @discardableResult
     func upsertPreservingInbox(_ thread: MailThread, defaultInInbox: Bool, fromSearch: Bool = false) throws -> MailThread {
         let (stripped, htmlBodies) = stripHTML(thread)
-        try db.withinTransaction {
-            try upsertHTMLBodies(threadKey: stripped.key, accountID: stripped.accountID, bodies: htmlBodies)
-            let encoded = try encode(stripped)
-            let lastDate = stripped.lastDate.timeIntervalSince1970
-            let flag: Int64 = defaultInInbox ? 1 : 0
-            let searched: Int64 = fromSearch && !defaultInInbox ? 1 : 0
-            try db.run("""
-            INSERT INTO threads (key, account_id, json, last_date, in_inbox, searched) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET
-                account_id = excluded.account_id,
-                json = excluded.json,
-                last_date = excluded.last_date
-            WHERE threads.account_id IS NOT excluded.account_id
-               OR threads.json IS NOT excluded.json
-               OR threads.last_date != excluded.last_date
-            """, [.text(stripped.key), .text(stripped.accountID), .text(encoded), .double(lastDate), .int(flag), .int(searched)])
-            let changed = db.changes > 0
-            if storedInboxThreads[stripped.key] != nil {
-                storedInboxThreads[stripped.key] = stripped
+        do {
+            try db.withinTransaction {
+                try upsertHTMLBodies(threadKey: stripped.key, accountID: stripped.accountID, bodies: htmlBodies)
+                let encoded = try encode(stripped)
+                let lastDate = stripped.lastDate.timeIntervalSince1970
+                let flag: Int64 = defaultInInbox ? 1 : 0
+                let searched: Int64 = fromSearch && !defaultInInbox ? 1 : 0
+                try db.run("""
+                INSERT INTO threads (key, account_id, json, last_date, in_inbox, searched) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    account_id = excluded.account_id,
+                    json = excluded.json,
+                    last_date = excluded.last_date
+                WHERE threads.account_id IS NOT excluded.account_id
+                   OR threads.json IS NOT excluded.json
+                   OR threads.last_date != excluded.last_date
+                """, [.text(stripped.key), .text(stripped.accountID), .text(encoded), .double(lastDate), .int(flag), .int(searched)])
+                let changed = db.changes > 0
+                if storedInboxThreads[stripped.key] != nil {
+                    storedInboxThreads[stripped.key] = stripped
+                }
+                if changed {
+                    try indexThreadMetadata(stripped)
+                }
             }
-            if changed {
-                try indexThreadMetadata(stripped)
-            }
+        } catch {
+            invalidateInMemoryCaches()
+            throw error
         }
         return stripped
     }
@@ -249,64 +265,69 @@ final class MailStore {
     /// so many threads, and when it came back full (`windowFull`) an inbox thread older than the oldest one fetched was simply
     /// not asked about. Such a thread is not shown as inbox mail and is not passed off as archived either.
     func replaceInbox(accountID: String, with threads: [MailThread], protecting: Set<String> = [], windowFull: Bool = false) throws {
-        try db.transaction {
-            let existing = try db.rows(
-                "SELECT key, in_inbox, last_date FROM threads WHERE account_id = ? AND in_inbox != 0",
-                [.text(accountID)]
-            ) { (key: $0.text(0) ?? "", flag: $0.int(1), lastDate: $0.double(2)) }
+        do {
+            try db.transaction {
+                let existing = try db.rows(
+                    "SELECT key, in_inbox, last_date FROM threads WHERE account_id = ? AND in_inbox != 0",
+                    [.text(accountID)]
+                ) { (key: $0.text(0) ?? "", flag: $0.int(1), lastDate: $0.double(2)) }
 
-            let incomingKeys = Set(threads.map(\.key)).subtracting(protecting)
-            let oldest = windowFull ? threads.map(\.lastDate).min()?.timeIntervalSince1970 : nil
+                let incomingKeys = Set(threads.map(\.key)).subtracting(protecting)
+                let oldest = windowFull ? threads.map(\.lastDate).min()?.timeIntervalSince1970 : nil
 
-            var existingFlags: [String: Int64] = [:]
-            existingFlags.reserveCapacity(existing.count)
-            var toZero: [String] = []
-            var toTwo: [String] = []
-            for row in existing {
-                existingFlags[row.key] = row.flag
-                if incomingKeys.contains(row.key) || protecting.contains(row.key) { continue }
-                let desired: Int64
-                if let oldest {
-                    desired = (row.flag == 1 || row.flag == 2) && row.lastDate < oldest ? 2 : 0
-                } else {
-                    desired = 0
+                var existingFlags: [String: Int64] = [:]
+                existingFlags.reserveCapacity(existing.count)
+                var toZero: [String] = []
+                var toTwo: [String] = []
+                for row in existing {
+                    existingFlags[row.key] = row.flag
+                    if incomingKeys.contains(row.key) || protecting.contains(row.key) { continue }
+                    let desired: Int64
+                    if let oldest {
+                        desired = (row.flag == 1 || row.flag == 2) && row.lastDate < oldest ? 2 : 0
+                    } else {
+                        desired = 0
+                    }
+                    if desired != row.flag {
+                        if desired == 2 { toTwo.append(row.key) } else { toZero.append(row.key) }
+                    }
                 }
-                if desired != row.flag {
-                    if desired == 2 { toTwo.append(row.key) } else { toZero.append(row.key) }
+
+                for chunk in Self.chunked(toZero) {
+                    let placeholders = Self.placeholders(chunk.count)
+                    try db.run("UPDATE threads SET in_inbox = 0 WHERE key IN (\(placeholders))", chunk.map(SQLValue.text))
+                    for key in chunk { storedInboxThreads.removeValue(forKey: key) }
+                }
+                for chunk in Self.chunked(toTwo) {
+                    let placeholders = Self.placeholders(chunk.count)
+                    try db.run("UPDATE threads SET in_inbox = 2 WHERE key IN (\(placeholders))", chunk.map(SQLValue.text))
+                    for key in chunk { storedInboxThreads.removeValue(forKey: key) }
+                }
+
+                for thread in threads where !protecting.contains(thread.key) {
+                    let (stripped, htmlBodies) = stripHTML(thread)
+                    if existingFlags[stripped.key] == 1, storedInboxThreads[stripped.key] == stripped {
+                        try upsertHTMLBodies(threadKey: stripped.key, accountID: stripped.accountID, bodies: htmlBodies)
+                        continue
+                    }
+                    try upsertStripped(stripped, htmlBodies: htmlBodies, inInbox: true, fromSearch: false)
+                }
+
+                // HTML is only kept for threads actively in the inbox or referenced by a snooze/follow-up, so `in_inbox = 2` threads don't leak blobs forever.
+                try db.run("""
+                DELETE FROM html_bodies
+                WHERE account_id = ?
+                  AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.key = html_bodies.thread_key AND t.in_inbox = 1)
+                  AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.thread_key = html_bodies.thread_key)
+                  AND NOT EXISTS (SELECT 1 FROM follow_ups f WHERE f.thread_key = html_bodies.thread_key)
+                """, [.text(accountID)])
+                if db.changes > 0 {
+                    storedHTMLDigests[accountID] = nil
                 }
             }
-
-            for chunk in Self.chunked(toZero) {
-                let placeholders = Self.placeholders(chunk.count)
-                try db.run("UPDATE threads SET in_inbox = 0 WHERE key IN (\(placeholders))", chunk.map(SQLValue.text))
-                for key in chunk { storedInboxThreads.removeValue(forKey: key) }
-            }
-            for chunk in Self.chunked(toTwo) {
-                let placeholders = Self.placeholders(chunk.count)
-                try db.run("UPDATE threads SET in_inbox = 2 WHERE key IN (\(placeholders))", chunk.map(SQLValue.text))
-                for key in chunk { storedInboxThreads.removeValue(forKey: key) }
-            }
-
-            for thread in threads where !protecting.contains(thread.key) {
-                let (stripped, htmlBodies) = stripHTML(thread)
-                if existingFlags[stripped.key] == 1, storedInboxThreads[stripped.key] == stripped {
-                    try upsertHTMLBodies(threadKey: stripped.key, accountID: stripped.accountID, bodies: htmlBodies)
-                    continue
-                }
-                try upsertStripped(stripped, htmlBodies: htmlBodies, inInbox: true, fromSearch: false)
-            }
-
-            // HTML is only kept for threads actively in the inbox or referenced by a snooze/follow-up, so `in_inbox = 2` threads don't leak blobs forever.
-            try db.run("""
-            DELETE FROM html_bodies
-            WHERE account_id = ?
-              AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.key = html_bodies.thread_key AND t.in_inbox = 1)
-              AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.thread_key = html_bodies.thread_key)
-              AND NOT EXISTS (SELECT 1 FROM follow_ups f WHERE f.thread_key = html_bodies.thread_key)
-            """, [.text(accountID)])
-            if db.changes > 0 {
-                storedHTMLDigests[accountID] = nil
-            }
+        } catch {
+            invalidateInMemoryCaches()
+            throw error
         }
     }
 
@@ -437,6 +458,75 @@ final class MailStore {
             let rows = try db.rows("SELECT json FROM threads ORDER BY last_date DESC LIMIT ?", [.int(Int64(limit))]) { $0.text(0) }
             return rows.compactMap { decode(MailThread.self, $0) }
         }
+    }
+
+    /// Up to `limit` compact, dated one-line summaries of recent prior threads with `email` (excluding `threadKey`),
+    /// giving AI writers ongoing cross-thread context from local `mail.db` with zero extra network calls.
+    func recentHistory(with email: String, excluding threadKey: String, limit: Int = 4) -> [String] {
+        let lower = email.lowercased()
+        guard !lower.isEmpty, limit > 0 else { return [] }
+        return read("read recentHistory", default: []) {
+            let rows = try db.rows(
+                "SELECT json FROM threads WHERE key != ? ORDER BY last_date DESC LIMIT 120",
+                [.text(threadKey)]
+            ) { $0.text(0) }
+            var matched: [MailThread] = []
+            for raw in rows {
+                guard let thread = decode(MailThread.self, raw) else { continue }
+                let involves = thread.messages.contains { msg in
+                    msg.from.email.caseInsensitiveCompare(lower) == .orderedSame
+                        || msg.to.contains { $0.email.caseInsensitiveCompare(lower) == .orderedSame }
+                }
+                if involves {
+                    matched.append(thread)
+                    if matched.count >= limit { break }
+                }
+            }
+            guard !matched.isEmpty else { return [] }
+            let cachedBriefs = briefs(for: matched.map(\.key))
+            return matched.map { thread in
+                let day = LocalTime.dayString(thread.lastDate)
+                let subject = String(thread.subject.prefix(70))
+                if let brief = cachedBriefs[thread.key] {
+                    let detail = String(brief.want.prefix(110))
+                    return "[\(day)] \"\(subject)\" — \(brief.ask). \(detail)"
+                }
+                let snippet = String((thread.lastMessage?.snippet ?? thread.lastMessage?.bodyText ?? "")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .prefix(120))
+                return snippet.isEmpty ? "[\(day)] \"\(subject)\"" : "[\(day)] \"\(subject)\" — \(snippet)"
+            }
+        }
+    }
+
+    /// Up to `limit` short, clean recent replies sent by the user (from `mail.db`) so AI writers mirror their real voice & brevity.
+    func recentSentSamples(limit: Int = 3) -> [String] {
+        guard limit > 0 else { return [] }
+        return read("read recentSentSamples", default: []) {
+            let rows = try db.rows("SELECT json FROM threads ORDER BY last_date DESC LIMIT 80") { $0.text(0) }
+            var samples: [String] = []
+            for raw in rows {
+                guard let thread = decode(MailThread.self, raw) else { continue }
+                for msg in thread.messages.reversed() where msg.isFromMe {
+                    let body = BodyText.plain(msg.bodyText)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Skip tiny 1-word acks and huge forwarded blocks; pick crisp human replies (40..320 chars).
+                    guard body.count >= 40, body.count <= 450,
+                          !body.localizedCaseInsensitiveContains("forwarded message") else { continue }
+                    let compact = body.replacingOccurrences(of: "\n\n\n+", with: "\n\n", options: .regularExpression)
+                    samples.append(String(compact.prefix(260)))
+                    break
+                }
+                if samples.count >= limit { break }
+            }
+            return samples
+        }
+    }
+
+    /// Removes cached briefs for current inbox threads so the active AI scanner can freshly sort and label them.
+    func clearInboxBriefs() throws {
+        try db.run("DELETE FROM briefs WHERE thread_key IN (SELECT key FROM threads WHERE in_inbox = 1)")
     }
 
     // MARK: Search index (FTS5)

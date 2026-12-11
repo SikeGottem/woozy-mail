@@ -1,50 +1,60 @@
-<!-- How the owner publishes a new version of Woozy Mail so installed copies update themselves. -->
+<!-- How the owner builds, signs, notarizes, and publishes a new version of Woozy Mail so it opens cleanly on any Mac and updates itself. -->
 # Releasing a new version
 
 Installed copies of Woozy Mail check
 `https://github.com/SikeGottem/woozy-mail/releases/latest/download/appcast.xml` once a day. Publishing a GitHub
 release with the three files below is what makes them update.
 
+## One-time setup (so any Mac opens Woozy Mail without Gatekeeper warnings)
+
+macOS Gatekeeper blocks downloaded apps unless they are signed with a **Developer ID Application** certificate and **Notarized** by Apple.
+
+1. **Install your Developer ID Application certificate** (requires a paid Apple Developer Program membership):
+   - Open **Xcode → Settings → Accounts**, select your Apple ID (Team `YR24FZ553G`), click **Manage Certificates…**, click **+**, and choose **Developer ID Application**.
+   - Verify it is installed in your login Keychain:
+     ```sh
+     security find-identity -v -p codesigning | grep "Developer ID Application"
+     ```
+2. **Save your Apple notarization credentials once in Keychain:**
+   - Generate an app-specific password at [account.apple.com](https://account.apple.com) → Sign-In and Security → App-Specific Passwords.
+   - Store it once under the keychain profile `woozy-notary`:
+     ```sh
+     xcrun notarytool store-credentials "woozy-notary" \
+       --apple-id "ethanwu08@icloud.com" \
+       --team-id "YR24FZ553G" \
+       --password "<app-specific-password>"
+     ```
+3. **Google OAuth client for one-click "Continue with Google":**
+   - `Scripts/package-app.sh` automatically embeds `GoogleOAuthClientID` and `GoogleOAuthClientSecret` into `Info.plist` at build time (never committed to git) from, in order:
+     1. `WOOZY_GOOGLE_CLIENT_ID` / `WOOZY_GOOGLE_CLIENT_SECRET` env vars,
+     2. `WOOZY_GOOGLE_OAUTH_FILE`,
+     3. `Scripts/google-oauth.local.json` (gitignored), or
+     4. `~/Library/Application Support/gogcli/credentials.json` (your existing Google Desktop OAuth client).
+   - **Important for public launch (>100 users):** While your Google Cloud OAuth Consent Screen is in *Testing* mode, up to 100 test users can click **Continue with Google** immediately. Before publishing to unlimited external users, submit the app for Google OAuth verification (which includes CASA Tier 2 for `gmail.modify`).
+
 ## Each release
 
 1. Pick the next version and build number. The build number is a whole number and must be higher than the last
-   release's (0.2.0 was build 2), or nobody is offered the update.
+   release's, or nobody is offered the update.
 
-2. Make the files:
+2. Build, sign, notarize, and staple the release files:
 
    ```sh
    Scripts/release.sh 0.2.1 3
    ```
 
-   This writes the version into `Scripts/version.sh`, builds the app, and puts three files in `dist/`:
-   `Woozy-Mail-0.2.1.dmg`, `Woozy-Mail-0.2.1.zip` (what the app downloads) and `appcast.xml` (the feed). It signs the
-   zip with the update key in your login Keychain. The first time, macOS asks whether `sign_update` may use the key
-   "Private key for signing Sparkle updates": enter your Mac password and click **Always Allow**.
+   This writes the version into `Scripts/version.sh`, builds `Woozy Mail.app` and `Woozy Todo.app`, embeds the Google OAuth client into `Info.plist`, signs every nested binary/framework with **Developer ID Application + Hardened Runtime**, notarizes & staples both `Woozy Mail.app` and `Woozy-Mail-0.2.1.dmg` via Apple's Notary Service, creates `Woozy-Mail-0.2.1.zip` (carrying the stapled ticket for Sparkle updates), signs the zip with your Sparkle EdDSA key, and writes `appcast.xml`.
 
-   It publishes nothing.
-
-   The app carries the to-do bar (`Contents/Helpers/Woozy Todo.app`, built by `package-app.sh` at the same version and
-   build), so the dmg and the zip include it with no extra step. Installed copies quit the old to-do bar and start the
-   new one the first time the updated app opens.
+   *(For an unnotarized local test build before installing a Developer ID cert, run `Scripts/release.sh --allow-adhoc 0.2.1 3`.)*
 
 3. Commit the version bump and push it.
 
-4. Run the `gh release create` command the script prints. It attaches the dmg, the zip and `appcast.xml` to a release
-   tagged `v0.2.1`. Make it a full release: a draft or a prerelease is not "latest", so the app would not see it.
+4. Run the `gh release create` command the script prints. Make it a full release (not a draft or prerelease) so Sparkle sees it under `releases/latest`.
 
-Copies of the app pick it up at their next daily check, or straight away with **Check for updates…**.
+## The Sparkle update key
 
-## The update key
+Updates are additionally verified by an EdDSA signature. The private key is in the login Keychain under the account `woozy-mail`; its public half is in `Scripts/package-app.sh` as `SUPublicEDKey`.
 
-Updates are trusted by an EdDSA signature, not by Apple (the app is signed for this Mac only). The private key is in
-the login Keychain under the account `woozy-mail`. Its public half is in `Scripts/package-app.sh` as `SUPublicEDKey`.
-
-- Never put the private key in the repo or a file. Releases can only be signed on a Mac whose Keychain holds it.
-- If it is lost, installed copies cannot be updated again: everyone would have to download a new version by hand.
-  To keep a backup, export it once to somewhere safe (a password manager), never into this folder:
+- Never put the private key in the repo or a file.
+- Keep a backup once in a password manager:
   `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account woozy-mail -x <file>`, then delete the file.
-
-## People on 0.1.0
-
-Version 0.1.0 was made before updates existed, so it never checks. Anyone on it downloads 0.2.0 (or newer) by hand
-from the latest release once. Every version after that updates itself.

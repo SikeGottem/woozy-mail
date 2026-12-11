@@ -23,8 +23,13 @@ struct PrintedMessage: Equatable {
 enum PrintPage {
     /// The page to print. Every word of the email is escaped or comes from a page already made safe by `BodyHTML.document`,
     /// and the same content security policy applies, so printing cannot run anything or fetch more than the screen did.
-    static func document(subject: String, messages: [PrintedMessage]) -> String {
-        let web = messages.contains { if case .page(let page, _) = $0.body { return page.contains("img-src https: data:") } else { return false } }
+    /// `allowWebPictures` overrides header inspection when provided; otherwise only our trusted `<head>` (never the email body) is inspected.
+    static func document(subject: String, messages: [PrintedMessage], allowWebPictures: Bool? = nil) -> String {
+        let web = allowWebPictures ?? messages.contains {
+            guard case .page(let page, _) = $0.body else { return false }
+            let head = page.range(of: "<body>").map { page[..<$0.lowerBound] } ?? page[...]
+            return head.contains("img-src https: data:")
+        }
         let policy = "default-src 'none'; img-src \(web ? "https: data:" : "data:"); style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
         let quoteRule = BodyHTML.quoteSelectors.joined(separator: ", ")
         var out = """
@@ -105,12 +110,17 @@ final class EmailPrinter: NSObject, WKNavigationDelegate {
     private let saveTo: URL?
     private let hostWindow: NSWindow?
     private var done: ((Bool) -> Void)?
+    private var completed = false
+    private var timeoutWork: DispatchWorkItem?
 
     /// With `saveTo` the job writes a PDF there and shows no panel; without it the print panel opens over `host`.
     static func run(html: String, jobTitle: String, saveTo: URL?, host: NSWindow? = nil, finished: ((Bool) -> Void)? = nil) {
         let job = EmailPrinter(jobTitle: jobTitle, saveTo: saveTo, host: host ?? NSApp?.keyWindow)
         job.done = finished
         running.append(job)
+        let timeout = DispatchWorkItem { [weak job] in job?.finish(false) }
+        job.timeoutWork = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
         job.view.loadHTMLString(html, baseURL: nil)
     }
 
@@ -145,12 +155,21 @@ final class EmailPrinter: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // A moment for pictures that were still being drawn.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [self] in begin() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [self] in
+            guard !completed else { return }
+            begin()
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(false) }
 
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(false) }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(false) }
+
     private func begin() {
+        timeoutWork?.cancel()
+        timeoutWork = nil
         let info = Self.printInfo()
         if let saveTo {
             info.jobDisposition = .save
@@ -170,10 +189,22 @@ final class EmailPrinter: NSObject, WKNavigationDelegate {
     }
 
     private func finish(_ success: Bool) {
+        guard !completed else { return }
+        completed = true
+        timeoutWork?.cancel()
+        timeoutWork = nil
         done?(success)
         done = nil
-        // Let go of the web view and its window a moment later, not from inside the print operation's own callback.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in Self.running.removeAll { $0 === self } }
+        // Release WKWebView, user scripts, and hidden NSWindow cleanly after the print callback unwinds.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+            view.stopLoading()
+            view.navigationDelegate = nil
+            view.configuration.userContentController.removeAllUserScripts()
+            view.configuration.userContentController.removeAllScriptMessageHandlers()
+            window.contentView = nil
+            window.close()
+            Self.running.removeAll { $0 === self }
+        }
     }
 }
 
@@ -199,7 +230,8 @@ extension AppModel {
                                   date: PrintPage.dateWords(message.date), body: body)
         }
         let subject = row.thread.subject
-        return (subject, PrintPage.document(subject: subject, messages: messages))
+        let allowWeb = !plain && loadsPictures(row.id)
+        return (subject, PrintPage.document(subject: subject, messages: messages, allowWebPictures: allowWeb))
     }
 
     /// File > Print…: the print panel over the window.

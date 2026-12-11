@@ -51,6 +51,9 @@ import WoozyMailCore
         #expect(warns(nil, "http://3232235777/x"))
         #expect(LinkSafety.warning(shown: nil, url: URL(string: "https://xn--pple-43d.example/")!)?.sentence.contains("xn--pple-43d.example") == true)
         #expect(!warns("Open your account", "https://192.example.com/login"), "a name that starts with digits is a name")
+        #expect(warns("Open your account", "http://127.1/login"), "shorthand IPv4 warns")
+        #expect(warns("Open your account", "http://0177.0.0.1/login"), "octal IPv4 warns")
+        #expect(warns("pay\u{200B}pal.com", "https://evil.example.org/login"), "zero-width spaces cannot hide spoofed domain")
     }
 
     @Test func mailtoAndOtherSchemesAreNotChecked() {

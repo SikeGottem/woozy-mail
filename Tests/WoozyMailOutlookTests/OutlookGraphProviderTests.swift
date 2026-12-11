@@ -364,10 +364,26 @@ private func signedInProvider(_ http: FakeHTTP, tokens: HTTPResponse...) -> Outl
 @Test func aSearchGraphCannotTakeAsksNothing() async throws {
     let http = FakeHTTP()
     let provider = signedInProvider(http)
-    for query in ["is:starred", "in:sent newer_than:60d", "is:important invoice", "label:work invoice", "invoice OR receipt", "   "] {
+    for query in ["is:important invoice", "label:work invoice", "invoice OR receipt", "   "] {
         #expect(try await provider.search(query, limit: 30).isEmpty, "\(query)")
     }
     #expect(http.requests(matching: "/me/messages").isEmpty && http.requests(matching: "/mailFolders/").isEmpty)
+}
+
+@Test func folderAndStarredViewsPopulateAndPreserveStars() async throws {
+    let http = FakeHTTP()
+    let provider = signedInProvider(http)
+    let flaggedMessage = #"{"id":"M1","conversationId":"C1","subject":"Flagged note","from":{"emailAddress":{"name":"Sam","address":"sam@example.test"}},"receivedDateTime":"2026-12-10T01:00:00Z","bodyPreview":"hi","isRead":true,"isDraft":false,"flag":{"flagStatus":"flagged"}}"#
+    http.on("GET", "flag%2FflagStatus", HTTPResponse(status: 200, json: "{\"value\":[\(flaggedMessage)]}"))
+    http.on("GET", "conversationId", HTTPResponse(status: 200, json: "{\"value\":[\(flaggedMessage)]}"))
+    let starred = try await provider.search("is:starred", limit: 10)
+    #expect(starred.count == 1)
+    #expect(starred.first?.isStarred == true)
+
+    let sentURL = OutlookGraphProvider.searchURL(MailQuery("in:sent newer_than:60d"), top: 25)
+    #expect(sentURL?.absoluteString.contains("/me/mailFolders/sentitems/messages") == true)
+    let archivedURL = OutlookGraphProvider.searchURL(MailQuery("-in:inbox -in:sent"), top: 25)
+    #expect(archivedURL?.absoluteString.contains("/me/mailFolders/archive/messages") == true)
 }
 
 @Test func aSearchThatGraphRefusesSaysWhy() async throws {

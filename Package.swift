@@ -53,7 +53,18 @@ var packageTargets: [Target] = [
     // Shared zero-dependency geometry shims so WoozyMailCore and WoozyTodoCore share one CG* identity when CoreGraphics is unavailable.
     .target(name: "WoozyGeometry"),
     .target(name: "WoozyMailCore", dependencies: ["WoozyGeometry"]),
-    .target(name: "WoozyMailGmail", dependencies: ["WoozyMailCore"]),
+    .target(
+        name: "WoozyMailGmail",
+        dependencies: [
+            "WoozyMailCore",
+            .target(name: "CWinSecurity", condition: .when(platforms: [.windows])),
+        ],
+        linkerSettings: [
+            .linkedLibrary("Ws2_32", .when(platforms: [.windows])),
+            .linkedLibrary("Advapi32", .when(platforms: [.windows])),
+            .linkedLibrary("Crypt32", .when(platforms: [.windows])),
+        ]
+    ),
     .target(
         name: "WoozyMailOutlook",
         dependencies: [
@@ -79,11 +90,23 @@ var packageTargets: [Target] = [
         ]
     ),
     .target(name: "WoozyMailClaude", dependencies: ["WoozyMailCore"]),
-    .target(name: "WoozyMailLocal", dependencies: ["WoozyMailCore", "WoozyMailClaude"]),
+    .target(
+        name: "WoozyMailLocal",
+        dependencies: [
+            "WoozyMailCore",
+            "WoozyMailClaude",
+            .target(name: "CWinSecurity", condition: .when(platforms: [.windows])),
+        ],
+        linkerSettings: [
+            .linkedLibrary("Advapi32", .when(platforms: [.windows])),
+            .linkedLibrary("Crypt32", .when(platforms: [.windows])),
+        ]
+    ),
     .target(
         name: "WoozyMailCalendar",
         dependencies: [
             "WoozyMailCore",
+            "WoozyMailGmail",
             .target(name: "CWinSecurity", condition: .when(platforms: [.windows])),
         ],
         linkerSettings: [
@@ -138,7 +161,7 @@ var packageTargets: [Target] = [
     .testTarget(name: "WoozyMailIMAPTests", dependencies: ["WoozyMailIMAP"]),
     .testTarget(name: "WoozyMailClaudeTests", dependencies: ["WoozyMailClaude"]),
     .testTarget(name: "WoozyMailLocalTests", dependencies: ["WoozyMailLocal", "WoozyMailClaude", "WoozyMailCore"]),
-    .testTarget(name: "WoozyMailCalendarTests", dependencies: ["WoozyMailCalendar"]),
+    .testTarget(name: "WoozyMailCalendarTests", dependencies: ["WoozyMailCalendar", "WoozyMailGmail"]),
     .testTarget(name: "WoozyMailEventsTests", dependencies: ["WoozyMailEvents"]),
     .testTarget(name: "WoozyMailTodoTests", dependencies: ["WoozyMailTodo", "WoozyMailCore", "WoozyTodoCore"]),
     .testTarget(name: "WoozyMailServiceTests", dependencies: ["WoozyMailService"]),

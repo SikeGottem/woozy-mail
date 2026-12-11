@@ -52,7 +52,7 @@ final class MailAccountsModel {
         self.passwords = passwords
         self.tester = tester
         self.services = services
-        gmailAdd = AddGmailModel(signIn: services.gmail, unhide: { try MailAccounts.setGmail($0, hidden: false, home: home) }, open: services.open)
+        gmailAdd = AddGmailModel(googleAuth: services.googleAuth, home: home, open: services.open)
         outlookAdd = AddOutlookModel(home: home, makeAuth: services.makeAuth, open: services.open)
         reload()
         listed = MailAccounts.listed(gmail: [], home: home)
@@ -215,14 +215,18 @@ struct MailAccountsView: View {
 /// page. Reads the list when it appears; lets go of a typed password and a waiting sign-in when it goes.
 struct MailAccountsContent: View {
     @Bindable var model: MailAccountsModel
+    var showsIntro = true
+    var compactSignatures = false
     @Environment(\.ink) private var ink
     @FocusState private var focus: MailAccountsView.Field?
     typealias Field = MailAccountsView.Field
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.l) {
-            Text("Every account here feeds the one inbox. Each row's dot is the dot its mail carries in the list.")
-                .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            if showsIntro {
+                Text("Every account here feeds the one inbox. Each row's dot is the dot its mail carries in the list.")
+                    .type(.note).foregroundStyle(ink.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if !model.listed.isEmpty { list }
             if let note = model.removalNote { removal(note) }
             adding
@@ -240,7 +244,14 @@ struct MailAccountsContent: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(model.listed.enumerated()), id: \.element.account.id) { index, entry in
                 if index > 0 { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
-                AccountRow(model: model, entry: entry)
+                AccountRow(model: model, entry: entry, compactSignatures: compactSignatures)
+            }
+            if !compactSignatures && model.listed.contains(where: { !$0.hidden }) {
+                Text("Signatures appear under new emails, replies, and forwards from each account, and can be edited before sending.")
+                    .type(.small)
+                    .foregroundStyle(ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Space.xs)
             }
         }
     }

@@ -99,7 +99,16 @@ enum SecondTimeZone: PreferenceValue, Hashable, Sendable {
         var localCal = Calendar(identifier: .gregorian)
         localCal.timeZone = localZone
         let dayStart = localCal.startOfDay(for: day)
-        guard let instant = localCal.date(byAdding: .hour, value: hour, to: dayStart) else { return "" }
+        // Use wall-clock hour on `day` (falling back to elapsed hours for a skipped spring-forward hour)
+        // so DST transitions never shift the second-timezone gutter by ±1 hour.
+        let instant: Date
+        if hour >= 0 && hour < 24, let wall = localCal.date(bySettingHour: hour, minute: 0, second: 0, of: dayStart) {
+            instant = wall
+        } else if let added = localCal.date(byAdding: .hour, value: hour, to: dayStart) {
+            instant = added
+        } else {
+            return ""
+        }
 
         var otherCal = Calendar(identifier: .gregorian)
         otherCal.timeZone = secondZone

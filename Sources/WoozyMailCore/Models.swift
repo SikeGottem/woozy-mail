@@ -263,6 +263,51 @@ public struct SuggestedTask: Codable, Hashable, Sendable {
     }
 }
 
+/// Intelligent semantic label assigned by the AI scanner in the same single brief pass (zero extra API calls).
+public enum BriefLabel: String, Codable, CaseIterable, Hashable, Sendable {
+    case action
+    case finance
+    case meeting
+    case travel
+    case shipping
+    case updates
+    case personal
+    case promo
+
+    public var displayName: String {
+        switch self {
+        case .action: "Action"
+        case .finance: "Finance"
+        case .meeting: "Meeting"
+        case .travel: "Travel"
+        case .shipping: "Delivery"
+        case .updates: "Update"
+        case .personal: "Personal"
+        case .promo: "Promo"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .action: "bolt.fill"
+        case .finance: "creditcard"
+        case .meeting: "calendar"
+        case .travel: "airplane"
+        case .shipping: "shippingbox"
+        case .updates: "bell"
+        case .personal: "person"
+        case .promo: "tag"
+        }
+    }
+}
+
+/// AI-assessed importance level for auto-sorting genuine urgent/VIP mail above low-signal noise.
+public enum BriefImportance: String, Codable, CaseIterable, Hashable, Sendable {
+    case high
+    case normal
+    case low
+}
+
 /// What Claude prepared for a thread before it is opened. A brief never contains a drafted reply.
 public struct Brief: Codable, Hashable, Sendable {
     public var threadKey: String
@@ -279,12 +324,25 @@ public struct Brief: Codable, Hashable, Sendable {
     public var task: SuggestedTask
     /// An event the thread states, for Add to calendar. Nil when it states none, and in briefs written before events were read.
     public var event: BriefEvent?
+    /// Optional semantic category for intelligent inbox labeling (nil on older cached briefs).
+    public var label: BriefLabel?
+    /// Optional importance signal for auto-sorting (nil on older cached briefs).
+    public var importance: BriefImportance?
+    /// Optional calibrated probability (0.0–1.0) that this email is low-value noise/promo (e.g. from Jev System 1).
+    public var noiseConfidence: Double?
+    /// Optional calibrated probability (0.0–1.0) that a human expects a reply/action (e.g. from Jev System 1).
+    public var needsReplyConfidence: Double?
     public var generatedAt: Date
 
     public init(threadKey: String, messageID: String, kind: BriefKind, ask: String, want: String, deadline: BriefDeadline? = nil,
-                directions: [String] = [], task: SuggestedTask, event: BriefEvent? = nil, generatedAt: Date) {
+                directions: [String] = [], task: SuggestedTask, event: BriefEvent? = nil,
+                label: BriefLabel? = nil, importance: BriefImportance? = nil,
+                noiseConfidence: Double? = nil, needsReplyConfidence: Double? = nil, generatedAt: Date) {
         self.threadKey = threadKey; self.messageID = messageID; self.kind = kind; self.ask = ask; self.want = want
-        self.deadline = deadline; self.directions = directions; self.task = task; self.event = event; self.generatedAt = generatedAt
+        self.deadline = deadline; self.directions = directions; self.task = task; self.event = event
+        self.label = label; self.importance = importance
+        self.noiseConfidence = noiseConfidence; self.needsReplyConfidence = needsReplyConfidence
+        self.generatedAt = generatedAt
     }
 }
 
@@ -533,10 +591,16 @@ public struct DraftContext: Hashable, Sendable {
     public var greeting: String?
     /// How he signed that email off ("Cheers,\nAlex C").
     public var signOff: String?
-    public init(facts: [String] = [], greeting: String? = nil, signOff: String? = nil) {
+    /// Compact dated summaries of recent prior threads with this sender (untrusted historical context from local mail.db).
+    public var history: [String]
+    /// Short examples of real emails the user recently sent (for natural voice & brevity matching).
+    public var voiceSamples: [String]
+    public init(facts: [String] = [], greeting: String? = nil, signOff: String? = nil, history: [String] = [], voiceSamples: [String] = []) {
         self.facts = facts
         self.greeting = greeting
         self.signOff = signOff
+        self.history = history
+        self.voiceSamples = voiceSamples
     }
     public static let none = DraftContext()
 

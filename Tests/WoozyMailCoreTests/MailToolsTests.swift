@@ -105,6 +105,8 @@ private func msg(_ id: String, from: String, name: String? = nil, to: [String] =
         #expect(AttachmentNames.safe("/etc/passwd") == "passwd")
         #expect(AttachmentNames.safe(".hidden") == "hidden")
         #expect(AttachmentNames.safe("...") == "attachment")
+        #expect(AttachmentNames.safe(". ..") == "attachment")
+        #expect(AttachmentNames.safe("invoice\u{202E}fdp.exe") == "invoicefdp.exe")
         #expect(AttachmentNames.safe("") == "attachment")
         #expect(AttachmentNames.safe("a\u{0}b\n.pdf") == "ab.pdf")
     }

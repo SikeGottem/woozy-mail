@@ -2094,10 +2094,15 @@ final class PanelModel {
             do {
                 // A parent's open subtasks go with it, in the one transaction, and come back with its Undo.
                 let completion = try await service.perform { try $0.completeWithSubtasks(taskID: taskID) }
-                guard let self, !Task.isCancelled else { return }
+                guard let self else { return }
+                // Record completed subtasks and authoritative previousStatus BEFORE checking cancellation,
+                // because an in-flight Undo cancels `prior` and then awaits it before reading `completedSubtasks`.
                 self.completedSubtasks[taskID] = completion.subtasks.isEmpty ? nil : completion.subtasks
                 finished = completion.subtasks.count
-                self.undoRecords[id] = .complete(taskID: taskID, previousStatus: completion.previousStatus)
+                if !Task.isCancelled {
+                    self.undoRecords[id] = .complete(taskID: taskID, previousStatus: completion.previousStatus)
+                }
+                guard !Task.isCancelled else { return }
                 self.noteTutorial(.taskCompleted)
                 await self.refresh(cause: .own)
                 if self.form == .pill { self.confirm(.done(taskID: taskID, title: doneName(title, subtasks: finished)), for: 6) }
@@ -2246,10 +2251,12 @@ final class PanelModel {
                 ghosts[id]?.phase = .checked
                 ghosts[id]?.undoOffered = false
             }
-            let subtasks = completedSubtasks.removeValue(forKey: taskID) ?? []
-            runUndoWrite(id, after: prior, landed: { [weak self] in self?.elsewhere.noteUndo(taskID) }) {
-                _ = try $0.undoComplete(taskID: taskID, restoringStatus: previous, subtasks: subtasks)
-            }
+            // Wait for any in-flight `completeWithSubtasks` write to finish BEFORE capturing `completedSubtasks[taskID]`,
+            // otherwise an early Undo restores only the parent and leaves subtasks permanently marked done.
+            runUndoWrite(id, after: prior, landed: { [weak self] in self?.elsewhere.noteUndo(taskID) }, makeWork: { [weak self] in
+                let subtasks = self?.completedSubtasks.removeValue(forKey: taskID) ?? []
+                return { _ = try $0.undoComplete(taskID: taskID, restoringStatus: previous, subtasks: subtasks) }
+            })
         case .movedOut(let taskID):
             runUndoWrite(id, after: prior) { _ = try $0.moveToToday(taskID: taskID) }
         case .keptOut(let taskID):
@@ -2304,6 +2311,11 @@ final class PanelModel {
 
     private func runUndoWrite(_ id: RowID, after prior: Task<Void, Never>?, landed: (@MainActor () -> Void)? = nil,
                               _ work: @escaping @Sendable (TodoDatabase) throws -> Void) {
+        runUndoWrite(id, after: prior, landed: landed, makeWork: { work })
+    }
+
+    private func runUndoWrite(_ id: RowID, after prior: Task<Void, Never>?, landed: (@MainActor () -> Void)? = nil,
+                              makeWork: @escaping @MainActor () -> @Sendable (TodoDatabase) throws -> Void) {
         guard let service else { return }
         Task { [weak self] in
             await prior?.value
@@ -2313,6 +2325,7 @@ final class PanelModel {
                 withAnimation(Motion.reflow) { self.removeGhost(id, rowReturns: true) }
                 return
             }
+            let work = makeWork()
             do {
                 try await service.perform(work)
                 landed?()

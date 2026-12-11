@@ -34,7 +34,9 @@ final class Updates {
     private init(checks: Bool) {
         let driver = DriverDelegate()
         self.driver = driver
-        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: driver, userDriverDelegate: driver)
+        controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: driver, userDriverDelegate: driver)
+        controller.updater.automaticallyChecksForUpdates = checks
+        controller.startUpdater()
         canCheck = controller.updater.canCheckForUpdates
         watch = controller.updater.observe(\.canCheckForUpdates, options: [.new]) { [weak self] updater, _ in
             let can = updater.canCheckForUpdates

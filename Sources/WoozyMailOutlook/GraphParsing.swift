@@ -11,6 +11,7 @@ struct GraphPage<Item: Decodable>: Decodable {
 struct GraphEmailAddress: Decodable { var name: String?; var address: String? }
 struct GraphRecipient: Decodable { var emailAddress: GraphEmailAddress? }
 struct GraphBody: Decodable { var contentType: String?; var content: String? }
+struct GraphFollowupFlag: Decodable { var flagStatus: String? }
 
 struct GraphMessage: Decodable {
     var id: String
@@ -28,6 +29,7 @@ struct GraphMessage: Decodable {
     var uniqueBody: GraphBody?
     var isRead: Bool?
     var isDraft: Bool?
+    var flag: GraphFollowupFlag?
     var inferenceClassification: String?
     var webLink: String?
     var parentFolderId: String?
@@ -43,12 +45,12 @@ enum GraphParsing {
     /// Every field a thread needs, for `$select`.
     static let messageFields = [
         "id", "conversationId", "subject", "from", "sender", "toRecipients", "ccRecipients", "replyTo", "receivedDateTime", "sentDateTime",
-        "bodyPreview", "body", "uniqueBody", "isRead", "isDraft", "inferenceClassification", "webLink", "parentFolderId",
+        "bodyPreview", "body", "uniqueBody", "isRead", "isDraft", "flag", "inferenceClassification", "webLink", "parentFolderId",
     ].joined(separator: ",")
 
     /// Lightweight metadata for the inbox listing pass, enough to group conversations and detect changes without downloading bodies.
     static let inboxListFields = [
-        "id", "conversationId", "changeKey", "lastModifiedDateTime", "receivedDateTime", "sentDateTime", "isRead", "isDraft",
+        "id", "conversationId", "changeKey", "lastModifiedDateTime", "receivedDateTime", "sentDateTime", "isRead", "isDraft", "flag",
     ].joined(separator: ",")
 
     static func page(_ data: Data) throws -> GraphPage<GraphMessage> {
@@ -134,13 +136,14 @@ enum GraphParsing {
 
         let subject = messages.first { !$0.subject.trimmingCharacters(in: .whitespaces).isEmpty }?.subject ?? "(no subject)"
         let isUnread = zip(kept, messages).contains { $0.isRead == false && !$1.isFromMe }
+        let isStarred = kept.contains { $0.flag?.flagStatus?.lowercased() == "flagged" }
         let isBulk: Bool = {
             guard let last = lastIncomingGraph, let index = lastIncomingIndex else { return false }
             return last.inferenceClassification?.lowercased() == "other" || isNoReply(messages[index].from.email)
         }()
         let link = (lastIncomingGraph ?? kept.last)?.webLink.flatMap(URL.init(string:))
         return MailThread(id: conversationID, accountID: account.id, subject: subject, messages: messages,
-                          isUnread: isUnread, isBulk: isBulk, webURL: link)
+                          isUnread: isUnread, isBulk: isBulk, webURL: link, isStarred: isStarred)
     }
 
     /// Conversation ids in first-seen order (the inbox is newest first), with their messages.

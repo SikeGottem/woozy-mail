@@ -169,7 +169,8 @@ public final class ClaudeCLIEngine: BriefEngine {
             if let valid = BriefValidator.validate(text, payload: payload, today: today) {
                 return Brief(
                     threadKey: thread.key, messageID: newest.id, kind: valid.kind, ask: valid.ask, want: valid.want,
-                    deadline: valid.deadline, directions: valid.directions, task: valid.task, event: valid.event, generatedAt: now()
+                    deadline: valid.deadline, directions: valid.directions, task: valid.task, event: valid.event,
+                    label: valid.label, importance: valid.importance, generatedAt: now()
                 )
             }
             lastProblem = "Claude's brief was not in the expected shape."
@@ -193,7 +194,7 @@ public final class ClaudeCLIEngine: BriefEngine {
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
         let payload = ThreadPayload(thread)
         let input = Prompts.draftInput(payload, brief: brief, direction: direction, voice: voice, context: context)
-        let sources = ([payload.haystack, direction] + context.facts).joined(separator: "\n")
+        let sources = ([payload.haystack, direction] + context.facts + context.history + context.voiceSamples).joined(separator: "\n")
 
         var lastProblem = "Claude's draft could not be read."
         var lastCallFailure: String?

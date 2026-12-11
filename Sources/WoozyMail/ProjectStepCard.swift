@@ -13,6 +13,7 @@ struct ProjectStepCard: View {
     var waitingOn: String?
     @Environment(\.ink) private var ink
     @State private var title: String
+    @State private var titleDirty = false
     @State private var adding: Adding?
     @State private var newTitle = ""
     @State private var editingLabel = false
@@ -42,6 +43,12 @@ struct ProjectStepCard: View {
         VStack(alignment: .leading, spacing: Space.m) {
             LineField(label: "Step title", text: $title, placeholder: "Title", focus: $focus, field: .title,
                       style: .title, weight: .semibold, lines: 1...3)
+                .onChange(of: title) { _, newValue in
+                    if newValue != step.title { titleDirty = true }
+                }
+                .onChange(of: step.title) { _, external in
+                    if !titleDirty { title = external }
+                }
                 .onSubmit(commitTitle)
                 .onChange(of: focus) { old, _ in if old == .title { commitTitle() } }
             row("After") { afterChips }
@@ -79,6 +86,8 @@ struct ProjectStepCard: View {
     }
 
     private func commitTitle() {
+        guard titleDirty else { return }
+        titleDirty = false
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.isEmpty {
             title = step.title

@@ -311,19 +311,44 @@ func needsYou(_ row: InboxRow) -> Bool {
     !(row.thread.isBulk && !row.thread.isStarred) && freshBrief(row)?.kind == .needsYou && !row.isHandled
 }
 
-func groupRows(_ rows: [InboxRow]) -> InboxGroups {
+func groupRows(_ rows: [InboxRow], smartAutoSort: Bool = true) -> InboxGroups {
     var groups = InboxGroups()
     for row in rows {
         // A reminder come back leads the list, whatever the mail is: he asked to see it again.
         if row.followUp != nil { groups.noReply.append(row); continue }
         // A starred thread was picked out by hand, so it is never folded away with receipts and newsletters.
         if row.thread.isBulk && !row.thread.isStarred { groups.bulk.append(row); continue }
-        switch freshBrief(row)?.kind {
+        let brief = freshBrief(row)
+        switch brief?.kind {
         // Marked as handled by hand: still in the inbox, now just for reading, until someone writes again.
-        case .needsYou: if row.isHandled { groups.fyi.append(row) } else { groups.need.append(row) }
-        case .fyi: groups.fyi.append(row)
+        case .needsYou:
+            if smartAutoSort, !row.thread.isStarred, brief?.label == .promo, brief?.importance == .low {
+                groups.bulk.append(row)
+            } else if row.isHandled {
+                groups.fyi.append(row)
+            } else {
+                groups.need.append(row)
+            }
+        case .fyi:
+            // Smart Auto-Sort: fold low-importance promos/cold outreach that slipped past bulk headers
+            // into "Everything else", unless starred. When calibrated noiseConfidence is provided (e.g. Jev),
+            // require >= 0.80 confidence before auto-folding so genuine mail is never accidentally buried.
+            let isConfidentNoise: Bool = {
+                if let conf = brief?.noiseConfidence { return conf >= 0.80 }
+                return brief?.label == .promo || brief?.importance == .low
+            }()
+            if smartAutoSort, !row.thread.isStarred, isConfidentNoise {
+                groups.bulk.append(row)
+            } else {
+                groups.fyi.append(row)
+            }
         case nil: groups.unread.append(row)
         }
+    }
+    if smartAutoSort && groups.need.count > 1 {
+        // Float high-importance requests to the top of Needs you while preserving newest-first order in each tier.
+        groups.need = groups.need.filter { freshBrief($0)?.importance == .high }
+            + groups.need.filter { freshBrief($0)?.importance != .high }
     }
     return groups
 }

@@ -44,46 +44,61 @@ struct DraftStore: Sendable {
     func load() -> SavedDrafts? {
         Self.ioQueue.sync {
             guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(SavedDrafts.self, from: data)
+            if let decoded = try? JSONDecoder().decode(SavedDrafts.self, from: data) {
+                return decoded
+            }
+            // Preserve unreadable draft files as a backup instead of letting the next save silently erase them.
+            let backup = url.deletingLastPathComponent()
+                .appendingPathComponent("drafts.corrupt.\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.copyItem(at: url, to: backup)
+            Log.failure("drafts", "drafts.json could not be read; backed up to \(backup.lastPathComponent)")
+            return nil
         }
     }
 
-    func save(_ drafts: SavedDrafts) {
+    @discardableResult
+    func save(_ drafts: SavedDrafts) -> Bool {
         Self.ioQueue.sync { saveSync(drafts) }
     }
 
     /// Writes unsent drafts on the serialized background I/O queue off `@MainActor`.
-    func saveAsync(_ drafts: SavedDrafts) async {
+    @discardableResult
+    func saveAsync(_ drafts: SavedDrafts) async -> Bool {
         await withCheckedContinuation { continuation in
             Self.ioQueue.async {
-                saveSync(drafts)
-                continuation.resume()
+                continuation.resume(returning: saveSync(drafts))
             }
         }
     }
 
-    private func saveSync(_ drafts: SavedDrafts) {
+    private func saveSync(_ drafts: SavedDrafts) -> Bool {
         let manager = FileManager.default
         guard !drafts.isEmpty else {
             if manager.fileExists(atPath: url.path) {
-                do { try manager.removeItem(at: url) } catch { Log.failure("drafts", "empty drafts file could not be removed", error) }
+                do { try manager.removeItem(at: url) } catch {
+                    Log.failure("drafts", "empty drafts file could not be removed", error)
+                    return false
+                }
             }
-            return
+            return true
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(drafts) else { Log.failure("drafts", "unsent writing could not be put into a file"); return }
+        guard let data = try? encoder.encode(drafts) else {
+            Log.failure("drafts", "unsent writing could not be put into a file")
+            return false
+        }
         do {
-            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         } catch {
             Log.failure("drafts", "drafts folder could not be created", error)
-            return
+            return false
         }
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         guard manager.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             // The one failure here that can lose words: what he has typed and not sent is not on disk.
             Log.failure("drafts", "unsent writing was not saved to disk")
-            return
+            return false
         }
         defer { try? manager.removeItem(at: temporary) }
         do {
@@ -92,8 +107,10 @@ struct DraftStore: Sendable {
             } else {
                 try manager.moveItem(at: temporary, to: url)
             }
+            return true
         } catch {
             Log.failure("drafts", "unsent writing was not saved to disk", error)
+            return false
         }
     }
 }
@@ -127,8 +144,9 @@ extension AppModel {
         draftSaveTask?.cancel()
         draftSaveTask = nil
         let current = unsentDrafts
-        draftStore?.save(current)
-        lastSavedDrafts = current
+        if draftStore?.save(current) ?? true {
+            lastSavedDrafts = current
+        }
     }
 
     /// Writes the unsent drafts immediately off the main actor (e.g. on resign active).
@@ -138,8 +156,11 @@ extension AppModel {
         guard let store = draftStore else { return }
         let current = unsentDrafts
         guard current != lastSavedDrafts else { return }
-        lastSavedDrafts = current
-        Task { await store.saveAsync(current) }
+        Task { [weak self] in
+            if await store.saveAsync(current) {
+                self?.lastSavedDrafts = current
+            }
+        }
     }
 
     /// Watches the unsent drafts and saves them about a second after they stop changing. Started once, only with a store.
@@ -162,8 +183,9 @@ extension AppModel {
             guard !Task.isCancelled, let self, let store = self.draftStore else { return }
             let current = self.unsentDrafts
             guard current != self.lastSavedDrafts else { return }
-            self.lastSavedDrafts = current
-            await store.saveAsync(current)
+            if await store.saveAsync(current) {
+                self.lastSavedDrafts = current
+            }
         }
     }
 }

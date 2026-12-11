@@ -1,7 +1,135 @@
-// Whose mail this is: reads the saved name, sign-offs and writing style at launch, asks for them the first time, and saves what the setup card is given. Also the two ways on when no mail account is connected yet.
+// Whose mail this is: reads the saved name, sign-offs and writing style at launch, drives the 7-step FTUE studio and restart flow, and saves what setup is given. Also the two ways on when no mail account is connected yet.
 import AppKit
 import Foundation
 import WoozyMailCore
+
+/// The 7 guided steps of the First-Time User Experience (FTUE) studio.
+enum FTUEStep: Int, CaseIterable, Hashable, Identifiable, Sendable {
+    case welcome = 0
+    case accounts = 1
+    case voice = 2
+    case look = 3
+    case workspace = 4
+    case focus = 5
+    case ready = 6
+
+    var id: Int { rawValue }
+    var number: Int { rawValue + 1 }
+
+    var title: String {
+        switch self {
+        case .welcome: "Welcome"
+        case .accounts: "Accounts"
+        case .voice: "Your Voice"
+        case .look: "Look & Theme"
+        case .workspace: "Workspace"
+        case .focus: "Focus & Safety"
+        case .ready: "All Set"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .welcome: "Welcome"
+        case .accounts: "Accounts"
+        case .voice: "Voice"
+        case .look: "Look"
+        case .workspace: "Workspace"
+        case .focus: "Focus"
+        case .ready: "All Set"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .welcome: "sparkles"
+        case .accounts: "at.badge.plus"
+        case .voice: "signature"
+        case .look: "paintpalette"
+        case .workspace: "square.grid.2x2"
+        case .focus: "bell.badge"
+        case .ready: "checkmark.seal"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .welcome: "A calm inbox, calendar, tasks, and drafts in your voice."
+        case .accounts: "Connect Gmail, Outlook, iCloud, Fastmail, or IMAP now or later."
+        case .voice: "Set your name, sign-offs, and how drafted replies sound."
+        case .look: "Pick a mood, theme, surface, and accent — updates live."
+        case .workspace: "Choose your places, inbox layout, and calendar basics."
+        case .focus: "Tune notifications, quiet hours, privacy shields, and undo send."
+        case .ready: "Review your setup at a glance and dive into Woozy Mail."
+        }
+    }
+
+    var isFirst: Bool { self == .welcome }
+    var isLast: Bool { self == .ready }
+    var next: FTUEStep? { FTUEStep(rawValue: rawValue + 1) }
+    var previous: FTUEStep? { FTUEStep(rawValue: rawValue - 1) }
+    var progressFraction: Double { Double(number) / Double(Self.allCases.count) }
+}
+
+/// Curated one-click writing tone presets offered during FTUE Step 3.
+struct ToneStarter: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let icon: String
+    let styleText: String
+
+    static let all: [ToneStarter] = [
+        ToneStarter(
+            id: "warm-concise",
+            title: "Warm & concise",
+            icon: "sun.max",
+            styleText: VoiceProfile.plainStyle
+        ),
+        ToneStarter(
+            id: "direct-crisp",
+            title: "Direct & crisp",
+            icon: "bolt",
+            styleText: "Clear, brisk, and straight to the point. Lead with the decision or answer in the first line. Short sentences, plain words, no small talk, no exclamation marks."
+        ),
+        ToneStarter(
+            id: "friendly-detailed",
+            title: "Friendly & detailed",
+            icon: "bubble.left.and.text.bubble.right",
+            styleText: "Approachable, thoughtful, and thorough. Acknowledge context briefly, lay out clear next steps, and keep a natural conversational tone without stiff corporate phrasing."
+        ),
+        ToneStarter(
+            id: "formal-polished",
+            title: "Formal & polished",
+            icon: "doc.plaintext",
+            styleText: "Measured, courteous, and professional. Complete sentences, crisp structure, and a respectful tone suited to clients, partners, and formal correspondence."
+        ),
+    ]
+}
+
+/// Navigation and replay state for the 7-step FTUE studio.
+struct FTUEState: Equatable, Sendable {
+    var step: FTUEStep = .welcome
+    /// True when reopened manually via Restart Setup / Command Bar / Help menu (non-destructive, cancellable).
+    var isReplay: Bool = false
+    var visited: Set<FTUEStep> = [.welcome]
+
+    var progressFraction: Double { step.progressFraction }
+
+    mutating func go(to target: FTUEStep) {
+        step = target
+        visited.insert(target)
+    }
+
+    mutating func advance() {
+        guard let next = step.next else { return }
+        go(to: next)
+    }
+
+    mutating func back() {
+        guard let prev = step.previous else { return }
+        go(to: prev)
+    }
+}
 
 /// What the setup card holds while it is open.
 struct SetupState: Equatable {
@@ -21,6 +149,8 @@ struct SetupState: Equatable {
     var atAccent = false
     /// The fields as they were saved, so Settings' Writing page knows whether Save has anything to save and Cancel anything to undo.
     private(set) var savedFields: [String]
+    /// Guided 7-step FTUE wizard state when `showsThemes == false`.
+    var ftue: FTUEState = FTUEState()
 
     init(_ profile: VoiceProfile, canCancel: Bool) {
         fullName = profile.fullName
@@ -30,6 +160,27 @@ struct SetupState: Equatable {
         self.canCancel = canCancel
         savedFields = [fullName, casual, formal, style]
     }
+
+    var step: FTUEStep {
+        get { ftue.step }
+        set { ftue.step = newValue }
+    }
+
+    var isRestarted: Bool {
+        get { ftue.isReplay }
+        set { ftue.isReplay = newValue }
+    }
+
+    var visitedSteps: Set<FTUEStep> {
+        get { ftue.visited }
+        set { ftue.visited = newValue }
+    }
+
+    var progressFraction: Double { ftue.progressFraction }
+
+    mutating func advanceStep() { ftue.advance() }
+    mutating func previousStep() { ftue.back() }
+    mutating func jumpToStep(_ target: FTUEStep) { ftue.go(to: target) }
 
     /// Something typed differs from what is saved.
     var isChanged: Bool { [fullName, casual, formal, style] != savedFields }
@@ -77,6 +228,9 @@ struct SetupState: Equatable {
 }
 
 extension AppModel {
+    /// True when the FTUE wizard is currently shown (setup != nil && !setup.showsThemes).
+    var isFTUEOpen: Bool { setup != nil && setup?.showsThemes == false }
+
     /// At launch. A saved profile is used as it is. With none, the card opens with what this Mac's account name suggests, so
     /// the first launch is one look and one click.
     func loadProfile(macUserName: String = NSFullUserName()) {
@@ -109,7 +263,107 @@ extension AppModel {
         setup?.atAccent = atAccent
     }
 
-    /// Closes Settings (Done, Esc). Writing that was typed and not saved is let go, as Cancel always did.
+    /// Opens the 7-step FTUE wizard from Step 1, pre-populated with current saved profile & live preferences.
+    /// Safe to invoke from Settings (replaces Settings sheet cleanly), Command Bar, or Help menu.
+    func restartFTUE() {
+        _ = accountsSettingsModel()
+        let now = profileURL.flatMap { VoiceProfile.load(from: $0) } ?? currentProfile()
+        var state = SetupState(now, canCancel: true)
+        state.showsThemes = false
+        state.ftue = FTUEState(step: .welcome, isReplay: true)
+        setup = state
+    }
+
+    /// Advances to the next step within the open FTUE wizard.
+    func ftueNext() {
+        guard isFTUEOpen else { return }
+        if setup?.ftue.step.next == .accounts { _ = accountsSettingsModel() }
+        setup?.ftue.advance()
+    }
+
+    /// Steps back to the previous step within the open FTUE wizard.
+    func ftueBack() {
+        guard isFTUEOpen else { return }
+        if setup?.ftue.step.previous == .accounts { _ = accountsSettingsModel() }
+        setup?.ftue.back()
+    }
+
+    /// Jumps directly to any step within the open FTUE wizard.
+    func ftueGo(to step: FTUEStep) {
+        guard isFTUEOpen else { return }
+        if step == .accounts { _ = accountsSettingsModel() }
+        setup?.ftue.go(to: step)
+    }
+
+    /// Applies one of the curated writing tone starter presets to `setup?.style`.
+    func applyToneStarter(_ starter: ToneStarter) {
+        setup?.style = starter.styleText
+    }
+
+    /// Saves the profile during the FTUE flow without closing the wizard.
+    @discardableResult
+    func saveProfileDuringFTUE() -> Bool {
+        guard let setup, setup.canSave else { return false }
+        let profile = setup.profile
+        if let profileURL {
+            do {
+                try profile.save(to: profileURL)
+            } catch {
+                Log.failure("setup", "the name and sign-off were not saved", error)
+                showToast("Couldn't save that: \(error.localizedDescription)")
+                return false
+            }
+        }
+        useProfile(profile)
+        self.setup?.markSaved()
+        return true
+    }
+
+    /// Final "Open Woozy Mail" action on Step 7:
+    /// - If first launch (`!isReplay`) and `!setup.canSave`, jumps to `.voice` so the user can fill in their name.
+    /// - If `setup.canSave` and (`!setup.ftue.isReplay` || `setup.isChanged`), persists `VoiceProfile` to `profileURL`,
+    ///   calls `useProfile(profile)`, closes `setup = nil`, and shows a reassuring toast.
+    /// - If `setup.ftue.isReplay` and `!setup.isChanged`, closes `setup = nil` without rewriting profile.json.
+    func completeFTUE() {
+        guard let setup, !setup.showsThemes else { return }
+        if !setup.ftue.isReplay && !setup.canSave {
+            self.setup?.ftue.go(to: .voice)
+            showToast("Add your name and sign-offs so replies sound like you.")
+            return
+        }
+        if setup.canSave && (!setup.ftue.isReplay || setup.isChanged) {
+            let profile = setup.profile
+            if let profileURL {
+                do {
+                    try profile.save(to: profileURL)
+                } catch {
+                    Log.failure("setup", "the name and sign-off were not saved", error)
+                    showToast("Couldn't save that: \(error.localizedDescription)")
+                    return
+                }
+            }
+            useProfile(profile)
+        }
+        stateDefaults?.set(true, forKey: "ftue.completed")
+        self.setup = nil
+        showToast(setup.ftue.isReplay ? "Setup updated. You're all set!" : "You're all set! Welcome to Woozy Mail.")
+    }
+
+    /// Command bar entry for restarting first-time setup (shown only when a query matches, like themes).
+    func ftueCommandItems(query: String) -> [CommandItem] {
+        let words = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !words.isEmpty else { return [] }
+        let item = CommandItem(
+            id: "restart-ftue",
+            label: "Restart first-time setup",
+            hint: "",
+            action: .restartFTUE,
+            search: "ftue onboarding welcome wizard setup restart tutorial walkthrough"
+        )
+        return "\(item.label) \(item.hint) \(item.search)".lowercased().contains(words) ? [item] : []
+    }
+
+    /// Closes Settings or a cancellable FTUE replay (Done, Esc). Writing that was typed and not saved is let go, as Cancel always did.
     func cancelSetup() {
         guard setup?.canCancel == true else { return }
         setup = nil

@@ -663,10 +663,10 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
         local.state = .failing(message: "Apple Intelligence is turned off.")
         let engine = PreferredEngine(local: local, claude: claude, writer: WriterChoice(onDeviceOnly: true))
         #if os(Windows)
-        let expectedDraft = MailError("The local AI model on this PC can't draft a reply right now, and Settings keeps Claude from writing.")
+        let expectedDraft = MailError("The local AI model on this PC can't draft a reply right now, and Settings keeps drafting on this PC.")
         let expectedAdjust = MailError("Nothing on this PC can change the reply right now. You can still edit it yourself.")
         #else
-        let expectedDraft = MailError("The model on this Mac can't draft a reply right now, and Settings keeps Claude from writing.")
+        let expectedDraft = MailError("The model on this Mac can't draft a reply right now, and Settings keeps drafting on this Mac.")
         let expectedAdjust = MailError("Nothing on this Mac can change the reply right now. You can still edit it yourself.")
         #endif
         await #expect(throws: expectedDraft) {
@@ -789,6 +789,11 @@ private final class StubEngine: BriefEngine, @unchecked Sendable {
             _ = try await preferred.brief(for: thread("hello"), account: account, today: today)
         }
         #expect(claude.briefs == 0, "tripped local circuit does not cascade the thread onto Claude")
+        // Subsequent inbox threads during the cooldown window must also fail fast rather than cascading onto Claude.
+        await #expect(throws: MailError.self) {
+            _ = try await preferred.brief(for: thread("second thread"), account: account, today: today)
+        }
+        #expect(claude.briefs == 0, "subsequent threads while local circuit is tripped must not cascade onto Claude")
         guard case .failing = await local.status() else {
             Issue.record("expected local status to trip to .failing")
             return
