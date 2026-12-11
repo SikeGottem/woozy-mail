@@ -227,4 +227,129 @@ describe('ShortcutsSheet', () => {
       expect(screen.getByText(/Maren Holt/i)).toBeTruthy();
     });
   });
+
+  it('exposes v0.14.3 CommandBar actions (weekend snooze, Forward, Calendar commands, AI Connections, Restart FTUE) with Windows keycaps only', async () => {
+    const onRestartFtue = vi.fn();
+    const client = makeDemoClient();
+
+    function Harness(): React.ReactElement {
+      const app = useApp();
+      return (
+        <div>
+          <span data-testid="mail-count">{String(app.mailRows.length)}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (app.mailRows[0]) app.setSelectedMailKey(app.mailRows[0].id);
+              app.setCommandBarOpen(true);
+            }}
+          >
+            Open Bar
+          </button>
+          <CommandBar onRestartFtue={onRestartFtue} />
+        </div>
+      );
+    }
+
+    render(
+      <ThemeProvider initialThemeId="classic" persist={false}>
+        <AppProvider client={client}>
+          <Harness />
+        </AppProvider>
+      </ThemeProvider>
+    );
+
+    await waitFor(() => {
+      expect(Number(screen.getByTestId('mail-count').textContent)).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Bar' }));
+    const modal = await screen.findByTestId('command-bar-modal');
+    expect(modal.textContent).not.toContain('⌘');
+    expect(modal.textContent).not.toContain('⌥');
+
+    const input = screen.getByTestId('command-bar-input');
+
+    // Snooze until this weekend + Forward
+    fireEvent.change(input, { target: { value: 'weekend' } });
+    expect(screen.getByText('Snooze until this weekend')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'forward' } });
+    expect(screen.getByText('Forward')).toBeTruthy();
+
+    // Calendar free times & second time zone commands
+    fireEvent.change(input, { target: { value: 'free times today' } });
+    expect(screen.getByText(/Copy free times: Today/i)).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'tokyo' } });
+    expect(screen.getByText('Second time zone: Tokyo')).toBeTruthy();
+
+    // AI Connections & Restart FTUE
+    fireEvent.change(input, { target: { value: 'ai connections' } });
+    expect(screen.getByText('AI Connections & Models')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'first-time setup' } });
+    expect(screen.getByText('Restart First-Time Setup…')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onRestartFtue).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports ShortcutsSheet Home section, category pills, Windows alias search, two-stage Esc, and Ctrl+/', async () => {
+    const client = makeDemoClient();
+
+    function Harness(): React.ReactElement {
+      const app = useApp();
+      return (
+        <div>
+          <span data-testid="ready">{String(!app.isBootstrapping)}</span>
+          <span data-testid="open">{String(app.shortcutsOpen)}</span>
+          <button type="button" onClick={() => app.setShortcutsOpen(true)}>
+            Show Keys
+          </button>
+          <ShortcutsSheet />
+        </div>
+      );
+    }
+
+    render(
+      <ThemeProvider initialThemeId="classic" persist={false}>
+        <AppProvider client={client}>
+          <Harness />
+        </AppProvider>
+      </ThemeProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('true');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show Keys' }));
+    const modal = screen.getByTestId('shortcuts-sheet-modal');
+    expect(screen.getByTestId('shortcuts-section-home')).toBeTruthy();
+    expect(modal.textContent).toContain('Mark as read or unread');
+    expect(modal.textContent).toContain('Ctrl+/');
+    expect(modal.textContent).not.toContain('⌘');
+    expect(modal.textContent).not.toContain('⌥');
+
+    // Category filter pill narrows to Home section only
+    fireEvent.click(screen.getByRole('radio', { name: 'Home' }));
+    expect(screen.getByTestId('shortcuts-section-home')).toBeTruthy();
+    expect(screen.queryByTestId('shortcuts-section-mail')).toBeNull();
+
+    // Back to All, then filter by "alt+space"
+    fireEvent.click(screen.getByRole('radio', { name: 'All' }));
+    const filter = screen.getByTestId('shortcuts-filter-input') as HTMLInputElement;
+    fireEvent.change(filter, { target: { value: 'Alt+Space' } });
+    expect(screen.getByTestId('shortcuts-section-todobar')).toBeTruthy();
+    expect(screen.queryByTestId('shortcuts-section-calendar')).toBeNull();
+
+    // First Esc clears the filter without closing the modal; second Esc closes it
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(filter.value).toBe('');
+    expect(screen.getByTestId('open').textContent).toBe('true');
+
+    // Ctrl+/ also closes the sheet
+    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    expect(screen.getByTestId('open').textContent).toBe('false');
+  });
 });

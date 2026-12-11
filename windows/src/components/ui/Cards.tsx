@@ -242,38 +242,99 @@ export function Tick({ done, started = false, size = 18 }: TickProps): React.Rea
 }
 
 // ---------------------------------------------------------------------------
-// KeyCap (Components.swift:1095-1107, DESIGN.md:116)
+// KeyCap & KeyCapBadge (Components.swift:1095-1107, SettingsShortcuts.swift:515-544)
 // ---------------------------------------------------------------------------
 
 export interface KeyCapProps {
   readonly text: string;
+  /** 'plain' draws secondary note text (default); 'badge' draws a tactile bordered keycap pill (SettingsShortcuts.swift:515). */
+  readonly variant?: 'plain' | 'badge';
   readonly className?: string;
   readonly style?: CSSProperties;
 }
 
-/** Plain note text in secondary ink with tabular digits — no fill, no border. */
-export function KeyCap({ text, className, style }: KeyCapProps): React.ReactElement {
+/** Keyboard shortcut indicator: plain note text (default) or tactile bordered keycap badge (`variant="badge"`). */
+export function KeyCap({ text, variant = 'plain', className, style }: KeyCapProps): React.ReactElement {
   const ink = useInk();
-  const typo = resolveRoleTypography(ink, 'note', 400, 'body');
+  const isBadge = variant === 'badge';
+  const typo = resolveRoleTypography(ink, isBadge ? 'small' : 'note', isBadge ? 500 : 400, 'body');
+
+  if (!isBadge) {
+    return (
+      <kbd
+        className={className ? `woozy-tabular-nums ${className}` : 'woozy-tabular-nums'}
+        style={{
+          fontFamily: typo.fontFamily,
+          fontSize: typo.fontSizePx,
+          fontWeight: typo.fontWeight,
+          lineHeight: typo.lineHeightCss,
+          color: rgbaToCss(ink.secondary),
+          whiteSpace: 'nowrap',
+          background: 'none',
+          border: 'none',
+          padding: 0,
+          ...style,
+        }}
+      >
+        {text}
+      </kbd>
+    );
+  }
+
+  const radius = ink.style.squareShapes ? 0 : Math.min(ink.radius.compact, 5);
+  const isLined = ink.style.controls === 'lined';
+  const outline = ink.style.outline;
+  const fill = isLined
+    ? 'transparent'
+    : rgbaToCss(ink.style.cards === 'ruled' ? ink.wash : ink.paper);
+  const borderWidth = outline
+    ? Math.min(outline.width, 1.25)
+    : ink.increaseContrast || isLined
+      ? STROKE.outline
+      : 0.75;
+  const borderColor = outline ? rgbaToCss(outline.colour) : rgbaToCss(ink.rule);
+
   return (
     <kbd
-      className={className ? `woozy-tabular-nums ${className}` : 'woozy-tabular-nums'}
+      className={className ? `woozy-keycap-badge woozy-tabular-nums ${className}` : 'woozy-keycap-badge woozy-tabular-nums'}
       style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        minWidth: 22,
+        padding: '2.5px 6px',
+        borderRadius: radius,
+        backgroundColor: fill,
+        borderWidth,
+        borderStyle: 'solid',
+        borderColor,
+        boxShadow:
+          !isLined && !outline && !ink.increaseContrast
+            ? `0 1px 0 ${rgbaToCss(ink.rule)}`
+            : undefined,
         fontFamily: typo.fontFamily,
         fontSize: typo.fontSizePx,
         fontWeight: typo.fontWeight,
-        lineHeight: typo.lineHeightCss,
-        color: rgbaToCss(ink.secondary),
+        lineHeight: 1.2,
+        color: rgbaToCss(ink.primary),
         whiteSpace: 'nowrap',
-        background: 'none',
-        border: 'none',
-        padding: 0,
         ...style,
       }}
     >
       {text}
     </kbd>
   );
+}
+
+export interface KeyCapBadgeProps {
+  readonly text: string;
+  readonly className?: string;
+  readonly style?: CSSProperties;
+}
+
+/** Tactile Windows keyboard keycap pill (`Ctrl+K`, `Alt+Space`, `Esc`) matching macOS v0.14.3 ShortcutKeyBadge. */
+export function KeyCapBadge({ text, className, style }: KeyCapBadgeProps): React.ReactElement {
+  return <KeyCap text={text} variant="badge" className={className} style={style} />;
 }
 
 // ---------------------------------------------------------------------------

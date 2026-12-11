@@ -6,7 +6,6 @@ import {
   FolderMinus,
   MoreHorizontal,
   Plus,
-  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -111,11 +110,55 @@ export function LabelInlineEditor({
 // MARK: - StepDateCard (Floating Natural-Language Due Date Picker)
 
 export interface StepDateCardProps {
-  readonly step: Pick<ProjectStep, 'id' | 'title' | 'dueDate'>;
+  readonly step: Pick<ProjectStep, 'id' | 'title' | 'dueDate'> & {
+    readonly dueTime?: string | null;
+  };
   readonly weekStart?: Preferences['weekStart'];
   readonly now?: Date;
-  readonly onSelectDate: (isoDate: string | null) => void;
+  readonly onSelectDate: (isoDate: string | null, dueTime?: string | null) => void;
+  readonly onSelectDueText?: (rawText: string) => void;
+  readonly onClearTime?: () => void;
   readonly onClose: () => void;
+}
+
+/** Extract an optional time token ("2pm", "14:30", "9:15am") from natural-language date+time text. */
+function extractNaturalDateAndTime(
+  raw: string,
+  now: Date
+): { isoDate: string; dueTime: string | null; displayTime: string | null } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const timeMatch = trimmed.match(/(?:^|\s)(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$/i);
+  if (timeMatch) {
+    const hRaw = Number(timeMatch[1]);
+    const mRaw = timeMatch[2] ? Number(timeMatch[2]) : 0;
+    const ampm = timeMatch[3]?.toLowerCase() ?? null;
+    const hasExplicitTime = Boolean(ampm || timeMatch[2]);
+    if (hasExplicitTime && mRaw >= 0 && mRaw <= 59) {
+      let hours = hRaw;
+      if (ampm === 'pm' && hours >= 1 && hours <= 11) hours += 12;
+      else if (ampm === 'am' && hours === 12) hours = 0;
+      if (hours >= 0 && hours <= 23) {
+        const datePart = trimmed.slice(0, timeMatch.index).trim();
+        const isoDate = datePart ? parseNaturalDateInput(datePart, now) : formatIsoDate(now);
+        if (isoDate) {
+          const dueTime = `${String(hours).padStart(2, '0')}:${String(mRaw).padStart(2, '0')}`;
+          const h12 = hours % 12 === 0 ? 12 : hours % 12;
+          const displayTime = `${h12}:${String(mRaw).padStart(2, '0')} ${hours >= 12 ? 'pm' : 'am'}`;
+          return { isoDate, dueTime, displayTime };
+        }
+      }
+    }
+  }
+  const isoOnly = parseNaturalDateInput(trimmed, now);
+  return isoOnly ? { isoDate: isoOnly, dueTime: null, displayTime: null } : null;
+}
+
+function getNextMondayIso(now: Date): string {
+  const day = now.getDay(); // 0=Sun..6=Sat
+  const daysUntilMon = day === 1 ? 7 : (8 - day) % 7 || 7;
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilMon);
+  return formatIsoDate(d);
 }
 
 export function StepDateCard({
@@ -123,12 +166,15 @@ export function StepDateCard({
   weekStart = 'monday',
   now,
   onSelectDate,
+  onSelectDueText,
+  onClearTime,
   onClose,
 }: StepDateCardProps): React.ReactElement {
   const ink = useInk();
   const effectiveNow = useMemo(() => now ?? new Date(), [now]);
   const todayIso = useMemo(() => formatIsoDate(effectiveNow), [effectiveNow]);
   const picks = useMemo(() => getDueQuickPicks(effectiveNow), [effectiveNow]);
+  const nextMonIso = useMemo(() => getNextMondayIso(effectiveNow), [effectiveNow]);
 
   const initialDate = useMemo(
     () => (step.dueDate ? parseIsoDate(step.dueDate) : null) ?? effectiveNow,
@@ -139,14 +185,16 @@ export function StepDateCard({
   const [viewYear, setViewYear] = useState(initialDate.getFullYear());
   const [viewMonth, setViewMonth] = useState(initialDate.getMonth());
 
-  const understood = useMemo(
-    () => parseNaturalDateInput(typed, effectiveNow),
+  const parsedInput = useMemo(
+    () => extractNaturalDateAndTime(typed, effectiveNow),
     [typed, effectiveNow]
   );
-  const understoodWords = useMemo(
-    () => (understood ? formatCardDueWords(understood) : null),
-    [understood]
-  );
+  const understoodWords = useMemo(() => {
+    if (!parsedInput) return null;
+    const base = formatCardDueWords(parsedInput.isoDate);
+    if (!base) return null;
+    return parsedInput.displayTime ? `${base} at ${parsedInput.displayTime}` : base;
+  }, [parsedInput]);
 
   const weeks = useMemo(
     () => buildMonthGrid(viewYear, viewMonth, weekStart),
@@ -164,8 +212,12 @@ export function StepDateCard({
     setViewMonth(next.getMonth());
   };
 
-  const commit = (isoDate: string | null): void => {
-    onSelectDate(isoDate);
+  const commit = (isoDate: string | null, dueTime?: string | null): void => {
+    if (dueTime !== undefined) {
+      onSelectDate(isoDate, dueTime);
+    } else {
+      onSelectDate(isoDate);
+    }
     onClose();
   };
 
@@ -180,19 +232,28 @@ export function StepDateCard({
         gap: SPACE.s,
       }}
     >
-      {/* Natural-language date input */}
+      {/* Natural-language date (+ optional time) input */}
       <LineField
         label="Due date"
         value={typed}
         onChange={setTyped}
-        placeholder="Type a day: fri, tomorrow, 9 dec"
+        placeholder="Type a day: fri 2pm, tomorrow, 9 dec"
         typeStyle="note"
         autoFocus
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
             e.stopPropagation();
-            if (understood) commit(understood);
+            if (parsedInput) {
+              if (parsedInput.dueTime && onSelectDueText) {
+                onSelectDueText(typed.trim());
+                onClose();
+              } else if (parsedInput.dueTime) {
+                commit(parsedInput.isoDate, parsedInput.dueTime);
+              } else {
+                commit(parsedInput.isoDate);
+              }
+            }
           } else if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
@@ -219,8 +280,16 @@ export function StepDateCard({
         </div>
       )}
 
-      {/* Quick chips: Today, Tomorrow, Next week */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.xs }}>
+      {/* Quick chips: Today, Tomorrow, Next Mon, Next week */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          gap: SPACE.xs,
+        }}
+      >
         <Chip
           kind="choice"
           title="Today"
@@ -232,6 +301,12 @@ export function StepDateCard({
           title="Tomorrow"
           on={step.dueDate === picks.tomorrow}
           onClick={() => commit(picks.tomorrow)}
+        />
+        <Chip
+          kind="choice"
+          title="Next Mon"
+          on={step.dueDate === nextMonIso}
+          onClick={() => commit(nextMonIso)}
         />
         <Chip
           kind="choice"
@@ -364,15 +439,32 @@ export function StepDateCard({
         </div>
       </div>
 
-      {/* Clear date */}
-      {step.dueDate && (
-        <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
-          <TextButton
-            title="No date"
-            tone="accent"
-            help="Take the due date away"
-            onClick={() => commit(null)}
-          />
+      {/* Clear date / Clear time (P-13) */}
+      {(step.dueDate || step.dueTime) && (
+        <div style={{ display: 'flex', justifyContent: 'flex-start', gap: SPACE.m }}>
+          {step.dueDate && (
+            <TextButton
+              title="No date"
+              tone="accent"
+              help="Take the due date away"
+              onClick={() => commit(null)}
+            />
+          )}
+          {step.dueTime && (
+            <TextButton
+              title="Clear time"
+              tone="quiet"
+              help="Keep the day, remove the time"
+              onClick={() => {
+                if (onClearTime) {
+                  onClearTime();
+                  onClose();
+                } else {
+                  commit(step.dueDate, null);
+                }
+              }}
+            />
+          )}
         </div>
       )}
     </FloatingCard>
@@ -451,6 +543,8 @@ export interface StepPopoverProps {
   readonly detail: ProjectDetail | null;
   readonly layout: FlowLayoutResult | null;
   readonly datePickerOpen: boolean;
+  /** P-10: Only steps completed in this session may be reopened via Reset. */
+  readonly canReopen?: boolean;
   readonly onToggleDatePicker: () => void;
   readonly onSelectStep: (stepId: number) => void;
   readonly onRename: (title: string) => void;
@@ -462,7 +556,7 @@ export interface StepPopoverProps {
   readonly onAddAfter: (title: string) => void;
   readonly onAddBeside: (title: string) => void;
   readonly onRemoveFromProject: () => void;
-  readonly onDeleteStep: () => void;
+  readonly onDeleteStep?: () => void;
   readonly onClose: () => void;
 }
 
@@ -474,6 +568,7 @@ export function StepPopover({
   detail,
   layout,
   datePickerOpen,
+  canReopen = true,
   onToggleDatePicker,
   onSelectStep,
   onRename,
@@ -485,7 +580,6 @@ export function StepPopover({
   onAddAfter,
   onAddBeside,
   onRemoveFromProject,
-  onDeleteStep,
   onClose,
 }: StepPopoverProps): React.ReactElement {
   const ink = useInk();
@@ -884,7 +978,7 @@ export function StepPopover({
           borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
         }}
       >
-        {standing === 'done' && (
+        {standing === 'done' && canReopen && (
           <TextButton
             title="Reset"
             tone="accent"
@@ -1028,16 +1122,6 @@ export function StepPopover({
                   }}
                 />
               )}
-              <PopoverMenuOption
-                label="Delete step"
-                destructive
-                icon={<Trash2 size={ICON_SIZE.inline} strokeWidth={2} />}
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  onDeleteStep();
-                  onClose();
-                }}
-              />
             </div>
           )}
         </div>

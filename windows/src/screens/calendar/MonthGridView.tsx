@@ -16,6 +16,7 @@ import type { CalendarEvent, CalendarItem, Preferences } from '../../types/model
 import { getSpanDays } from '../../utils/calendarLayout';
 import { formatIsoDate, startOfLocalDay } from '../../utils/dateParser';
 import {
+  canEditEvent,
   computeEventLook,
   eventOccursOnDay,
   formatClock,
@@ -30,6 +31,8 @@ import {
   type RectBox,
 } from './calendarHelpers';
 
+const MONTH_EVENT_DND_MIME = 'application/x-woozy-month-event';
+
 export interface MonthGridViewProps {
   readonly anchorDate: Date;
   readonly now: Date;
@@ -38,11 +41,14 @@ export interface MonthGridViewProps {
   readonly preferences: Preferences;
   readonly selectedEventId: string | null;
   readonly sheetRef: React.RefObject<HTMLDivElement | null>;
+  readonly hasHiddenEventsInSpan?: boolean;
+  readonly onShowAllCalendars?: () => void;
   readonly onHeaderBottomChange: (bottomPx: number) => void;
   readonly onShowDay: (day: Date) => void;
   readonly onCreateOnDay: (day: Date, anchor: RectBox) => void;
   readonly onEventClick: (event: CalendarEvent, anchor: RectBox) => void;
   readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
+  readonly onMoveEvent?: (event: CalendarEvent, nextStart: Date, nextEnd: Date) => void;
   readonly onOpenNewDefault: () => void;
 }
 
@@ -54,11 +60,14 @@ export function MonthGridView({
   preferences,
   selectedEventId,
   sheetRef,
+  hasHiddenEventsInSpan = false,
+  onShowAllCalendars,
   onHeaderBottomChange,
   onShowDay,
   onCreateOnDay,
   onEventClick,
   onEventContextMenu,
+  onMoveEvent,
   onOpenNewDefault,
 }: MonthGridViewProps): React.ReactElement {
   const ink = useInk();
@@ -69,6 +78,8 @@ export function MonthGridView({
     day: Date;
     anchor: RectBox;
   } | null>(null);
+  const [draggingEvent, setDraggingEvent] = useState<CalendarEvent | null>(null);
+  const [dropTargetIso, setDropTargetIso] = useState<string | null>(null);
 
   const today = useMemo(() => startOfLocalDay(now), [now]);
   const weekdayNames = useMemo(
@@ -238,11 +249,19 @@ export function MonthGridView({
       {/* Empty month quiet prompt */}
       {!hasAnyMonthEvent && (
         <div style={{ paddingLeft: SPACE.m + SPACE.s, paddingBottom: SPACE.s, flexShrink: 0 }}>
-          <EmptyState
-            title="Nothing scheduled this month."
-            actionTitle="New event"
-            onAction={onOpenNewDefault}
-          />
+          {hasHiddenEventsInSpan && onShowAllCalendars ? (
+            <EmptyState
+              title="Some calendars are hidden this month."
+              actionTitle="Show all calendars"
+              onAction={onShowAllCalendars}
+            />
+          ) : (
+            <EmptyState
+              title="Nothing scheduled this month."
+              actionTitle="New event"
+              onAction={onOpenNewDefault}
+            />
+          )}
         </div>
       )}
 
@@ -285,6 +304,7 @@ export function MonthGridView({
               isToday={isToday}
               inMonth={inMonth}
               isFocused={isFocused}
+              isDropTarget={dropTargetIso === iso}
               squareMarks={squareMarks}
               shownEvents={shownEvents}
               hiddenCount={hiddenCount}
@@ -293,6 +313,7 @@ export function MonthGridView({
               now={now}
               clock={preferences.clock}
               selectedEventId={selectedEventId}
+              canDragMove={Boolean(onMoveEvent)}
               onShowDay={() => onShowDay(day)}
               onCreateOnDay={(rect) => onCreateOnDay(day, toSheetRect(rect))}
               onEventClick={(ev, rect) => {
@@ -300,6 +321,52 @@ export function MonthGridView({
                 onEventClick(ev, toSheetRect(rect));
               }}
               onEventContextMenu={onEventContextMenu}
+              onEventDragStart={(ev) => setDraggingEvent(ev)}
+              onEventDragEnd={() => {
+                setDraggingEvent(null);
+                setDropTargetIso(null);
+              }}
+              onCellDragOver={(e) => {
+                if (!onMoveEvent) return;
+                const hasPayload =
+                  draggingEvent !== null ||
+                  Array.from(e.dataTransfer.types ?? []).includes(MONTH_EVENT_DND_MIME);
+                if (!hasPayload) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dropTargetIso !== iso) setDropTargetIso(iso);
+              }}
+              onCellDragLeave={() => {
+                setDropTargetIso((cur) => (cur === iso ? null : cur));
+              }}
+              onCellDrop={(e) => {
+                if (!onMoveEvent) return;
+                const rawId = e.dataTransfer.getData(MONTH_EVENT_DND_MIME);
+                const moved =
+                  draggingEvent ?? (rawId ? events.find((ev) => ev.id === rawId) ?? null : null);
+                setDraggingEvent(null);
+                setDropTargetIso(null);
+                if (!moved || !canEditEvent(moved, calendars)) return;
+                e.preventDefault();
+                const origStart = new Date(moved.start);
+                const origEnd = new Date(moved.end);
+                if (Number.isNaN(origStart.getTime()) || Number.isNaN(origEnd.getTime())) return;
+                if (isSameLocalDay(origStart, day)) return;
+                const durationMs = Math.max(15 * 60_000, origEnd.getTime() - origStart.getTime());
+                const nextStart = moved.isAllDay
+                  ? startOfLocalDay(day)
+                  : new Date(
+                      day.getFullYear(),
+                      day.getMonth(),
+                      day.getDate(),
+                      origStart.getHours(),
+                      origStart.getMinutes(),
+                      origStart.getSeconds(),
+                      0
+                    );
+                const nextEnd = new Date(nextStart.getTime() + durationMs);
+                onMoveEvent(moved, nextStart, nextEnd);
+              }}
               onOpenOverflow={(rect) =>
                 setOverflowDay({ day, anchor: toSheetRect(rect) })
               }
@@ -370,6 +437,7 @@ interface MonthDayCellProps {
   readonly isToday: boolean;
   readonly inMonth: boolean;
   readonly isFocused: boolean;
+  readonly isDropTarget: boolean;
   readonly squareMarks: boolean;
   readonly shownEvents: readonly CalendarEvent[];
   readonly hiddenCount: number;
@@ -378,10 +446,16 @@ interface MonthDayCellProps {
   readonly now: Date;
   readonly clock: Preferences['clock'];
   readonly selectedEventId: string | null;
+  readonly canDragMove: boolean;
   readonly onShowDay: () => void;
   readonly onCreateOnDay: (rect: DOMRect) => void;
   readonly onEventClick: (event: CalendarEvent, rect: DOMRect) => void;
   readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
+  readonly onEventDragStart: (event: CalendarEvent) => void;
+  readonly onEventDragEnd: () => void;
+  readonly onCellDragOver: (e: React.DragEvent<HTMLDivElement>) => void;
+  readonly onCellDragLeave: () => void;
+  readonly onCellDrop: (e: React.DragEvent<HTMLDivElement>) => void;
   readonly onOpenOverflow: (rect: DOMRect) => void;
 }
 
@@ -392,6 +466,7 @@ function MonthDayCell({
   isToday,
   inMonth,
   isFocused,
+  isDropTarget,
   squareMarks,
   shownEvents,
   hiddenCount,
@@ -400,10 +475,16 @@ function MonthDayCell({
   now,
   clock,
   selectedEventId,
+  canDragMove,
   onShowDay,
   onCreateOnDay,
   onEventClick,
   onEventContextMenu,
+  onEventDragStart,
+  onEventDragEnd,
+  onCellDragOver,
+  onCellDragLeave,
+  onCellDrop,
   onOpenOverflow,
 }: MonthDayCellProps): React.ReactElement {
   const ink = useInk();
@@ -418,6 +499,9 @@ function MonthDayCell({
     <div
       role="gridcell"
       data-testid={`month-cell-${iso}`}
+      onDragOver={onCellDragOver}
+      onDragLeave={onCellDragLeave}
+      onDrop={onCellDrop}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onCreateOnDay(e.currentTarget.getBoundingClientRect());
@@ -431,6 +515,9 @@ function MonthDayCell({
         padding: `${SPACE.xs}px ${SPACE.hair}px ${SPACE.xs}px ${SPACE.hair}px`,
         borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
         borderLeft: hasLeftBorder ? `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}` : 'none',
+        backgroundColor: isDropTarget ? rgbaToCss(ink.wash) : 'transparent',
+        outline: isDropTarget ? `1.5px solid ${rgbaToCss(ink.accent)}` : 'none',
+        outlineOffset: -2,
         minWidth: 0,
         minHeight: 0,
         overflow: 'hidden',
@@ -497,6 +584,9 @@ function MonthDayCell({
             clock={clock}
             open={selectedEventId === ev.id}
             squareMarks={squareMarks}
+            draggable={canDragMove && canEditEvent(ev, calendars)}
+            onDragStart={() => onEventDragStart(ev)}
+            onDragEnd={onEventDragEnd}
             onClick={(rect) => onEventClick(ev, rect)}
             onContextMenu={(cx, cy) => onEventContextMenu(ev, cx, cy)}
           />
@@ -546,6 +636,9 @@ interface MonthEventLineProps {
   readonly open: boolean;
   readonly squareMarks: boolean;
   readonly showTime?: boolean;
+  readonly draggable?: boolean;
+  readonly onDragStart?: () => void;
+  readonly onDragEnd?: () => void;
   readonly onClick: (rect: DOMRect) => void;
   readonly onContextMenu: (clientX: number, clientY: number) => void;
 }
@@ -558,6 +651,9 @@ function MonthEventLine({
   open,
   squareMarks,
   showTime = false,
+  draggable = false,
+  onDragStart,
+  onDragEnd,
   onClick,
   onContextMenu,
 }: MonthEventLineProps): React.ReactElement {
@@ -567,6 +663,15 @@ function MonthEventLine({
   const past = Date.parse(event.end) <= now.getTime();
   const smallMedTypo = resolveRoleTypography(ink, 'small', 500, 'body');
   const tinyTypo = resolveRoleTypography(ink, 'tiny', 400, 'body');
+
+  const handleDragStart = (e: React.DragEvent<HTMLButtonElement>): void => {
+    if (!draggable) return;
+    e.stopPropagation();
+    e.dataTransfer.setData(MONTH_EVENT_DND_MIME, event.id);
+    e.dataTransfer.setData('text/plain', event.title);
+    e.dataTransfer.effectAllowed = 'move';
+    onDragStart?.();
+  };
 
   if (event.isAllDay) {
     const face = resolveEventFaceStyle({
@@ -580,6 +685,9 @@ function MonthEventLine({
     return (
       <button
         type="button"
+        draggable={draggable}
+        onDragStart={handleDragStart}
+        onDragEnd={onDragEnd}
         onClick={(e) => {
           e.stopPropagation();
           onClick(e.currentTarget.getBoundingClientRect());
@@ -650,6 +758,9 @@ function MonthEventLine({
   return (
     <button
       type="button"
+      draggable={draggable}
+      onDragStart={handleDragStart}
+      onDragEnd={onDragEnd}
       onClick={(e) => {
         e.stopPropagation();
         onClick(e.currentTarget.getBoundingClientRect());

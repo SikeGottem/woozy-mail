@@ -1,14 +1,16 @@
 // Unit tests covering AppContext live push synchronization, preference wiring, race-free thread selection, sticky note closure safety, calendar sets/edits, undo closures, and todobar scoping.
 import React, { useEffect } from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { BridgeClient } from '../../bridge/client';
 import {
   RPC_ERROR_CODE,
   type CalendarEvent,
   type SystemHelloResult,
+  type UpdateCheckResult,
   type WoozyPreloadApi,
 } from '../../types/models';
+import type { WoozyAppCommand } from '../../../electron/ipcTypes';
 import { AppProvider, useApp, type AppContextValue } from '../AppContext';
 
 const MOCK_HELLO: SystemHelloResult = {
@@ -65,6 +67,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  delete window.woozy;
+  vi.restoreAllMocks();
 });
 
 describe('AppContext state, live sync & preference fixes', () => {
@@ -426,6 +430,360 @@ describe('AppContext state, live sync & preference fixes', () => {
     expect(calledMethods).not.toContain('calendar.snapshot');
     expect(calledMethods).not.toContain('accounts.list');
     expect(getApp().allTasks.length).toBeGreaterThan(0);
+
+    client.dispose();
+    demoClient.dispose();
+  });
+
+  it('wires v0.14.3 AI Connections, Two-Role Routing, AI Health Alerts, Writing Tones, Writer Override, and Sent-Mail Voice Matching', async () => {
+    let pushCb: ((ev: { method: string; params?: Record<string, unknown> }) => void) | null = null;
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') return { ...MOCK_HELLO, bridgeVersion: '0.14.3' } as T;
+        return demoClient.rpc<T>(method, params);
+      },
+      onNotification: (cb) => {
+        pushCb = cb;
+        return () => {
+          pushCb = null;
+        };
+      },
+    };
+
+    const client = new BridgeClient({ preferredMode: 'electron', preload });
+    const { getApp } = renderWithApp(client);
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+
+    expect(getApp().aiConnections.length).toBeGreaterThan(0);
+    expect(getApp().aiPresets.length).toBeGreaterThan(0);
+    expect(getApp().aiRouting).not.toBeNull();
+    expect(getApp().writingTones.length).toBeGreaterThan(0);
+    expect(getApp().sentMailVoiceMatching).toBe(true);
+
+    // Two-role routing + voice matching + Smart Auto-Sort mutation
+    await act(async () => {
+      await getApp().setAiRouting({
+        smartAutoSort: false,
+        promoAutoFold: false,
+        sentMailVoiceMatching: false,
+        voiceSampleCount: 5,
+      });
+    });
+    expect(getApp().preferences.smartAutoSort).toBe(false);
+    expect(getApp().preferences.promoAutoFold).toBe(false);
+    expect(getApp().sentMailVoiceMatching).toBe(false);
+    expect(getApp().voiceSampleCount).toBe(5);
+
+    // Writing Tone preset + Writer Override + Rewrite RPC
+    await act(async () => {
+      await getApp().setWritingTonePreset('direct-crisp');
+      getApp().setActiveWriterOverride({ kind: 'connection', connectionId: 'groq', model: 'llama-3.3-70b-versatile' });
+    });
+    expect(getApp().activeWritingTone).toBe('direct-crisp');
+    expect(getApp().activeWriterOverride?.connectionId).toBe('groq');
+
+    let rewriteText = '';
+    await act(async () => {
+      const res = await getApp().rewriteDraft({ text: 'Hi there, just checking in on the proposal.', instruction: 'Shorter' });
+      rewriteText = res?.text ?? '';
+    });
+    expect(rewriteText.length).toBeGreaterThan(0);
+
+    // Live AI health alert push + dismissal
+    await act(async () => {
+      pushCb?.({
+        method: 'ai.healthChanged',
+        params: {
+          seq: 42,
+          timestamp: new Date().toISOString(),
+          health: {
+            states: {
+              openAI: { state: 'broken', latencyMs: null, message: 'HTTP 401', updatedAt: new Date().toISOString() },
+            },
+            activeAlert: {
+              id: 'alert-ctx-1',
+              providerName: 'OpenAI',
+              detail: 'API key rejected',
+              fellBackToOnDevice: true,
+              summary: 'OpenAI failed — fell back to on-device rules.',
+              timestamp: new Date().toISOString(),
+            },
+            brokenCount: 1,
+            engine: { state: 'ready' },
+          },
+        },
+      });
+    });
+    expect(getApp().aiHealthAlert?.providerName).toBe('OpenAI');
+    expect(getApp().brokenAiCount).toBe(1);
+
+    await act(async () => {
+      await getApp().dismissAiHealthAlert('alert-ctx-1');
+    });
+    expect(getApp().aiHealthAlert).toBeNull();
+    expect(getApp().brokenAiCount).toBe(0);
+
+    // Settings tab supports dedicated 'ai' tab directly
+    act(() => {
+      getApp().openSettings('ai');
+    });
+    expect(getApp().settingsOpen).toBe(true);
+    expect(getApp().settingsTab).toBe('ai');
+
+    client.dispose();
+    demoClient.dispose();
+  });
+
+  it('auto-opens FTUE on first run in live mode with 0 accounts, stays closed in --demo mode, and supports complete/openFtue', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+    await demoClient.ftue.reset();
+
+    // Case 1: Live mode + 0 accounts + ftue.completed=false -> auto-opens FTUE!
+    const liveMailSnap = {
+      ...(await demoClient.mail.snapshot({ includeArchived: true })),
+      accounts: [],
+      rows: [],
+    };
+    const livePreload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') {
+          return { ...MOCK_HELLO, mode: 'live', demoScenario: null, bridgeVersion: '0.14.3' } as T;
+        }
+        if (method === 'system.status') {
+          const st = await demoClient.system.status();
+          return { ...st, mode: 'live', accountCount: 0 } as T;
+        }
+        if (method === 'mail.snapshot') return liveMailSnap as T;
+        if (method === 'accounts.list') {
+          const acc = await demoClient.accounts.list();
+          return { ...acc, accounts: [] } as T;
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+    };
+    const liveClient = new BridgeClient({ preferredMode: 'electron', preload: livePreload });
+    const liveHarness = renderWithApp(liveClient);
+    await waitFor(() => expect(liveHarness.getApp().isBootstrapping).toBe(false));
+    await waitFor(() => expect(liveHarness.getApp().ftueOpen).toBe(true));
+    expect(liveHarness.getApp().ftueReplay).toBe(false);
+
+    await act(async () => {
+      await liveHarness.getApp().completeFtue();
+    });
+    expect(liveHarness.getApp().ftueOpen).toBe(false);
+    expect(liveHarness.getApp().ftueCompleted).toBe(true);
+    liveHarness.unmount();
+    liveClient.dispose();
+
+    // Case 2: Demo mode + 0 accounts + ftue.completed=false -> MUST NOT auto-open!
+    await demoClient.ftue.reset();
+    const demoModePreload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') {
+          return { ...MOCK_HELLO, mode: 'demo', demoScenario: 'standard' } as T;
+        }
+        if (method === 'mail.snapshot') return liveMailSnap as T;
+        return demoClient.rpc<T>(method, params);
+      },
+    };
+    const demoModeClient = new BridgeClient({ preferredMode: 'electron', preload: demoModePreload });
+    const demoHarness = renderWithApp(demoModeClient);
+    await waitFor(() => expect(demoHarness.getApp().isBootstrapping).toBe(false));
+    expect(demoHarness.getApp().ftueOpen).toBe(false);
+
+    // Manual launch still works anytime
+    act(() => {
+      demoHarness.getApp().openFtue(true);
+    });
+    expect(demoHarness.getApp().ftueOpen).toBe(true);
+    expect(demoHarness.getApp().ftueReplay).toBe(true);
+
+    demoHarness.unmount();
+    demoModeClient.dispose();
+    demoClient.dispose();
+  });
+
+  it('wires Native Google OAuth, Gemini OAuth, Promo Auto-Fold guardrail, Windows Updater, and Electron IPC listeners (maximized, mailto:, notifications)', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+    const baseMail = await demoClient.mail.snapshot({ includeArchived: true });
+    const targetThreadKey = baseMail.rows[0].id;
+    const baseCal = await demoClient.calendar.snapshot();
+    const targetEventId = baseCal.events[0].id;
+
+    let appCommandCb: ((cmd: WoozyAppCommand) => void) | null = null;
+    let maximizedCb: ((max: boolean) => void) | null = null;
+    let updaterStatusCb: ((st: UpdateCheckResult) => void) | null = null;
+    const openDownloadSpy = vi.fn().mockResolvedValue({ ok: true });
+    const setAutoCheckSpy = vi.fn().mockResolvedValue({ enabled: false });
+    const checkUpdatesSpy = vi.fn().mockResolvedValue({
+      status: 'available',
+      currentVersion: '0.14.3',
+      channel: 'stable',
+      available: true,
+      latestVersion: '0.15.0',
+      release: {
+        version: '0.15.0',
+        tagName: 'v0.15.0',
+        name: 'Woozy Mail 0.15.0',
+        prerelease: false,
+        publishedAt: '2026-12-12T00:00:00Z',
+        releaseNotes: 'Release notes',
+        releaseUrl: 'https://github.com/SikeGottem/woozy-mail/releases/tag/v0.15.0',
+        downloadUrl: 'https://github.com/SikeGottem/woozy-mail/releases/download/v0.15.0/WoozyMail-Setup-0.15.0-x64.exe',
+        assetName: 'WoozyMail-Setup-0.15.0-x64.exe',
+        assetSize: 42_000_000,
+      },
+      checkedAt: '2026-12-12T00:00:00Z',
+      autoCheckEnabled: true,
+    } satisfies UpdateCheckResult);
+
+    window.woozy = {
+      isElectron: true,
+      platformName: 'win32',
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') return { ...MOCK_HELLO, bridgeVersion: '0.14.3' } as T;
+        return demoClient.rpc<T>(method, params);
+      },
+      onAppCommand: (cb) => {
+        appCommandCb = cb;
+        return () => {
+          appCommandCb = null;
+        };
+      },
+      windowControls: {
+        minimize: vi.fn().mockResolvedValue(undefined),
+        maximize: vi.fn().mockResolvedValue(undefined),
+        unmaximize: vi.fn().mockResolvedValue(undefined),
+        toggleMaximize: vi.fn().mockResolvedValue(true),
+        close: vi.fn().mockResolvedValue(undefined),
+        isMaximized: vi.fn().mockResolvedValue(false),
+        onMaximizedChange: (cb) => {
+          maximizedCb = cb;
+          return () => {
+            maximizedCb = null;
+          };
+        },
+        setThemeAppearance: vi.fn().mockResolvedValue(undefined),
+        setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      },
+      updater: {
+        check: checkUpdatesSpy,
+        openDownload: openDownloadSpy,
+        getState: vi.fn().mockResolvedValue({
+          status: 'idle',
+          currentVersion: '0.14.3',
+          channel: 'stable',
+          available: false,
+          latestVersion: null,
+          release: null,
+          checkedAt: null,
+          autoCheckEnabled: true,
+        } satisfies UpdateCheckResult),
+        setAutoCheck: setAutoCheckSpy,
+        onStatusChange: (cb) => {
+          updaterStatusCb = cb;
+          return () => {
+            updaterStatusCb = null;
+          };
+        },
+      },
+    };
+
+    const client = new BridgeClient({ preferredMode: 'electron', preload: window.woozy });
+    const { getApp } = renderWithApp(client);
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+
+    // 1. Native Google OAuth + Gemini OAuth RPC wrappers
+    await act(async () => {
+      const gmailStart = await getApp().startGmailOAuth({ loginHint: 'alex@gmail.com' });
+      expect(gmailStart.sessionId).toBeTruthy();
+      const geminiStart = await getApp().startGeminiOAuth();
+      expect(geminiStart.sessionId).toBeTruthy();
+      const nativeList = await getApp().listNativeGmail();
+      expect(nativeList.clientConfigured).toBe(true);
+    });
+
+    // 2. Window maximize IPC listener
+    expect(getApp().isWindowMaximized).toBe(false);
+    act(() => {
+      maximizedCb?.(true);
+    });
+    expect(getApp().isWindowMaximized).toBe(true);
+
+    // 3. mailto: deep link IPC command prefills Compose cleanly
+    act(() => {
+      appCommandCb?.({
+        type: 'compose-mailto',
+        mailto: {
+          to: ['maya@studio.example'],
+          cc: ['sam@studio.example'],
+          bcc: [],
+          subject: 'Launch check-in',
+          body: 'Are we good for 2pm?',
+          rawUrl: 'mailto:maya@studio.example?subject=Launch%20check-in',
+        },
+      });
+    });
+    expect(getApp().activePlace).toBe('mail');
+    expect(getApp().composeOpen).toBe(true);
+    expect(getApp().composeDraft.to).toBe('maya@studio.example');
+    expect(getApp().composeDraft.cc).toBe('sam@studio.example');
+    expect(getApp().composeDraft.showsCc).toBe(true);
+    expect(getApp().composeDraft.subject).toBe('Launch check-in');
+    expect(getApp().composeDraft.body).toBe('Are we good for 2pm?');
+
+    // 4. Notification click IPC navigation (open-thread & open-event)
+    await act(async () => {
+      appCommandCb?.({ type: 'open-thread', threadKey: targetThreadKey });
+    });
+    await waitFor(() => expect(getApp().openThreadKey).toBe(targetThreadKey));
+    expect(getApp().activePlace).toBe('mail');
+
+    act(() => {
+      appCommandCb?.({ type: 'open-event', eventId: targetEventId });
+    });
+    expect(getApp().activePlace).toBe('calendar');
+    expect(getApp().selectedEventId).toBe(targetEventId);
+
+    // 5. Windows Updater check, download, autoCheck, and live status broadcast
+    await act(async () => {
+      await getApp().checkForUpdates({ userInitiated: true });
+    });
+    expect(checkUpdatesSpy).toHaveBeenCalledTimes(1);
+    expect(getApp().updateAvailableVersion).toBe('0.15.0');
+    expect(getApp().updateDownloadUrl).toContain('WoozyMail-Setup-0.15.0-x64.exe');
+
+    await act(async () => {
+      await getApp().openUpdateDownload();
+      await getApp().setAutoUpdateCheck(false);
+    });
+    expect(openDownloadSpy).toHaveBeenCalledWith(
+      'https://github.com/SikeGottem/woozy-mail/releases/download/v0.15.0/WoozyMail-Setup-0.15.0-x64.exe'
+    );
+    expect(setAutoCheckSpy).toHaveBeenCalledWith(false);
+
+    act(() => {
+      updaterStatusCb?.({
+        status: 'up-to-date',
+        currentVersion: '0.15.0',
+        channel: 'stable',
+        available: false,
+        latestVersion: '0.15.0',
+        release: null,
+        checkedAt: '2026-12-12T01:00:00Z',
+        autoCheckEnabled: false,
+      });
+    });
+    expect(getApp().updateAvailableVersion).toBeNull();
+    expect(getApp().currentAppVersion).toBe('0.15.0');
 
     client.dispose();
     demoClient.dispose();

@@ -6,5 +6,6 @@ export { ShortcutsSheet, SHORTCUT_REFERENCE_SECTIONS } from './ShortcutsSheet';
 export type {
   ShortcutReferenceRow,
   ShortcutReferenceSection,
+  ShortcutSectionId,
   ShortcutsSheetProps,
 } from './ShortcutsSheet';

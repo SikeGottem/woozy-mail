@@ -50,6 +50,7 @@ import {
 } from '../../theme/types';
 import { DEFAULT_PREFERENCES, type ThemeId } from '../../types/models';
 import { ResetRow, SettingRow, SettingsSection } from './SettingsChrome';
+import { SettingsCardSection, VisualDisclosureCard } from './SettingsVisualKit';
 
 const HOME_PICTURE_DATA_KEY = 'woozy.homePicture.dataUrl';
 const HOME_PICTURE_NAME_KEY = 'woozy.homePicture.name';
@@ -465,7 +466,7 @@ export function AppearanceLivePreview(): React.ReactElement {
 // Mood Preset Strip
 // ---------------------------------------------------------------------------
 
-function MoodPresetStrip({
+export function MoodPresetStrip({
   onSelectMood,
 }: {
   readonly onSelectMood: (mood: AppearanceMood) => void;
@@ -1126,7 +1127,7 @@ function MiniWindowGraphic({
 // Accent Colour & Per-Theme Custom Colour Controls
 // ---------------------------------------------------------------------------
 
-function AccentPickerSection({
+export function AccentPickerSection({
   onSelectAccent,
 }: {
   readonly onSelectAccent: (hex: string | null) => void;
@@ -1722,15 +1723,23 @@ export function AppearanceTab(): React.ReactElement {
   const missingThemeFont = theme.font && !hasThemeFont(theme);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
       {/* 1. Studio preview + mood presets */}
-      <SettingsSection title="Studio preview">
+      <SettingsCardSection
+        icon="sparkles"
+        title="Studio preview & mood presets"
+        subtitle="Every choice updates the real window immediately."
+      >
         <AppearanceLivePreview />
         <MoodPresetStrip onSelectMood={handleApplyMood} />
-      </SettingsSection>
+      </SettingsCardSection>
 
       {/* 2. Themes with category filter pills & all 20 live preview tiles */}
-      <SettingsSection title="Themes">
+      <SettingsCardSection
+        icon="appearance"
+        title="Themes"
+        subtitle="20 crafted palettes across Glass, Editorial, Retro & Bold, and Clean & Dark."
+      >
         <div
           role="tablist"
           aria-label="Theme categories"
@@ -1822,15 +1831,25 @@ export function AppearanceTab(): React.ReactElement {
             {theme.font.howToGet}
           </span>
         )}
-      </SettingsSection>
+      </SettingsCardSection>
 
       {/* 3. Accent colour */}
-      <SettingsSection title="Accent colour">
+      <SettingsCardSection
+        icon="appearance"
+        title="Accent colour"
+        subtitle="Pick a signature accent or keep your active theme's built-in hue."
+      >
         <AccentPickerSection onSelectAccent={handleSelectAccent} />
-      </SettingsSection>
+      </SettingsCardSection>
 
-      {/* 4. 100% Visual Look & Craft Pickers */}
-      <SettingsSection title="Look & Craft">
+      {/* 4. 100% Visual Look & Craft Pickers inside progressive disclosure */}
+      <VisualDisclosureCard
+        icon="sliders"
+        title="Surface, Shape, Density & Contrast"
+        summary={`${look.appearance} · ${look.surface} · ${look.textSize}${look.increaseContrast ? ' · high contrast' : ''}`}
+        defaultOpen
+        testId="appearance-look-craft-card"
+      >
         <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
           {/* Appearance */}
           <VisualControlGroup
@@ -2346,16 +2365,27 @@ export function AppearanceTab(): React.ReactElement {
             />
           </div>
         </div>
-      </SettingsSection>
+      </VisualDisclosureCard>
 
-      {/* 5. Per-theme custom colours */}
-      <ThemeColourCardsSection
-        onSetRoleColour={handleSetThemeColour}
-        onResetAll={handleResetThemeColours}
-      />
+      {/* 5. Per-theme custom colours inside progressive disclosure */}
+      <VisualDisclosureCard
+        icon="appearance"
+        title="Custom theme colours"
+        summary="Override Background, Panels, Text, or Accent for the active theme."
+        testId="appearance-custom-colours-card"
+      >
+        <ThemeColourCardsSection
+          onSetRoleColour={handleSetThemeColour}
+          onResetAll={handleResetThemeColours}
+        />
+      </VisualDisclosureCard>
 
       {/* 6. Home background */}
-      <SettingsSection title="Home background">
+      <SettingsCardSection
+        icon="home"
+        title="Home background"
+        subtitle="Softly blurred Windows desktop wallpaper or a custom picture behind Home."
+      >
         <SettingRow
           label="Desktop wallpaper"
           note="Home lies on your Windows desktop wallpaper, softly blurred. Off, the theme's colour."
@@ -2415,13 +2445,60 @@ export function AppearanceTab(): React.ReactElement {
             />
           </div>
         </SettingRow>
-      </SettingsSection>
+      </SettingsCardSection>
 
       <ResetRow
         changed={lookIsChanged}
         onReset={handleResetLookTab}
         help="Resets Look & Craft settings without changing your theme, accent or Home picture"
       />
+    </div>
+  );
+}
+
+/** Reusable compact 20-theme gallery for FTUE Step 4 (Look & Theme) — zero theme duplication! */
+export function ThemeGalleryGrid({
+  onSelectTheme,
+}: {
+  readonly onSelectTheme: (id: ThemeId) => void;
+}): React.ReactElement {
+  const ink = useInk();
+  const { themeId, look, osDark, osIncreaseContrast, customAccent, themeColours } = useTheme();
+
+  const tileInks = useMemo(() => {
+    const map = new Map<string, MailInk>();
+    for (const item of THEMES) {
+      map.set(
+        item.id,
+        resolveInk(item.id, look, {
+          osDark,
+          osIncreaseContrast,
+          customAccent,
+          themeColours,
+        })
+      );
+    }
+    return map;
+  }, [look, osDark, osIncreaseContrast, customAccent, themeColours]);
+
+  return (
+    <div
+      data-testid="ftue-theme-grid"
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fill, minmax(126px, 1fr))',
+        gap: SPACE.s,
+      }}
+    >
+      {THEMES.map((item) => (
+        <ThemeTile
+          key={item.id}
+          theme={item}
+          active={item.id === themeId}
+          tileInk={tileInks.get(item.id) ?? ink}
+          onPick={() => onSelectTheme(item.id as ThemeId)}
+        />
+      ))}
     </div>
   );
 }

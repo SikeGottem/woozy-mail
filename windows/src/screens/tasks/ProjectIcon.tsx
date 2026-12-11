@@ -110,10 +110,21 @@ export function renderProjectGlyph(
   }
 }
 
-function isLikelyEmoji(text: string): boolean {
+export function isLikelyEmoji(text: string): boolean {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 4) return false;
-  return /\p{Extended_Pictographic}/u.test(trimmed);
+  if (!trimmed) return false;
+  if (!/\p{Extended_Pictographic}/u.test(trimmed)) return false;
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    const seg = new Intl.Segmenter('en', { granularity: 'grapheme' });
+    let count = 0;
+    for (const _ of seg.segment(trimmed)) {
+      count += 1;
+      if (count > 2) return false;
+    }
+    return count >= 1 && count <= 2;
+  }
+  const codePoints = Array.from(trimmed);
+  return codePoints.length >= 1 && codePoints.length <= 12;
 }
 
 // MARK: - ProjectIconTile (ProjectIcon.swift)

@@ -1,16 +1,36 @@
 // Complete TypeScript domain models, JSON-RPC 2.0 wire contracts, and Electron preload API matching WoozyMailCore, WoozyTodoCore, and WoozyMailBridge 1:1.
 import type {
   BridgeStatusInfo,
+  MailtoPayload,
   RpcCallOptions,
   RpcIpcEnvelope,
+  UpdateChannel,
+  UpdateCheckResult,
+  UpdateCheckStatus,
+  UpdateReleaseInfo,
+  UpdaterCheckOptions,
+  WindowPrintOptions,
   WoozyAppCommand,
   WoozyBridgeEvent,
   WoozyPlatformAPI,
   WoozyTodoBarAPI,
+  WoozyUpdaterAPI,
   WoozyWindowControlsAPI,
 } from '../../electron/ipcTypes';
 
-export type { BridgeStatusInfo, RpcCallOptions, RpcIpcEnvelope };
+export type {
+  BridgeStatusInfo,
+  MailtoPayload,
+  RpcCallOptions,
+  RpcIpcEnvelope,
+  UpdateChannel,
+  UpdateCheckResult,
+  UpdateCheckStatus,
+  UpdateReleaseInfo,
+  UpdaterCheckOptions,
+  WindowPrintOptions,
+  WoozyUpdaterAPI,
+};
 
 // MARK: - Navigation & Layout Primitives
 
@@ -51,6 +71,9 @@ export type SettingsTab =
   | 'writing'
   | 'appearance'
   | 'shortcuts';
+
+/** UI Settings tab union including the dedicated Windows AI Connections tab (wire resetTab uses 8-tab SettingsTab). */
+export type AppSettingsTab = SettingsTab | 'ai';
 
 export type ActiveReadingPane = 'none' | 'draft' | 'task';
 
@@ -129,6 +152,26 @@ export interface MailThread {
 
 export type BriefKind = 'needsYou' | 'fyi';
 
+export type BriefLabel =
+  | 'action'
+  | 'finance'
+  | 'meeting'
+  | 'travel'
+  | 'shipping'
+  | 'updates'
+  | 'personal'
+  | 'promo';
+
+export type BriefImportance = 'high' | 'normal' | 'low';
+
+export type AutoSortGroup = 'noReply' | 'needsYou' | 'fyi' | 'bulk' | 'unread';
+
+export interface BuiltInAutoSortLabel {
+  id: BriefLabel;
+  displayName: string;
+  symbolName: string;
+}
+
 export type TaskPriority = 'critical' | 'high' | 'medium' | 'low';
 
 export interface BriefDeadline {
@@ -170,6 +213,13 @@ export interface Brief {
   directions: string[];
   task: BriefTaskSuggestion;
   event: BriefEvent | null;
+  /** v0.14.2 Smart Auto-Sort category label. */
+  label?: BriefLabel | null;
+  labelDisplayName?: string | null;
+  labelSymbol?: string | null;
+  importance?: BriefImportance | null;
+  noiseConfidence?: number | null;
+  needsReplyConfidence?: number | null;
   generatedAt: string;
 }
 
@@ -227,6 +277,11 @@ export interface InboxRow {
   /** Incoming messageId marked as handled locally, if any. */
   handled: string | null;
   isHandled: boolean;
+  /** v0.14.2/3 Smart Auto-Sort classification & promo auto-fold metadata. */
+  autoSortGroup?: AutoSortGroup;
+  promoAutoFolded?: boolean;
+  smartLabel?: BriefLabel | null;
+  importance?: BriefImportance | null;
 }
 
 // MARK: - Compose, Predraft, ParkedDraft & Scheduled Sends
@@ -360,7 +415,102 @@ export interface ReplySnippet {
   body: string;
 }
 
-// MARK: - Accounts Models
+export type WritingTonePreset =
+  | 'warm-concise'
+  | 'direct-crisp'
+  | 'friendly-detailed'
+  | 'formal-polished'
+  | 'custom'
+  | (string & {});
+
+export interface WritingToneStarter {
+  id: string;
+  title: string;
+  icon: string;
+  styleText: string;
+  sampleCasual: string;
+  sampleFormal: string;
+}
+
+export interface WritingTonesResult {
+  tones: WritingToneStarter[];
+  activePreset: WritingTonePreset;
+  currentStyle: string;
+  casualSignOff: string;
+  formalSignOff: string;
+}
+
+export type DraftWriterChoice =
+  | 'claudeWhenAvailable'
+  | 'codexWhenAvailable'
+  | 'geminiWhenAvailable'
+  | 'onDeviceOnly';
+
+export interface WriterOverride {
+  kind: 'automatic' | 'connection' | 'subscription';
+  connectionId?: string;
+  provider?: 'claude' | 'codex' | 'gemini' | 'onDeviceOnly';
+  model?: string;
+}
+
+export interface MailDraftParams {
+  threadKey: string;
+  direction: string;
+  facts?: string[];
+  tone?: string;
+  writerOverride?: WriterOverride;
+  includeCrossThreadContext?: boolean;
+  includeVoiceSamples?: boolean;
+  voiceSampleCount?: number;
+}
+
+export interface MailDraftResult {
+  threadKey: string;
+  draft: string;
+  answering: string | null;
+  writerUsed?: string;
+  modelUsed?: string | null;
+  toneApplied?: string;
+  crossThreadCount?: number;
+  voiceSamplesUsed?: number;
+}
+
+export interface MailBriefSingleResult {
+  threadKey: string;
+  brief: Brief | null;
+  autoSortGroup: AutoSortGroup;
+  promoAutoFolded: boolean;
+  smartLabel: BriefLabel | null;
+  importance: BriefImportance | null;
+}
+
+export interface MailBriefAllResult {
+  rebriefed: true;
+  count: number;
+}
+
+export interface WritingRewriteParams {
+  text?: string;
+  draft?: string;
+  instruction?: string;
+  tone?: string;
+  threadKey?: string;
+  writerOverride?: WriterOverride;
+}
+
+export interface WritingRewriteResult {
+  text: string;
+  draft: string;
+  originalText: string;
+  toneApplied: string | null;
+  instruction: string;
+  writerUsed: string;
+  modelUsed: string | null;
+}
+
+// MARK: - Accounts & Native Google OAuth Models
+
+export type AccountAuthMode = 'oauth' | 'gog' | 'outlook' | 'imap';
 
 export type ImapSecurity = 'tls' | 'starttls';
 
@@ -379,6 +529,8 @@ export interface ImapServerConfig {
 export interface ListedAccount {
   account: MailAccount;
   hidden: boolean;
+  authMode?: AccountAuthMode;
+  needsReauth?: boolean;
   signature: string | null;
   error: string | null;
   imapConfig: ImapServerConfig | null;
@@ -387,7 +539,358 @@ export interface ListedAccount {
 export interface GmailReadiness {
   gogInstalled: boolean;
   credentialsConfigured: boolean;
+  nativeOAuthConfigured?: boolean;
+  nativeEmails?: string[];
+  needsClientConfig?: boolean;
   message: string | null;
+}
+
+export type GmailOAuthStatus =
+  | 'idle'
+  | 'pending'
+  | 'waitingBrowser'
+  | 'exchangingToken'
+  | 'completed'
+  | 'declined'
+  | 'cancelled'
+  | 'timedOut'
+  | 'needsClientConfig'
+  | 'failed';
+
+export interface GmailOAuthStartResult {
+  sessionId: string | null;
+  status: GmailOAuthStatus;
+  authUrl: string | null;
+  clientConfigured: boolean;
+  error: string | null;
+}
+
+export interface GmailOAuthStatusResult {
+  sessionId: string | null;
+  status: GmailOAuthStatus;
+  authUrl: string | null;
+  email: string | null;
+  account: MailAccount | null;
+  error: string | null;
+  clientConfigured: boolean;
+  nativeEmails: string[];
+  gogInstalled: boolean;
+}
+
+export interface GmailSignOutResult {
+  signedOut: true;
+  email: string;
+  accountId: string;
+  stillInGog: boolean;
+  manualRevokeCommand: string | null;
+}
+
+export interface GmailListNativeResult {
+  clientConfigured: boolean;
+  signedInEmails: string[];
+  accounts: MailAccount[];
+}
+
+export interface GmailImportOAuthClientResult {
+  imported: true;
+  clientId: string;
+  clientConfigured: true;
+}
+
+// MARK: - Multi-Provider AI Connections, Routing, Health & Subscriptions (v0.14.3)
+
+export type AIProviderKind =
+  | 'gemini'
+  | 'groq'
+  | 'jev'
+  | 'openAI'
+  | 'anthropic'
+  | 'openRouter'
+  | 'ollama'
+  | 'customOpenAI';
+
+export interface AIProviderHealthState {
+  state: 'healthy' | 'broken' | 'unknown';
+  latencyMs: number | null;
+  message: string | null;
+  updatedAt: string | null;
+}
+
+export interface AIHealthAlert {
+  id?: string;
+  providerName: string;
+  detail: string;
+  fellBackToOnDevice: boolean;
+  summary: string;
+  timestamp: string;
+}
+
+export type AIRoleTarget =
+  | { kind: 'automatic'; connectionId: null }
+  | { kind: 'connection'; connectionId: string };
+
+export interface AIModelSuggestion {
+  id: string;
+  label: string;
+  hint: string;
+}
+
+/** Never exposes plaintext API keys — only `hasApiKey` boolean (SECURITY.md). */
+export interface AIConnection {
+  id: string;
+  kind: AIProviderKind;
+  name: string;
+  tagline: string;
+  costBadge: string;
+  privacyBadge: string;
+  symbolName: string;
+  supportsWriting: boolean;
+  requiresApiKey: boolean;
+  isLocalLoopbackDefault: boolean;
+  baseUrl: string;
+  defaultBaseUrl: string;
+  effectiveBaseUrl: string;
+  scannerModel: string;
+  writerModel: string;
+  enabled: boolean;
+  hasApiKey: boolean;
+  googleOAuthEmail: string | null;
+  isScanner: boolean;
+  isWriter: boolean;
+  health: AIProviderHealthState;
+  suggestedModels: AIModelSuggestion[];
+}
+
+export interface AIConnectionPreset {
+  id: string;
+  kind: AIProviderKind | 'lmStudio';
+  name: string;
+  tagline: string;
+  costBadge: string;
+  privacyBadge: string;
+  symbolName: string;
+  supportsWriting: boolean;
+  requiresApiKey: boolean;
+  authMode: 'apiKey' | 'googleOAuth' | 'none';
+  recommendedRole: 'scanner' | 'writer' | 'both';
+  isLocal: boolean;
+  defaultBaseUrl: string;
+  defaultScannerModel: string;
+  defaultWriterModel: string;
+  suggestedModels: AIModelSuggestion[];
+}
+
+export type AISubscriptionProvider = 'claude' | 'codex' | 'gemini';
+export type AISubscriptionStatus = 'connected' | 'signedOut' | 'notInstalled';
+
+export interface AISubscriptionPreset {
+  provider: AISubscriptionProvider;
+  displayName: string;
+  subscriptionLabel: string;
+  modelTierSummary: string;
+  cliName: string;
+  signInCommand: string;
+  installCommand: string;
+  supportsGoogleOAuth: boolean;
+}
+
+export interface AIConnectionPresetsResult {
+  presets: AIConnectionPreset[];
+  subscriptions: AISubscriptionPreset[];
+}
+
+export interface AIRoutingPayload {
+  scanner: AIRoleTarget;
+  writer: AIRoleTarget;
+  draftWriter: DraftWriterChoice;
+  smartAutoSort: boolean;
+  promoAutoFold: boolean;
+  includeCrossThreadContext: boolean;
+  sentMailVoiceMatching: boolean;
+  voiceSampleCount: number;
+  customAutoSortLabels: string[];
+  builtInLabels: BuiltInAutoSortLabel[];
+}
+
+export interface AIConnectionsListResult {
+  connections: AIConnection[];
+  routing: AIRoutingPayload;
+  geminiOAuth: {
+    signedIn: boolean;
+    email: string | null;
+    clientConfigured: boolean;
+  };
+}
+
+export interface AIConnectionSaveParams {
+  id?: string;
+  kind?: AIProviderKind | 'lmStudio' | 'lm-studio' | string;
+  name?: string;
+  baseUrl?: string;
+  scannerModel?: string;
+  writerModel?: string;
+  enabled?: boolean;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface AIConnectionSaveResult {
+  saved: true;
+  connection: AIConnection;
+  routing: AIRoutingPayload;
+}
+
+export interface AIConnectionDeleteResult {
+  deleted: true;
+  id: string;
+  resetToDefaultSlot: boolean;
+  routing: AIRoutingPayload;
+}
+
+export interface AIConnectionTestParams {
+  id: string;
+  kind?: string;
+  baseUrl?: string;
+  scannerModel?: string;
+  writerModel?: string;
+  apiKey?: string;
+  useWriterModel?: boolean;
+}
+
+export interface AIConnectionTestResult {
+  ok: boolean;
+  id: string;
+  model: string;
+  latencyMs: number | null;
+  reply: string | null;
+  error: string | null;
+  health: AIProviderHealthState;
+}
+
+export interface GeminiOAuthStartResult {
+  sessionId: string | null;
+  status: GmailOAuthStatus;
+  authUrl: string | null;
+  clientConfigured: boolean;
+  error: string | null;
+}
+
+export interface GeminiOAuthStatusResult {
+  sessionId: string | null;
+  status: GmailOAuthStatus;
+  authUrl: string | null;
+  email: string | null;
+  signedIn: boolean;
+  clientConfigured: boolean;
+  error: string | null;
+}
+
+export interface GeminiSignOutResult {
+  signedOut: true;
+  email: null;
+}
+
+export interface AIRoutingSetParams {
+  scanner?: 'automatic' | string | AIRoleTarget | null;
+  writer?: 'automatic' | string | AIRoleTarget | null;
+  draftWriter?: DraftWriterChoice;
+  smartAutoSort?: boolean;
+  promoAutoFold?: boolean;
+  includeCrossThreadContext?: boolean;
+  sentMailVoiceMatching?: boolean;
+  voiceSampleCount?: number;
+  customAutoSortLabels?: string[];
+  rebriefIfScannerChanged?: boolean;
+}
+
+export interface AIHealthGetResult {
+  states: Record<string, AIProviderHealthState>;
+  activeAlert: AIHealthAlert | null;
+  brokenCount: number;
+  engine: EngineStatus;
+}
+
+export interface AIHealthDismissResult {
+  dismissed: true;
+  health: AIHealthGetResult;
+}
+
+export interface AISubscriptionInfo {
+  provider: AISubscriptionProvider;
+  displayName: string;
+  subscriptionLabel: string;
+  modelTierSummary: string;
+  cliName: string;
+  status: AISubscriptionStatus;
+  detail: string | null;
+  authMode: 'cli' | 'googleOAuth';
+  executablePath: string | null;
+  signInCommand: string;
+  installCommand: string;
+  selected: boolean;
+}
+
+export interface AISubscriptionsDetectResult {
+  subscriptions: AISubscriptionInfo[];
+  selectedDraftWriter: DraftWriterChoice;
+  onDevice: {
+    available: boolean;
+    selected: boolean;
+  };
+}
+
+export interface AISubscriptionLoginResult {
+  started: boolean;
+  provider: AISubscriptionProvider;
+  mode: 'googleOAuth' | 'demo' | 'cliCommand' | 'terminalScript';
+  oauth?: GeminiOAuthStartResult;
+  status?: AISubscriptionStatus;
+  command: string;
+  installCommand: string;
+  installed: boolean;
+  executablePath?: string | null;
+  argv?: string[];
+  scriptPath?: string | null;
+}
+
+// MARK: - FTUE Onboarding Studio Models (v0.14.3)
+
+export type FTUEStepId =
+  | 'welcome'
+  | 'accounts'
+  | 'voice'
+  | 'look'
+  | 'workspace'
+  | 'focus'
+  | 'ready';
+
+export interface FTUEStepDescriptor {
+  index: number;
+  number: number;
+  id: FTUEStepId;
+  title: string;
+  shortTitle: string;
+  icon: string;
+  subtitle: string;
+}
+
+export interface FTUEState {
+  completed: boolean;
+  currentStep: number;
+  currentStepId: FTUEStepId;
+  progressFraction: number;
+  visitedSteps: number[];
+  skippedSteps: number[];
+  completedAt: string | null;
+  steps: FTUEStepDescriptor[];
+}
+
+export interface FTUEUpdateParams {
+  completed?: boolean;
+  currentStep?: number | FTUEStepId;
+  step?: number | FTUEStepId;
+  visitedSteps?: number[];
+  skippedSteps?: number[];
 }
 
 export interface OutlookClientConfig {
@@ -808,9 +1311,9 @@ export interface UiPersistenceSettings {
   treeDirections: Record<string, FlowAxis>;
 }
 
-/** All 55 typed preferences from audit-bridge-protocol.md §5.7.1. */
+/** All 66 typed preferences from v14-bridge-rpc-contract.md §4 (superset of v0.12 55-key schema). */
 export interface Preferences {
-  // General (16)
+  // General (18)
   opensOn: 'home' | 'mail' | 'calendar' | 'tasks' | 'lastUsed';
   dockBadge: 'needsYou' | 'allUnread' | 'off';
   clock: 'twelveHour' | 'twentyFourHour';
@@ -827,8 +1330,10 @@ export interface Preferences {
   allDayMorning: boolean;
   allDayHour: number;
   taskReminders: boolean;
+  ftueCompleted?: boolean;
+  ftueStep?: number;
 
-  // Mail (16)
+  // Mail (19)
   undoSendSeconds: 0 | 5 | 8 | 15 | 30;
   undoSeconds: 5 | 7 | 10 | 15;
   afterArchive: 'nextEmail' | 'backToList' | 'automatic';
@@ -845,13 +1350,22 @@ export interface Preferences {
   snoozeLaterHours: 1 | 2 | 3 | 4 | 6;
   todayBesideMail: boolean;
   secondLine: boolean;
+  smartAutoSort?: boolean;
+  promoAutoFold?: boolean;
+  customAutoSortLabels?: string[];
 
   // Accounts (1)
   newMailFrom: string;
 
-  // Writing (2)
+  // Writing (8)
   draftsAhead: boolean;
-  draftWriter: 'claudeWhenAvailable' | 'onDeviceOnly';
+  draftWriter: DraftWriterChoice;
+  writingTonePreset?: WritingTonePreset;
+  sentMailVoiceMatching?: boolean;
+  voiceSampleCount?: number;
+  includeCrossThreadContext?: boolean;
+  aiScannerRole?: string;
+  aiWriterRole?: string;
 
   // Calendar (8)
   weekStart: 'monday' | 'sunday' | 'saturday';
@@ -880,7 +1394,7 @@ export interface Preferences {
   increaseContrast: boolean;
 }
 
-export const DEFAULT_PREFERENCES: Preferences = {
+export const DEFAULT_PREFERENCES: Required<Preferences> = {
   // General
   opensOn: 'home',
   dockBadge: 'needsYou',
@@ -898,6 +1412,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   allDayMorning: false,
   allDayHour: 8,
   taskReminders: true,
+  ftueCompleted: false,
+  ftueStep: 0,
   // Mail
   undoSendSeconds: 8,
   undoSeconds: 7,
@@ -915,11 +1431,20 @@ export const DEFAULT_PREFERENCES: Preferences = {
   snoozeLaterHours: 3,
   todayBesideMail: true,
   secondLine: true,
+  smartAutoSort: true,
+  promoAutoFold: true,
+  customAutoSortLabels: [],
   // Accounts
   newMailFrom: 'lastUsed',
   // Writing
   draftsAhead: false,
   draftWriter: 'claudeWhenAvailable',
+  writingTonePreset: 'warm-concise',
+  sentMailVoiceMatching: true,
+  voiceSampleCount: 3,
+  includeCrossThreadContext: true,
+  aiScannerRole: 'automatic',
+  aiWriterRole: 'automatic',
   // Calendar
   weekStart: 'monday',
   calendarOpensOn: 'lastUsed',
@@ -949,6 +1474,17 @@ export interface SettingsBundle {
   preferences: Preferences;
   appearance: AppearanceSettings;
   ui: UiPersistenceSettings;
+  ftue?: FTUEState;
+}
+
+export interface ProfileGetResult {
+  profile: VoiceProfile;
+  isConfigured: boolean;
+  suggested: VoiceProfile | null;
+  tonePreset?: WritingTonePreset;
+  sentMailVoiceMatching?: boolean;
+  voiceSampleCount?: number;
+  voiceSamples?: string[];
 }
 
 export type EngineStatus =
@@ -981,6 +1517,45 @@ export interface SyncStatus {
     failedCount: number;
     clockArmed: boolean;
   };
+  aiHealthAlert?: AIHealthAlert | null;
+  brokenAiCount?: number;
+}
+
+export interface ServiceStateResult {
+  appVersion: string;
+  bridgeVersion: string;
+  protocolVersion: string;
+  platform: string;
+  status: SyncStatus;
+  engine: EngineStatus;
+  ai: {
+    routing: AIRoutingPayload;
+    health: AIHealthGetResult;
+    activeAlert: AIHealthAlert | null;
+    enabledConnectionCount: number;
+    activeScannerLabel: string;
+    activeWriterLabel: string;
+    geminiOAuthEmail: string | null;
+  };
+  googleOAuth: {
+    clientConfigured: boolean;
+    nativeEmails: string[];
+    gogInstalled: boolean;
+  };
+  voice: {
+    isConfigured: boolean;
+    name: string;
+    tonePreset: WritingTonePreset;
+    sentMailVoiceMatching: boolean;
+    voiceSampleCount: number;
+    detectedSampleCount: number;
+  };
+  ftue: FTUEState;
+  smartAutoSort: {
+    enabled: boolean;
+    promoAutoFold: boolean;
+    customLabels: string[];
+  };
 }
 
 // MARK: - Toasts (AppModel.swift:102-127)
@@ -1007,6 +1582,14 @@ export interface ToastItem {
 
 // MARK: - Snapshots & Home Content
 
+export interface MailSnapshotGroups {
+  noReply: string[];
+  need: string[];
+  fyi: string[];
+  bulk: string[];
+  unread: string[];
+}
+
 export interface MailSnapshot {
   seq: number;
   rows: InboxRow[];
@@ -1020,6 +1603,9 @@ export interface MailSnapshot {
   accountErrors: Record<string, string>;
   olderNotFetched: number;
   followUps: Record<string, FollowUp>;
+  smartAutoSort?: boolean;
+  promoAutoFold?: boolean;
+  groups?: MailSnapshotGroups;
 }
 
 export interface CalendarSnapshot {
@@ -1085,9 +1671,20 @@ export interface SystemHelloResult {
     localAi: boolean;
     claudeCli: boolean;
     gmailGog: boolean;
+    nativeGoogleOAuth?: boolean;
     outlookGraph: boolean;
     imapSmtp: boolean;
     progressiveSearch: boolean;
+    multiProviderAi?: boolean;
+    twoRoleAiRouting?: boolean;
+    aiHealthAlerts?: boolean;
+    aiSubscriptions?: boolean;
+    smartAutoSort?: boolean;
+    promoAutoFold?: boolean;
+    sentMailVoiceMatching?: boolean;
+    crossThreadContext?: boolean;
+    writingToneChips?: boolean;
+    ftueStudio?: boolean;
   };
   seq: number;
 }
@@ -1168,7 +1765,8 @@ export interface MailUpdatedEvent {
     | 'followUpDue'
     | 'scheduled'
     | 'accounts'
-    | 'handled';
+    | 'handled'
+    | 'settings';
   snapshot: MailSnapshot;
   scheduledCount?: { waiting: number; failed: number };
   banners?: MailBanner[];
@@ -1210,6 +1808,38 @@ export interface GmailProgressEvent {
   url: string | null;
 }
 
+export interface GmailOAuthProgressEvent {
+  seq: number;
+  sessionId: string;
+  purpose: 'gmail';
+  stage: string;
+  authUrl: string | null;
+  email: string | null;
+  error: string | null;
+}
+
+export interface GeminiOAuthProgressEvent {
+  seq: number;
+  sessionId: string;
+  purpose: 'gemini';
+  stage: string;
+  authUrl: string | null;
+  email: string | null;
+  error: string | null;
+}
+
+export interface AIConfigChangedEvent {
+  seq: number;
+  timestamp: string;
+  routing: AIRoutingPayload;
+}
+
+export interface AIHealthChangedEvent {
+  seq: number;
+  timestamp: string;
+  health: AIHealthGetResult;
+}
+
 export interface StickyUpdatedEvent {
   seq: number;
   timestamp: string;
@@ -1234,6 +1864,10 @@ export interface BridgeEventMap {
   'status.changed': StatusChangedEvent;
   'mail.searchBatch': MailSearchBatchEvent;
   'accounts.gmailProgress': GmailProgressEvent;
+  'accounts.gmailOAuthProgress': GmailOAuthProgressEvent;
+  'ai.geminiOAuthProgress': GeminiOAuthProgressEvent;
+  'ai.configChanged': AIConfigChangedEvent;
+  'ai.healthChanged': AIHealthChangedEvent;
   'bridge.status': BridgeStatusInfo;
 }
 
@@ -1272,6 +1906,7 @@ export interface WoozyPreloadApi {
   platform?: WoozyPlatformAPI | string;
   windowControls?: WoozyWindowControlsAPI;
   todoBar?: WoozyTodoBarAPI;
+  updater?: WoozyUpdaterAPI;
   openExternal?: (url: string) => Promise<void>;
   revealInExplorer?: (localPath: string) => Promise<void>;
   windowControl?: (action: 'minimize' | 'maximize' | 'close') => Promise<void> | void;

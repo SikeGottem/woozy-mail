@@ -203,6 +203,9 @@ export function ThemeProvider({
   const [osDark, setOsDark] = useState<boolean>(() =>
     forceDark !== undefined ? forceDark : matchMediaSafe('(prefers-color-scheme: dark)')
   );
+  const [osForcedColors, setOsForcedColors] = useState<boolean>(() =>
+    matchMediaSafe('(forced-colors: active)')
+  );
   const [osIncreaseContrast, setOsIncreaseContrast] = useState<boolean>(
     () => matchMediaSafe('(prefers-contrast: more)') || matchMediaSafe('(forced-colors: active)')
   );
@@ -227,7 +230,10 @@ export function ThemeProvider({
     const mqTrans = window.matchMedia('(prefers-reduced-transparency: reduce)');
 
     const onDark = (): void => setOsDark(forceDark !== undefined ? forceDark : mqDark.matches);
-    const onContrast = (): void => setOsIncreaseContrast(mqContrast.matches || mqForced.matches);
+    const onContrast = (): void => {
+      setOsForcedColors(mqForced.matches);
+      setOsIncreaseContrast(mqContrast.matches || mqForced.matches);
+    };
     const onMotion = (): void => setReduceMotion(mqMotion.matches);
     const onTrans = (): void => setReduceTransparency(mqTrans.matches);
     const onResize = (): void => setDpr(window.devicePixelRatio || 1);
@@ -368,7 +374,8 @@ export function ThemeProvider({
     }
     root.setAttribute('data-reduce-motion', reduceMotion ? 'true' : 'false');
     root.setAttribute('data-reduce-transparency', reduceTransparency ? 'true' : 'false');
-  }, [injectRoot, ink, dpr, reduceMotion, reduceTransparency]);
+    root.setAttribute('data-forced-colors', osForcedColors ? 'true' : 'false');
+  }, [injectRoot, ink, dpr, reduceMotion, reduceTransparency, osForcedColors]);
 
   const setThemeId = useCallback(
     (id: string) => {

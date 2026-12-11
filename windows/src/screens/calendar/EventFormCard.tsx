@@ -44,6 +44,7 @@ import { firstDayOfWeek } from '../../utils/calendarLayout';
 import { addLocalDays, formatIsoDate, startOfLocalDay } from '../../utils/dateParser';
 import {
   canEditEvent,
+  computeDefaultNewEventTimes,
   EVENT_CARD_LABEL_WIDTH,
   EVENT_CARD_WIDTH,
   formatClock,
@@ -54,6 +55,7 @@ import {
   getAllDaySpanDays,
   getCalendarColorRgba,
   getCalendarForEvent,
+  getEventSupportedScopes,
   getSafeExternalUrl,
   getWeekdayInitials,
   isSameLocalDay,
@@ -61,6 +63,7 @@ import {
   parseTypedClockInput,
   REMINDER_OPTIONS,
   REPEAT_OPTIONS,
+  setLastUsedEventDuration,
 } from './calendarHelpers';
 
 type DetailKey = 'place' | 'notes' | 'repeat' | 'alert';
@@ -74,7 +77,11 @@ export interface EventFormCardProps {
   readonly now: Date;
   readonly maxHeight?: number;
   readonly shakeKey?: number;
+  readonly initialConfirmMode?: 'delete' | 'seriesDelete' | null;
   readonly onDirtyChange?: (dirty: boolean) => void;
+  readonly onDeleteEvent?: (event: CalendarEvent, scope: SeriesScope) => Promise<void> | void;
+  readonly onSeriesMutated?: () => void;
+  readonly onDiscardDirty?: (snapshot: { calendarId: string; draft: EventDraft }) => void;
   readonly onClose: () => void;
 }
 
@@ -84,10 +91,15 @@ export function EventFormCard({
   now,
   maxHeight,
   shakeKey = 0,
+  initialConfirmMode = null,
   onDirtyChange,
+  onDeleteEvent,
+  onSeriesMutated,
+  onDiscardDirty,
   onClose,
 }: EventFormCardProps): React.ReactElement | null {
-  const { calendars, mailRows, openThreadInMail, respondToInvite } = useApp();
+  const { bridge, calendars, mailRows, openThreadInMail, respondToInvite, pushToast, refreshCalendar } =
+    useApp();
 
   // Linked source email (if any thread has this event linked)
   const linkedEmail = useMemo<InboxRow | null>(() => {
@@ -111,9 +123,47 @@ export function EventFormCard({
         maxHeight={maxHeight}
         linkedEmail={linkedEmail}
         onOpenEmail={(key) => void openThreadInMail(key)}
-        onRespond={(answer) =>
-          respondToInvite({ eventId: event.id, answer })
-        }
+        onRespond={async (answer) => {
+          const prevResponse = event.myResponse;
+          const wholeSeries = event.isRecurring;
+          const ok = await respondToInvite({
+            eventId: event.id,
+            answer,
+            wholeSeries,
+          });
+          if (ok) {
+            if (wholeSeries) {
+              void refreshCalendar();
+            }
+            if (prevResponse && prevResponse !== answer) {
+              const label =
+                answer === 'accepted'
+                  ? 'Accepted'
+                  : answer === 'tentative'
+                    ? 'Maybe'
+                    : 'Declined';
+              pushToast({
+                text: `${label} "${event.title}"`,
+                tone: 'done',
+                action: 'Undo',
+                durationMs: 6000,
+                onAction: () => {
+                  void bridge
+                    .rpc('calendar.respondInvite', {
+                      eventId: event.id,
+                      answer: prevResponse,
+                      wholeSeries,
+                    })
+                    .then(() => {
+                      if (wholeSeries) void refreshCalendar();
+                    })
+                    .catch(() => {});
+                },
+              });
+            }
+          }
+          return ok;
+        }}
         onClose={onClose}
       />
     );
@@ -129,9 +179,13 @@ export function EventFormCard({
       now={now}
       maxHeight={maxHeight}
       shakeKey={shakeKey}
+      initialConfirmMode={initialConfirmMode}
       linkedEmail={linkedEmail}
       onOpenEmail={(key) => void openThreadInMail(key)}
       onDirtyChange={onDirtyChange}
+      onDeleteEvent={onDeleteEvent}
+      onSeriesMutated={onSeriesMutated}
+      onDiscardDirty={onDiscardDirty}
       onClose={onClose}
     />
   );
@@ -188,6 +242,8 @@ function ReadOnlyEventCard({
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
 
   const hasGuests = event.guestCount > 0;
+  // C-12: Only show RSVP chips when the user is an invitee (`myResponse !== null`), never for organizers or view-only shared calendars.
+  const canRsvp = hasGuests && event.myResponse !== null;
   const viewOnly = cal ? !cal.canEdit : !event.canChange;
   const safeMeetUrl = getSafeExternalUrl(event.meetingUrl, true);
   const safeWebUrl = getSafeExternalUrl(event.webUrl, false);
@@ -333,8 +389,8 @@ function ReadOnlyEventCard({
         )}
       </div>
 
-      {/* RSVP Answer Chips for Guest Invites */}
-      {hasGuests && (
+      {/* RSVP Answer Chips for Guest Invites (strictly gated on myResponse !== null per C-12) */}
+      {canRsvp && (
         <div
           role="group"
           aria-label="Your answer"
@@ -444,9 +500,13 @@ interface EditableEventFormCardProps {
   readonly now: Date;
   readonly maxHeight?: number;
   readonly shakeKey: number;
+  readonly initialConfirmMode?: 'delete' | 'seriesDelete' | null;
   readonly linkedEmail: InboxRow | null;
   readonly onOpenEmail: (threadKey: string) => void;
   readonly onDirtyChange?: (dirty: boolean) => void;
+  readonly onDeleteEvent?: (event: CalendarEvent, scope: SeriesScope) => Promise<void> | void;
+  readonly onSeriesMutated?: () => void;
+  readonly onDiscardDirty?: (snapshot: { calendarId: string; draft: EventDraft }) => void;
   readonly onClose: () => void;
 }
 
@@ -457,16 +517,19 @@ function EditableEventFormCard({
   now,
   maxHeight,
   shakeKey,
+  initialConfirmMode = null,
   linkedEmail,
   onOpenEmail,
   onDirtyChange,
+  onDeleteEvent,
+  onSeriesMutated,
+  onDiscardDirty,
   onClose,
 }: EditableEventFormCardProps): React.ReactElement {
   const {
     preferences,
     hiddenCalendarIds,
     updateEventFormDraft,
-    openNewEventForm,
     createEvent,
     updateEvent,
     deleteEvent,
@@ -478,31 +541,50 @@ function EditableEventFormCard({
   const editableCalendars = useMemo(() => calendars.filter((c) => c.canEdit), [calendars]);
   const hiddenSet = useMemo(() => new Set(hiddenCalendarIds), [hiddenCalendarIds]);
 
-  // Snapshot initial draft to determine dirty state cleanly
-  const initialSnapshotRef = useRef<{ formKey: string; json: string }>({
+  const [selectedCalId, setSelectedCalId] = useState(form.calendarId);
+  useEffect(() => {
+    setSelectedCalId(form.calendarId);
+  }, [form.calendarId, form.mode, form.eventId]);
+
+  // Snapshot initial draft to determine dirty state cleanly (C-10):
+  // - Keyed on mode + eventId (NOT calendarId) so switching calendar never wipes dirty state.
+  // - Prefilled create forms (Quick Add, Duplicate, Mail suggestion, Task drop) start dirty so outside click never silently discards them.
+  const initialSnapshotRef = useRef<{
+    formKey: string;
+    json: string;
+    initialCalId: string;
+    startedPrefilled: boolean;
+  }>({
     formKey: '',
     json: '',
+    initialCalId: '',
+    startedPrefilled: false,
   });
-  const currentFormKey = `${form.mode}:${form.eventId ?? 'new'}:${form.calendarId}`;
+  const currentFormKey = `${form.mode}:${form.eventId ?? 'new'}`;
   if (initialSnapshotRef.current.formKey !== currentFormKey) {
+    const prefilled =
+      isCreate &&
+      (draft.title.trim().length > 0 ||
+        draft.location.trim().length > 0 ||
+        draft.notes.trim().length > 0);
     initialSnapshotRef.current = {
       formKey: currentFormKey,
       json: JSON.stringify(draft),
+      initialCalId: form.calendarId,
+      startedPrefilled: prefilled,
     };
   }
   const isDirty = useMemo(
-    () => JSON.stringify(draft) !== initialSnapshotRef.current.json,
-    [draft]
+    () =>
+      initialSnapshotRef.current.startedPrefilled ||
+      selectedCalId !== initialSnapshotRef.current.initialCalId ||
+      JSON.stringify(draft) !== initialSnapshotRef.current.json,
+    [draft, selectedCalId]
   );
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
-
-  const [selectedCalId, setSelectedCalId] = useState(form.calendarId);
-  useEffect(() => {
-    setSelectedCalId(form.calendarId);
-  }, [form.calendarId]);
 
   // Time text fields synced with draft.start & draft.end
   const [startText, setStartText] = useState(() =>
@@ -536,8 +618,13 @@ function EditableEventFormCard({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmMode, setConfirmMode] = useState<'delete' | 'seriesSave' | 'seriesDelete' | null>(
-    null
+    initialConfirmMode
   );
+  useEffect(() => {
+    if (initialConfirmMode) {
+      setConfirmMode(initialConfirmMode);
+    }
+  }, [initialConfirmMode]);
   const [shaking, setShaking] = useState(false);
 
   const startDayAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -706,22 +793,11 @@ function EditableEventFormCard({
         end: addLocalDays(dayStart, 1).toISOString(),
       });
     } else {
-      const dayStart = startOfLocalDay(startDate);
-      const nextStart = new Date(
-        dayStart.getFullYear(),
-        dayStart.getMonth(),
-        dayStart.getDate(),
-        preferences.newEventHour || 9,
-        0,
-        0,
-        0
-      );
-      const lenMin =
-        preferences.eventLength === 'lastUsed' ? 60 : Number(preferences.eventLength) || 60;
+      const defaults = computeDefaultNewEventTimes(startDate, now, preferences);
       updateEventFormDraft({
         isAllDay: false,
-        start: nextStart.toISOString(),
-        end: new Date(nextStart.getTime() + lenMin * 60_000).toISOString(),
+        start: defaults.start.toISOString(),
+        end: defaults.end.toISOString(),
       });
     }
   };
@@ -758,15 +834,8 @@ function EditableEventFormCard({
   };
 
   const handleCalendarChange = (nextCalId: string): void => {
+    // C-10: Update selectedCalId locally without calling openNewEventForm so dirty state is preserved cleanly.
     setSelectedCalId(nextCalId);
-    const chosen = calendars.find((c) => c.id === nextCalId);
-    if (chosen && isCreate) {
-      const savedReminder = draft.reminder;
-      openNewEventForm({ ...draft, calendarId: chosen.id });
-      if (savedReminder === null) {
-        updateEventFormDraft({ reminder: null });
-      }
-    }
   };
 
   // Detail visibility logic
@@ -829,11 +898,20 @@ function EditableEventFormCard({
           cleanDraft
         );
         if (created) {
+          if (!cleanDraft.isAllDay && durationMinutes >= 15) {
+            setLastUsedEventDuration(durationMinutes);
+          }
+          if (cleanDraft.repeatRule !== null) {
+            onSeriesMutated?.();
+          }
           onClose();
         }
       } else if (form.eventId) {
         const updated = await updateEvent(form.eventId, cleanDraft, scope);
         if (updated) {
+          if (scope !== 'single') {
+            onSeriesMutated?.();
+          }
           onClose();
         }
       }
@@ -847,13 +925,22 @@ function EditableEventFormCard({
     if (!editingEvent) return;
     setSaving(true);
     try {
-      await deleteEvent(editingEvent.id, scope);
+      if (onDeleteEvent) {
+        await onDeleteEvent(editingEvent, scope);
+      } else {
+        await deleteEvent(editingEvent.id, scope);
+      }
       onClose();
     } finally {
       setSaving(false);
       setConfirmMode(null);
     }
   };
+
+  const supportedScopes = useMemo<readonly SeriesScope[]>(
+    () => (editingEvent ? getEventSupportedScopes(editingEvent) : ['single', 'all']),
+    [editingEvent]
+  );
 
   const activeCalendar =
     calendars.find((c) => c.id === selectedCalId) ??
@@ -1516,7 +1603,9 @@ function EditableEventFormCard({
                     ['future', 'This and following events'],
                     ['all', 'All events'],
                   ] as const
-                ).map(([scope, label]) =>
+                )
+                  .filter(([scope]) => supportedScopes.includes(scope))
+                  .map(([scope, label]) =>
                   confirmMode === 'seriesSave' && scope === 'single' ? (
                     <MailButton
                       key={scope}
@@ -1582,7 +1671,12 @@ function EditableEventFormCard({
                     title={isDirty ? 'Discard' : 'Cancel'}
                     tone="quiet"
                     help="Close, Esc"
-                    onClick={onClose}
+                    onClick={() => {
+                      if (isDirty && onDiscardDirty) {
+                        onDiscardDirty({ calendarId: selectedCalId, draft });
+                      }
+                      onClose();
+                    }}
                     style={{ marginLeft: SPACE.s }}
                   />
                 </>

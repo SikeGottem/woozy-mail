@@ -69,7 +69,62 @@ export interface BridgeStatusInfo {
   pid: number | null;
   reason?: string;
   restartCount: number;
+  nextRestartMs?: number | null;
   updatedAt: string;
+}
+
+export interface WindowPrintOptions {
+  silent?: boolean;
+  printBackground?: boolean;
+}
+
+export interface MailtoPayload {
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+  rawUrl: string;
+}
+
+export type UpdateChannel = 'stable' | 'prerelease';
+
+export type UpdateCheckStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up-to-date'
+  | 'disabled'
+  | 'error';
+
+export interface UpdateReleaseInfo {
+  version: string;
+  tagName: string;
+  name: string;
+  prerelease: boolean;
+  publishedAt: string | null;
+  releaseNotes: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  assetName: string;
+  assetSize: number | null;
+}
+
+export type UpdateCheckResult = {
+  status: UpdateCheckStatus;
+  currentVersion: string;
+  channel: UpdateChannel;
+  available: boolean;
+  latestVersion: string | null;
+  release: UpdateReleaseInfo | null;
+  checkedAt: string | null;
+  autoCheckEnabled: boolean;
+  error?: string;
+};
+
+export interface UpdaterCheckOptions {
+  channel?: UpdateChannel;
+  userInitiated?: boolean;
 }
 
 export type ThemeAppearanceMode = 'system' | 'light' | 'dark';
@@ -170,7 +225,10 @@ export type WoozyAppCommand =
   | { type: 'open-event'; eventId: string }
   | { type: 'new-email' }
   | { type: 'new-event' }
+  | { type: 'compose-mailto'; mailto: MailtoPayload }
   | { type: 'open-settings' }
+  | { type: 'check-for-updates' }
+  | { type: 'update-available'; release: UpdateReleaseInfo }
   | { type: 'refresh' }
   | { type: 'power-suspend' }
   | { type: 'power-resume' };
@@ -198,6 +256,9 @@ export const IPC_CHANNELS = {
   WINDOW_SET_THEME: 'woozy:window:set-theme',
   WINDOW_SET_BADGE: 'woozy:window:set-badge',
   WINDOW_FOCUS_MAIN: 'woozy:window:focus-main',
+  WINDOW_PRINT: 'window:print',
+  WINDOW_HIDE_TO_TRAY: 'woozy:window:hide-to-tray',
+  WINDOW_QUIT: 'woozy:window:quit',
 
   // Floating To-Do Bar controls
   TODOBAR_SHOW: 'woozy:todobar:show',
@@ -229,6 +290,15 @@ export const IPC_CHANNELS = {
   PLATFORM_SET_LAUNCH_AT_LOGIN: 'woozy:platform:set-launch-at-login',
   PLATFORM_GET_LAUNCH_AT_LOGIN: 'woozy:platform:get-launch-at-login',
   PLATFORM_APPLY_MATERIAL: 'woozy:platform:apply-material',
+  PLATFORM_IS_DEFAULT_MAILTO: 'woozy:platform:is-default-mailto',
+  PLATFORM_REGISTER_MAILTO: 'woozy:platform:register-mailto',
+
+  // Windows GitHub Release updater (zero unverified auto-exec)
+  UPDATER_CHECK: 'updater:check',
+  UPDATER_OPEN_DOWNLOAD: 'updater:open-download',
+  UPDATER_GET_STATE: 'updater:get-state',
+  UPDATER_SET_AUTO_CHECK: 'updater:set-auto-check',
+  UPDATER_STATUS_CHANGED: 'updater:status-changed',
 } as const;
 
 export interface WoozyWindowControlsAPI {
@@ -242,6 +312,17 @@ export interface WoozyWindowControlsAPI {
   setThemeAppearance: (appearance: ThemeAppearanceMode) => Promise<void>;
   setBadgeCount: (count: number) => Promise<void>;
   focusMain?: () => Promise<void>;
+  print?: (options?: WindowPrintOptions) => Promise<{ ok: boolean; error?: string }>;
+  hideToTray?: () => Promise<void>;
+  quit?: () => Promise<void>;
+}
+
+export interface WoozyUpdaterAPI {
+  check: (options?: UpdaterCheckOptions) => Promise<UpdateCheckResult>;
+  openDownload: (url?: string) => Promise<{ ok: boolean; error?: string }>;
+  getState: () => Promise<UpdateCheckResult>;
+  setAutoCheck: (enabled: boolean) => Promise<{ enabled: boolean }>;
+  onStatusChange: (listener: (state: UpdateCheckResult) => void) => () => void;
 }
 
 export interface WoozyTodoBarAPI {
@@ -285,6 +366,10 @@ export interface WoozyPlatformAPI {
   getBridgeLogs: () => Promise<string[]>;
   getBridgeStatus: () => Promise<BridgeStatusInfo>;
   restartBridge: () => Promise<BridgeStatusInfo>;
+  isDefaultMailtoClient?: () => Promise<{ isDefault: boolean }>;
+  registerMailtoProtocol?: () => Promise<{ registered: boolean }>;
+  checkForUpdates?: (options?: UpdaterCheckOptions) => Promise<UpdateCheckResult>;
+  openUpdateDownload?: (url?: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export interface WoozyElectronAPI {
@@ -310,4 +395,5 @@ export interface WoozyElectronAPI {
   windowControls: WoozyWindowControlsAPI;
   todoBar: WoozyTodoBarAPI;
   platform: WoozyPlatformAPI;
+  updater?: WoozyUpdaterAPI;
 }

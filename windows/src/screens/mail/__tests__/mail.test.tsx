@@ -4,7 +4,21 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { createBridgeClient } from '../../../bridge/client';
 import { AppProvider } from '../../../state/AppContext';
 import { ThemeProvider } from '../../../theme';
-import { MailScreen, TasksList } from '../index';
+import {
+  MailScreen,
+  TasksList,
+  buildPrintableEmailHtml,
+  checkHardenedLinkSafety,
+  computeSnoozePresets,
+  findCrossThreadRelated,
+  getFreshBrief,
+  groupInboxRows,
+  matchesMailQuery,
+  parseMailQuery,
+  safePdfFilename,
+  scanHardenedHtmlLinks,
+} from '../index';
+import type { InboxRow } from '../../../types/models';
 
 function renderMail(props?: { initialWidth?: number }): ReturnType<typeof render> {
   const client = createBridgeClient({ preferredMode: 'demo' });
@@ -92,12 +106,12 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     expect(screen.getByText('Dense Discovery')).toBeTruthy();
     expect(screen.getByText('Core Electronics')).toBeTruthy();
 
-    // Archive all removes bulk rows & shows Undo toast (never deletes!)
+    // Archive all removes bulk + promoAutoFolded rows & shows Undo toast (never deletes!)
     fireEvent.click(screen.getByRole('button', { name: 'Archive all' }));
     await waitFor(() => {
       expect(screen.queryByText('Dense Discovery')).toBeNull();
     });
-    expect(await screen.findByText(/Archived 2 receipts & newsletters/i)).toBeTruthy();
+    expect(await screen.findByText(/Archived 3 receipts & newsletters/i)).toBeTruthy();
 
     // Snoozed & Scheduled tabs work
     fireEvent.click(screen.getByRole('tab', { name: 'Snoozed' }));
@@ -116,7 +130,8 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     renderMail({ initialWidth: 1320 });
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
 
-    // J selects first row, Enter opens it
+    // First section is "No reply yet" (follow-up thread); J selects it, second J moves to first Needs you row (Nadia)
+    fireEvent.keyDown(window, { key: 'j' });
     fireEvent.keyDown(window, { key: 'j' });
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(await screen.findByTestId('reading-pane')).toBeTruthy();
@@ -348,5 +363,285 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
       </ThemeProvider>
     );
     expect(await screen.findByTestId('today-tasks-list')).toBeTruthy();
+  });
+
+  it('supports MailQuery operators (from:, to:, subject:, has:attachment, is:, before:, after:, newer_than:, quoted phrases, -negation)', () => {
+    const now = new Date('2026-12-10T12:00:00Z');
+    const row: InboxRow = {
+      id: 'acc/t1',
+      account: { id: 'acc', email: 'me@woozy.example', kind: 'gmail', label: 'Studio', colorIndex: 0 },
+      thread: {
+        id: 't1',
+        key: 'acc/t1',
+        accountId: 'acc',
+        subject: 'Café Invoice #42 — December',
+        lastDate: '2026-12-09T10:00:00Z',
+        isUnread: true,
+        isStarred: true,
+        isImportant: true,
+        isBulk: false,
+        isReplied: false,
+        hasAttachments: true,
+        webUrl: null,
+        messages: [
+          {
+            id: 'm1',
+            threadId: 't1',
+            from: { name: 'Nadia Okafor', email: 'nadia@juniper.example', displayName: 'Nadia Okafor' },
+            to: [{ name: 'Alex', email: 'me@woozy.example', displayName: 'Alex' }],
+            cc: [],
+            replyTo: [],
+            date: '2026-12-09T10:00:00Z',
+            subject: 'Café Invoice #42 — December',
+            snippet: 'Attached PDF receipt',
+            bodyText: 'Please review the attached December PDF receipt.',
+            quotedText: null,
+            isFromMe: false,
+            isAutomated: false,
+            hasHtml: false,
+            attachments: [
+              { id: 'a1', messageId: 'm1', name: 'invoice.pdf', mimeType: 'application/pdf', size: 1200 },
+            ],
+            listUnsubscribe: null,
+            listUnsubscribePost: null,
+          },
+        ],
+      },
+      senderRule: null,
+      brief: null,
+      link: null,
+      event: null,
+      snooze: null,
+      followUp: null,
+      handled: null,
+      isHandled: false,
+    };
+
+    expect(matchesMailQuery(row, parseMailQuery('from:nadia has:attachment is:unread is:starred is:important'), { now })).toBe(true);
+    expect(matchesMailQuery(row, parseMailQuery('subject:"cafe invoice" after:2026/12/01 before:2026/12/15'), { now })).toBe(true);
+    expect(matchesMailQuery(row, parseMailQuery('newer_than:3d -refund'), { now })).toBe(true);
+    expect(matchesMailQuery(row, parseMailQuery('to:me@woozy.example -invoice'), { now })).toBe(false);
+    expect(matchesMailQuery(row, parseMailQuery('older_than:5d'), { now })).toBe(false);
+  });
+
+  it('hardens LinkSafety against zero-width/bidi spoofing, Unicode IDN, %-encoded host, shorthand/octal IPv4, and IPv6', () => {
+    // Zero-width character hidden inside displayed host
+    const zwWarning = checkHardenedLinkSafety('p\u200Baypal.com', 'https://evil.example/login');
+    expect(zwWarning).not.toBeNull();
+    expect(zwWarning?.reason).toBe('mismatch');
+
+    // Non-ASCII Cyrillic lookalike domain
+    const idnWarning = checkHardenedLinkSafety('Verify account', 'https://аррӏе.com/verify');
+    expect(idnWarning).not.toBeNull();
+    expect(idnWarning?.reason).toBe('punycode');
+
+    // Shorthand & octal IPv4 and IPv6
+    expect(checkHardenedLinkSafety('Admin', 'http://127.1/admin')?.reason).toBe('rawIp');
+    expect(checkHardenedLinkSafety('Login', 'http://0177.0.0.1/login')?.reason).toBe('rawIp');
+    expect(checkHardenedLinkSafety('Reset', 'https://[2001:db8::1]/reset')?.reason).toBe('rawIp');
+
+    // HTML scanner catches spoofed anchors cleanly
+    const scanned = scanHardenedHtmlLinks('<a href="https://phish.example/steal">bank.example.com</a>');
+    expect(scanned).toHaveLength(1);
+    expect(scanned[0].warning.realHost).toBe('phish.example');
+  });
+
+  it('generates clean light-mode printable email HTML with strict CSP and safe PDF filename', () => {
+    const row: InboxRow = {
+      id: 'acc/p1',
+      account: { id: 'acc', email: 'me@woozy.example', kind: 'gmail', label: 'Studio', colorIndex: 0 },
+      thread: {
+        id: 'p1',
+        key: 'acc/p1',
+        accountId: 'acc',
+        subject: 'Q4/Budget: <Final>?',
+        lastDate: '2026-12-09T10:00:00Z',
+        isUnread: false,
+        isStarred: false,
+        isImportant: false,
+        isBulk: false,
+        isReplied: false,
+        hasAttachments: false,
+        webUrl: null,
+        messages: [
+          {
+            id: 'pm1',
+            threadId: 'p1',
+            from: { name: 'Maren', email: 'maren@fernhill.example', displayName: 'Maren' },
+            to: [{ name: 'Alex', email: 'me@woozy.example', displayName: 'Alex' }],
+            cc: [],
+            replyTo: [],
+            date: '2026-12-09T10:00:00Z',
+            subject: 'Q4/Budget: <Final>?',
+            snippet: 'Approved',
+            bodyText: 'Looks approved!\n\n> Earlier quoted text',
+            quotedText: null,
+            isFromMe: false,
+            isAutomated: false,
+            hasHtml: false,
+            attachments: [],
+            listUnsubscribe: null,
+            listUnsubscribePost: null,
+          },
+        ],
+      },
+      senderRule: null,
+      brief: null,
+      link: null,
+      event: null,
+      snooze: null,
+      followUp: null,
+      handled: null,
+      isHandled: false,
+    };
+
+    const html = buildPrintableEmailHtml(row, {}, {
+      plainText: true,
+      showQuotedByMsgId: {},
+      allowWebPictures: false,
+      is24Hour: false,
+    });
+    expect(html).toContain("default-src 'none'");
+    expect(html).toContain('Q4/Budget: &lt;Final&gt;?');
+    expect(html).toContain('Looks approved!');
+    expect(html).toContain('@media print');
+    expect(safePdfFilename(row.thread.subject)).toBe('Q4 Budget Final.pdf');
+  });
+
+  it('groups Smart Auto-Sort sections, Promo Auto-Fold guardrail, starred protection, stale brief rejection, and This weekend snooze preset', () => {
+    const now = new Date('2026-12-09T10:00:00');
+    const presets = computeSnoozePresets(now, {
+      snoozeMorningHour: 8,
+      snoozeLaterHours: 3,
+      snoozeWeekendHour: 9,
+      clock: 'twelveHour',
+    });
+    expect(presets.some((p) => p.label === 'This weekend')).toBe(true);
+
+    const baseRow = (id: string, senderEmail: string): InboxRow => ({
+      id,
+      account: { id: 'acc', email: 'me@woozy.example', kind: 'gmail', label: 'Studio', colorIndex: 0 },
+      thread: {
+        id,
+        key: id,
+        accountId: 'acc',
+        subject: `Subject ${id}`,
+        lastDate: now.toISOString(),
+        isUnread: true,
+        isStarred: false,
+        isImportant: false,
+        isBulk: false,
+        isReplied: false,
+        hasAttachments: false,
+        webUrl: null,
+        messages: [
+          {
+            id: `${id}-m1`,
+            threadId: id,
+            from: { name: 'Sender', email: senderEmail, displayName: 'Sender' },
+            to: [],
+            cc: [],
+            replyTo: [],
+            date: now.toISOString(),
+            subject: `Subject ${id}`,
+            snippet: '',
+            bodyText: 'Body',
+            quotedText: null,
+            isFromMe: false,
+            isAutomated: false,
+            hasHtml: false,
+            attachments: [],
+            listUnsubscribe: null,
+            listUnsubscribePost: null,
+          },
+        ],
+      },
+      senderRule: null,
+      brief: {
+        threadKey: id,
+        messageId: `${id}-m1`,
+        kind: 'needsYou',
+        ask: `Ask ${id}`,
+        want: `Want ${id}`,
+        deadline: null,
+        directions: [],
+        task: { title: `Task ${id}`, project: null, priority: 'medium' },
+        event: null,
+        label: 'action',
+        importance: 'normal',
+        generatedAt: now.toISOString(),
+      },
+      link: null,
+      event: null,
+      snooze: null,
+      followUp: null,
+      handled: null,
+      isHandled: false,
+    });
+
+    const highRow = baseRow('high', 'alice@example.com');
+    highRow.brief!.importance = 'high';
+    highRow.importance = 'high';
+
+    const normalRow = baseRow('normal', 'alice@example.com');
+    const promoRow = baseRow('promo', 'deals@shop.example');
+    promoRow.promoAutoFolded = true;
+
+    const starredBulk = baseRow('starred-bulk', 'news@digest.example');
+    starredBulk.thread.isBulk = true;
+    starredBulk.thread.isStarred = true;
+
+    const staleRow = baseRow('stale', 'bob@example.com');
+    staleRow.brief!.messageId = 'old-msg';
+    expect(getFreshBrief(staleRow)).toBeNull();
+
+    const grouped = groupInboxRows([normalRow, highRow, promoRow, starredBulk, staleRow], {}, {
+      smartAutoSort: true,
+      promoAutoFold: true,
+    });
+    expect(grouped.needsYou.map((r) => r.id)).toEqual(['high', 'normal', 'starred-bulk']);
+    expect(grouped.everythingElse.map((r) => r.id)).toEqual(['promo']);
+    expect(grouped.notSortedYet.map((r) => r.id)).toEqual(['stale']);
+
+    // Cross-thread related finds sibling thread from same sender
+    expect(findCrossThreadRelated(highRow, [highRow, normalRow, promoRow]).map((r) => r.id)).toEqual(['normal']);
+  });
+
+  it('supports v0.14.3 Smart Auto-Sort filter pills, Promo Auto-Fold guardrail Always show, Print button, Remind me, zero Delete/Trash, and zero Mac glyphs', async () => {
+    const { container } = renderMail({ initialWidth: 1320 });
+    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+
+    // Zero Mac command glyphs & zero Delete/Trash buttons anywhere in Mail
+    expect(container.textContent).not.toContain('⌘');
+    expect(screen.queryByRole('button', { name: /delete|trash/i })).toBeNull();
+
+    // Smart Auto-Sort label filter bar narrows inbox to matching label
+    const filterBar = await screen.findByTestId('smart-label-filter-bar');
+    fireEvent.click(within(filterBar).getByRole('button', { name: /Meeting/i }));
+    expect(screen.getByText('Dr. Hannah Cho')).toBeTruthy();
+    expect(screen.queryByText('Nadia Okafor')).toBeNull();
+    fireEvent.click(within(filterBar).getByRole('button', { name: 'All labels' }));
+    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+
+    // Promo Auto-Fold guardrail: Flash Sale promo is folded in Everything else with "1 promo folded" & "Always show"
+    const promoIndicator = await screen.findByTestId('promo-autofold-indicator');
+    expect(promoIndicator.textContent).toContain('promo folded');
+    fireEvent.click(screen.getByRole('button', { name: /Everything else/i }));
+    expect(await screen.findByText('Auto-folded promo')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Always show' })).toBeTruthy();
+
+    // Open Nadia -> ReadingPane has Print email, Remind me (W), and zero Delete/Trash
+    fireEvent.click(screen.getByText('Nadia Okafor'));
+    const pane = await screen.findByTestId('reading-pane');
+    expect(within(pane).getByRole('button', { name: 'Print email' })).toBeTruthy();
+    expect(within(pane).getByRole('button', { name: 'Remind me' })).toBeTruthy();
+    expect(within(pane).queryByRole('button', { name: /delete|trash/i })).toBeNull();
+
+    // Click Remind me -> Follow-up menu opens -> set a follow-up -> active follow-up status bar shows "Done waiting"
+    fireEvent.click(within(pane).getByRole('button', { name: 'Remind me' }));
+    const followUpMenu = await screen.findByTestId('followup-floating-menu');
+    fireEvent.click(within(followUpMenu).getByRole('menuitem', { name: /In 3 days/i }));
+    const followUpBanner = await screen.findByTestId('active-followup-banner');
+    expect(within(followUpBanner).getByRole('button', { name: 'Done waiting' })).toBeTruthy();
   });
 });

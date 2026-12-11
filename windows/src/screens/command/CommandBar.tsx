@@ -21,10 +21,18 @@ import {
 import { resolveRoleTypography, shadowsToCss } from '../../theme/themes';
 import { useInk, useTheme } from '../../theme/ThemeProvider';
 import { ICON_SIZE, SPACE, STROKE, type RGBA } from '../../theme/types';
-import type { InboxRow, Project, ThemeId } from '../../types/models';
+import type {
+  CalendarSpan,
+  FreeTimesRange,
+  InboxRow,
+  MailFilter,
+  Project,
+  ThemeId,
+} from '../../types/models';
 import {
   addLocalDays,
   formatClock24ToLabel,
+  formatIsoDate,
   pad2,
   parseCalendarQuickAdd,
   resolveCalendarQuickAdd,
@@ -40,6 +48,8 @@ export interface CommandBarProps {
   readonly onClose?: () => void;
   /** Optional To-Do Bar toggle callback (defaults to Electron preload `window.woozy.todoBar.toggle`). */
   readonly onToggleTodoBar?: () => void;
+  /** Optional First-Time Setup replay callback (defaults to duck-typed `app.openFtue(true)` or Settings). */
+  readonly onRestartFtue?: () => void;
   /** Shortcut display platform (defaults to Windows `Ctrl`/`Alt`). */
   readonly platform?: ShortcutPlatform;
   /** Optional clock override for deterministic snooze presets & tests. */
@@ -146,6 +156,7 @@ function buildSnoozePresets(
   now: Date,
   laterHours: number,
   morningHour: number,
+  weekendHour: number,
   is24Hour: boolean
 ): Array<{ readonly id: string; readonly label: string; readonly hint: string; readonly iso: string }> {
   const later = new Date(now.getTime() + laterHours * 3_600_000);
@@ -156,8 +167,14 @@ function buildSnoozePresets(
   tomorrow.setHours(morningHour, 0, 0, 0);
   const morningClock = formatClock24ToLabel(`${pad2(morningHour)}:00`, is24Hour);
 
-  // Next Monday at morningHour
+  // This weekend: next Saturday at weekendHour (or next Saturday if already Sat/Sun)
   const dayOfWeek = now.getDay(); // 0=Sun..6=Sat
+  const daysToSaturday = dayOfWeek === 6 ? 7 : 6 - dayOfWeek;
+  const weekend = addLocalDays(startOfLocalDay(now), daysToSaturday);
+  weekend.setHours(weekendHour, 0, 0, 0);
+  const weekendClock = formatClock24ToLabel(`${pad2(weekendHour)}:00`, is24Hour);
+
+  // Next Monday at morningHour
   const daysToMonday = dayOfWeek === 0 ? 1 : 8 - dayOfWeek;
   const nextWeek = addLocalDays(startOfLocalDay(now), daysToMonday);
   nextWeek.setHours(morningHour, 0, 0, 0);
@@ -176,6 +193,12 @@ function buildSnoozePresets(
       iso: tomorrow.toISOString(),
     },
     {
+      id: 'snooze-weekend',
+      label: 'Snooze until this weekend',
+      hint: `Sat ${weekendClock}`,
+      iso: weekend.toISOString(),
+    },
+    {
       id: 'snooze-next-week',
       label: 'Snooze until next week',
       hint: `Mon ${morningClock}`,
@@ -183,6 +206,44 @@ function buildSnoozePresets(
     },
   ];
 }
+
+const SECOND_TZ_PRESETS: ReadonlyArray<{
+  readonly id: string;
+  readonly city: string;
+  readonly code: string;
+}> = [
+  { id: 'Europe/London', city: 'London', code: 'GMT/BST' },
+  { id: 'America/New_York', city: 'New York', code: 'ET' },
+  { id: 'America/Los_Angeles', city: 'San Francisco', code: 'PT' },
+  { id: 'Asia/Tokyo', city: 'Tokyo', code: 'JST' },
+  { id: 'Australia/Sydney', city: 'Sydney', code: 'AET' },
+  { id: 'Asia/Singapore', city: 'Singapore', code: 'SGT' },
+  { id: 'Europe/Berlin', city: 'Berlin', code: 'CET' },
+  { id: 'Pacific/Auckland', city: 'Auckland', code: 'NZT' },
+];
+
+const FREE_TIMES_CHOICES: ReadonlyArray<{
+  readonly range: FreeTimesRange;
+  readonly label: string;
+}> = [
+  { range: 'nextThreeWorkdays', label: 'Next 3 workdays' },
+  { range: 'todayAndTomorrow', label: 'Today & tomorrow' },
+  { range: 'thisWeek', label: 'This week' },
+  { range: 'nextWeek', label: 'Next week' },
+];
+
+const MAIL_FILTER_COMMANDS: ReadonlyArray<{
+  readonly filter: MailFilter;
+  readonly label: string;
+}> = [
+  { filter: 'needsYou', label: 'Show needs you' },
+  { filter: 'important', label: 'Show important' },
+  { filter: 'starred', label: 'Show starred' },
+  { filter: 'snoozed', label: 'Show snoozed' },
+  { filter: 'scheduled', label: 'Show scheduled' },
+  { filter: 'sent', label: 'Show sent' },
+  { filter: 'archived', label: 'Show archived' },
+];
 
 const CMD_WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const CMD_MONTH_SHORT = [
@@ -230,6 +291,7 @@ export function CommandBar({
   open: controlledOpen,
   onClose,
   onToggleTodoBar,
+  onRestartFtue,
   platform = 'windows',
   now: controlledNow,
   className,
@@ -364,6 +426,7 @@ export function CommandBar({
           now,
           app.preferences.snoozeLaterHours,
           app.preferences.snoozeMorningHour,
+          app.preferences.snoozeWeekendHour ?? 9,
           is24Hour
         );
         for (const opt of snoozeOptions) {
@@ -372,11 +435,49 @@ export function CommandBar({
             group: 'Actions',
             label: opt.label,
             hint: opt.hint,
-            searchText: 'snooze later defer hide remind email',
+            searchText: 'snooze later defer hide remind email weekend',
             icon: <MailIcon icon="clock" size={ICON_SIZE.control} color={iconColor} />,
             run: () => app.snoozeThread(activeRow.id, opt.iso),
           });
         }
+      }
+
+      items.push({
+        id: 'act-forward',
+        group: 'Actions',
+        label: 'Forward',
+        hint: 'F',
+        hintIsKeyCap: true,
+        searchText: 'forward send on fwd email',
+        icon: <MailIcon icon="arrowshape.turn.up.right" size={ICON_SIZE.control} color={iconColor} />,
+        run: () => {
+          const lastMsg = activeRow.thread.messages[activeRow.thread.messages.length - 1];
+          const subject = activeRow.thread.subject.startsWith('Fwd:')
+            ? activeRow.thread.subject
+            : `Fwd: ${activeRow.thread.subject}`;
+          const body = lastMsg
+            ? `\n\n---------- Forwarded message ----------\nFrom: ${lastMsg.from.displayName} <${lastMsg.from.email}>\nSubject: ${lastMsg.subject}\n\n${lastMsg.bodyText}`
+            : '';
+          app.setActivePlace('mail');
+          app.openCompose({
+            accountId: activeRow.account.id,
+            subject,
+            body,
+          });
+        },
+      });
+
+      if (app.openThreadKey === activeRow.id) {
+        items.push({
+          id: 'act-back-inbox',
+          group: 'Actions',
+          label: 'Back to inbox',
+          hint: formatShortcut('Esc', platform),
+          hintIsKeyCap: true,
+          searchText: 'back close email thread inbox list',
+          icon: <MailIcon icon="chevron.left" size={ICON_SIZE.control} color={iconColor} />,
+          run: () => app.closeThread(),
+        });
       }
 
       items.push({
@@ -403,19 +504,22 @@ export function CommandBar({
         hint: 'H',
         hintIsKeyCap: true,
         searchText: 'handled dismiss no reply needed',
-        icon: <MailIcon icon="checkmark" size={ICON_SIZE.control} color={iconColor} />,
+        icon: <MailIcon icon="text.badge.checkmark" size={ICON_SIZE.control} color={iconColor} />,
         run: () => app.toggleHandled(activeRow.id),
       });
 
       items.push({
         id: 'act-unread',
         group: 'Actions',
-        label: 'Mark as unread',
+        label: activeRow.thread.isUnread ? 'Mark as read' : 'Mark as unread',
         hint: 'U',
         hintIsKeyCap: true,
-        searchText: 'unread new mail',
-        icon: <MailIcon icon="circle" size={ICON_SIZE.control} color={iconColor} />,
-        run: () => app.markThreadUnread(activeRow.id),
+        searchText: 'read unread toggle new mail',
+        icon: <MailIcon icon="envelope.badge" size={ICON_SIZE.control} color={iconColor} />,
+        run: () =>
+          activeRow.thread.isUnread
+            ? app.markThreadRead(activeRow.id)
+            : app.markThreadUnread(activeRow.id),
       });
 
       if (!activeRow.link) {
@@ -515,7 +619,7 @@ export function CommandBar({
         hint: formatShortcut('Mod+0', platform),
         hintIsKeyCap: true,
         searchText: 'home dashboard today overview',
-        icon: <MailIcon icon="circle" size={ICON_SIZE.control} color={iconColor} />,
+        icon: <MailIcon icon="house" size={ICON_SIZE.control} color={iconColor} />,
         run: () => app.setActivePlace('home'),
       });
     }
@@ -527,7 +631,7 @@ export function CommandBar({
       hint: formatShortcut('Mod+1', platform),
       hintIsKeyCap: true,
       searchText: 'mail inbox messages switch place',
-      icon: <MailIcon icon="arrow.right" size={ICON_SIZE.control} color={iconColor} />,
+      icon: <MailIcon icon="envelope" size={ICON_SIZE.control} color={iconColor} />,
       run: () => app.setActivePlace('mail'),
     });
 
@@ -603,7 +707,7 @@ export function CommandBar({
       },
     });
 
-    // Settings, Mail Accounts, To-Do Bar, Shortcuts
+    // Settings, AI Connections, FTUE, Accent, Mail Accounts, To-Do Bar, Shortcuts
     items.push({
       id: 'act-settings',
       group: 'Actions',
@@ -611,8 +715,44 @@ export function CommandBar({
       hint: formatShortcut('Mod+,', platform),
       hintIsKeyCap: true,
       searchText: 'settings preferences configuration options appearance',
-      icon: <MailIcon icon="ellipsis" size={ICON_SIZE.control} color={iconColor} />,
+      icon: <MailIcon icon="gearshape" size={ICON_SIZE.control} color={iconColor} />,
       run: () => app.openSettings(),
+    });
+
+    items.push({
+      id: 'act-ai-connections',
+      group: 'Actions',
+      label: 'AI Connections & Models',
+      searchText: 'ai connections models providers claude gemini groq openai ollama lm studio scanner writer',
+      icon: <MailIcon icon="sparkles" size={ICON_SIZE.control} color={iconColor} />,
+      run: () => {
+        app.openSettings('ai');
+      },
+    });
+
+    items.push({
+      id: 'act-accent-colour',
+      group: 'Actions',
+      label: 'Accent colour…',
+      hint: themeCtx.customAccent ?? undefined,
+      searchText: 'accent colour color wheel picker tint highlight theme appearance',
+      icon: <MailIcon icon="eyedropper" size={ICON_SIZE.control} color={iconColor} />,
+      run: () => app.openSettings('appearance'),
+    });
+
+    items.push({
+      id: 'act-restart-ftue',
+      group: 'Actions',
+      label: 'Restart First-Time Setup…',
+      searchText: 'ftue onboarding welcome wizard setup guide run setup restart tutorial walkthrough tour',
+      icon: <MailIcon icon="sparkles" size={ICON_SIZE.control} color={iconColor} />,
+      run: () => {
+        if (onRestartFtue) {
+          onRestartFtue();
+          return;
+        }
+        app.openFtue(true);
+      },
     });
 
     items.push({
@@ -621,7 +761,7 @@ export function CommandBar({
       label: 'Mail Accounts',
       hint: app.accounts.length > 0 ? `${app.accounts.length}` : undefined,
       searchText: 'mail accounts gmail outlook imap connect add remove',
-      icon: <MailIcon icon="plus" size={ICON_SIZE.control} color={iconColor} />,
+      icon: <MailIcon icon="at" size={ICON_SIZE.control} color={iconColor} />,
       run: () => app.setAccountsModalOpen(true),
     });
 
@@ -643,7 +783,7 @@ export function CommandBar({
       hint: '?',
       hintIsKeyCap: true,
       searchText: 'keys shortcuts help hotkeys reference',
-      icon: <MailIcon icon="text.alignleft" size={ICON_SIZE.control} color={iconColor} />,
+      icon: <MailIcon icon="keyboard" size={ICON_SIZE.control} color={iconColor} />,
       run: () => app.setShortcutsOpen(true),
     });
 
@@ -653,12 +793,27 @@ export function CommandBar({
       group: 'Actions',
       label: app.mailFilter === 'unread' ? 'Show all mail' : 'Show only unread',
       searchText: 'filter unread all inbox',
-      icon: <MailIcon icon="circle" size={ICON_SIZE.control} color={iconColor} />,
+      icon: <MailIcon icon="line.3.horizontal.decrease" size={ICON_SIZE.control} color={iconColor} />,
       run: () => {
         app.setActivePlace('mail');
         app.setMailFilter(app.mailFilter === 'unread' ? 'all' : 'unread');
       },
     });
+
+    for (const entry of MAIL_FILTER_COMMANDS) {
+      if (entry.filter === app.mailFilter) continue;
+      items.push({
+        id: `act-filter-${entry.filter}`,
+        group: 'Actions',
+        label: entry.label,
+        searchText: `filter mail list ${entry.filter} ${entry.label}`,
+        icon: <MailIcon icon="line.3.horizontal.decrease" size={ICON_SIZE.control} color={iconColor} />,
+        run: () => {
+          app.setActivePlace('mail');
+          app.setMailFilter(entry.filter);
+        },
+      });
+    }
 
     if (app.mailRows.some((r) => r.thread.isBulk)) {
       items.push({
@@ -668,15 +823,43 @@ export function CommandBar({
           ? 'Show receipts and newsletters'
           : 'Hide receipts and newsletters',
         searchText: 'bulk receipts newsletters fold expand',
-        icon: <MailIcon icon="archivebox" size={ICON_SIZE.control} color={iconColor} />,
+        icon: <MailIcon icon="tray" size={ICON_SIZE.control} color={iconColor} />,
         run: () => {
           app.setActivePlace('mail');
           app.toggleBulkFold();
         },
       });
+      items.push({
+        id: 'act-archive-bulk',
+        group: 'Actions',
+        label: 'Archive all receipts and newsletters',
+        searchText: 'archive all bulk receipts newsletters clear',
+        icon: <MailIcon icon="archivebox" size={ICON_SIZE.control} color={iconColor} />,
+        run: () => app.archiveAllBulk(),
+      });
     }
 
-    // Calendar view jumps
+    // Reply Snippets
+    for (const snippet of app.snippets) {
+      items.push({
+        id: `act-snippet-${snippet.id}`,
+        group: 'Actions',
+        label: `Copy snippet: ${snippet.name}`,
+        hint: snippet.shortcut,
+        searchText: `snippet template blurb copy insert ${snippet.name} ${snippet.shortcut}`,
+        icon: <MailIcon icon="text.quote" size={ICON_SIZE.control} color={iconColor} />,
+        run: async () => {
+          try {
+            await navigator.clipboard?.writeText(snippet.body);
+            app.pushToast({ text: `Copied snippet “${snippet.name}”.`, tone: 'done' });
+          } catch {
+            app.pushToast({ text: `Snippet: ${snippet.name}`, tone: 'note' });
+          }
+        },
+      });
+    }
+
+    // Calendar view jumps, span switches, calendars, sets, free times, & second time zone (AppModel+Calendar.swift:95-152)
     if (app.preferences.showsCalendar) {
       items.push({
         id: 'act-cal-today',
@@ -691,6 +874,149 @@ export function CommandBar({
           app.setActivePlace('calendar');
         },
       });
+
+      const spanOptions: ReadonlyArray<{ readonly span: CalendarSpan; readonly label: string; readonly key: string }> = [
+        { span: 'day', label: 'Calendar: Day view', key: 'D' },
+        { span: 'threeDay', label: 'Calendar: 3 days view', key: '' },
+        { span: 'week', label: 'Calendar: Week view', key: 'W' },
+        { span: 'month', label: 'Calendar: Month view', key: 'M' },
+      ];
+      for (const sp of spanOptions) {
+        items.push({
+          id: `act-cal-span-${sp.span}`,
+          group: 'Actions',
+          label: sp.label,
+          hint: sp.key || (app.calendarSpan === sp.span ? 'Current' : undefined),
+          hintIsKeyCap: Boolean(sp.key),
+          searchText: `calendar span view ${sp.label}`,
+          icon: <MailIcon icon="calendar" size={ICON_SIZE.control} color={iconColor} />,
+          run: () => {
+            app.setCalendarSpan(sp.span);
+            app.setActivePlace('calendar');
+          },
+        });
+      }
+
+      items.push({
+        id: 'act-cal-next',
+        group: 'Actions',
+        label: 'Calendar: Next period',
+        hint: 'J',
+        hintIsKeyCap: true,
+        searchText: 'calendar next week day month forward later',
+        icon: <MailIcon icon="chevron.right" size={ICON_SIZE.control} color={iconColor} />,
+        run: () => {
+          app.stepCalendarPeriod(1);
+          app.setActivePlace('calendar');
+        },
+      });
+
+      items.push({
+        id: 'act-cal-prev',
+        group: 'Actions',
+        label: 'Calendar: Previous period',
+        hint: 'K',
+        hintIsKeyCap: true,
+        searchText: 'calendar previous week day month back earlier',
+        icon: <MailIcon icon="chevron.left" size={ICON_SIZE.control} color={iconColor} />,
+        run: () => {
+          app.stepCalendarPeriod(-1);
+          app.setActivePlace('calendar');
+        },
+      });
+
+      const hiddenSet = new Set(app.hiddenCalendarIds);
+      for (const cal of app.calendars) {
+        const isHidden = hiddenSet.has(cal.id);
+        items.push({
+          id: `act-cal-toggle-${cal.id}`,
+          group: 'Actions',
+          label: isHidden ? `Show calendar: ${cal.title}` : `Hide calendar: ${cal.title}`,
+          searchText: `calendar toggle show hide ${cal.title}`,
+          icon: <MailIcon icon={isHidden ? 'eye' : 'eye.slash'} size={ICON_SIZE.control} color={iconColor} />,
+          run: () => app.toggleCalendarVisibility(cal.id),
+        });
+      }
+
+      for (const calSet of app.calendarSets) {
+        items.push({
+          id: `act-calset-${calSet.id}`,
+          group: 'Actions',
+          label: `Calendar set: ${calSet.name}`,
+          hint: app.activeCalendarSetId === calSet.id ? 'Current' : undefined,
+          searchText: `calendar set focus view ${calSet.name}`,
+          icon: <MailIcon icon="square.stack" size={ICON_SIZE.control} color={iconColor} />,
+          run: async () => {
+            await app.applyCalendarSet(calSet.id);
+            app.setActivePlace('calendar');
+          },
+        });
+      }
+
+      if (app.hiddenCalendarIds.length > 0) {
+        items.push({
+          id: 'act-calset-all',
+          group: 'Actions',
+          label: 'Show all calendars',
+          searchText: 'calendar set show all visible',
+          icon: <MailIcon icon="square.stack" size={ICON_SIZE.control} color={iconColor} />,
+          run: () => app.showAllCalendars(),
+        });
+      }
+
+      for (const choice of FREE_TIMES_CHOICES) {
+        items.push({
+          id: `act-free-${choice.range}`,
+          group: 'Actions',
+          label: `Copy free times: ${choice.label}`,
+          searchText: `availability free times slots schedule share copy calendar ${choice.label}`,
+          icon: <MailIcon icon="calendar.badge.clock" size={ICON_SIZE.control} color={iconColor} />,
+          run: async () => {
+            const res = await app.loadFreeTimes(choice.range);
+            const text = res?.formattedText?.trim();
+            if (text) {
+              try {
+                await navigator.clipboard?.writeText(text);
+              } catch {
+                // Clipboard unavailable in headless test environments
+              }
+              app.pushToast({ text: `Copied free times (${choice.label}).`, tone: 'done' });
+            } else if (res?.outcome === 'notLoaded') {
+              app.pushToast({ text: 'Open Calendar first to load your schedule.', tone: 'note' });
+            } else {
+              app.pushToast({ text: 'No open slots found for that range.', tone: 'note' });
+            }
+          },
+        });
+      }
+
+      if (app.preferences.secondTimeZone && app.preferences.secondTimeZone !== 'off') {
+        items.push({
+          id: 'act-tz-off',
+          group: 'Actions',
+          label: 'Hide second time zone',
+          hint: app.preferences.secondTimeZone,
+          searchText: 'time zone timezone world clock hide off',
+          icon: <MailIcon icon="globe" size={ICON_SIZE.control} color={iconColor} />,
+          run: () => app.updatePreferences({ secondTimeZone: 'off' }),
+        });
+      }
+
+      for (const preset of SECOND_TZ_PRESETS) {
+        if (app.preferences.secondTimeZone === preset.id) continue;
+        items.push({
+          id: `act-tz-${preset.id}`,
+          group: 'Actions',
+          label: `Second time zone: ${preset.city}`,
+          hint: preset.code,
+          searchText: `time zone timezone world clock ${preset.city} ${preset.code} ${preset.id}`,
+          icon: <MailIcon icon="globe" size={ICON_SIZE.control} color={iconColor} />,
+          run: async () => {
+            await app.updatePreferences({ secondTimeZone: preset.id });
+            app.setActivePlace('calendar');
+          },
+        });
+      }
     }
 
     // 4. Emails (Mail group — include sender emails, snippets, and body previews so local search matches body/company names too)
@@ -785,15 +1111,16 @@ export function CommandBar({
     }
 
     return items;
-  }, [app, ink, themeCtx, now, is24Hour, platform, handleToggleTodoBar]);
+  }, [app, ink, themeCtx, now, is24Hour, platform, handleToggleTodoBar, onRestartFtue]);
 
-  // Filter & rank items based on fuzzy query, plus quick-add event and trailing Search All Mail.
+  // Filter & rank items based on fuzzy query, plus quick-add event, jump-to-date, and trailing Search All Mail.
   const filteredItems = useMemo<CommandPaletteItem[]>(() => {
     const trimmed = query.trim();
 
     if (!trimmed) {
-      // Curated rest order: Actions (top items), top 6 Mail rows, active Projects, and Switch theme preview entries
-      const actions = allItems.filter((i) => i.group === 'Actions');
+      // Curated rest order: core Actions (capped so secondary filters/timezones don't crowd the initial list), top 6 Mail rows, active Projects, and Switch theme preview entries
+      const quietPrefix = /^(act-filter-(?!unread)|act-cal-toggle-|act-calset-|act-free-|act-tz-|act-snippet-|act-cal-span-|act-cal-next|act-cal-prev)/;
+      const actions = allItems.filter((i) => i.group === 'Actions' && !quietPrefix.test(i.id));
       const mail = allItems.filter((i) => i.group === 'Mail').slice(0, 6);
       const projects = allItems.filter((i) => i.group === 'Projects').slice(0, 6);
       const themes = allItems.filter((i) => i.group === 'Themes').slice(0, 5);
@@ -838,29 +1165,47 @@ export function CommandBar({
       result.push(...groupItems);
     }
 
-    // Offer natural-language quick-add event if typed query mentions a date/time
+    // Offer natural-language jump-to-day or quick-add event if typed query mentions a date/time
     if (app.preferences.showsCalendar) {
       const parsed = parseCalendarQuickAdd(trimmed, now);
-      if (parsed.saysWhen && parsed.title.trim().length > 0) {
+      if (parsed.saysWhen) {
         const resolved = resolveCalendarQuickAdd(parsed, { now });
-        result.push({
-          id: 'quick-add-event',
-          group: 'Events',
-          label: `New event: ${resolved.title}`,
-          hint: resolved.previewText,
-          searchText: trimmed,
-          icon: <MailIcon icon="calendar" size={ICON_SIZE.control} color="currentColor" />,
-          run: () => {
-            app.setActivePlace('calendar');
-            app.openNewEventForm({
-              title: resolved.title,
-              start: resolved.start.toISOString(),
-              end: resolved.end.toISOString(),
-              isAllDay: resolved.isAllDay,
-              repeatRule: resolved.repeatRule,
-            });
-          },
-        });
+        if (parsed.title.trim().length > 0) {
+          result.push({
+            id: 'quick-add-event',
+            group: 'Events',
+            label: `New event: ${resolved.title}`,
+            hint: resolved.previewText,
+            searchText: trimmed,
+            icon: <MailIcon icon="calendar.badge.plus" size={ICON_SIZE.control} color="currentColor" />,
+            run: () => {
+              app.setActivePlace('calendar');
+              app.openNewEventForm({
+                title: resolved.title,
+                start: resolved.start.toISOString(),
+                end: resolved.end.toISOString(),
+                isAllDay: resolved.isAllDay,
+                repeatRule: resolved.repeatRule,
+              });
+            },
+          });
+        } else {
+          const targetIso = formatIsoDate(resolved.start);
+          const friendly = `${CMD_WEEKDAY_SHORT[resolved.start.getDay()]} ${resolved.start.getDate()} ${CMD_MONTH_SHORT[resolved.start.getMonth()]}`;
+          result.unshift({
+            id: 'cal-goto-day',
+            group: 'Events',
+            label: `Go to ${friendly}`,
+            hint: formatShortcut('Enter', platform),
+            hintIsKeyCap: true,
+            searchText: trimmed,
+            icon: <MailIcon icon="calendar" size={ICON_SIZE.control} color="currentColor" />,
+            run: () => {
+              app.setCalendarAnchorDate(targetIso);
+              app.setActivePlace('calendar');
+            },
+          });
+        }
       }
     }
 
@@ -1088,7 +1433,7 @@ export function CommandBar({
             }}
           />
 
-          <KeyCap text="Esc" />
+          <KeyCap text="Esc" variant="badge" />
         </div>
 
         {/* Hairline Divider */}
@@ -1214,7 +1559,17 @@ export function CommandBar({
                       (item.hintIsKeyCap ? (
                         <KeyCap
                           text={item.hint}
-                          style={surface.foregroundOverride ? { color: hintCss } : undefined}
+                          variant="badge"
+                          style={
+                            surface.foregroundOverride
+                              ? {
+                                  color: hintCss,
+                                  backgroundColor: 'transparent',
+                                  borderColor: hintCss,
+                                  boxShadow: 'none',
+                                }
+                              : undefined
+                          }
                         />
                       ) : (
                         <span

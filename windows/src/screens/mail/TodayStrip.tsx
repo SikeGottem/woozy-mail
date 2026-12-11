@@ -35,6 +35,7 @@ import {
   formatDayMonth,
   formatHourLabel,
   formatTimeOfDay,
+  getFreshBrief,
   is24HourClock,
 } from './mailHelpers';
 
@@ -111,7 +112,7 @@ export function TodayStrip({
 
   const suggestedEvent: BriefEvent | null = useMemo(() => {
     if (!openRow || openRow.event || addedSuggestionKey === openRow.id) return null;
-    return openRow.brief?.event ?? null;
+    return getFreshBrief(openRow)?.event ?? null;
   }, [openRow, addedSuggestionKey]);
 
   const suggestedRange = useMemo(

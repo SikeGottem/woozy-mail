@@ -3,6 +3,7 @@ import React, { type CSSProperties } from 'react';
 import {
   boxEdge,
   boxEdgeWidth,
+  choiceMark,
   composite,
   rgbaToCss,
   withAlpha,
@@ -230,6 +231,48 @@ export function UpdateGlyph({ ink, size = 17, weight = 500, color = 'currentColo
   );
 }
 
+/** At-sign glyph for quick Mail Accounts access (`at`). */
+export function AccountsGlyph({ ink, size = 17, weight = 500, color = 'currentColor' }: ShellGlyphProps): React.ReactElement {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke={color}
+      strokeWidth={strokeForWeight(ink, weight)}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <circle cx="9" cy="9" r="2.7" />
+      <path d="M11.7 9v1.1a2 2 0 0 0 3.7.5A6.4 6.4 0 1 0 12.5 14.7" />
+    </svg>
+  );
+}
+
+/** Sparkles glyph for FTUE setup & AI health status (`sparkles`). */
+export function SetupGlyph({ ink, size = 17, weight = 500, color = 'currentColor' }: ShellGlyphProps): React.ReactElement {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke={color}
+      strokeWidth={strokeForWeight(ink, weight)}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <path d="M9 2.5l1.35 4.25L14.6 8.1l-4.25 1.35L9 13.7l-1.35-4.25L3.4 8.1l4.25-1.35L9 2.5z" />
+      <path d="M14.2 12l.55 1.55 1.55.55-1.55.55-.55 1.55-.55-1.55-1.55-.55 1.55-.55.55-1.55z" />
+    </svg>
+  );
+}
+
 /** Subtle Woozy Mail geometric brand mark for the frameless Windows title bar. */
 export function WoozyAppMark({ color, size = 15 }: { readonly color: string; readonly size?: number }): React.ReactElement {
   return (
@@ -247,10 +290,10 @@ export function WoozyAppMark({ color, size = 15 }: { readonly color: string; rea
   );
 }
 
-/** Crisp 1px Windows 11 Segoe Fluent caption glyphs (10×10 logical box). */
+/** Crisp 1px Windows 11 Segoe Fluent caption glyphs (10×10 logical box, pixel-aligned). */
 export function WinMinimizeGlyph(): React.ReactElement {
   return (
-    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none">
+    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" shapeRendering="crispEdges">
       <line x1="0" y1="5.5" x2="10" y2="5.5" stroke="currentColor" strokeWidth="1" />
     </svg>
   );
@@ -258,7 +301,7 @@ export function WinMinimizeGlyph(): React.ReactElement {
 
 export function WinMaximizeGlyph(): React.ReactElement {
   return (
-    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none">
+    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" shapeRendering="crispEdges">
       <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" strokeWidth="1" />
     </svg>
   );
@@ -266,7 +309,7 @@ export function WinMaximizeGlyph(): React.ReactElement {
 
 export function WinRestoreGlyph(): React.ReactElement {
   return (
-    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none">
+    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" shapeRendering="crispEdges">
       <rect x="0.5" y="2.5" width="7" height="7" stroke="currentColor" strokeWidth="1" />
       <path d="M2.5 2.5V0.5H9.5V7.5H7.5" stroke="currentColor" strokeWidth="1" />
     </svg>
@@ -331,7 +374,7 @@ export function computeRowSurface(
     };
   }
 
-  // Neubrutal loud open row
+  // Neubrutal loud open row (ThemeStyle.swift:281 `words: false` keeps ink.primary so dark magenta uses cream text)
   if (ink.style.loud) {
     const outline = ink.style.outline;
     const hard = ink.style.hardShadow;
@@ -346,11 +389,10 @@ export function computeRowSurface(
           ? `${hard.offset}px ${hard.offset}px 0 0 ${rgbaToCss(hard.colour)}`
           : 'none',
       },
-      foregroundOverride: ink.style.loud.words,
     };
   }
 
-  // Inverted selection (Noir / Terminal / Swiss)
+  // Inverted selection (Noir / Terminal / Amber CRT)
   if (ink.style.selection === 'inverted') {
     const bg = composite(ink.primary, ink.paper);
     return {
@@ -364,8 +406,9 @@ export function computeRowSurface(
     };
   }
 
-  // Bar selection (Editorial / Atelier / Parchment)
+  // Bar selection (Editorial / Atelier / Blueprint / Swiss / Synthwave / Look:bar — ThemeStyle.swift:305-318)
   if (ink.style.selection === 'bar') {
+    const barWidth = ink.radius.compact > 0 ? 2.5 : 2;
     return {
       style: {
         borderRadius: baseRadius,
@@ -373,7 +416,7 @@ export function computeRowSurface(
         border: ink.increaseContrast
           ? `${STROKE.outline}px solid ${rgbaToCss(ink.rule)}`
           : '1px solid transparent',
-        boxShadow: `inset 3px 0 0 0 ${rgbaToCss(ink.accent)}`,
+        boxShadow: `inset ${barWidth}px 0 0 0 ${rgbaToCss(choiceMark(ink))}`,
       },
     };
   }

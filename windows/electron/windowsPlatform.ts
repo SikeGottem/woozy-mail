@@ -13,9 +13,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import type { BrowserWindow, NativeImage } from 'electron';
+import type { BrowserWindow, NativeImage, Notification as ElectronNotification, Rectangle } from 'electron';
 import type {
   DesktopWallpaperResult,
+  MailtoPayload,
   NativeNotificationOptions,
   OpenAttachmentResult,
   PickedAttachment,
@@ -25,13 +26,29 @@ import type {
   SaveAttachmentInput,
   SaveAttachmentOptions,
   SaveAttachmentResult,
+  TodoBarState,
   WindowMaterial,
 } from './ipcTypes';
 
 const execFileAsync = promisify(execFile);
 
 const MAX_WALLPAPER_BYTES = 25 * 1024 * 1024; // 25 MiB cap
+const MAX_MAILTO_BODY_CHARS = 65_536;
+const MAX_RETAINED_NOTIFICATIONS = 50;
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['https:', 'http:', 'mailto:']);
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+const activeNotifications = new Set<ElectronNotification>();
+
+export const TODOBAR_FALLBACK_SHORTCUTS_WIN = [
+  'Ctrl+Alt+Space',
+  'Ctrl+Shift+Space',
+] as const;
+
+export const TODOBAR_FALLBACK_SHORTCUTS_MAC = [
+  'Alt+Shift+Space',
+  'Ctrl+Alt+Space',
+] as const;
 
 const WINDOWS_RESERVED_NAMES = new Set([
   'CON',
@@ -92,10 +109,31 @@ const ZONE_IDENTIFIER_PAYLOAD =
   '[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=about:internet\r\n';
 
 /**
- * Validates an external URL against the strict protocol allow-list.
- * Only `https:`, `http:`, and `mailto:` are allowed.
+ * Returns true if the URL hostname is strictly a local loopback interface
+ * (`127.0.0.1`, `localhost`, or IPv6 `::1`).
  */
-export function validateExternalUrl(rawUrl: string): {
+export function isLoopbackHostname(hostname: string): boolean {
+  if (typeof hostname !== 'string') return false;
+  return LOOPBACK_HOSTNAMES.has(hostname.trim().toLowerCase());
+}
+
+export interface ValidateExternalUrlOptions {
+  /** When true, only `https:` is permitted (rejects `mailto:` and loopback `http:`). */
+  httpsOnly?: boolean;
+  /** Optional allow-list of exact hostnames (lowercase) for sensitive OAuth / update URLs. */
+  allowedHosts?: ReadonlySet<string> | readonly string[];
+}
+
+/**
+ * Validates an external URL against the strict protocol allow-list:
+ * - `https:` with a non-empty hostname (always allowed, optionally host-restricted)
+ * - `http:` ONLY for local loopback (`127.0.0.1`, `localhost`, `[::1]`) — remote plaintext `http:` is blocked
+ * - `mailto:` with a recipient or query (unless `httpsOnly: true`)
+ */
+export function validateExternalUrl(
+  rawUrl: string,
+  options: ValidateExternalUrlOptions = {}
+): {
   valid: boolean;
   normalizedUrl?: string;
   error?: string;
@@ -123,13 +161,42 @@ export function validateExternalUrl(rawUrl: string): {
   if (!ALLOWED_EXTERNAL_PROTOCOLS.has(protocol)) {
     return {
       valid: false,
-      error: `Blocked disallowed URL scheme "${protocol}". Only https:, http:, and mailto: are permitted.`,
+      error: `Blocked disallowed URL scheme "${protocol}". Only https:, loopback http:, and mailto: are permitted.`,
     };
   }
 
-  if (protocol === 'http:' || protocol === 'https:') {
+  if (options.httpsOnly && protocol !== 'https:') {
+    return {
+      valid: false,
+      error: `Blocked non-HTTPS URL scheme "${protocol}". Only https: is permitted here.`,
+    };
+  }
+
+  if (protocol === 'https:') {
     if (!parsed.hostname) {
-      return { valid: false, error: 'HTTP(S) URL must include a host name.' };
+      return { valid: false, error: 'HTTPS URL must include a host name.' };
+    }
+    if (options.allowedHosts) {
+      const allowedSet =
+        options.allowedHosts instanceof Set
+          ? options.allowedHosts
+          : new Set(Array.from(options.allowedHosts, (h) => h.toLowerCase()));
+      if (!allowedSet.has(parsed.hostname.toLowerCase())) {
+        return {
+          valid: false,
+          error: `Blocked host "${parsed.hostname}" outside allowed hosts.`,
+        };
+      }
+    }
+  } else if (protocol === 'http:') {
+    if (!parsed.hostname) {
+      return { valid: false, error: 'HTTP URL must include a host name.' };
+    }
+    if (!isLoopbackHostname(parsed.hostname)) {
+      return {
+        valid: false,
+        error: `Blocked insecure remote http: URL ("${parsed.hostname}"). Only https:, loopback http:, and mailto: are permitted.`,
+      };
     }
   } else if (protocol === 'mailto:') {
     // Ensure there is at least a recipient or query body
@@ -139,6 +206,307 @@ export function validateExternalUrl(rawUrl: string): {
   }
 
   return { valid: true, normalizedUrl: parsed.toString() };
+}
+
+/**
+ * Strictly validates an `https:`-only external URL (with optional hostname allow-list),
+ * rejecting `http:`, `mailto:`, `file:`, `javascript:`, and malformed URLs.
+ */
+export function validateStrictHttpsUrl(
+  rawUrl: string,
+  allowedHosts?: ReadonlySet<string> | readonly string[]
+): { valid: boolean; normalizedUrl?: string; error?: string } {
+  return validateExternalUrl(rawUrl, { httpsOnly: true, allowedHosts });
+}
+
+function safeDecodeMailtoComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function splitMailtoAddresses(raw: string): string[] {
+  return raw
+    .split(/[,;]/)
+    .map((entry) => entry.replace(/[\r\n\u0000-\u001F\u007F]/g, '').trim())
+    .filter((entry) => entry.length > 0 && entry.includes('@'));
+}
+
+/**
+ * Safely parses a `mailto:` protocol URI (RFC 6068) into a sanitized compose payload.
+ * Preserves `+` in recipient email addresses (`user+tag@example.com`), strips header-injection
+ * control characters, and caps body length defensively.
+ */
+export function parseMailtoUrl(rawUrl: string): MailtoPayload | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!/^mailto:/i.test(trimmed)) return null;
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+
+  const afterScheme = trimmed.slice('mailto:'.length);
+  const qIndex = afterScheme.indexOf('?');
+  const rawRecipients = qIndex >= 0 ? afterScheme.slice(0, qIndex) : afterScheme;
+  const rawQuery = qIndex >= 0 ? afterScheme.slice(qIndex + 1) : '';
+
+  const to: string[] = splitMailtoAddresses(safeDecodeMailtoComponent(rawRecipients));
+  const cc: string[] = [];
+  const bcc: string[] = [];
+  let subject = '';
+  let body = '';
+
+  if (rawQuery) {
+    for (const pair of rawQuery.split('&')) {
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const key = safeDecodeMailtoComponent(eq >= 0 ? pair.slice(0, eq) : pair)
+        .trim()
+        .toLowerCase();
+      const value = safeDecodeMailtoComponent(eq >= 0 ? pair.slice(eq + 1) : '');
+      if (key === 'to') {
+        to.push(...splitMailtoAddresses(value));
+      } else if (key === 'cc') {
+        cc.push(...splitMailtoAddresses(value));
+      } else if (key === 'bcc') {
+        bcc.push(...splitMailtoAddresses(value));
+      } else if (key === 'subject' && !subject) {
+        subject = value.replace(/[\r\n\u0000-\u001F\u007F]/g, ' ').trim();
+      } else if (key === 'body' && !body) {
+        body = value.replace(/\u0000/g, '').slice(0, MAX_MAILTO_BODY_CHARS);
+      }
+    }
+  }
+
+  const dedupe = (list: string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of list) {
+      const lower = item.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        out.push(item);
+      }
+    }
+    return out;
+  };
+
+  const uniqueTo = dedupe(to);
+  const uniqueCc = dedupe(cc);
+  const uniqueBcc = dedupe(bcc);
+
+  if (
+    uniqueTo.length === 0 &&
+    uniqueCc.length === 0 &&
+    uniqueBcc.length === 0 &&
+    !subject &&
+    !body
+  ) {
+    return null;
+  }
+
+  return {
+    to: uniqueTo,
+    cc: uniqueCc,
+    bcc: uniqueBcc,
+    subject,
+    body,
+    rawUrl: trimmed,
+  };
+}
+
+/**
+ * Extracts the first `mailto:` URI from an Electron `process.argv` / `second-instance` command line.
+ */
+export function extractMailtoFromArgv(argv: readonly string[]): string | null {
+  for (const arg of argv) {
+    if (typeof arg !== 'string') continue;
+    const trimmed = arg.trim();
+    if (/^mailto:/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+export interface DisplayWorkAreaLike {
+  workArea: Rectangle;
+}
+
+export interface WindowBoundsInput {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+}
+
+export interface ClampedWindowBounds {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+}
+
+function rectIntersectionArea(a: Rectangle, b: Rectangle): number {
+  const xOverlap = Math.max(
+    0,
+    Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+  );
+  const yOverlap = Math.max(
+    0,
+    Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+  );
+  return xOverlap * yOverlap;
+}
+
+/**
+ * Clamps persisted or restored window bounds against the active display work areas
+ * (preventing off-screen or oversized windows after monitor unplug / DPI changes on Windows 10/11).
+ */
+export function clampWindowBoundsToDisplays(
+  bounds: WindowBoundsInput,
+  displays: readonly DisplayWorkAreaLike[],
+  options: {
+    minWidth: number;
+    minHeight: number;
+    primaryDisplay?: DisplayWorkAreaLike;
+    matchedDisplay?: DisplayWorkAreaLike;
+  }
+): ClampedWindowBounds {
+  const safeWidth = Math.max(options.minWidth, Math.round(bounds.width));
+  const safeHeight = Math.max(options.minHeight, Math.round(bounds.height));
+
+  if (displays.length === 0) {
+    return {
+      ...(typeof bounds.x === 'number' && Number.isFinite(bounds.x)
+        ? { x: Math.round(bounds.x) }
+        : {}),
+      ...(typeof bounds.y === 'number' && Number.isFinite(bounds.y)
+        ? { y: Math.round(bounds.y) }
+        : {}),
+      width: safeWidth,
+      height: safeHeight,
+    };
+  }
+
+  const primary = options.primaryDisplay ?? displays[0];
+  const hasCoords =
+    typeof bounds.x === 'number' &&
+    Number.isFinite(bounds.x) &&
+    typeof bounds.y === 'number' &&
+    Number.isFinite(bounds.y);
+
+  let targetDisplay: DisplayWorkAreaLike = primary;
+
+  if (hasCoords) {
+    const candidateRect: Rectangle = {
+      x: Math.round(bounds.x!),
+      y: Math.round(bounds.y!),
+      width: safeWidth,
+      height: safeHeight,
+    };
+    let bestArea = 0;
+    let bestDisplay: DisplayWorkAreaLike | null = null;
+    for (const display of displays) {
+      const area = rectIntersectionArea(candidateRect, display.workArea);
+      if (area > bestArea) {
+        bestArea = area;
+        bestDisplay = display;
+      }
+    }
+    if (bestDisplay && bestArea > 0) {
+      targetDisplay = bestDisplay;
+    } else if (
+      options.matchedDisplay &&
+      rectIntersectionArea(candidateRect, options.matchedDisplay.workArea) > 0
+    ) {
+      targetDisplay = options.matchedDisplay;
+    } else {
+      // Completely off-screen (e.g. external monitor unplugged) — recenter on primary
+      const wa = primary.workArea;
+      const clampedW = Math.min(safeWidth, Math.max(1, wa.width));
+      const clampedH = Math.min(safeHeight, Math.max(1, wa.height));
+      return {
+        x: Math.round(wa.x + Math.max(0, (wa.width - clampedW) / 2)),
+        y: Math.round(wa.y + Math.max(0, (wa.height - clampedH) / 2)),
+        width: clampedW,
+        height: clampedH,
+      };
+    }
+  }
+
+  const wa = targetDisplay.workArea;
+  const width = Math.min(safeWidth, Math.max(1, wa.width));
+  const height = Math.min(safeHeight, Math.max(1, wa.height));
+
+  if (!hasCoords) {
+    return { width, height };
+  }
+
+  const maxX = wa.x + Math.max(0, wa.width - width);
+  const maxY = wa.y + Math.max(0, wa.height - height);
+  const x = Math.min(Math.max(Math.round(bounds.x!), wa.x), maxX);
+  const y = Math.min(Math.max(Math.round(bounds.y!), wa.y), maxY);
+
+  return { x, y, width, height };
+}
+
+/**
+ * Builds consistent Electron `setLoginItemSettings` / `getLoginItemSettings` options
+ * so Windows HKCU Run registry writes and reads match 1:1 (preventing toggle snap-back).
+ */
+export function buildLoginItemOptions(
+  openAtLogin: boolean,
+  options: {
+    platform?: NodeJS.Platform;
+    isPackaged?: boolean;
+    execPath?: string;
+  } = {}
+): { openAtLogin: boolean; path?: string; args?: string[] } {
+  const platform = options.platform ?? process.platform;
+  const isPackaged = options.isPackaged ?? false;
+  const execPath = options.execPath ?? process.execPath;
+
+  if (platform === 'win32' && isPackaged && execPath) {
+    return {
+      openAtLogin,
+      path: execPath,
+      args: ['--launched-at-login'],
+    };
+  }
+  return { openAtLogin };
+}
+
+/**
+ * Resolves global hotkey conflicts on Windows (e.g. PowerToys Run or Windows system menu
+ * owning `Alt+Space`) by trying ergonomic fallback accelerators until one registers.
+ */
+export async function resolveTodoBarShortcutFallback(
+  currentState: TodoBarState,
+  tryRegister: (accelerator: string) => Promise<TodoBarState>,
+  platform: NodeJS.Platform = process.platform
+): Promise<{ state: TodoBarState; fellBackTo: string | null }> {
+  if (currentState.shortcutRegistered || !currentState.shortcutConflict) {
+    return { state: currentState, fellBackTo: null };
+  }
+  // Only auto-fallback when the default Alt+Space collided
+  if (currentState.shortcut.trim().toLowerCase() !== 'alt+space') {
+    return { state: currentState, fellBackTo: null };
+  }
+
+  const fallbacks =
+    platform === 'darwin'
+      ? TODOBAR_FALLBACK_SHORTCUTS_MAC
+      : TODOBAR_FALLBACK_SHORTCUTS_WIN;
+
+  let latestState = currentState;
+  for (const candidate of fallbacks) {
+    latestState = await tryRegister(candidate);
+    if (latestState.shortcutRegistered && !latestState.shortcutConflict) {
+      return { state: latestState, fellBackTo: candidate };
+    }
+  }
+  return { state: latestState, fellBackTo: null };
 }
 
 /**
@@ -548,12 +916,13 @@ export async function getDesktopWallpaper(): Promise<DesktopWallpaperResult | nu
 
 /**
  * Opens an external URL in the default browser strictly after protocol validation
- * (allowing ONLY `https:`, `http:`, `mailto:`).
+ * (allowing ONLY `https:`, loopback `http:`, and `mailto:` — or strictly `https:` when `options.httpsOnly` is set).
  */
 export async function openExternalSafe(
-  rawUrl: string
+  rawUrl: string,
+  options: ValidateExternalUrlOptions = {}
 ): Promise<{ ok: boolean; error?: string }> {
-  const verdict = validateExternalUrl(rawUrl);
+  const verdict = validateExternalUrl(rawUrl, options);
   if (!verdict.valid || !verdict.normalizedUrl) {
     return { ok: false, error: verdict.error ?? 'Blocked unsafe URL.' };
   }
@@ -571,7 +940,15 @@ export async function openExternalSafe(
 }
 
 /**
+ * Releases any retained active native Notification handles (called during app teardown).
+ */
+export function clearActiveNotifications(): void {
+  activeNotifications.clear();
+}
+
+/**
  * Displays a native OS notification using Electron's `Notification` API.
+ * Retains active instances until clicked/closed so V8 GC never drops Windows Toast click handlers.
  * Strictly honors CONTRACT.md: zero autonomous mail/task mutation buttons.
  */
 export async function showNativeNotification(
@@ -585,23 +962,42 @@ export async function showNativeNotification(
   }
 
   const title = (options.title ?? '').trim() || 'Woozy Mail';
-  const body = (options.body ?? '').trim();
+  const rawBody = (options.body ?? '').trim();
+  const subtitle = (options.subtitle ?? '').trim();
+  // Windows Toast notifications ignore `subtitle`; fold it cleanly into body when present.
+  const body =
+    process.platform === 'win32' && subtitle
+      ? rawBody
+        ? `${subtitle} — ${rawBody}`
+        : subtitle
+      : rawBody;
 
   const notification = new Notification({
     title,
     body,
     ...(icon ? { icon } : {}),
-    ...(process.platform === 'darwin' && options.subtitle
-      ? { subtitle: options.subtitle }
-      : {}),
+    ...(process.platform === 'darwin' && subtitle ? { subtitle } : {}),
     silent: options.silent ?? false,
   });
 
+  if (activeNotifications.size >= MAX_RETAINED_NOTIFICATIONS) {
+    const oldest = activeNotifications.values().next().value;
+    if (oldest) activeNotifications.delete(oldest);
+  }
+  activeNotifications.add(notification);
+
+  const release = () => {
+    activeNotifications.delete(notification);
+  };
+
   notification.on('click', () => {
-    if (options.action && onClick) {
-      onClick(options.action);
+    release();
+    if (onClick) {
+      onClick(options.action ?? { type: 'focus-mail' });
     }
   });
+  notification.on('close', release);
+  notification.on('failed', release);
 
   notification.show();
   return { shown: true };

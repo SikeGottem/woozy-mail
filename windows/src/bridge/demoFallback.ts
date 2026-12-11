@@ -3,17 +3,44 @@ import {
   BridgeRpcError,
   DEFAULT_PREFERENCES,
   RPC_ERROR_CODE,
+  type AccountAuthMode,
   type AccountsListResponse,
+  type AIConnection,
+  type AIConnectionDeleteResult,
+  type AIConnectionPreset,
+  type AIConnectionPresetsResult,
+  type AIConnectionSaveResult,
+  type AIConnectionsListResult,
+  type AIConnectionTestResult,
+  type AIHealthAlert,
+  type AIHealthDismissResult,
+  type AIHealthGetResult,
+  type AIProviderHealthState,
+  type AIProviderKind,
+  type AIRoleTarget,
+  type AIRoutingPayload,
+  type AISubscriptionInfo,
+  type AISubscriptionLoginResult,
+  type AISubscriptionPreset,
+  type AISubscriptionProvider,
+  type AISubscriptionsDetectResult,
   type AppearanceSettings,
+  type AutoSortGroup,
   type BridgeEventMap,
   type BridgeEventName,
   type BridgeNotification,
   type Brief,
+  type BriefImportance,
+  type BriefLabel,
+  type BuiltInAutoSortLabel,
   type CalendarEvent,
   type CalendarItem,
+  type CalendarSet,
   type CalendarSnapshot,
   type ComposeFile,
   type ComposeNewEmailDraft,
+  type DraftWriterChoice,
+  type EngineStatus,
   type EventDraft,
   type ExternalStep,
   type FlowAxis,
@@ -21,6 +48,16 @@ import {
   type FollowUp,
   type FreeTimesRange,
   type FreeTimesResult,
+  type FTUEState,
+  type FTUEStepDescriptor,
+  type GeminiOAuthStartResult,
+  type GeminiOAuthStatusResult,
+  type GeminiSignOutResult,
+  type GmailImportOAuthClientResult,
+  type GmailListNativeResult,
+  type GmailOAuthStartResult,
+  type GmailOAuthStatusResult,
+  type GmailSignOutResult,
   type HomeSnapshot,
   type ImapEndpoint,
   type ImapTestResult,
@@ -31,23 +68,30 @@ import {
   type MailAccount,
   type MailAddress,
   type MailAttachment,
+  type MailBriefAllResult,
+  type MailBriefSingleResult,
+  type MailDraftResult,
   type MailMessage,
   type MailSnapshot,
+  type MailSnapshotGroups,
   type MailThread,
   type OutlookDevicePollResult,
   type OutlookDeviceStartResult,
   type ParkedDraft,
   type Preferences,
+  type ProfileGetResult,
   type Project,
   type ProjectDetail,
   type ProjectStatus,
   type ProjectStep,
   type ProjectsSnapshot,
+  type ReplySnippet,
   type SanitizedMessageHtml,
   type SavedDrafts,
   type ScheduledSend,
   type SenderRule,
   type SeriesScope,
+  type ServiceStateResult,
   type SettingsBundle,
   type SettingsTab,
   type Snooze,
@@ -63,6 +107,9 @@ import {
   type TodoTask,
   type UiPersistenceSettings,
   type VoiceProfile,
+  type WritingRewriteResult,
+  type WritingToneStarter,
+  type WritingTonesResult,
 } from '../types/models';
 import { computeFreeTimes, firstDayOfWeek } from '../utils/calendarLayout';
 import {
@@ -144,6 +191,8 @@ const PREFERENCE_KEYS_BY_TAB: Record<SettingsTab, Array<keyof Preferences>> = {
     'allDayMorning',
     'allDayHour',
     'taskReminders',
+    'ftueCompleted',
+    'ftueStep',
   ],
   accounts: ['newMailFrom'],
   mail: [
@@ -163,6 +212,9 @@ const PREFERENCE_KEYS_BY_TAB: Record<SettingsTab, Array<keyof Preferences>> = {
     'snoozeLaterHours',
     'todayBesideMail',
     'secondLine',
+    'smartAutoSort',
+    'promoAutoFold',
+    'customAutoSortLabels',
   ],
   calendar: [
     'weekStart',
@@ -175,7 +227,16 @@ const PREFERENCE_KEYS_BY_TAB: Record<SettingsTab, Array<keyof Preferences>> = {
     'secondTimeZone',
   ],
   tasks: ['tasksOpenOn', 'treeDirection', 'tableSort'],
-  writing: ['draftsAhead', 'draftWriter'],
+  writing: [
+    'draftsAhead',
+    'draftWriter',
+    'writingTonePreset',
+    'sentMailVoiceMatching',
+    'voiceSampleCount',
+    'includeCrossThreadContext',
+    'aiScannerRole',
+    'aiWriterRole',
+  ],
   appearance: [
     'appearance',
     'font',
@@ -189,6 +250,424 @@ const PREFERENCE_KEYS_BY_TAB: Record<SettingsTab, Array<keyof Preferences>> = {
   ],
   shortcuts: [],
 };
+
+const VALID_PREFERENCE_KEYS = new Set<string>(Object.keys(DEFAULT_PREFERENCES));
+
+const BUILT_IN_LABELS: readonly BuiltInAutoSortLabel[] = [
+  { id: 'action', displayName: 'Action', symbolName: 'bolt.circle' },
+  { id: 'finance', displayName: 'Finance', symbolName: 'creditcard' },
+  { id: 'meeting', displayName: 'Meeting', symbolName: 'calendar' },
+  { id: 'travel', displayName: 'Travel', symbolName: 'airplane' },
+  { id: 'shipping', displayName: 'Delivery', symbolName: 'shippingbox' },
+  { id: 'updates', displayName: 'Update', symbolName: 'bell' },
+  { id: 'personal', displayName: 'Personal', symbolName: 'person' },
+  { id: 'promo', displayName: 'Promo', symbolName: 'tag' },
+];
+
+const LABEL_META: Record<BriefLabel, BuiltInAutoSortLabel> = Object.fromEntries(
+  BUILT_IN_LABELS.map((l) => [l.id, l])
+) as Record<BriefLabel, BuiltInAutoSortLabel>;
+
+const FTUE_STEP_DESCRIPTORS: readonly FTUEStepDescriptor[] = [
+  {
+    index: 0,
+    number: 1,
+    id: 'welcome',
+    title: 'Welcome',
+    shortTitle: 'Welcome',
+    icon: 'sparkles',
+    subtitle: 'A calm inbox, calendar, tasks, and drafts in your voice.',
+  },
+  {
+    index: 1,
+    number: 2,
+    id: 'accounts',
+    title: 'Accounts',
+    shortTitle: 'Accounts',
+    icon: 'at.badge.plus',
+    subtitle: 'Connect Gmail, Outlook, iCloud, Fastmail, or IMAP now or later.',
+  },
+  {
+    index: 2,
+    number: 3,
+    id: 'voice',
+    title: 'Your Voice',
+    shortTitle: 'Voice',
+    icon: 'signature',
+    subtitle: 'Set your name, sign-offs, and how drafted replies sound.',
+  },
+  {
+    index: 3,
+    number: 4,
+    id: 'look',
+    title: 'Look & Theme',
+    shortTitle: 'Look',
+    icon: 'paintpalette',
+    subtitle: 'Pick a mood, theme, surface, and accent — updates live.',
+  },
+  {
+    index: 4,
+    number: 5,
+    id: 'workspace',
+    title: 'Workspace',
+    shortTitle: 'Workspace',
+    icon: 'square.grid.2x2',
+    subtitle: 'Choose your places, inbox layout, and calendar basics.',
+  },
+  {
+    index: 5,
+    number: 6,
+    id: 'focus',
+    title: 'Focus & Safety',
+    shortTitle: 'Focus',
+    icon: 'bell.badge',
+    subtitle: 'Tune notifications, quiet hours, privacy shields, and undo send.',
+  },
+  {
+    index: 6,
+    number: 7,
+    id: 'ready',
+    title: 'All Set',
+    shortTitle: 'All Set',
+    icon: 'checkmark.seal',
+    subtitle: 'Review your setup at a glance and dive into Woozy Mail.',
+  },
+];
+
+const WRITING_TONE_STARTERS: readonly WritingToneStarter[] = [
+  {
+    id: 'warm-concise',
+    title: 'Warm & concise',
+    icon: 'sun.max',
+    styleText: 'Short, warm, direct sentences. No filler.',
+    sampleCasual:
+      "Hi Maya,\n\nSounds good, I'll look through the deck this afternoon and send notes before 2 pm.",
+    sampleFormal:
+      "Hi Elena,\n\nSounds good, I'll look through the deck this afternoon and send notes before 2 pm.",
+  },
+  {
+    id: 'direct-crisp',
+    title: 'Direct & crisp',
+    icon: 'bolt',
+    styleText:
+      'Clear, brisk, and straight to the point. Lead with the decision or answer in the first line. Short sentences, plain words, no small talk, no exclamation marks.',
+    sampleCasual: "Hi Maya,\n\nYes, I'll review the deck and send notes by 2 pm today.",
+    sampleFormal: "Hi Elena,\n\nYes, I'll review the deck and send notes by 2 pm today.",
+  },
+  {
+    id: 'friendly-detailed',
+    title: 'Friendly & detailed',
+    icon: 'bubble.left.and.text.bubble.right',
+    styleText:
+      'Approachable, thoughtful, and thorough. Acknowledge context briefly, lay out clear next steps, and keep a natural conversational tone without stiff corporate phrasing.',
+    sampleCasual:
+      "Hi Maya,\n\nThanks for pulling the deck together! I'll go through the launch slides this afternoon and send over my comments before 2 pm so we have plenty of buffer before 3.",
+    sampleFormal:
+      "Hi Elena,\n\nThanks for pulling the deck together! I'll go through the launch slides this afternoon and send over my comments before 2 pm so we have plenty of buffer before 3.",
+  },
+  {
+    id: 'formal-polished',
+    title: 'Formal & polished',
+    icon: 'doc.plaintext',
+    styleText:
+      'Measured, courteous, and professional. Complete sentences, crisp structure, and a respectful tone suited to clients, partners, and formal correspondence.',
+    sampleCasual:
+      'Hi Maya,\n\nThank you for sharing the Friday launch deck. I will review the presentation this afternoon and provide my feedback prior to 2:00 pm.',
+    sampleFormal:
+      'Hi Elena,\n\nThank you for sharing the Friday launch deck. I will review the presentation this afternoon and provide my feedback prior to 2:00 pm.',
+  },
+];
+
+const AI_PRESET_CATALOG: readonly AIConnectionPreset[] = [
+  {
+    id: 'jev',
+    kind: 'jev',
+    name: 'Jev (System 1 Sorter)',
+    tagline: 'Ultra-fast inbox triage & promo folding on local or hosted Jev',
+    costBadge: 'Free / Local',
+    privacyBadge: 'Local-first',
+    symbolName: 'bolt.horizontal.circle',
+    supportsWriting: false,
+    requiresApiKey: false,
+    authMode: 'none',
+    recommendedRole: 'scanner',
+    isLocal: true,
+    defaultBaseUrl: 'http://127.0.0.1:8787/v1',
+    defaultScannerModel: 'jev-triage-v1',
+    defaultWriterModel: '',
+    suggestedModels: [{ id: 'jev-triage-v1', label: 'Jev Triage v1', hint: 'Sub-50ms triage' }],
+  },
+  {
+    id: 'groq',
+    kind: 'groq',
+    name: 'Groq',
+    tagline: 'Instant Llama & Qwen inference with generous free tier',
+    costBadge: 'Free tier',
+    privacyBadge: 'Cloud HTTPS',
+    symbolName: 'hare',
+    supportsWriting: true,
+    requiresApiKey: true,
+    authMode: 'apiKey',
+    recommendedRole: 'scanner',
+    isLocal: false,
+    defaultBaseUrl: 'https://api.groq.com/openai/v1',
+    defaultScannerModel: 'llama-3.1-8b-instant',
+    defaultWriterModel: 'llama-3.3-70b-versatile',
+    suggestedModels: [
+      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant', hint: 'Ultra-fast scanner' },
+      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile', hint: 'Strong writer' },
+    ],
+  },
+  {
+    id: 'gemini',
+    kind: 'gemini',
+    name: 'Google Gemini',
+    tagline: 'One-click Google Sign-In or Gemini API key',
+    costBadge: 'Free / Pro',
+    privacyBadge: 'Google OAuth / HTTPS',
+    symbolName: 'sparkles',
+    supportsWriting: true,
+    requiresApiKey: true,
+    authMode: 'googleOAuth',
+    recommendedRole: 'writer',
+    isLocal: false,
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultScannerModel: 'gemini-2.5-flash-lite',
+    defaultWriterModel: 'gemini-2.5-pro',
+    suggestedModels: [
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', hint: 'Fast & low-cost' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', hint: 'Balanced' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', hint: 'Best writing quality' },
+    ],
+  },
+  {
+    id: 'openAI',
+    kind: 'openAI',
+    name: 'OpenAI',
+    tagline: 'GPT-4.1 & GPT-4o models via your OpenAI API key',
+    costBadge: 'Pay-as-you-go',
+    privacyBadge: 'Cloud HTTPS',
+    symbolName: 'cpu',
+    supportsWriting: true,
+    requiresApiKey: true,
+    authMode: 'apiKey',
+    recommendedRole: 'writer',
+    isLocal: false,
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    defaultScannerModel: 'gpt-4.1-mini',
+    defaultWriterModel: 'gpt-4.1',
+    suggestedModels: [
+      { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini', hint: 'Fast scanner' },
+      { id: 'gpt-4.1', label: 'GPT-4.1', hint: 'Polished replies' },
+    ],
+  },
+  {
+    id: 'anthropic',
+    kind: 'anthropic',
+    name: 'Anthropic Claude',
+    tagline: 'Claude Haiku & Sonnet directly via Anthropic API',
+    costBadge: 'Pay-as-you-go',
+    privacyBadge: 'Cloud HTTPS',
+    symbolName: 'wand.and.stars',
+    supportsWriting: true,
+    requiresApiKey: true,
+    authMode: 'apiKey',
+    recommendedRole: 'writer',
+    isLocal: false,
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    defaultScannerModel: 'claude-haiku-4-5',
+    defaultWriterModel: 'claude-sonnet-4-5',
+    suggestedModels: [
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', hint: 'Fast scanner' },
+      { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5', hint: 'Natural voice' },
+    ],
+  },
+  {
+    id: 'openRouter',
+    kind: 'openRouter',
+    name: 'OpenRouter',
+    tagline: 'One API key across Claude, GPT, Gemini, and open models',
+    costBadge: 'Flexible',
+    privacyBadge: 'Cloud HTTPS',
+    symbolName: 'arrow.triangle.branch',
+    supportsWriting: true,
+    requiresApiKey: true,
+    authMode: 'apiKey',
+    recommendedRole: 'both',
+    isLocal: false,
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    defaultScannerModel: 'google/gemini-2.5-flash',
+    defaultWriterModel: 'anthropic/claude-sonnet-4.5',
+    suggestedModels: [
+      { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash', hint: 'Fast triage' },
+      { id: 'anthropic/claude-sonnet-4.5', label: 'Claude Sonnet 4.5', hint: 'Top writing' },
+    ],
+  },
+  {
+    id: 'ollama',
+    kind: 'ollama',
+    name: 'Ollama (Local)',
+    tagline: '100% private local models on your PC via Ollama',
+    costBadge: 'Free / Offline',
+    privacyBadge: 'On-device',
+    symbolName: 'desktopcomputer',
+    supportsWriting: true,
+    requiresApiKey: false,
+    authMode: 'none',
+    recommendedRole: 'both',
+    isLocal: true,
+    defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+    defaultScannerModel: 'qwen2.5:3b',
+    defaultWriterModel: 'qwen2.5:7b',
+    suggestedModels: [
+      { id: 'qwen2.5:3b', label: 'Qwen 2.5 3B', hint: 'Light scanner' },
+      { id: 'qwen2.5:7b', label: 'Qwen 2.5 7B', hint: 'Local writer' },
+    ],
+  },
+  {
+    id: 'lm-studio',
+    kind: 'lmStudio',
+    name: 'LM Studio (Local)',
+    tagline: 'Run GGUF models locally via LM Studio OpenAI server',
+    costBadge: 'Free / Offline',
+    privacyBadge: 'On-device',
+    symbolName: 'server.rack',
+    supportsWriting: true,
+    requiresApiKey: false,
+    authMode: 'none',
+    recommendedRole: 'both',
+    isLocal: true,
+    defaultBaseUrl: 'http://127.0.0.1:1234/v1',
+    defaultScannerModel: 'local-model',
+    defaultWriterModel: 'local-model',
+    suggestedModels: [{ id: 'local-model', label: 'Active LM Studio model', hint: 'Local server' }],
+  },
+  {
+    id: 'customOpenAI',
+    kind: 'customOpenAI',
+    name: 'Custom OpenAI-Compatible',
+    tagline: 'Connect any HTTPS or localhost OpenAI-compatible server',
+    costBadge: 'Custom',
+    privacyBadge: 'HTTPS / Loopback',
+    symbolName: 'slider.horizontal.3',
+    supportsWriting: true,
+    requiresApiKey: false,
+    authMode: 'apiKey',
+    recommendedRole: 'both',
+    isLocal: false,
+    defaultBaseUrl: 'https://api.example.com/v1',
+    defaultScannerModel: 'gpt-4o-mini',
+    defaultWriterModel: 'gpt-4o',
+    suggestedModels: [],
+  },
+];
+
+const AI_SUBSCRIPTION_PRESETS: readonly AISubscriptionPreset[] = [
+  {
+    provider: 'claude',
+    displayName: 'Claude Code',
+    subscriptionLabel: 'Claude Pro / Max',
+    modelTierSummary: 'Claude Sonnet & Opus via local CLI',
+    cliName: 'claude',
+    signInCommand: 'claude auth login',
+    installCommand: 'npm install -g @anthropic-ai/claude-code',
+    supportsGoogleOAuth: false,
+  },
+  {
+    provider: 'codex',
+    displayName: 'OpenAI Codex',
+    subscriptionLabel: 'ChatGPT Plus / Pro',
+    modelTierSummary: 'OpenAI reasoning models via Codex CLI',
+    cliName: 'codex',
+    signInCommand: 'codex login',
+    installCommand: 'npm install -g @openai/codex',
+    supportsGoogleOAuth: false,
+  },
+  {
+    provider: 'gemini',
+    displayName: 'Google Gemini',
+    subscriptionLabel: 'Google Account / AI Pro',
+    modelTierSummary: 'Gemini 2.5 via native Google Sign-In',
+    cliName: 'gemini',
+    signInCommand: 'Continue with Google',
+    installCommand: 'npm install -g @google/gemini-cli',
+    supportsGoogleOAuth: true,
+  },
+];
+
+const BUILT_IN_AI_KINDS = new Set<AIProviderKind>([
+  'gemini',
+  'groq',
+  'jev',
+  'openAI',
+  'anthropic',
+  'openRouter',
+  'ollama',
+  'customOpenAI',
+]);
+
+function validateAiBaseUrlOrThrow(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, `Invalid AI base URL '${trimmed}'.`, {
+      errorType: 'INVALID_PARAMS',
+    });
+  }
+  const proto = parsed.protocol.toLowerCase();
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  if (proto === 'https:') {
+    return parsed.toString().replace(/\/+$/, '');
+  }
+  if (proto === 'http:' && isLoopback) {
+    return parsed.toString().replace(/\/+$/, '');
+  }
+  throw new BridgeRpcError(
+    RPC_ERROR_CODE.SAFETY_VIOLATION,
+    'Remote AI endpoints must use HTTPS. Plaintext HTTP is allowed only for local loopback (127.0.0.1 / localhost).',
+    { errorType: 'SAFETY_VIOLATION' }
+  );
+}
+
+function normalizeSnippetShortcut(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return '';
+  const stripped = trimmed.replace(/^;+/, '');
+  return stripped ? `;${stripped}` : '';
+}
+
+function applyDemoTone(text: string, tone: string): string {
+  switch (tone.toLowerCase()) {
+    case 'direct-crisp': {
+      const parts = text.split('\n\n');
+      if (parts.length >= 3) {
+        const middle = parts.slice(1, -1).join(' ');
+        const firstSentence = middle.split(/(?<=[.?!])\s+/)[0] ?? middle;
+        return [parts[0], firstSentence, parts[parts.length - 1]].join('\n\n');
+      }
+      return text;
+    }
+    case 'formal-polished':
+      return text.replace(/Cheers,\n/g, 'Kind Regards,\n').replace(/^Hey /gm, 'Dear ');
+    case 'friendly-detailed': {
+      const parts = text.split('\n\n');
+      if (parts.length >= 3) {
+        const middle = parts.slice(1, -1).join(' ');
+        const extended = middle.includes('Let me know')
+          ? middle
+          : `${middle} Let me know if you need anything else from my side.`;
+        return [parts[0], extended, parts[parts.length - 1]].join('\n\n');
+      }
+      return text;
+    }
+    default:
+      return text;
+  }
+}
 
 interface InternalTaskRecord {
   id: number;
@@ -220,9 +699,13 @@ interface InternalProjectRecord {
   goal?: string | null;
 }
 
+export type DemoScenarioName = 'standard' | 'invites' | 'signedOut' | 'ftue' | 'aiAlert';
+
 export interface DemoBridgeAdapterOptions {
   /** Enable BroadcastChannel cross-window sync between Main Window and Floating To-Do Bar. */
   crossWindowSync?: boolean;
+  /** Optional demo scenario matching Swift WoozyMailBridge `--demo-scenario`. */
+  scenario?: DemoScenarioName;
 }
 
 const DEMO_SYNC_CHANNEL_NAME = 'woozy-demo-sync';
@@ -282,6 +765,43 @@ interface OutlookDemoSession {
   expiresAt: number;
 }
 
+interface GoogleOAuthDemoSession {
+  id: string;
+  purpose: 'gmail' | 'gemini';
+  loginHint: string | null;
+  label: string | null;
+  colorIndex: number;
+  enableConnection: boolean;
+  authUrl: string;
+  status:
+    | 'pending'
+    | 'waitingBrowser'
+    | 'exchangingToken'
+    | 'completed'
+    | 'cancelled';
+  email: string | null;
+}
+
+interface InternalAIConnection {
+  id: string;
+  kind: AIProviderKind;
+  name: string;
+  tagline: string;
+  costBadge: string;
+  privacyBadge: string;
+  symbolName: string;
+  supportsWriting: boolean;
+  requiresApiKey: boolean;
+  isLocalLoopbackDefault: boolean;
+  baseUrl: string;
+  defaultBaseUrl: string;
+  scannerModel: string;
+  writerModel: string;
+  enabled: boolean;
+  hasApiKey: boolean;
+  suggestedModels: Array<{ id: string; label: string; hint: string }>;
+}
+
 /** 3-way line merge matching StickyNote.swift so concurrent sticky edits never clobber. */
 function mergeStickyContent(
   base: string,
@@ -317,6 +837,7 @@ function deepClone<T>(value: T): T {
  */
 export class DemoBridgeAdapter {
   private readonly startedAt = Date.now();
+  private readonly scenario: DemoScenarioName;
   private readonly originId = `demo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   private syncChannel: BroadcastChannel | null = null;
   private seq = 0;
@@ -326,6 +847,12 @@ export class DemoBridgeAdapter {
 
   // Accounts & Mail
   private accounts: MailAccount[] = [];
+  private accountAuthModes = new Map<string, AccountAuthMode>();
+  private nativeGoogleEmails = new Set<string>(['alex@woozy.example', 'studio@woozy.example']);
+  private googleOAuthClientConfigured = true;
+  private googleOAuthSessions = new Map<string, GoogleOAuthDemoSession>();
+  private activeGmailOAuthSessionId: string | null = null;
+  private activeGeminiOAuthSessionId: string | null = null;
   private hiddenAccounts = new Set<string>();
   private signatures = new Map<string, string>();
   private imapConfigs = new Map<string, { imap: ImapEndpoint; smtp: ImapEndpoint }>();
@@ -346,9 +873,37 @@ export class DemoBridgeAdapter {
   private lastMailSync: string;
   private outlookSessions = new Map<string, OutlookDemoSession>();
 
-  // Calendar
+  // Writing Snippets & Voice
+  private snippets: ReplySnippet[] = [
+    {
+      id: 'snip-cal',
+      name: 'Share booking link',
+      shortcut: ';cal',
+      body: 'Happy to chat — feel free to grab a slot here: https://cal.woozy.example/alex',
+    },
+    {
+      id: 'snip-gotit',
+      name: 'Quick confirmation',
+      shortcut: ';gotit',
+      body: 'Got it, thanks! I will take a look and get back to you shortly.',
+    },
+  ];
+
+  // Multi-Provider AI Connections, Routing & Health (v0.14.3)
+  private aiConnections = new Map<string, InternalAIConnection>();
+  private aiScannerTarget: AIRoleTarget = { kind: 'connection', connectionId: 'groq' };
+  private aiWriterTarget: AIRoleTarget = { kind: 'connection', connectionId: 'gemini' };
+  private geminiOAuthEmail: string | null = 'alex@woozy.example';
+  private aiHealthStates = new Map<string, AIProviderHealthState>();
+  private aiActiveAlert: AIHealthAlert | null = null;
+
+  // Calendar & Calendar Sets
   private calendars: CalendarItem[] = [];
   private events: CalendarEvent[] = [];
+  private calendarSets: CalendarSet[] = [
+    { id: 'set-client', name: 'Client work', shownIds: ['freelance', 'primary'] },
+    { id: 'set-personal-uni', name: 'Personal & Uni', shownIds: ['primary', 'uni'] },
+  ];
   private calendarLoadedFrom: string;
   private calendarLoadedTo: string;
 
@@ -361,8 +916,15 @@ export class DemoBridgeAdapter {
   private lastUndoChangeId: string | null = null;
   private dailyStickies = new Map<string, { content: string; updatedAt: string }>();
 
-  // Settings & Profile
-  private preferences: Preferences = { ...DEFAULT_PREFERENCES };
+  // Settings, Profile & FTUE
+  private preferences: Required<Preferences> = {
+    ...DEFAULT_PREFERENCES,
+    ftueCompleted: true,
+    ftueStep: 6,
+    customAutoSortLabels: ['Clients', 'Studio'],
+    aiScannerRole: 'groq',
+    aiWriterRole: 'gemini',
+  };
   private appearance: AppearanceSettings = {
     theme: 'classic',
     accent: null,
@@ -374,6 +936,11 @@ export class DemoBridgeAdapter {
     calendarHidden: [],
     treeDirections: {},
   };
+  private ftueCompleted = true;
+  private ftueCurrentStep = 6;
+  private ftueVisitedSteps: number[] = [0, 1, 2, 3, 4, 5, 6];
+  private ftueSkippedSteps: number[] = [];
+  private ftueCompletedAt: string | null = new Date().toISOString();
   private voiceProfile: VoiceProfile = {
     name: 'Alex',
     fullName: 'Alex Chen',
@@ -384,10 +951,12 @@ export class DemoBridgeAdapter {
   };
 
   constructor(now: Date = new Date(), options?: DemoBridgeAdapterOptions) {
+    this.scenario = options?.scenario ?? 'standard';
     const monday = firstDayOfWeek(now, 'monday');
     this.calendarLoadedFrom = addLocalDays(monday, -7).toISOString();
     this.calendarLoadedTo = addLocalDays(monday, 14).toISOString();
     this.lastMailSync = now.toISOString();
+    this.seedAiAndScenario(now);
     this.seed(now);
 
     const enableSync =
@@ -456,7 +1025,7 @@ export class DemoBridgeAdapter {
         content: msg.content,
       });
     } else if (msg.domain === 'settings') {
-      this.preferences = { ...msg.preferences };
+      this.preferences = { ...DEFAULT_PREFERENCES, ...msg.preferences };
       this.appearance = deepClone(msg.appearance);
       this.uiSettings = deepClone(msg.uiSettings);
       this.emit('settings.updated', {
@@ -505,13 +1074,15 @@ export class DemoBridgeAdapter {
     }
 
     switch (method) {
-      // System & Home
+      // System, Service & Home
       case 'system.hello':
         return this.handleSystemHello() as TResult;
       case 'system.status':
         return this.buildSyncStatus() as TResult;
       case 'system.ping':
         return this.handleSystemPing(params) as TResult;
+      case 'service.state':
+        return this.handleServiceState() as TResult;
       case 'home.snapshot':
         return this.buildHomeSnapshot() as TResult;
 
@@ -522,6 +1093,10 @@ export class DemoBridgeAdapter {
         return this.handleMailRefresh() as TResult;
       case 'mail.thread':
         return this.handleMailThread(params) as TResult;
+      case 'mail.brief':
+        return this.handleMailBrief(params) as TResult;
+      case 'mail.rebriefInbox':
+        return this.handleMailRebriefInbox() as TResult;
       case 'mail.search':
         return this.handleMailSearch(params) as TResult;
       case 'mail.archive':
@@ -540,6 +1115,7 @@ export class DemoBridgeAdapter {
         return this.handleMailUnsnooze(params) as TResult;
       case 'mail.markHandled':
         return this.handleMailMarkHandled(params) as TResult;
+      case 'mail.draft':
       case 'mail.draftReply':
         return this.handleMailDraftReply(params) as TResult;
       case 'mail.adjustDraft':
@@ -579,13 +1155,37 @@ export class DemoBridgeAdapter {
       case 'mail.drafts.delete':
         return this.handleDraftsDelete(params) as TResult;
 
-      // Accounts
+      // Writing Tools & Snippets
+      case 'writing.rewrite':
+        return this.handleWritingRewrite(params) as TResult;
+      case 'writing.tones':
+        return this.handleWritingTones() as TResult;
+      case 'writing.snippets.list':
+        return { snippets: deepClone(this.snippets) } as TResult;
+      case 'writing.snippets.save':
+        return this.handleWritingSnippetsSave(params) as TResult;
+      case 'writing.snippets.delete':
+        return this.handleWritingSnippetsDelete(params) as TResult;
+
+      // Accounts & Native Google OAuth
       case 'accounts.list':
         return this.handleAccountsList() as TResult;
       case 'accounts.updateMeta':
         return this.handleAccountsUpdateMeta(params) as TResult;
       case 'accounts.addGmail':
         return this.handleAccountsAddGmail(params) as TResult;
+      case 'accounts.gmail.startOAuth':
+        return this.handleAccountsGmailStartOAuth(params) as TResult;
+      case 'accounts.gmail.oauthStatus':
+        return this.handleAccountsGmailOAuthStatus(params) as TResult;
+      case 'accounts.gmail.signOut':
+        return this.handleAccountsGmailSignOut(params) as TResult;
+      case 'accounts.gmail.listNative':
+        return this.handleAccountsGmailListNative() as TResult;
+      case 'accounts.gmail.signIn':
+        return this.handleAccountsGmailSignIn(params) as TResult;
+      case 'accounts.gmail.importOAuthClient':
+        return this.handleAccountsGmailImportOAuthClient(params) as TResult;
       case 'accounts.outlookDeviceStart':
         return this.handleAccountsOutlookDeviceStart(params) as TResult;
       case 'accounts.outlookDevicePoll':
@@ -597,7 +1197,37 @@ export class DemoBridgeAdapter {
       case 'accounts.remove':
         return this.handleAccountsRemove(params) as TResult;
 
-      // Calendar
+      // Multi-Provider AI Connections, Routing, Health & Subscriptions
+      case 'ai.connections.list':
+        return this.handleAIConnectionsList() as TResult;
+      case 'ai.connections.presets':
+        return this.handleAIConnectionsPresets() as TResult;
+      case 'ai.connections.save':
+        return this.handleAIConnectionsSave(params) as TResult;
+      case 'ai.connections.delete':
+        return this.handleAIConnectionsDelete(params) as TResult;
+      case 'ai.connections.test':
+        return this.handleAIConnectionsTest(params) as TResult;
+      case 'ai.connections.startGoogleGeminiOAuth':
+        return this.handleAIConnectionsStartGoogleGeminiOAuth(params) as TResult;
+      case 'ai.connections.googleGeminiOAuthStatus':
+        return this.handleAIConnectionsGoogleGeminiOAuthStatus(params) as TResult;
+      case 'ai.connections.signOutGoogleGemini':
+        return this.handleAIConnectionsSignOutGoogleGemini() as TResult;
+      case 'ai.routing.get':
+        return this.buildAIRoutingPayload() as TResult;
+      case 'ai.routing.set':
+        return this.handleAIRoutingSet(params) as TResult;
+      case 'ai.health.get':
+        return this.handleAIHealthGet() as TResult;
+      case 'ai.health.dismiss':
+        return this.handleAIHealthDismiss(params) as TResult;
+      case 'ai.subscriptions.detect':
+        return this.handleAISubscriptionsDetect() as TResult;
+      case 'ai.subscriptions.login':
+        return this.handleAISubscriptionsLogin(params) as TResult;
+
+      // Calendar & Calendar Sets
       case 'calendar.snapshot':
         return this.handleCalendarSnapshot(params) as TResult;
       case 'calendar.refresh':
@@ -612,6 +1242,12 @@ export class DemoBridgeAdapter {
         return this.handleCalendarFreeTimes(params) as TResult;
       case 'calendar.respondInvite':
         return this.handleCalendarRespondInvite(params) as TResult;
+      case 'calendar.sets.list':
+        return { sets: deepClone(this.calendarSets) } as TResult;
+      case 'calendar.sets.save':
+        return this.handleCalendarSetsSave(params) as TResult;
+      case 'calendar.sets.delete':
+        return this.handleCalendarSetsDelete(params) as TResult;
 
       // Tasks
       case 'tasks.snapshot':
@@ -644,6 +1280,8 @@ export class DemoBridgeAdapter {
         return this.handleProjectsCreate(params) as TResult;
       case 'projects.update':
         return this.handleProjectsUpdate(params) as TResult;
+      case 'projects.dissolve':
+        return this.handleProjectsDissolve(params) as TResult;
       case 'projects.addStep':
         return this.handleProjectsAddStep(params) as TResult;
       case 'projects.updateStep':
@@ -655,7 +1293,7 @@ export class DemoBridgeAdapter {
       case 'projects.setStepDue':
         return this.handleProjectsSetStepDue(params) as TResult;
 
-      // Settings & Profile
+      // Settings, Profile & FTUE
       case 'settings.get':
         return this.handleSettingsGet(params) as TResult;
       case 'settings.update':
@@ -663,13 +1301,17 @@ export class DemoBridgeAdapter {
       case 'settings.resetTab':
         return this.handleSettingsResetTab(params) as TResult;
       case 'profile.get':
-        return {
-          profile: { ...this.voiceProfile },
-          isConfigured: true,
-          suggested: null,
-        } as TResult;
+        return this.handleProfileGet() as TResult;
       case 'profile.save':
         return this.handleProfileSave(params) as TResult;
+      case 'ftue.get':
+        return this.buildFTUEState() as TResult;
+      case 'ftue.update':
+        return this.handleFTUEUpdate(params) as TResult;
+      case 'ftue.complete':
+        return this.handleFTUEComplete() as TResult;
+      case 'ftue.reset':
+        return this.handleFTUEReset() as TResult;
 
       default:
         throw new BridgeRpcError(
@@ -680,25 +1322,60 @@ export class DemoBridgeAdapter {
     }
   }
 
-  // MARK: - System & Home Handlers
+  // MARK: - System, Service & Home Handlers
+
+  private currentEngineStatus(): EngineStatus {
+    if (this.scenario === 'signedOut') {
+      return { state: 'signedOut', fix: 'claude auth login' };
+    }
+    return { state: 'ready' };
+  }
+
+  private brokenAiCount(): number {
+    let count = 0;
+    for (const health of this.aiHealthStates.values()) {
+      if (health.state === 'broken') count += 1;
+    }
+    if (count === 0 && this.aiActiveAlert) return 1;
+    return count;
+  }
+
+  private emitStatusChanged(): void {
+    this.emit('status.changed', {
+      seq: this.nextSeq(),
+      timestamp: new Date().toISOString(),
+      status: this.buildSyncStatus(),
+    });
+  }
 
   private handleSystemHello(): SystemHelloResult {
     return {
-      bridgeVersion: '0.1.0-demo',
+      bridgeVersion: '0.14.3',
       protocolVersion: '1.0',
       mode: 'demo',
-      demoScenario: 'standard',
+      demoScenario: this.scenario,
       platform: 'windows',
       homeDir: 'in-memory://woozy-demo',
       todoBackend: 'demo',
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Australia/Sydney',
       capabilities: {
-        localAi: false,
+        localAi: true,
         claudeCli: true,
         gmailGog: true,
+        nativeGoogleOAuth: true,
         outlookGraph: true,
         imapSmtp: true,
         progressiveSearch: true,
+        multiProviderAi: true,
+        twoRoleAiRouting: true,
+        aiHealthAlerts: true,
+        aiSubscriptions: true,
+        smartAutoSort: true,
+        promoAutoFold: true,
+        sentMailVoiceMatching: true,
+        crossThreadContext: true,
+        writingToneChips: true,
+        ftueStudio: true,
       },
       seq: this.seq,
     };
@@ -710,7 +1387,7 @@ export class DemoBridgeAdapter {
       mode: 'demo',
       ready: true,
       isOffline: false,
-      engine: { state: 'ready' },
+      engine: this.currentEngineStatus(),
       lastMailSync: this.lastMailSync,
       accountCount: visibleAccounts.length,
       accountErrors: {},
@@ -721,6 +1398,8 @@ export class DemoBridgeAdapter {
         failedCount: this.scheduledSends.filter((s) => s.state === 'failed').length,
         clockArmed: true,
       },
+      aiHealthAlert: this.aiActiveAlert ? { ...this.aiActiveAlert } : null,
+      brokenAiCount: this.brokenAiCount(),
     };
   }
 
@@ -733,12 +1412,76 @@ export class DemoBridgeAdapter {
     };
   }
 
+  private demoVoiceSamples(): string[] {
+    return [
+      'Sounds good — I will send the updated files tomorrow morning.',
+      'Thanks for flagging that! Let us lock Thursday 2pm and go from there.',
+      'Happy to approve this for print — the sage swatch looks spot on.',
+    ];
+  }
+
+  private handleServiceState(): ServiceStateResult {
+    const enabledCount = Array.from(this.aiConnections.values()).filter((c) => c.enabled).length;
+    const scannerConn =
+      this.aiScannerTarget.kind === 'connection'
+        ? this.aiConnections.get(this.aiScannerTarget.connectionId)
+        : undefined;
+    const writerConn =
+      this.aiWriterTarget.kind === 'connection'
+        ? this.aiConnections.get(this.aiWriterTarget.connectionId)
+        : undefined;
+
+    return {
+      appVersion: '0.14.3',
+      bridgeVersion: '0.14.3',
+      protocolVersion: '1.0',
+      platform: 'windows',
+      status: this.buildSyncStatus(),
+      engine: this.currentEngineStatus(),
+      ai: {
+        routing: this.buildAIRoutingPayload(),
+        health: this.handleAIHealthGet(),
+        activeAlert: this.aiActiveAlert ? { ...this.aiActiveAlert } : null,
+        enabledConnectionCount: enabledCount,
+        activeScannerLabel:
+          scannerConn && scannerConn.enabled
+            ? `${scannerConn.name} · ${scannerConn.scannerModel}`
+            : 'Automatic (Built-in)',
+        activeWriterLabel:
+          writerConn && writerConn.enabled
+            ? `${writerConn.name} · ${writerConn.writerModel}`
+            : `Automatic (${this.preferences.draftWriter})`,
+        geminiOAuthEmail: this.geminiOAuthEmail,
+      },
+      googleOAuth: {
+        clientConfigured: this.googleOAuthClientConfigured,
+        nativeEmails: Array.from(this.nativeGoogleEmails).sort(),
+        gogInstalled: true,
+      },
+      voice: {
+        isConfigured: this.voiceProfile.name.trim().length > 0,
+        name: this.voiceProfile.name,
+        tonePreset: this.preferences.writingTonePreset,
+        sentMailVoiceMatching: this.preferences.sentMailVoiceMatching,
+        voiceSampleCount: this.preferences.voiceSampleCount,
+        detectedSampleCount: this.demoVoiceSamples().length,
+      },
+      ftue: this.buildFTUEState(),
+      smartAutoSort: {
+        enabled: this.preferences.smartAutoSort,
+        promoAutoFold: this.preferences.promoAutoFold,
+        customLabels: [...this.preferences.customAutoSortLabels],
+      },
+    };
+  }
+
   private buildHomeSnapshot(): HomeSnapshot {
     const mailSnap = this.buildMailSnapshot(false, false);
     const projectsSnap = this.buildProjectsSnapshot(false);
     const tasksSnap = this.buildTasksSnapshot(false, null);
+    const nonFoldedRows = mailSnap.rows.filter((r) => !r.promoAutoFolded);
     return buildHomeSnapshot({
-      rows: mailSnap.rows,
+      rows: nonFoldedRows,
       events: this.events,
       hiddenCalendarIds: this.uiSettings.calendarHidden,
       projects: projectsSnap.projects,
@@ -752,6 +1495,51 @@ export class DemoBridgeAdapter {
     return this.accounts.find((a) => a.id === id.toLowerCase());
   }
 
+  private classifyBriefAndRow(
+    thread: MailThread,
+    rawBrief: Brief | null,
+    effectiveBulk: boolean,
+    isHandled: boolean,
+    hasFollowUp: boolean
+  ): {
+    brief: Brief | null;
+    autoSortGroup: AutoSortGroup;
+    promoAutoFolded: boolean;
+    smartLabel: BriefLabel | null;
+    importance: BriefImportance | null;
+  } {
+    const brief = rawBrief ? deepClone(rawBrief) : null;
+    const smartLabel: BriefLabel | null = brief?.label ?? null;
+    const importance: BriefImportance | null = brief?.importance ?? null;
+
+    // Promo guardrail (v14-bridge-rpc-contract.md §2): promo + low importance clamps kind -> 'fyi'
+    if (brief && smartLabel === 'promo' && importance === 'low') {
+      brief.kind = 'fyi';
+    }
+
+    const promoAutoFolded = Boolean(
+      this.preferences.promoAutoFold &&
+        !thread.isStarred &&
+        smartLabel === 'promo' &&
+        (importance === 'low' || (brief?.noiseConfidence ?? 0) >= 0.7)
+    );
+
+    let autoSortGroup: AutoSortGroup;
+    if (hasFollowUp) {
+      autoSortGroup = 'noReply';
+    } else if ((effectiveBulk || promoAutoFolded) && !thread.isStarred) {
+      autoSortGroup = 'bulk';
+    } else if (!brief) {
+      autoSortGroup = 'unread';
+    } else if (brief.kind === 'needsYou' && !isHandled) {
+      autoSortGroup = 'needsYou';
+    } else {
+      autoSortGroup = 'fyi';
+    }
+
+    return { brief, autoSortGroup, promoAutoFolded, smartLabel, importance };
+  }
+
   private toInboxRow(thread: MailThread): InboxRow | null {
     const account = this.accountById(thread.accountId);
     if (!account || this.hiddenAccounts.has(account.id)) return null;
@@ -762,22 +1550,37 @@ export class DemoBridgeAdapter {
       senderRule === 'show' ? false : senderRule === 'fold' ? true : thread.isBulk;
     const handled = this.handledMarks.get(thread.key) ?? null;
     const isHandled = handled !== null && lastIncoming !== undefined && handled === lastIncoming.id;
+    const followUp = this.followUps.has(thread.key)
+      ? deepClone(this.followUps.get(thread.key)!)
+      : null;
+
+    const classified = this.classifyBriefAndRow(
+      thread,
+      this.briefs.get(thread.key) ?? null,
+      effectiveBulk,
+      isHandled,
+      followUp !== null
+    );
 
     return {
       id: thread.key,
       thread: {
         ...deepClone(thread),
-        isBulk: effectiveBulk,
+        isBulk: effectiveBulk || classified.promoAutoFolded,
       },
       account: { ...account },
       senderRule,
-      brief: this.briefs.has(thread.key) ? deepClone(this.briefs.get(thread.key)!) : null,
+      brief: classified.brief,
       link: this.taskLinks.has(thread.key) ? deepClone(this.taskLinks.get(thread.key)!) : null,
       event: null,
       snooze: this.snoozes.has(thread.key) ? deepClone(this.snoozes.get(thread.key)!) : null,
-      followUp: this.followUps.has(thread.key) ? deepClone(this.followUps.get(thread.key)!) : null,
+      followUp,
       handled,
       isHandled,
+      autoSortGroup: classified.autoSortGroup,
+      promoAutoFolded: classified.promoAutoFolded,
+      smartLabel: classified.smartLabel,
+      importance: classified.importance,
     };
   }
 
@@ -796,6 +1599,33 @@ export class DemoBridgeAdapter {
         snoozedRows.push(row);
       } else {
         activeRows.push(row);
+      }
+    }
+
+    const groups: MailSnapshotGroups = {
+      noReply: [],
+      need: [],
+      fyi: [],
+      bulk: [],
+      unread: [],
+    };
+    for (const row of activeRows) {
+      switch (row.autoSortGroup) {
+        case 'noReply':
+          groups.noReply.push(row.id);
+          break;
+        case 'needsYou':
+          groups.need.push(row.id);
+          break;
+        case 'bulk':
+          groups.bulk.push(row.id);
+          break;
+        case 'unread':
+          groups.unread.push(row.id);
+          break;
+        default:
+          groups.fyi.push(row.id);
+          break;
       }
     }
 
@@ -832,12 +1662,15 @@ export class DemoBridgeAdapter {
       archived: archivedRows,
       accounts: deepClone(visibleAccounts),
       contacts,
-      engine: { state: 'ready' },
+      engine: this.currentEngineStatus(),
       lastSync: this.lastMailSync,
       readUpTo: this.lastMailSync,
       accountErrors: {},
       olderNotFetched: 42,
       followUps: followUpsObj,
+      smartAutoSort: this.preferences.smartAutoSort,
+      promoAutoFold: this.preferences.promoAutoFold,
+      groups,
     };
   }
 
@@ -874,6 +1707,42 @@ export class DemoBridgeAdapter {
     this.lastMailSync = new Date().toISOString();
     this.emitMailUpdated('sync');
     return { synced: true, lastSync: this.lastMailSync, accountErrors: {} };
+  }
+
+  private handleMailBrief(params: Record<string, unknown>): MailBriefSingleResult | MailBriefAllResult {
+    if (params.rebriefAll === true) {
+      this.emitMailUpdated('brief');
+      return { rebriefed: true, count: this.inboxThreads.length };
+    }
+    const threadKey = String(params.threadKey ?? '');
+    const thread = this.findThreadAnywhere(threadKey);
+    if (!thread) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Thread '${threadKey}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    const row = this.toInboxRow(thread);
+    if (!row) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Thread '${threadKey}' is hidden.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    if (params.force === true) {
+      this.emitMailUpdated('brief');
+    }
+    return {
+      threadKey,
+      brief: row.brief,
+      autoSortGroup: row.autoSortGroup ?? 'fyi',
+      promoAutoFolded: Boolean(row.promoAutoFolded),
+      smartLabel: row.smartLabel ?? null,
+      importance: row.importance ?? null,
+    };
+  }
+
+  private handleMailRebriefInbox(): { ok: true; count: number } {
+    this.emitMailUpdated('brief');
+    return { ok: true, count: this.inboxThreads.length };
   }
 
   private handleMailThread(params: Record<string, unknown>): ThreadDetailResponse {
@@ -1127,11 +1996,40 @@ export class DemoBridgeAdapter {
     return { ok: true, threadKey, handledMessageId };
   }
 
-  private handleMailDraftReply(params: Record<string, unknown>): {
-    threadKey: string;
-    draft: string;
-    answering: string | null;
-  } {
+  private resolveWriterSummary(
+    override: Record<string, unknown> | undefined
+  ): { writerUsed: string; modelUsed: string | null } {
+    if (override && typeof override === 'object') {
+      const kind = String(override.kind ?? 'automatic');
+      if (kind === 'connection' && typeof override.connectionId === 'string') {
+        const conn = this.aiConnections.get(override.connectionId);
+        if (conn) {
+          return {
+            writerUsed: conn.name,
+            modelUsed:
+              typeof override.model === 'string' && override.model.trim()
+                ? override.model.trim()
+                : conn.writerModel || null,
+          };
+        }
+      }
+      if (kind === 'subscription' && typeof override.provider === 'string') {
+        return {
+          writerUsed: override.provider,
+          modelUsed: typeof override.model === 'string' ? override.model : null,
+        };
+      }
+    }
+    if (this.aiWriterTarget.kind === 'connection') {
+      const conn = this.aiConnections.get(this.aiWriterTarget.connectionId);
+      if (conn && conn.enabled) {
+        return { writerUsed: conn.name, modelUsed: conn.writerModel || null };
+      }
+    }
+    return { writerUsed: this.preferences.draftWriter, modelUsed: null };
+  }
+
+  private handleMailDraftReply(params: Record<string, unknown>): MailDraftResult {
     const threadKey = String(params.threadKey ?? '');
     const direction = String(params.direction ?? '').trim();
     const facts = Array.isArray(params.facts) ? params.facts.map(String) : [];
@@ -1141,21 +2039,65 @@ export class DemoBridgeAdapter {
         errorType: 'NOT_FOUND',
       });
     }
+    const toneApplied =
+      typeof params.tone === 'string' && params.tone.trim().length > 0
+        ? params.tone.trim()
+        : this.preferences.writingTonePreset;
+    const includeCross =
+      typeof params.includeCrossThreadContext === 'boolean'
+        ? params.includeCrossThreadContext
+        : this.preferences.includeCrossThreadContext;
+    const includeVoice =
+      typeof params.includeVoiceSamples === 'boolean'
+        ? params.includeVoiceSamples
+        : this.preferences.sentMailVoiceMatching;
+    const requestedSamples =
+      typeof params.voiceSampleCount === 'number' && Number.isFinite(params.voiceSampleCount)
+        ? Math.max(0, Math.min(5, Math.round(params.voiceSampleCount)))
+        : this.preferences.voiceSampleCount;
+
+    const { writerUsed, modelUsed } = this.resolveWriterSummary(
+      params.writerOverride as Record<string, unknown> | undefined
+    );
     const lastIncoming = [...thread.messages].reverse().find((m) => !m.isFromMe);
+    const senderEmail = lastIncoming?.from.email.toLowerCase() ?? '';
+    const crossThreadCount = includeCross
+      ? this.inboxThreads.filter(
+          (t) =>
+            t.key !== thread.key &&
+            t.messages.some((m) => m.from.email.toLowerCase() === senderEmail)
+        ).length
+      : 0;
+    const voiceSamplesUsed = includeVoice
+      ? Math.min(requestedSamples, this.demoVoiceSamples().length)
+      : 0;
+
     const canned = this.cannedDrafts.get(threadKey)?.[direction];
+    let baseDraft: string;
     if (canned) {
-      return { threadKey, draft: canned, answering: lastIncoming?.id ?? null };
+      baseDraft = canned;
+    } else {
+      const firstName = lastIncoming?.from.displayName.split(/\s+/)[0] || 'there';
+      let bodyLine = direction || 'Thanks for the note — sounds good on my end.';
+      bodyLine = bodyLine.charAt(0).toUpperCase() + bodyLine.slice(1);
+      if (!/[.?!]$/.test(bodyLine)) bodyLine += '.';
+      const formal = thread.accountId.includes('northfield') || firstName === 'Maren';
+      const signOff = formal ? this.voiceProfile.formalSignOff : this.voiceProfile.casualSignOff;
+      const factSuffix = facts.length > 0 ? ` (${facts[0]})` : '';
+      baseDraft = `Hi ${firstName},\n\n${bodyLine}${factSuffix}\n\n${signOff}`;
     }
-    const firstName =
-      lastIncoming?.from.displayName.split(/\s+/)[0] || 'there';
-    let bodyLine = direction || 'Thanks for the note — sounds good on my end.';
-    bodyLine = bodyLine.charAt(0).toUpperCase() + bodyLine.slice(1);
-    if (!/[.?!]$/.test(bodyLine)) bodyLine += '.';
-    const formal = thread.accountId.includes('northfield') || firstName === 'Maren';
-    const signOff = formal ? this.voiceProfile.formalSignOff : this.voiceProfile.casualSignOff;
-    const factSuffix = facts.length > 0 ? ` (${facts[0]})` : '';
-    const draft = `Hi ${firstName},\n\n${bodyLine}${factSuffix}\n\n${signOff}`;
-    return { threadKey, draft, answering: lastIncoming?.id ?? null };
+
+    const draft = applyDemoTone(baseDraft, toneApplied);
+    return {
+      threadKey,
+      draft,
+      answering: lastIncoming?.id ?? null,
+      writerUsed,
+      modelUsed,
+      toneApplied,
+      crossThreadCount,
+      voiceSamplesUsed,
+    };
   }
 
   private handleMailAdjustDraft(params: Record<string, unknown>): {
@@ -1786,12 +2728,115 @@ export class DemoBridgeAdapter {
     });
   }
 
-  // MARK: - Accounts Handlers
+  // MARK: - Writing Tools & Snippets Handlers
+
+  private handleWritingRewrite(params: Record<string, unknown>): WritingRewriteResult {
+    const originalText = String(params.text ?? params.draft ?? '').trim();
+    const instruction = String(params.instruction ?? '').trim();
+    const tone = typeof params.tone === 'string' && params.tone.trim() ? params.tone.trim() : null;
+    if (!originalText || (!instruction && !tone)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        'Provide text/draft and either an instruction or tone.',
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    let next = originalText;
+    if (instruction) {
+      next = this.handleMailAdjustDraft({
+        threadKey: String(params.threadKey ?? ''),
+        draft: next,
+        instruction,
+      }).draft;
+    }
+    if (tone) {
+      next = applyDemoTone(next, tone);
+    }
+    const { writerUsed, modelUsed } = this.resolveWriterSummary(
+      params.writerOverride as Record<string, unknown> | undefined
+    );
+    return {
+      text: next,
+      draft: next,
+      originalText,
+      toneApplied: tone,
+      instruction: instruction || (tone ? `Rewrite in ${tone} tone` : ''),
+      writerUsed,
+      modelUsed,
+    };
+  }
+
+  private handleWritingTones(): WritingTonesResult {
+    return {
+      tones: deepClone([...WRITING_TONE_STARTERS]),
+      activePreset: this.preferences.writingTonePreset,
+      currentStyle: this.voiceProfile.style,
+      casualSignOff: this.voiceProfile.casualSignOff,
+      formalSignOff: this.voiceProfile.formalSignOff,
+    };
+  }
+
+  private handleWritingSnippetsSave(params: Record<string, unknown>): {
+    saved: true;
+    snippet: ReplySnippet;
+  } {
+    const name = String(params.name ?? '').trim();
+    const body = String(params.body ?? '').trim();
+    if (!name || !body) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        'Snippet name and body are required.',
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    const shortcut = normalizeSnippetShortcut(String(params.shortcut ?? ''));
+    const existingId =
+      typeof params.id === 'string' && params.id.trim().length > 0 ? params.id.trim() : null;
+    const existingIdx = existingId
+      ? this.snippets.findIndex((s) => s.id === existingId)
+      : -1;
+    const snippet: ReplySnippet = {
+      id: existingId ?? `snip-${++this.idCounter}`,
+      name,
+      shortcut,
+      body,
+    };
+    if (existingIdx >= 0) {
+      this.snippets[existingIdx] = snippet;
+    } else {
+      this.snippets.push(snippet);
+    }
+    return { saved: true, snippet: { ...snippet } };
+  }
+
+  private handleWritingSnippetsDelete(params: Record<string, unknown>): {
+    deleted: true;
+    id: string;
+  } {
+    const id = String(params.id ?? '').trim();
+    const idx = this.snippets.findIndex((s) => s.id === id);
+    if (idx === -1) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Snippet '${id}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    this.snippets.splice(idx, 1);
+    return { deleted: true, id };
+  }
+
+  // MARK: - Accounts & Native Google OAuth Handlers
 
   private handleAccountsList(): AccountsListResponse {
     const listed: ListedAccount[] = this.accounts.map((account) => ({
       account: { ...account },
       hidden: this.hiddenAccounts.has(account.id),
+      authMode:
+        this.accountAuthModes.get(account.id) ??
+        (account.kind === 'gmail'
+          ? this.nativeGoogleEmails.has(account.id)
+            ? 'oauth'
+            : 'gog'
+          : account.kind),
       signature: this.signatures.get(account.id) ?? null,
       error: null,
       imapConfig: account.kind === 'imap' ? deepClone(this.imapConfigs.get(account.id) ?? null) : null,
@@ -1801,6 +2846,8 @@ export class DemoBridgeAdapter {
       gmailReadiness: {
         gogInstalled: true,
         credentialsConfigured: true,
+        nativeOAuthConfigured: this.googleOAuthClientConfigured,
+        nativeEmails: Array.from(this.nativeGoogleEmails).sort(),
         message: 'Demo mode — connect live Gmail accounts via WoozyMailBridge.',
       },
       outlookConfig: { clientId: 'demo-outlook-client-id', tenant: 'common' },
@@ -1858,9 +2905,849 @@ export class DemoBridgeAdapter {
       colorIndex: typeof params.colorIndex === 'number' ? params.colorIndex : this.accounts.length % 8,
     };
     if (!existing) this.accounts.push(account);
+    this.accountAuthModes.set(account.id, 'gog');
     this.hiddenAccounts.delete(account.id);
     this.emitMailUpdated('accounts');
     return { added: true, account: { ...account } };
+  }
+
+  private handleAccountsGmailStartOAuth(params: Record<string, unknown>): GmailOAuthStartResult {
+    const sessionId = `goauth-demo-${++this.idCounter}`;
+    const loginHint =
+      typeof params.loginHint === 'string' && params.loginHint.trim().length > 0
+        ? params.loginHint.trim().toLowerCase()
+        : null;
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=demo.apps.googleusercontent.com&response_type=code&scope=email${loginHint ? `&login_hint=${encodeURIComponent(loginHint)}` : ''}`;
+    const session: GoogleOAuthDemoSession = {
+      id: sessionId,
+      purpose: 'gmail',
+      loginHint,
+      label: typeof params.label === 'string' && params.label.trim() ? params.label.trim() : null,
+      colorIndex: typeof params.colorIndex === 'number' ? params.colorIndex : this.accounts.length % 8,
+      enableConnection: false,
+      authUrl,
+      status: 'waitingBrowser',
+      email: loginHint ?? `demo-google-${this.idCounter}@woozy.example`,
+    };
+    this.googleOAuthSessions.set(sessionId, session);
+    this.activeGmailOAuthSessionId = sessionId;
+    this.emit('accounts.gmailOAuthProgress', {
+      seq: this.nextSeq(),
+      sessionId,
+      purpose: 'gmail',
+      stage: 'waitingBrowser',
+      authUrl,
+      email: null,
+      error: null,
+    });
+    return {
+      sessionId,
+      status: 'waitingBrowser',
+      authUrl,
+      clientConfigured: this.googleOAuthClientConfigured,
+      error: null,
+    };
+  }
+
+  private handleAccountsGmailOAuthStatus(params: Record<string, unknown>): GmailOAuthStatusResult {
+    const requestedId =
+      typeof params.sessionId === 'string' && params.sessionId.trim().length > 0
+        ? params.sessionId.trim()
+        : this.activeGmailOAuthSessionId;
+
+    if (!requestedId) {
+      return {
+        sessionId: null,
+        status: 'idle',
+        authUrl: null,
+        email: null,
+        account: null,
+        error: null,
+        clientConfigured: this.googleOAuthClientConfigured,
+        nativeEmails: Array.from(this.nativeGoogleEmails).sort(),
+        gogInstalled: true,
+      };
+    }
+
+    const session = this.googleOAuthSessions.get(requestedId);
+    if (!session || session.purpose !== 'gmail') {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, 'Unknown Google OAuth session.', {
+        errorType: 'NOT_FOUND',
+      });
+    }
+
+    if (params.cancel === true) {
+      session.status = 'cancelled';
+      if (this.activeGmailOAuthSessionId === session.id) this.activeGmailOAuthSessionId = null;
+      return {
+        sessionId: session.id,
+        status: 'cancelled',
+        authUrl: session.authUrl,
+        email: null,
+        account: null,
+        error: null,
+        clientConfigured: this.googleOAuthClientConfigured,
+        nativeEmails: Array.from(this.nativeGoogleEmails).sort(),
+        gogInstalled: true,
+      };
+    }
+
+    // Complete session on poll in demo mode
+    const email = (session.email ?? 'alex.demo@woozy.example').toLowerCase();
+    session.status = 'completed';
+    if (this.activeGmailOAuthSessionId === session.id) this.activeGmailOAuthSessionId = null;
+
+    let account = this.accountById(email);
+    if (!account) {
+      account = {
+        id: email,
+        email,
+        kind: 'gmail',
+        label: session.label ?? email.split('@')[0],
+        colorIndex: Math.max(0, Math.min(7, session.colorIndex)),
+      };
+      this.accounts.push(account);
+    }
+    this.nativeGoogleEmails.add(email);
+    this.accountAuthModes.set(email, 'oauth');
+    this.hiddenAccounts.delete(email);
+    this.emit('accounts.gmailOAuthProgress', {
+      seq: this.nextSeq(),
+      sessionId: session.id,
+      purpose: 'gmail',
+      stage: 'completed',
+      authUrl: session.authUrl,
+      email,
+      error: null,
+    });
+    this.emitMailUpdated('accounts');
+    this.emitStatusChanged();
+
+    return {
+      sessionId: session.id,
+      status: 'completed',
+      authUrl: session.authUrl,
+      email,
+      account: { ...account },
+      error: null,
+      clientConfigured: this.googleOAuthClientConfigured,
+      nativeEmails: Array.from(this.nativeGoogleEmails).sort(),
+      gogInstalled: true,
+    };
+  }
+
+  private handleAccountsGmailSignOut(params: Record<string, unknown>): GmailSignOutResult {
+    const rawId = String(params.email ?? params.accountId ?? '').trim().toLowerCase();
+    if (!rawId) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, 'Email or accountId is required.', {
+        errorType: 'INVALID_PARAMS',
+      });
+    }
+    const account = this.accountById(rawId);
+    if (!account) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Gmail account '${rawId}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    this.nativeGoogleEmails.delete(account.id);
+    this.hiddenAccounts.add(account.id);
+    this.emitMailUpdated('accounts');
+    this.emitStatusChanged();
+    return {
+      signedOut: true,
+      email: account.email,
+      accountId: account.id,
+      stillInGog: false,
+      manualRevokeCommand: null,
+    };
+  }
+
+  private handleAccountsGmailListNative(): GmailListNativeResult {
+    const signedInEmails = Array.from(this.nativeGoogleEmails).sort();
+    const accounts = this.accounts
+      .filter((a) => signedInEmails.includes(a.id) && !this.hiddenAccounts.has(a.id))
+      .map((a) => ({ ...a }));
+    return {
+      clientConfigured: this.googleOAuthClientConfigured,
+      signedInEmails,
+      accounts,
+    };
+  }
+
+  private handleAccountsGmailSignIn(
+    params: Record<string, unknown>
+  ): GmailOAuthStartResult | GmailOAuthStatusResult | { added: true; account: MailAccount } {
+    if (params.mode === 'gog') {
+      return this.handleAccountsAddGmail(params);
+    }
+    const started = this.handleAccountsGmailStartOAuth({
+      loginHint: params.loginHint ?? params.email,
+      label: params.label,
+      colorIndex: params.colorIndex,
+    });
+    if (params.wait === true && started.sessionId) {
+      return this.handleAccountsGmailOAuthStatus({ sessionId: started.sessionId });
+    }
+    return started;
+  }
+
+  private handleAccountsGmailImportOAuthClient(
+    params: Record<string, unknown>
+  ): GmailImportOAuthClientResult {
+    const rawJson = typeof params.json === 'string' ? params.json.trim() : '';
+    let clientId = '';
+    if (rawJson) {
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, 'Malformed OAuth client JSON.', {
+          errorType: 'INVALID_PARAMS',
+        });
+      }
+      const installed = (parsed.installed ?? parsed.web ?? parsed) as Record<string, unknown>;
+      clientId = typeof installed.client_id === 'string' ? installed.client_id.trim() : '';
+    } else if (typeof params.path === 'string' && params.path.trim()) {
+      clientId = 'demo-imported.apps.googleusercontent.com';
+    }
+    if (!clientId || !clientId.endsWith('.apps.googleusercontent.com')) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        'OAuth client JSON must contain a valid *.apps.googleusercontent.com client_id.',
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    this.googleOAuthClientConfigured = true;
+    return { imported: true, clientId, clientConfigured: true };
+  }
+
+  // MARK: - Multi-Provider AI Connections, Routing, Health & Subscriptions Handlers
+
+  private serializeAIConnection(conn: InternalAIConnection): AIConnection {
+    const health = this.aiHealthStates.get(conn.id) ?? {
+      state: 'unknown',
+      latencyMs: null,
+      message: null,
+      updatedAt: null,
+    };
+    return {
+      id: conn.id,
+      kind: conn.kind,
+      name: conn.name,
+      tagline: conn.tagline,
+      costBadge: conn.costBadge,
+      privacyBadge: conn.privacyBadge,
+      symbolName: conn.symbolName,
+      supportsWriting: conn.supportsWriting,
+      requiresApiKey: conn.requiresApiKey,
+      isLocalLoopbackDefault: conn.isLocalLoopbackDefault,
+      baseUrl: conn.baseUrl,
+      defaultBaseUrl: conn.defaultBaseUrl,
+      effectiveBaseUrl: conn.baseUrl || conn.defaultBaseUrl,
+      scannerModel: conn.scannerModel,
+      writerModel: conn.writerModel,
+      enabled: conn.enabled,
+      hasApiKey: conn.hasApiKey,
+      googleOAuthEmail: conn.kind === 'gemini' ? this.geminiOAuthEmail : null,
+      isScanner:
+        this.aiScannerTarget.kind === 'connection' &&
+        this.aiScannerTarget.connectionId === conn.id,
+      isWriter:
+        this.aiWriterTarget.kind === 'connection' &&
+        this.aiWriterTarget.connectionId === conn.id,
+      health: { ...health },
+      suggestedModels: deepClone(conn.suggestedModels),
+    };
+  }
+
+  private buildAIRoutingPayload(): AIRoutingPayload {
+    return {
+      scanner: { ...this.aiScannerTarget },
+      writer: { ...this.aiWriterTarget },
+      draftWriter: this.preferences.draftWriter,
+      smartAutoSort: this.preferences.smartAutoSort,
+      promoAutoFold: this.preferences.promoAutoFold,
+      includeCrossThreadContext: this.preferences.includeCrossThreadContext,
+      sentMailVoiceMatching: this.preferences.sentMailVoiceMatching,
+      voiceSampleCount: this.preferences.voiceSampleCount,
+      customAutoSortLabels: [...this.preferences.customAutoSortLabels],
+      builtInLabels: deepClone([...BUILT_IN_LABELS]),
+    };
+  }
+
+  private emitAIConfigChanged(): void {
+    this.emit('ai.configChanged', {
+      seq: this.nextSeq(),
+      timestamp: new Date().toISOString(),
+      routing: this.buildAIRoutingPayload(),
+    });
+  }
+
+  private emitAIHealthChanged(): void {
+    this.emit('ai.healthChanged', {
+      seq: this.nextSeq(),
+      timestamp: new Date().toISOString(),
+      health: this.handleAIHealthGet(),
+    });
+  }
+
+  private handleAIConnectionsList(): AIConnectionsListResult {
+    return {
+      connections: Array.from(this.aiConnections.values()).map((c) =>
+        this.serializeAIConnection(c)
+      ),
+      routing: this.buildAIRoutingPayload(),
+      geminiOAuth: {
+        signedIn: this.geminiOAuthEmail !== null,
+        email: this.geminiOAuthEmail,
+        clientConfigured: this.googleOAuthClientConfigured,
+      },
+    };
+  }
+
+  private handleAIConnectionsPresets(): AIConnectionPresetsResult {
+    return {
+      presets: deepClone([...AI_PRESET_CATALOG]),
+      subscriptions: deepClone([...AI_SUBSCRIPTION_PRESETS]),
+    };
+  }
+
+  private handleAIConnectionsSave(params: Record<string, unknown>): AIConnectionSaveResult {
+    const rawKind = String(params.kind ?? '').trim();
+    const isLmStudio = rawKind === 'lmStudio' || rawKind === 'lm-studio';
+    const id =
+      typeof params.id === 'string' && params.id.trim().length > 0
+        ? params.id.trim()
+        : isLmStudio
+          ? 'lm-studio'
+          : rawKind || `custom-${++this.idCounter}`;
+
+    const existing = this.aiConnections.get(id);
+    const kind: AIProviderKind = isLmStudio
+      ? 'customOpenAI'
+      : BUILT_IN_AI_KINDS.has(rawKind as AIProviderKind)
+        ? (rawKind as AIProviderKind)
+        : existing?.kind ?? 'customOpenAI';
+
+    const preset =
+      AI_PRESET_CATALOG.find((p) => p.id === id) ??
+      AI_PRESET_CATALOG.find((p) => p.kind === kind);
+
+    let validatedBaseUrl = existing?.baseUrl ?? preset?.defaultBaseUrl ?? '';
+    if (typeof params.baseUrl === 'string') {
+      validatedBaseUrl = validateAiBaseUrlOrThrow(params.baseUrl);
+    }
+
+    let hasApiKey = existing?.hasApiKey ?? false;
+    if (params.clearApiKey === true) {
+      hasApiKey = false;
+    } else if (typeof params.apiKey === 'string' && params.apiKey.trim().length > 0) {
+      // Never retain plaintext API key in state; track presence boolean only (SECURITY.md)
+      hasApiKey = true;
+    }
+
+    const updated: InternalAIConnection = {
+      id,
+      kind,
+      name:
+        typeof params.name === 'string' && params.name.trim()
+          ? params.name.trim()
+          : existing?.name ?? preset?.name ?? id,
+      tagline: existing?.tagline ?? preset?.tagline ?? 'Custom AI provider',
+      costBadge: existing?.costBadge ?? preset?.costBadge ?? 'Custom',
+      privacyBadge: existing?.privacyBadge ?? preset?.privacyBadge ?? 'HTTPS',
+      symbolName: existing?.symbolName ?? preset?.symbolName ?? 'slider.horizontal.3',
+      supportsWriting: existing?.supportsWriting ?? preset?.supportsWriting ?? true,
+      requiresApiKey: existing?.requiresApiKey ?? preset?.requiresApiKey ?? false,
+      isLocalLoopbackDefault:
+        existing?.isLocalLoopbackDefault ?? Boolean(preset?.isLocal),
+      baseUrl: validatedBaseUrl,
+      defaultBaseUrl: existing?.defaultBaseUrl ?? preset?.defaultBaseUrl ?? '',
+      scannerModel:
+        typeof params.scannerModel === 'string'
+          ? params.scannerModel.trim()
+          : existing?.scannerModel ?? preset?.defaultScannerModel ?? '',
+      writerModel:
+        typeof params.writerModel === 'string'
+          ? params.writerModel.trim()
+          : existing?.writerModel ?? preset?.defaultWriterModel ?? '',
+      enabled: typeof params.enabled === 'boolean' ? params.enabled : existing?.enabled ?? true,
+      hasApiKey,
+      suggestedModels: existing?.suggestedModels ?? deepClone(preset?.suggestedModels ?? []),
+    };
+
+    this.aiConnections.set(id, updated);
+    if (!updated.enabled) {
+      if (this.aiScannerTarget.kind === 'connection' && this.aiScannerTarget.connectionId === id) {
+        this.aiScannerTarget = { kind: 'automatic', connectionId: null };
+        this.preferences.aiScannerRole = 'automatic';
+      }
+      if (this.aiWriterTarget.kind === 'connection' && this.aiWriterTarget.connectionId === id) {
+        this.aiWriterTarget = { kind: 'automatic', connectionId: null };
+        this.preferences.aiWriterRole = 'automatic';
+      }
+    }
+
+    this.emitAIConfigChanged();
+    this.emitStatusChanged();
+
+    return {
+      saved: true,
+      connection: this.serializeAIConnection(updated),
+      routing: this.buildAIRoutingPayload(),
+    };
+  }
+
+  private handleAIConnectionsDelete(params: Record<string, unknown>): AIConnectionDeleteResult {
+    const id = String(params.id ?? '').trim();
+    const existing = this.aiConnections.get(id);
+    if (!existing) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `AI connection '${id}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    const isBuiltInSlot = BUILT_IN_AI_KINDS.has(id as AIProviderKind);
+    if (isBuiltInSlot) {
+      existing.enabled = false;
+      if (params.clearApiKey !== false) existing.hasApiKey = false;
+    } else {
+      this.aiConnections.delete(id);
+    }
+    this.aiHealthStates.delete(id);
+
+    if (this.aiScannerTarget.kind === 'connection' && this.aiScannerTarget.connectionId === id) {
+      this.aiScannerTarget = { kind: 'automatic', connectionId: null };
+      this.preferences.aiScannerRole = 'automatic';
+    }
+    if (this.aiWriterTarget.kind === 'connection' && this.aiWriterTarget.connectionId === id) {
+      this.aiWriterTarget = { kind: 'automatic', connectionId: null };
+      this.preferences.aiWriterRole = 'automatic';
+    }
+
+    this.emitAIConfigChanged();
+    this.emitStatusChanged();
+
+    return {
+      deleted: true,
+      id,
+      resetToDefaultSlot: isBuiltInSlot,
+      routing: this.buildAIRoutingPayload(),
+    };
+  }
+
+  private handleAIConnectionsTest(params: Record<string, unknown>): AIConnectionTestResult {
+    const id = String(params.id ?? '').trim();
+    const conn = this.aiConnections.get(id);
+    if (!conn) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `AI connection '${id}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    if (typeof params.baseUrl === 'string' && params.baseUrl.trim()) {
+      validateAiBaseUrlOrThrow(params.baseUrl);
+    }
+    const useWriter = Boolean(params.useWriterModel) && conn.supportsWriting;
+    const model =
+      (useWriter
+        ? (params.writerModel as string | undefined) || conn.writerModel
+        : (params.scannerModel as string | undefined) || conn.scannerModel) || 'default';
+    const rawKey = typeof params.apiKey === 'string' ? params.apiKey.trim() : '';
+    const rawBase = typeof params.baseUrl === 'string' ? params.baseUrl.toLowerCase() : conn.baseUrl.toLowerCase();
+    const shouldFail = rawKey === 'invalid' || rawBase.includes('fail');
+    const nowIso = new Date().toISOString();
+
+    if (shouldFail) {
+      const errorMsg = 'HTTP 401 Unauthorized — check your API key or sign in again.';
+      const health: AIProviderHealthState = {
+        state: 'broken',
+        latencyMs: null,
+        message: errorMsg,
+        updatedAt: nowIso,
+      };
+      this.aiHealthStates.set(id, health);
+      this.aiActiveAlert = {
+        providerName: conn.name,
+        detail: errorMsg,
+        fellBackToOnDevice: true,
+        summary: `${conn.name} failed authentication — fell back to on-device triage.`,
+        timestamp: nowIso,
+      };
+      this.emitAIHealthChanged();
+      this.emitStatusChanged();
+      return { ok: false, id, model, latencyMs: null, reply: null, error: errorMsg, health };
+    }
+
+    const latencies: Record<string, number> = {
+      jev: 46,
+      ollama: 92,
+      groq: 138,
+      gemini: 185,
+      openAI: 240,
+      anthropic: 290,
+      openRouter: 260,
+      customOpenAI: 165,
+    };
+    const latencyMs = latencies[conn.kind] ?? 150;
+    const health: AIProviderHealthState = {
+      state: 'healthy',
+      latencyMs,
+      message: null,
+      updatedAt: nowIso,
+    };
+    this.aiHealthStates.set(id, health);
+    if (this.aiActiveAlert?.providerName === conn.name) {
+      this.aiActiveAlert = null;
+    }
+    this.emitAIHealthChanged();
+    this.emitStatusChanged();
+    return { ok: true, id, model, latencyMs, reply: 'OK.', error: null, health };
+  }
+
+  private handleAIConnectionsStartGoogleGeminiOAuth(
+    params: Record<string, unknown>
+  ): GeminiOAuthStartResult {
+    const sessionId = `gemini-oauth-demo-${++this.idCounter}`;
+    const loginHint =
+      typeof params.loginHint === 'string' && params.loginHint.trim()
+        ? params.loginHint.trim().toLowerCase()
+        : 'alex@woozy.example';
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=demo.apps.googleusercontent.com&response_type=code&scope=cloud-platform%20userinfo.email&login_hint=${encodeURIComponent(loginHint)}`;
+    const session: GoogleOAuthDemoSession = {
+      id: sessionId,
+      purpose: 'gemini',
+      loginHint,
+      label: null,
+      colorIndex: 0,
+      enableConnection: params.enableConnection !== false,
+      authUrl,
+      status: 'waitingBrowser',
+      email: loginHint,
+    };
+    this.googleOAuthSessions.set(sessionId, session);
+    this.activeGeminiOAuthSessionId = sessionId;
+    this.emit('ai.geminiOAuthProgress', {
+      seq: this.nextSeq(),
+      sessionId,
+      purpose: 'gemini',
+      stage: 'waitingBrowser',
+      authUrl,
+      email: null,
+      error: null,
+    });
+    return {
+      sessionId,
+      status: 'waitingBrowser',
+      authUrl,
+      clientConfigured: this.googleOAuthClientConfigured,
+      error: null,
+    };
+  }
+
+  private handleAIConnectionsGoogleGeminiOAuthStatus(
+    params: Record<string, unknown>
+  ): GeminiOAuthStatusResult {
+    const requestedId =
+      typeof params.sessionId === 'string' && params.sessionId.trim()
+        ? params.sessionId.trim()
+        : this.activeGeminiOAuthSessionId;
+
+    if (!requestedId) {
+      return {
+        sessionId: null,
+        status: this.geminiOAuthEmail ? 'completed' : 'idle',
+        authUrl: null,
+        email: this.geminiOAuthEmail,
+        signedIn: this.geminiOAuthEmail !== null,
+        clientConfigured: this.googleOAuthClientConfigured,
+        error: null,
+      };
+    }
+
+    const session = this.googleOAuthSessions.get(requestedId);
+    if (!session || session.purpose !== 'gemini') {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, 'Unknown Gemini OAuth session.', {
+        errorType: 'NOT_FOUND',
+      });
+    }
+
+    if (params.cancel === true) {
+      session.status = 'cancelled';
+      if (this.activeGeminiOAuthSessionId === session.id) this.activeGeminiOAuthSessionId = null;
+      return {
+        sessionId: session.id,
+        status: 'cancelled',
+        authUrl: session.authUrl,
+        email: this.geminiOAuthEmail,
+        signedIn: this.geminiOAuthEmail !== null,
+        clientConfigured: this.googleOAuthClientConfigured,
+        error: null,
+      };
+    }
+
+    const email = (session.email ?? 'alex@woozy.example').toLowerCase();
+    session.status = 'completed';
+    if (this.activeGeminiOAuthSessionId === session.id) this.activeGeminiOAuthSessionId = null;
+    this.geminiOAuthEmail = email;
+    if (session.enableConnection) {
+      const gemini = this.aiConnections.get('gemini');
+      if (gemini) gemini.enabled = true;
+    }
+    this.emit('ai.geminiOAuthProgress', {
+      seq: this.nextSeq(),
+      sessionId: session.id,
+      purpose: 'gemini',
+      stage: 'completed',
+      authUrl: session.authUrl,
+      email,
+      error: null,
+    });
+    this.emitAIConfigChanged();
+    this.emitStatusChanged();
+
+    return {
+      sessionId: session.id,
+      status: 'completed',
+      authUrl: session.authUrl,
+      email,
+      signedIn: true,
+      clientConfigured: this.googleOAuthClientConfigured,
+      error: null,
+    };
+  }
+
+  private handleAIConnectionsSignOutGoogleGemini(): GeminiSignOutResult {
+    this.geminiOAuthEmail = null;
+    this.aiHealthStates.delete('gemini');
+    this.emitAIConfigChanged();
+    this.emitStatusChanged();
+    return { signedOut: true, email: null };
+  }
+
+  private parseRoleTarget(raw: unknown): AIRoleTarget {
+    if (raw === null || raw === 'automatic') {
+      return { kind: 'automatic', connectionId: null };
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      return { kind: 'connection', connectionId: raw.trim() };
+    }
+    if (raw && typeof raw === 'object') {
+      const obj = raw as Record<string, unknown>;
+      if (obj.kind === 'automatic') return { kind: 'automatic', connectionId: null };
+      if (obj.kind === 'connection' && typeof obj.connectionId === 'string' && obj.connectionId.trim()) {
+        return { kind: 'connection', connectionId: obj.connectionId.trim() };
+      }
+    }
+    throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, 'Invalid AI role target.', {
+      errorType: 'INVALID_PARAMS',
+    });
+  }
+
+  private handleAIRoutingSet(params: Record<string, unknown>): AIRoutingPayload {
+    let scannerChanged = false;
+
+    if (params.scanner !== undefined) {
+      const nextScanner = this.parseRoleTarget(params.scanner);
+      if (nextScanner.kind === 'connection') {
+        const conn = this.aiConnections.get(nextScanner.connectionId);
+        if (!conn || !conn.enabled) {
+          throw new BridgeRpcError(
+            RPC_ERROR_CODE.INVALID_PARAMS,
+            `Scanner connection '${nextScanner.connectionId}' is missing or disabled.`,
+            { errorType: 'INVALID_PARAMS' }
+          );
+        }
+      }
+      scannerChanged =
+        this.aiScannerTarget.connectionId !== nextScanner.connectionId;
+      this.aiScannerTarget = nextScanner;
+      this.preferences.aiScannerRole =
+        nextScanner.kind === 'connection' ? nextScanner.connectionId : 'automatic';
+    }
+
+    if (params.writer !== undefined) {
+      const nextWriter = this.parseRoleTarget(params.writer);
+      if (nextWriter.kind === 'connection') {
+        const conn = this.aiConnections.get(nextWriter.connectionId);
+        if (!conn || !conn.enabled) {
+          throw new BridgeRpcError(
+            RPC_ERROR_CODE.INVALID_PARAMS,
+            `Writer connection '${nextWriter.connectionId}' is missing or disabled.`,
+            { errorType: 'INVALID_PARAMS' }
+          );
+        }
+        if (!conn.supportsWriting) {
+          throw new BridgeRpcError(
+            RPC_ERROR_CODE.INVALID_PARAMS,
+            `${conn.name} is scanner-only and cannot be assigned as Writer.`,
+            { errorType: 'INVALID_PARAMS' }
+          );
+        }
+      }
+      this.aiWriterTarget = nextWriter;
+      this.preferences.aiWriterRole =
+        nextWriter.kind === 'connection' ? nextWriter.connectionId : 'automatic';
+    }
+
+    if (
+      typeof params.draftWriter === 'string' &&
+      ['claudeWhenAvailable', 'codexWhenAvailable', 'geminiWhenAvailable', 'onDeviceOnly'].includes(
+        params.draftWriter
+      )
+    ) {
+      this.preferences.draftWriter = params.draftWriter as DraftWriterChoice;
+    }
+    if (typeof params.smartAutoSort === 'boolean') {
+      this.preferences.smartAutoSort = params.smartAutoSort;
+    }
+    if (typeof params.promoAutoFold === 'boolean') {
+      this.preferences.promoAutoFold = params.promoAutoFold;
+    }
+    if (typeof params.includeCrossThreadContext === 'boolean') {
+      this.preferences.includeCrossThreadContext = params.includeCrossThreadContext;
+    }
+    if (typeof params.sentMailVoiceMatching === 'boolean') {
+      this.preferences.sentMailVoiceMatching = params.sentMailVoiceMatching;
+    }
+    if (typeof params.voiceSampleCount === 'number' && Number.isFinite(params.voiceSampleCount)) {
+      this.preferences.voiceSampleCount = Math.max(
+        0,
+        Math.min(5, Math.round(params.voiceSampleCount))
+      );
+    }
+    if (Array.isArray(params.customAutoSortLabels)) {
+      this.preferences.customAutoSortLabels = params.customAutoSortLabels
+        .map((s) => String(s).trim().slice(0, 64))
+        .filter(Boolean)
+        .slice(0, 32);
+    }
+
+    this.emitAIConfigChanged();
+    this.emitStatusChanged();
+    if (scannerChanged && params.rebriefIfScannerChanged === true) {
+      this.emitMailUpdated('brief');
+    } else if (
+      params.smartAutoSort !== undefined ||
+      params.promoAutoFold !== undefined
+    ) {
+      this.emitMailUpdated('settings');
+    }
+
+    return this.buildAIRoutingPayload();
+  }
+
+  private handleAIHealthGet(): AIHealthGetResult {
+    const states: Record<string, AIProviderHealthState> = {};
+    for (const [k, v] of this.aiHealthStates.entries()) {
+      states[k] = { ...v };
+    }
+    return {
+      states,
+      activeAlert: this.aiActiveAlert ? { ...this.aiActiveAlert } : null,
+      brokenCount: this.brokenAiCount(),
+      engine: this.currentEngineStatus(),
+    };
+  }
+
+  private handleAIHealthDismiss(params: Record<string, unknown>): AIHealthDismissResult {
+    this.aiActiveAlert = null;
+    if (typeof params.id === 'string' && params.id.trim()) {
+      this.aiHealthStates.delete(params.id.trim());
+    }
+    this.emitAIHealthChanged();
+    this.emitStatusChanged();
+    return { dismissed: true, health: this.handleAIHealthGet() };
+  }
+
+  private handleAISubscriptionsDetect(): AISubscriptionsDetectResult {
+    const selected = this.preferences.draftWriter;
+    const subscriptions: AISubscriptionInfo[] = AI_SUBSCRIPTION_PRESETS.map((preset) => ({
+      provider: preset.provider,
+      displayName: preset.displayName,
+      subscriptionLabel: preset.subscriptionLabel,
+      modelTierSummary: preset.modelTierSummary,
+      cliName: preset.cliName,
+      status:
+        preset.provider === 'gemini'
+          ? this.geminiOAuthEmail
+            ? 'connected'
+            : 'signedOut'
+          : this.scenario === 'signedOut' && preset.provider === 'claude'
+            ? 'signedOut'
+            : 'connected',
+      detail:
+        preset.provider === 'gemini' && this.geminiOAuthEmail
+          ? `Signed in as ${this.geminiOAuthEmail}`
+          : 'Ready in demo mode',
+      authMode: preset.supportsGoogleOAuth ? 'googleOAuth' : 'cli',
+      executablePath: preset.supportsGoogleOAuth ? null : `${preset.cliName}.exe`,
+      signInCommand: preset.signInCommand,
+      installCommand: preset.installCommand,
+      selected:
+        (preset.provider === 'claude' && selected === 'claudeWhenAvailable') ||
+        (preset.provider === 'codex' && selected === 'codexWhenAvailable') ||
+        (preset.provider === 'gemini' && selected === 'geminiWhenAvailable'),
+    }));
+
+    return {
+      subscriptions,
+      selectedDraftWriter: selected,
+      onDevice: {
+        available: true,
+        selected: selected === 'onDeviceOnly',
+      },
+    };
+  }
+
+  private handleAISubscriptionsLogin(params: Record<string, unknown>): AISubscriptionLoginResult {
+    const provider = String(params.provider ?? '').trim() as AISubscriptionProvider;
+    const preset = AI_SUBSCRIPTION_PRESETS.find((p) => p.provider === provider);
+    if (!preset) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        `Unknown subscription provider '${provider}'.`,
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+
+    if (params.selectAsWriter !== false) {
+      const mapping: Record<AISubscriptionProvider, DraftWriterChoice> = {
+        claude: 'claudeWhenAvailable',
+        codex: 'codexWhenAvailable',
+        gemini: 'geminiWhenAvailable',
+      };
+      this.preferences.draftWriter = mapping[provider];
+      this.emitAIConfigChanged();
+    }
+
+    if (provider === 'gemini') {
+      const oauth = this.handleAIConnectionsStartGoogleGeminiOAuth({
+        loginHint: params.loginHint,
+        enableConnection: params.enableConnection,
+      });
+      return {
+        started: true,
+        provider: 'gemini',
+        mode: 'googleOAuth',
+        oauth,
+        command: preset.signInCommand,
+        installCommand: preset.installCommand,
+        installed: true,
+      };
+    }
+
+    const argv = provider === 'claude' ? ['auth', 'login'] : ['login'];
+    return {
+      started: true,
+      provider,
+      mode: 'cliCommand',
+      status: 'connected',
+      command: preset.signInCommand,
+      installCommand: preset.installCommand,
+      installed: true,
+      executablePath: `${preset.cliName}.exe`,
+      argv,
+      scriptPath: null,
+    };
   }
 
   private handleAccountsOutlookDeviceStart(
@@ -2345,6 +4232,53 @@ export class DemoBridgeAdapter {
     }
     this.emitCalendarUpdated('invite');
     return { ok: true, answer, event: updatedEvent };
+  }
+
+  private handleCalendarSetsSave(params: Record<string, unknown>): {
+    saved: true;
+    set: CalendarSet;
+  } {
+    const name = String(params.name ?? '').trim();
+    const shownIds = Array.isArray(params.shownIds)
+      ? Array.from(new Set(params.shownIds.map((s) => String(s).trim()).filter(Boolean)))
+      : [];
+    if (!name || shownIds.length === 0) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        'Calendar set requires a name and at least one shown calendar ID.',
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    const reqId = typeof params.id === 'string' && params.id.trim() ? params.id.trim() : null;
+    const existingIdx = this.calendarSets.findIndex(
+      (s) => (reqId && s.id === reqId) || s.name.toLowerCase() === name.toLowerCase()
+    );
+    const set: CalendarSet = {
+      id: existingIdx >= 0 ? this.calendarSets[existingIdx].id : reqId ?? `calset-${++this.idCounter}`,
+      name,
+      shownIds,
+    };
+    if (existingIdx >= 0) {
+      this.calendarSets[existingIdx] = set;
+    } else {
+      this.calendarSets.push(set);
+    }
+    return { saved: true, set: deepClone(set) };
+  }
+
+  private handleCalendarSetsDelete(params: Record<string, unknown>): {
+    deleted: true;
+    id: string;
+  } {
+    const id = String(params.id ?? '').trim();
+    const idx = this.calendarSets.findIndex((s) => s.id === id);
+    if (idx === -1) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Calendar set '${id}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    this.calendarSets.splice(idx, 1);
+    return { deleted: true, id };
   }
 
   // MARK: - Tasks & Projects Helpers & Handlers
@@ -2981,6 +4915,31 @@ export class DemoBridgeAdapter {
     return { project: detail.project, detail };
   }
 
+  private handleProjectsDissolve(params: Record<string, unknown>): {
+    ok: true;
+    projectId: number;
+    changeId: string | null;
+  } {
+    const projectId = Number(params.projectId ?? params.id);
+    const rec = this.projects.get(projectId);
+    if (!rec) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Project #${projectId} not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    for (const task of this.tasks.values()) {
+      if (task.projectId === projectId) {
+        task.projectId = null;
+        task.isIdea = false;
+      }
+    }
+    this.projects.delete(projectId);
+    this.treeDirections.delete(projectId);
+    const changeId = `dissolve-${++this.changeCounter}`;
+    this.emitTasksUpdated('projectChange');
+    return { ok: true, projectId, changeId };
+  }
+
   private handleProjectsAddStep(params: Record<string, unknown>): {
     step: ProjectStep;
     changeId: string;
@@ -3177,19 +5136,102 @@ export class DemoBridgeAdapter {
     return { ok: true, stepId, dueDate: rec.dueDate, dueTime: rec.dueTime };
   }
 
-  // MARK: - Settings & Profile Handlers
+  // MARK: - Settings, Profile & FTUE Handlers
+
+  private buildFTUEState(): FTUEState {
+    const step = FTUE_STEP_DESCRIPTORS[this.ftueCurrentStep] ?? FTUE_STEP_DESCRIPTORS[0];
+    return {
+      completed: this.ftueCompleted,
+      currentStep: step.index,
+      currentStepId: step.id,
+      progressFraction: (step.index + 1) / FTUE_STEP_DESCRIPTORS.length,
+      visitedSteps: [...this.ftueVisitedSteps],
+      skippedSteps: [...this.ftueSkippedSteps],
+      completedAt: this.ftueCompletedAt,
+      steps: deepClone([...FTUE_STEP_DESCRIPTORS]),
+    };
+  }
+
+  private applyFTUEPatch(patch: Record<string, unknown>): FTUEState {
+    const rawStep = patch.currentStep ?? patch.step;
+    if (rawStep !== undefined) {
+      let resolved: FTUEStepDescriptor | undefined;
+      if (typeof rawStep === 'number' && Number.isInteger(rawStep)) {
+        resolved = FTUE_STEP_DESCRIPTORS[Math.max(0, Math.min(6, rawStep))];
+      } else if (typeof rawStep === 'string') {
+        resolved = FTUE_STEP_DESCRIPTORS.find((s) => s.id === rawStep.trim().toLowerCase());
+      }
+      if (!resolved) {
+        throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, `Invalid FTUE step '${String(rawStep)}'.`, {
+          errorType: 'INVALID_PARAMS',
+        });
+      }
+      this.ftueCurrentStep = resolved.index;
+      if (!this.ftueVisitedSteps.includes(resolved.index)) {
+        this.ftueVisitedSteps = [...this.ftueVisitedSteps, resolved.index].sort((a, b) => a - b);
+      }
+      this.preferences.ftueStep = resolved.index;
+    }
+    if (Array.isArray(patch.visitedSteps)) {
+      const valid = patch.visitedSteps
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n >= 0 && n < FTUE_STEP_DESCRIPTORS.length);
+      this.ftueVisitedSteps = Array.from(new Set([...valid, this.ftueCurrentStep])).sort((a, b) => a - b);
+    }
+    if (Array.isArray(patch.skippedSteps)) {
+      const valid = patch.skippedSteps
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n >= 0 && n < FTUE_STEP_DESCRIPTORS.length);
+      this.ftueSkippedSteps = Array.from(new Set(valid)).sort((a, b) => a - b);
+    }
+    if (typeof patch.completed === 'boolean') {
+      this.ftueCompleted = patch.completed;
+      this.preferences.ftueCompleted = patch.completed;
+      this.ftueCompletedAt = patch.completed ? this.ftueCompletedAt ?? new Date().toISOString() : null;
+    }
+    return this.buildFTUEState();
+  }
+
+  private handleFTUEUpdate(params: Record<string, unknown>): FTUEState {
+    return this.applyFTUEPatch(params);
+  }
+
+  private handleFTUEComplete(): FTUEState {
+    this.ftueCompleted = true;
+    this.ftueCurrentStep = 6;
+    this.ftueVisitedSteps = [0, 1, 2, 3, 4, 5, 6];
+    this.ftueCompletedAt = new Date().toISOString();
+    this.preferences.ftueCompleted = true;
+    this.preferences.ftueStep = 6;
+    return this.buildFTUEState();
+  }
+
+  private handleFTUEReset(): FTUEState {
+    this.ftueCompleted = false;
+    this.ftueCurrentStep = 0;
+    this.ftueVisitedSteps = [0];
+    this.ftueSkippedSteps = [];
+    this.ftueCompletedAt = null;
+    this.preferences.ftueCompleted = false;
+    this.preferences.ftueStep = 0;
+    return this.buildFTUEState();
+  }
 
   private buildSettingsBundle(): SettingsBundle {
     const treeDirs: Record<string, FlowAxis> = {};
     for (const [k, v] of this.treeDirections.entries()) treeDirs[String(k)] = v;
     return {
-      preferences: { ...this.preferences },
+      preferences: {
+        ...this.preferences,
+        customAutoSortLabels: [...this.preferences.customAutoSortLabels],
+      },
       appearance: deepClone(this.appearance),
       ui: {
         ...this.uiSettings,
         calendarHidden: [...this.uiSettings.calendarHidden],
         treeDirections: treeDirs,
       },
+      ftue: this.buildFTUEState(),
     };
   }
 
@@ -3197,6 +5239,7 @@ export class DemoBridgeAdapter {
     preferences: Partial<Preferences>;
     appearance: AppearanceSettings;
     ui: UiPersistenceSettings;
+    ftue: FTUEState;
   } {
     const full = this.buildSettingsBundle();
     const tab = typeof params.tab === 'string' && params.tab ? (params.tab as SettingsTab) : null;
@@ -3209,17 +5252,79 @@ export class DemoBridgeAdapter {
         preferences: filtered,
         appearance: full.appearance,
         ui: full.ui,
+        ftue: full.ftue!,
       };
     }
-    return full;
+    return { ...full, ftue: full.ftue! };
   }
 
   private handleSettingsUpdate(params: Record<string, unknown>): SettingsBundle {
+    // Atomic validation: reject unknown preference keys before mutating anything
     if (params.preferences && typeof params.preferences === 'object') {
+      for (const key of Object.keys(params.preferences as Record<string, unknown>)) {
+        if (!VALID_PREFERENCE_KEYS.has(key)) {
+          throw new BridgeRpcError(
+            RPC_ERROR_CODE.INVALID_PARAMS,
+            `Unknown preference key '${key}'.`,
+            { errorType: 'INVALID_PARAMS' }
+          );
+        }
+      }
+    }
+
+    let aiRoutingTouched = false;
+    let mailGroupingTouched = false;
+
+    if (params.preferences && typeof params.preferences === 'object') {
+      const prefPatch = params.preferences as Partial<Preferences>;
       this.preferences = {
         ...this.preferences,
-        ...(params.preferences as Partial<Preferences>),
+        ...prefPatch,
+        ...(Array.isArray(prefPatch.customAutoSortLabels)
+          ? {
+              customAutoSortLabels: prefPatch.customAutoSortLabels
+                .map((s) => String(s).trim().slice(0, 64))
+                .filter(Boolean)
+                .slice(0, 32),
+            }
+          : {}),
       };
+      if (typeof prefPatch.ftueCompleted === 'boolean') {
+        this.ftueCompleted = prefPatch.ftueCompleted;
+        this.ftueCompletedAt = prefPatch.ftueCompleted
+          ? this.ftueCompletedAt ?? new Date().toISOString()
+          : null;
+      }
+      if (typeof prefPatch.ftueStep === 'number' && Number.isInteger(prefPatch.ftueStep)) {
+        this.ftueCurrentStep = Math.max(0, Math.min(6, prefPatch.ftueStep));
+      }
+      if (typeof prefPatch.aiScannerRole === 'string') {
+        this.aiScannerTarget =
+          prefPatch.aiScannerRole === 'automatic'
+            ? { kind: 'automatic', connectionId: null }
+            : { kind: 'connection', connectionId: prefPatch.aiScannerRole };
+        aiRoutingTouched = true;
+      }
+      if (typeof prefPatch.aiWriterRole === 'string') {
+        this.aiWriterTarget =
+          prefPatch.aiWriterRole === 'automatic'
+            ? { kind: 'automatic', connectionId: null }
+            : { kind: 'connection', connectionId: prefPatch.aiWriterRole };
+        aiRoutingTouched = true;
+      }
+      if (
+        prefPatch.draftWriter !== undefined ||
+        prefPatch.includeCrossThreadContext !== undefined ||
+        prefPatch.sentMailVoiceMatching !== undefined ||
+        prefPatch.voiceSampleCount !== undefined ||
+        prefPatch.smartAutoSort !== undefined ||
+        prefPatch.promoAutoFold !== undefined
+      ) {
+        aiRoutingTouched = true;
+      }
+      if (prefPatch.smartAutoSort !== undefined || prefPatch.promoAutoFold !== undefined) {
+        mailGroupingTouched = true;
+      }
     }
     if (params.appearance && typeof params.appearance === 'object') {
       this.appearance = {
@@ -3245,12 +5350,22 @@ export class DemoBridgeAdapter {
         }
       }
     }
+    if (params.ftue && typeof params.ftue === 'object') {
+      this.applyFTUEPatch(params.ftue as Record<string, unknown>);
+    }
+
     const bundle = this.buildSettingsBundle();
     this.emit('settings.updated', {
       seq: this.nextSeq(),
       timestamp: new Date().toISOString(),
       bundle,
     });
+    if (aiRoutingTouched) {
+      this.emitAIConfigChanged();
+    }
+    if (mailGroupingTouched) {
+      this.emitMailUpdated('settings');
+    }
     this.broadcastSync({
       originId: this.originId,
       domain: 'settings',
@@ -3270,7 +5385,15 @@ export class DemoBridgeAdapter {
       });
     }
     for (const k of keys) {
-      (this.preferences as unknown as Record<string, unknown>)[k] = DEFAULT_PREFERENCES[k];
+      // Never reset ftueCompleted/ftueStep via resetTab (v14-bridge-rpc-contract.md §3.9)
+      if (k === 'ftueCompleted' || k === 'ftueStep') continue;
+      const def = DEFAULT_PREFERENCES[k];
+      (this.preferences as unknown as Record<string, unknown>)[k] = Array.isArray(def)
+        ? [...def]
+        : def;
+    }
+    if (tab === 'general') {
+      this.uiSettings.homeShown = true;
     }
     if (tab === 'appearance') {
       this.appearance = { theme: 'classic', accent: null, themeColours: {} };
@@ -3291,6 +5414,18 @@ export class DemoBridgeAdapter {
     return bundle;
   }
 
+  private handleProfileGet(): ProfileGetResult {
+    return {
+      profile: { ...this.voiceProfile },
+      isConfigured: this.voiceProfile.name.trim().length > 0,
+      suggested: null,
+      tonePreset: this.preferences.writingTonePreset,
+      sentMailVoiceMatching: this.preferences.sentMailVoiceMatching,
+      voiceSampleCount: this.preferences.voiceSampleCount,
+      voiceSamples: this.demoVoiceSamples(),
+    };
+  }
+
   private handleProfileSave(params: Record<string, unknown>): {
     saved: true;
     profile: VoiceProfile;
@@ -3301,15 +5436,96 @@ export class DemoBridgeAdapter {
         errorType: 'INVALID_PARAMS',
       });
     }
+    const clampTwoLines = (s: string) =>
+      s
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join('\n');
     this.voiceProfile = {
       name: p.name.trim(),
       fullName: (p.fullName ?? p.name).trim(),
-      casualSignOff: (p.casualSignOff ?? `Cheers,\n${p.name.trim()}`).trim(),
-      formalSignOff: (p.formalSignOff ?? `Kind Regards,\n${p.name.trim()}`).trim(),
+      casualSignOff: clampTwoLines(p.casualSignOff ?? `Cheers,\n${p.name.trim()}`),
+      formalSignOff: clampTwoLines(p.formalSignOff ?? `Kind Regards,\n${p.name.trim()}`),
       style: (p.style ?? this.voiceProfile.style).trim(),
       likeness: (p.likeness ?? '').trim(),
     };
     return { saved: true, profile: { ...this.voiceProfile } };
+  }
+
+  private seedAiAndScenario(now: Date): void {
+    const nowIso = now.toISOString();
+    for (const preset of AI_PRESET_CATALOG) {
+      if (preset.kind === 'lmStudio') continue;
+      const kind = preset.kind as AIProviderKind;
+      const enabled = kind === 'groq' || kind === 'gemini';
+      this.aiConnections.set(kind, {
+        id: kind,
+        kind,
+        name: preset.name,
+        tagline: preset.tagline,
+        costBadge: preset.costBadge,
+        privacyBadge: preset.privacyBadge,
+        symbolName: preset.symbolName,
+        supportsWriting: preset.supportsWriting,
+        requiresApiKey: preset.requiresApiKey,
+        isLocalLoopbackDefault: preset.isLocal,
+        baseUrl: preset.defaultBaseUrl,
+        defaultBaseUrl: preset.defaultBaseUrl,
+        scannerModel: preset.defaultScannerModel,
+        writerModel: preset.defaultWriterModel,
+        enabled,
+        hasApiKey: kind === 'groq',
+        suggestedModels: deepClone(preset.suggestedModels),
+      });
+    }
+
+    this.aiHealthStates.set('groq', {
+      state: 'healthy',
+      latencyMs: 138,
+      message: null,
+      updatedAt: nowIso,
+    });
+    this.aiHealthStates.set('gemini', {
+      state: 'healthy',
+      latencyMs: 210,
+      message: null,
+      updatedAt: nowIso,
+    });
+    this.aiHealthStates.set('claude', {
+      state: 'healthy',
+      latencyMs: 420,
+      message: null,
+      updatedAt: nowIso,
+    });
+
+    if (this.scenario === 'ftue') {
+      this.ftueCompleted = false;
+      this.ftueCurrentStep = 0;
+      this.ftueVisitedSteps = [0];
+      this.ftueSkippedSteps = [];
+      this.ftueCompletedAt = null;
+      this.preferences.ftueCompleted = false;
+      this.preferences.ftueStep = 0;
+    }
+
+    if (this.scenario === 'aiAlert') {
+      const detail = 'HTTP 401 Unauthorized — Groq API key expired or revoked.';
+      this.aiHealthStates.set('groq', {
+        state: 'broken',
+        latencyMs: null,
+        message: detail,
+        updatedAt: nowIso,
+      });
+      this.aiActiveAlert = {
+        providerName: 'Groq',
+        detail,
+        fellBackToOnDevice: true,
+        summary: 'Groq is unreachable — Woozy Mail fell back to on-device sorting.',
+        timestamp: nowIso,
+      };
+    }
   }
 
   // MARK: - Rich Realistic Demo Seed (Mirroring Sources/WoozyMailBridge/DemoData.swift)
@@ -3344,6 +5560,10 @@ export class DemoBridgeAdapter {
       colorIndex: 4,
     };
     this.accounts = [freelance, personal, northfield, fastmail];
+    this.accountAuthModes.set(freelance.id, 'oauth');
+    this.accountAuthModes.set(personal.id, 'oauth');
+    this.accountAuthModes.set(northfield.id, 'outlook');
+    this.accountAuthModes.set(fastmail.id, 'imap');
     this.signatures.set(freelance.id, 'Alex Chen\nDesign & Brand Studio');
     this.imapConfigs.set(fastmail.id, {
       imap: { host: 'imap.fastmail.example', port: 993, security: 'tls', username: fastmail.email },
@@ -3437,8 +5657,16 @@ export class DemoBridgeAdapter {
       brief: Omit<Brief, 'threadKey' | 'messageId' | 'generatedAt'>,
       canned: Record<string, string> = {}
     ): void => {
+      const labelMeta = brief.label ? LABEL_META[brief.label] : null;
       this.briefs.set(thread.key, {
         ...brief,
+        label: brief.label ?? null,
+        labelDisplayName: brief.labelDisplayName ?? labelMeta?.displayName ?? null,
+        labelSymbol: brief.labelSymbol ?? labelMeta?.symbolName ?? null,
+        importance: brief.importance ?? (brief.kind === 'needsYou' ? 'normal' : 'low'),
+        noiseConfidence: brief.noiseConfidence ?? (brief.kind === 'needsYou' ? 0.05 : 0.35),
+        needsReplyConfidence:
+          brief.needsReplyConfidence ?? (brief.kind === 'needsYou' ? 0.9 : 0.15),
         threadKey: thread.key,
         messageId: thread.messages[0].id,
         generatedAt: new Date(Date.parse(thread.lastDate) + 15_000).toISOString(),
@@ -3474,6 +5702,10 @@ export class DemoBridgeAdapter {
         directions: ['Send drafts tomorrow morning', 'Suggest Thursday 2pm call', 'Ask for product copy first'],
         task: { title: 'Send Nadia the December drafts', project: 'Juniper Skincare', priority: 'high' },
         event: null,
+        label: 'action',
+        importance: 'high',
+        noiseConfidence: 0.02,
+        needsReplyConfidence: 0.96,
       },
       {
         'Send drafts tomorrow morning':
@@ -3508,6 +5740,10 @@ export class DemoBridgeAdapter {
       directions: ['Approve proof for print', 'Request warmer sage tint'],
       task: { title: 'Approve Fernhill signage proof v2', project: 'Fernhill rebrand', priority: 'high' },
       event: null,
+      label: 'action',
+      importance: 'high',
+      noiseConfidence: 0.03,
+      needsReplyConfidence: 0.92,
     });
 
     // 3. Dr. Hannah Cho (Outlook Northfield, event suggestion + deadline)
@@ -3541,6 +5777,10 @@ export class DemoBridgeAdapter {
         quote: 'Thursday 2:00pm–2:45pm in Studio 2',
         source: null,
       },
+      label: 'meeting',
+      importance: 'high',
+      noiseConfidence: 0.04,
+      needsReplyConfidence: 0.91,
     });
 
     // 4. Kofi Boateng (Personal Gmail — calendar invite!)
@@ -3573,6 +5813,10 @@ export class DemoBridgeAdapter {
         quote: 'Thursday afternoon',
         source: null,
       },
+      label: 'meeting',
+      importance: 'normal',
+      noiseConfidence: 0.08,
+      needsReplyConfidence: 0.85,
     });
     const inviteStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3, 16, 0);
     const inviteEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3, 17, 30);
@@ -3621,6 +5865,10 @@ export class DemoBridgeAdapter {
       directions: ['Ignore', 'Check registrar directly'],
       task: { title: 'Verify domain auto-renew in registrar', project: null, priority: 'low' },
       event: null,
+      label: 'finance',
+      importance: 'normal',
+      noiseConfidence: 0.2,
+      needsReplyConfidence: 0.1,
     });
 
     // 6. FYI Personal thread from Jonah
@@ -3644,6 +5892,10 @@ export class DemoBridgeAdapter {
       directions: ['See you at 6:30!', 'Can we do 7am?'],
       task: { title: 'Wax surfboard before Saturday', project: null, priority: 'low' },
       event: null,
+      label: 'personal',
+      importance: 'normal',
+      noiseConfidence: 0.05,
+      needsReplyConfidence: 0.35,
     });
 
     // 7. Designed HTML Newsletter (Bulk folded, has 2 trackers + remote hero image)
@@ -3673,8 +5925,8 @@ export class DemoBridgeAdapter {
       <img src="https://u1234.ct.sendgrid.net/wf/open?upn=abc" style="display:none" />`,
     });
 
-    // 8. Bulk receipt
-    addThread({
+    // 8. Bulk receipt (shipping)
+    const servoReceipt = addThread({
       id: 'servo-receipt',
       account: personal,
       name: 'Core Electronics',
@@ -3684,6 +5936,48 @@ export class DemoBridgeAdapter {
       unread: false,
       bulk: true,
       body: ['Thanks for your order #CE-48219. Total paid: $114.60 AUD. Dispatched via Express Post.'],
+    });
+    addBrief(servoReceipt, {
+      kind: 'fyi',
+      ask: 'Order #CE-48219 dispatched via Express Post',
+      want: 'Core Electronics dispatched your 6x MG996R Servos ($114.60 AUD).',
+      deadline: null,
+      directions: [],
+      task: { title: 'Track servo delivery', project: 'Robot arm', priority: 'low' },
+      event: null,
+      label: 'shipping',
+      importance: 'low',
+      noiseConfidence: 0.65,
+      needsReplyConfidence: 0.02,
+    });
+
+    // 8b. Promo SaaS marketing thread (exercises v0.14.2 Promo Auto-Fold & promo+low guardrail)
+    const promoSaas = addThread({
+      id: 'promo-saas',
+      account: freelance,
+      name: 'CloudMetrics Pro',
+      email: 'offers@cloudmetrics.example',
+      subject: 'Flash Sale: 40% off annual seats — ends tonight!',
+      minutesAgo: 620,
+      unread: false,
+      bulk: false,
+      listUnsubscribe: '<https://cloudmetrics.example/unsubscribe?id=promo>',
+      body: [
+        'Upgrade your workspace today and lock in 40% off annual seats for the next 12 months.',
+      ],
+    });
+    addBrief(promoSaas, {
+      kind: 'needsYou', // Intentionally seeded as needsYou to verify promo+low guardrail clamps to fyi!
+      ask: 'Limited-time SaaS discount offer',
+      want: 'Promotional discount offer from CloudMetrics Pro.',
+      deadline: null,
+      directions: [],
+      task: { title: 'Review CloudMetrics offer', project: null, priority: 'low' },
+      event: null,
+      label: 'promo',
+      importance: 'low',
+      noiseConfidence: 0.95,
+      needsReplyConfidence: 0.03,
     });
 
     // 9. Snoozed thread

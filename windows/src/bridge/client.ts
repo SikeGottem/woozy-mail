@@ -3,12 +3,27 @@ import {
   BridgeRpcError,
   RPC_ERROR_CODE,
   type AccountsListResponse,
+  type AIConnectionDeleteResult,
+  type AIConnectionPresetsResult,
+  type AIConnectionSaveParams,
+  type AIConnectionSaveResult,
+  type AIConnectionsListResult,
+  type AIConnectionTestParams,
+  type AIConnectionTestResult,
+  type AIHealthDismissResult,
+  type AIHealthGetResult,
+  type AIRoutingPayload,
+  type AIRoutingSetParams,
+  type AISubscriptionLoginResult,
+  type AISubscriptionProvider,
+  type AISubscriptionsDetectResult,
   type AppearanceSettings,
   type BridgeEventMap,
   type BridgeEventName,
   type BridgeNotification,
   type BridgeStatusInfo,
   type CalendarEvent,
+  type CalendarSet,
   type CalendarSnapshot,
   type ComposeFile,
   type ComposeNewEmailDraft,
@@ -18,27 +33,44 @@ import {
   type FollowUp,
   type FreeTimesRange,
   type FreeTimesResult,
+  type FTUEState,
+  type FTUEUpdateParams,
+  type GeminiOAuthStartResult,
+  type GeminiOAuthStatusResult,
+  type GeminiSignOutResult,
+  type GmailImportOAuthClientResult,
+  type GmailListNativeResult,
+  type GmailOAuthStartResult,
+  type GmailOAuthStatusResult,
+  type GmailSignOutResult,
   type HomeSnapshot,
   type ImapEndpoint,
   type ImapTestResult,
   type InboxRow,
   type InviteAnswer,
   type MailAccount,
+  type MailBriefAllResult,
+  type MailBriefSingleResult,
+  type MailDraftParams,
+  type MailDraftResult,
   type MailSnapshot,
   type OutlookDevicePollResult,
   type OutlookDeviceStartResult,
   type ParkedDraft,
   type Preferences,
+  type ProfileGetResult,
   type Project,
   type ProjectDetail,
   type ProjectStatus,
   type ProjectStep,
   type ProjectsSnapshot,
+  type ReplySnippet,
   type RpcCallOptions,
   type SavedDrafts,
   type ScheduledSend,
   type SenderRule,
   type SeriesScope,
+  type ServiceStateResult,
   type SettingsBundle,
   type SettingsTab,
   type Snooze,
@@ -53,11 +85,16 @@ import {
   type ThreadDetailResponse,
   type TodoTask,
   type UiPersistenceSettings,
+  type UpdateCheckResult,
+  type UpdaterCheckOptions,
   type VoiceProfile,
   type WoozyPreloadApi,
+  type WritingRewriteParams,
+  type WritingRewriteResult,
+  type WritingTonesResult,
 } from '../types/models';
 import { normalizeFlowLayoutResult } from '../utils/flowLayout';
-import { DemoBridgeAdapter } from './demoFallback';
+import { DemoBridgeAdapter, type DemoScenarioName } from './demoFallback';
 
 export type BridgeConnectionMode = 'electron' | 'demo';
 export type BridgeClientConnectionState = 'connecting' | 'electron' | 'demo' | 'reconnecting';
@@ -79,6 +116,8 @@ export interface BridgeClientOptions {
   handshakeRetryDelaysMs?: readonly number[];
   /** Enable BroadcastChannel cross-window demo sync when running in DemoBridgeAdapter. */
   crossWindowDemoSync?: boolean;
+  /** Optional demo scenario when running in DemoBridgeAdapter (`standard` | `invites` | `signedOut` | `ftue` | `aiAlert`). */
+  demoScenario?: DemoScenarioName;
 }
 
 type EventHandler<K extends BridgeEventName> = (payload: BridgeEventMap[K]) => void;
@@ -88,15 +127,19 @@ type ConnectionListener = (snapshot: BridgeConnectionSnapshot) => void;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_HANDSHAKE_RETRY_DELAYS_MS = [150, 300, 500, 800, 1200] as const;
 
-const SECRET_SCRUB_RE = /(password|refresh_token|access_token|device_code)\s*[:=]\s*\S+/gi;
+const SECRET_SCRUB_RE =
+  /(password|passwd|refresh_token|access_token|device_code|client_secret|api_key|apiKey|x-api-key|x-goog-api-key)\s*[:=]\s*\S+/gi;
 const BEARER_SCRUB_RE = /(bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi;
+const API_KEY_PREFIX_SCRUB_RE =
+  /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,})\b/g;
 const ENCODED_RPC_ERROR_PREFIX = 'WOOZY_RPC_ERROR:';
 
-/** Scrubs sensitive tokens/passwords from any client-side error text (SECURITY.md). */
+/** Scrubs sensitive tokens/passwords/API keys from any client-side error text (SECURITY.md). */
 export function scrubErrorMessage(raw: string): string {
   return raw
     .replace(BEARER_SCRUB_RE, '$1<redacted>')
     .replace(SECRET_SCRUB_RE, '$1=<redacted>')
+    .replace(API_KEY_PREFIX_SCRUB_RE, '<redacted>')
     .slice(0, 400);
 }
 
@@ -268,6 +311,7 @@ export class BridgeClient {
   private readonly handshakeTimeoutMs: number;
   private readonly handshakeRetryDelaysMs: readonly number[];
   private readonly crossWindowDemoSync?: boolean;
+  private readonly demoScenario?: DemoScenarioName;
   private readonly preloadOverride?: WoozyPreloadApi | null;
   private activeMode: BridgeConnectionMode;
   private connState: BridgeClientConnectionState;
@@ -289,6 +333,7 @@ export class BridgeClient {
     this.handshakeRetryDelaysMs =
       options.handshakeRetryDelaysMs ?? DEFAULT_HANDSHAKE_RETRY_DELAYS_MS;
     this.crossWindowDemoSync = options.crossWindowDemoSync;
+    this.demoScenario = options.demoScenario;
 
     const preload = this.resolvePreload();
     if (this.preferredMode === 'demo' || (!preload && this.preferredMode === 'auto')) {
@@ -354,6 +399,7 @@ export class BridgeClient {
     if (!this.demoAdapter) {
       this.demoAdapter = new DemoBridgeAdapter(new Date(), {
         crossWindowSync: this.crossWindowDemoSync,
+        scenario: this.demoScenario,
       });
       this.unsubscribeDemo = this.demoAdapter.subscribe((n) => this.dispatchNotification(n));
     }
@@ -471,7 +517,7 @@ export class BridgeClient {
     const deadline = startedAt + this.handshakeTimeoutMs;
     const helloParams = {
       clientName: 'WoozyMailWindows',
-      clientVersion: '0.1.0',
+      clientVersion: '0.14.3',
       protocolVersion: '1.0',
     };
 
@@ -540,7 +586,7 @@ export class BridgeClient {
         this.emitConnectionChange();
         return this.ensureDemoAdapter().rpc<SystemHelloResult>('system.hello', {
           clientName: 'WoozyMailWindows',
-          clientVersion: '0.1.0',
+          clientVersion: '0.14.3',
           protocolVersion: '1.0',
         });
       }
@@ -571,7 +617,7 @@ export class BridgeClient {
         this.emitConnectionChange();
         return this.ensureDemoAdapter().rpc<SystemHelloResult>('system.hello', {
           clientName: 'WoozyMailWindows',
-          clientVersion: '0.1.0',
+          clientVersion: '0.14.3',
           protocolVersion: '1.0',
         });
       }
@@ -685,6 +731,10 @@ export class BridgeClient {
       this.rpc<SystemPingResult>('system.ping', nonce ? { nonce } : {}),
   };
 
+  readonly service = {
+    state: () => this.rpc<ServiceStateResult>('service.state'),
+  };
+
   readonly home = {
     snapshot: () => this.rpc<HomeSnapshot>('home.snapshot'),
   };
@@ -700,6 +750,15 @@ export class BridgeClient {
       threadKey: string,
       opts?: { loadRemoteImages?: boolean; blockTrackers?: boolean; readBriefIfMissing?: boolean }
     ) => this.rpc<ThreadDetailResponse>('mail.thread', { threadKey, ...opts }),
+    brief: ((params: { threadKey: string; force?: boolean } | { rebriefAll: true }) =>
+      this.rpc<MailBriefSingleResult | MailBriefAllResult>(
+        'mail.brief',
+        params as Record<string, unknown>
+      )) as {
+      (params: { threadKey: string; force?: boolean }): Promise<MailBriefSingleResult>;
+      (params: { rebriefAll: true }): Promise<MailBriefAllResult>;
+    },
+    rebriefInbox: () => this.rpc<{ ok: true; count: number }>('mail.rebriefInbox'),
     search: (
       query: string,
       opts?: { limit?: number; progressive?: boolean; searchId?: string }
@@ -730,11 +789,20 @@ export class BridgeClient {
         'mail.markHandled',
         { threadKey, handled }
       ),
-    draftReply: (threadKey: string, direction: string, facts?: string[]) =>
-      this.rpc<{ threadKey: string; draft: string; answering: string | null }>(
-        'mail.draftReply',
-        { threadKey, direction, ...(facts ? { facts } : {}) }
-      ),
+    draft: (params: MailDraftParams) =>
+      this.rpc<MailDraftResult>('mail.draft', params as unknown as Record<string, unknown>),
+    draftReply: (
+      threadKey: string,
+      direction: string,
+      facts?: string[],
+      opts?: Omit<MailDraftParams, 'threadKey' | 'direction' | 'facts'>
+    ) =>
+      this.rpc<MailDraftResult>('mail.draftReply', {
+        threadKey,
+        direction,
+        ...(facts ? { facts } : {}),
+        ...(opts ?? {}),
+      }),
     adjustDraft: (threadKey: string, draft: string, instruction: string) =>
       this.rpc<{ threadKey: string; draft: string }>('mail.adjustDraft', {
         threadKey,
@@ -887,6 +955,19 @@ export class BridgeClient {
       this.rpc<{ deleted: true }>('mail.drafts.delete', { kind: 'newEmail' }),
   };
 
+  readonly writing = {
+    rewrite: (params: WritingRewriteParams) =>
+      this.rpc<WritingRewriteResult>('writing.rewrite', params as unknown as Record<string, unknown>),
+    tones: () => this.rpc<WritingTonesResult>('writing.tones'),
+    snippets: {
+      list: () => this.rpc<{ snippets: ReplySnippet[] }>('writing.snippets.list'),
+      save: (params: { id?: string; name: string; shortcut?: string; body: string }) =>
+        this.rpc<{ saved: true; snippet: ReplySnippet }>('writing.snippets.save', params),
+      delete: (id: string) =>
+        this.rpc<{ deleted: true; id: string }>('writing.snippets.delete', { id }),
+    },
+  };
+
   readonly accounts = {
     list: () => this.rpc<AccountsListResponse>('accounts.list'),
     updateMeta: (params: {
@@ -898,6 +979,28 @@ export class BridgeClient {
     }) => this.rpc<{ ok: true; account: MailAccount }>('accounts.updateMeta', params),
     addGmail: (params: { email: string; label?: string; colorIndex?: number }) =>
       this.rpc<{ added: true; account: MailAccount }>('accounts.addGmail', params),
+    gmail: {
+      startOAuth: (params?: { loginHint?: string; label?: string; colorIndex?: number }) =>
+        this.rpc<GmailOAuthStartResult>('accounts.gmail.startOAuth', params ?? {}),
+      oauthStatus: (params?: { sessionId?: string; cancel?: boolean }) =>
+        this.rpc<GmailOAuthStatusResult>('accounts.gmail.oauthStatus', params ?? {}),
+      signOut: (params: { email?: string; accountId?: string }) =>
+        this.rpc<GmailSignOutResult>('accounts.gmail.signOut', params),
+      listNative: () => this.rpc<GmailListNativeResult>('accounts.gmail.listNative'),
+      signIn: (params?: {
+        mode?: 'oauth' | 'gog';
+        email?: string;
+        loginHint?: string;
+        label?: string;
+        colorIndex?: number;
+        wait?: boolean;
+      }) =>
+        this.rpc<
+          GmailOAuthStartResult | GmailOAuthStatusResult | { added: true; account: MailAccount }
+        >('accounts.gmail.signIn', params ?? {}),
+      importOAuthClient: (params: { path?: string; json?: string }) =>
+        this.rpc<GmailImportOAuthClientResult>('accounts.gmail.importOAuthClient', params),
+    },
     outlookDeviceStart: (params?: {
       clientId?: string;
       tenant?: string;
@@ -931,6 +1034,56 @@ export class BridgeClient {
       }>('accounts.remove', { accountId }),
   };
 
+  readonly ai = {
+    connections: {
+      list: () => this.rpc<AIConnectionsListResult>('ai.connections.list'),
+      presets: () => this.rpc<AIConnectionPresetsResult>('ai.connections.presets'),
+      save: (params: AIConnectionSaveParams) =>
+        this.rpc<AIConnectionSaveResult>(
+          'ai.connections.save',
+          params as unknown as Record<string, unknown>
+        ),
+      delete: (id: string, clearApiKey = true) =>
+        this.rpc<AIConnectionDeleteResult>('ai.connections.delete', { id, clearApiKey }),
+      test: (params: AIConnectionTestParams) =>
+        this.rpc<AIConnectionTestResult>(
+          'ai.connections.test',
+          params as unknown as Record<string, unknown>
+        ),
+      startGoogleGeminiOAuth: (params?: { loginHint?: string; enableConnection?: boolean }) =>
+        this.rpc<GeminiOAuthStartResult>(
+          'ai.connections.startGoogleGeminiOAuth',
+          params ?? {}
+        ),
+      googleGeminiOAuthStatus: (params?: { sessionId?: string; cancel?: boolean }) =>
+        this.rpc<GeminiOAuthStatusResult>(
+          'ai.connections.googleGeminiOAuthStatus',
+          params ?? {}
+        ),
+      signOutGoogleGemini: () =>
+        this.rpc<GeminiSignOutResult>('ai.connections.signOutGoogleGemini'),
+    },
+    routing: {
+      get: () => this.rpc<AIRoutingPayload>('ai.routing.get'),
+      set: (params: AIRoutingSetParams) =>
+        this.rpc<AIRoutingPayload>('ai.routing.set', params as unknown as Record<string, unknown>),
+    },
+    health: {
+      get: () => this.rpc<AIHealthGetResult>('ai.health.get'),
+      dismiss: (id?: string) =>
+        this.rpc<AIHealthDismissResult>('ai.health.dismiss', id ? { id } : {}),
+    },
+    subscriptions: {
+      detect: () => this.rpc<AISubscriptionsDetectResult>('ai.subscriptions.detect'),
+      login: (params: {
+        provider: AISubscriptionProvider;
+        selectAsWriter?: boolean;
+        loginHint?: string;
+        enableConnection?: boolean;
+      }) => this.rpc<AISubscriptionLoginResult>('ai.subscriptions.login', params),
+    },
+  };
+
   readonly calendar = {
     snapshot: (params?: { from?: string; to?: string; includeHidden?: boolean }) =>
       this.rpc<CalendarSnapshot>('calendar.snapshot', params ?? {}),
@@ -941,6 +1094,9 @@ export class BridgeClient {
         loadedTo: string;
         eventCount: number;
         error: string | null;
+        events?: CalendarEvent[];
+        from?: string;
+        to?: string;
       }>('calendar.refresh', params ?? {}),
     createEvent: (calendarId: string, accountEmail: string, draft: EventDraft) =>
       this.rpc<{ event: CalendarEvent }>('calendar.createEvent', {
@@ -980,6 +1136,13 @@ export class BridgeClient {
         'calendar.respondInvite',
         wire
       );
+    },
+    sets: {
+      list: () => this.rpc<{ sets: CalendarSet[] }>('calendar.sets.list'),
+      save: (params: { id?: string; name: string; shownIds: string[] }) =>
+        this.rpc<{ saved: true; set: CalendarSet }>('calendar.sets.save', params),
+      delete: (id: string) =>
+        this.rpc<{ deleted: true; id: string }>('calendar.sets.delete', { id }),
     },
   };
 
@@ -1121,7 +1284,11 @@ export class BridgeClient {
       color?: string | null;
       goal?: string | null;
       status?: ProjectStatus;
-    }) => this.rpc<{ project: Project; detail?: ProjectDetail }>('projects.update', params),
+    }) => this.rpc<{ ok?: true; project: Project; detail?: ProjectDetail; changeId?: string | null }>('projects.update', params),
+    dissolve: (projectId: number) =>
+      this.rpc<{ ok: true; projectId: number; changeId: string | null }>('projects.dissolve', {
+        projectId,
+      }),
     addStep: (params: {
       projectId: number | null;
       title: string;
@@ -1138,13 +1305,45 @@ export class BridgeClient {
       addAfter?: number[];
       removeAfter?: number[];
     }) => this.rpc<{ step: ProjectStep }>('projects.updateStep', params),
-    moveStep: (projectId: number, stepId: number, afterStepId: number | null) =>
-      this.rpc<{
+    moveStep: ((
+      projectIdOrParams:
+        | number
+        | { projectId: number; stepId: number; afterStepId: number | null },
+      stepId?: number,
+      afterStepId?: number | null
+    ) => {
+      const wire =
+        typeof projectIdOrParams === 'object'
+          ? projectIdOrParams
+          : { projectId: projectIdOrParams, stepId: stepId!, afterStepId: afterStepId ?? null };
+      return this.rpc<{
         moved: true;
         addedLinks: Array<{ fromStepId: number; toStepId: number }>;
         removedLinks: Array<{ fromStepId: number; toStepId: number }>;
         detail: ProjectDetail;
-      }>('projects.moveStep', { projectId, stepId, afterStepId }),
+      }>('projects.moveStep', wire);
+    }) as {
+      (
+        projectId: number,
+        stepId: number,
+        afterStepId: number | null
+      ): Promise<{
+        moved: true;
+        addedLinks: Array<{ fromStepId: number; toStepId: number }>;
+        removedLinks: Array<{ fromStepId: number; toStepId: number }>;
+        detail: ProjectDetail;
+      }>;
+      (params: {
+        projectId: number;
+        stepId: number;
+        afterStepId: number | null;
+      }): Promise<{
+        moved: true;
+        addedLinks: Array<{ fromStepId: number; toStepId: number }>;
+        removedLinks: Array<{ fromStepId: number; toStepId: number }>;
+        detail: ProjectDetail;
+      }>;
+    },
     setStepLabel: (stepId: number, label: string | null, projectId?: number) =>
       this.rpc<{ stepIds: number[]; label: string | null }>('projects.setStepLabel', {
         stepId,
@@ -1155,12 +1354,19 @@ export class BridgeClient {
       stepId: number;
       dueDate?: string | null;
       text?: string | null;
+      dueText?: string | null;
       clearTime?: boolean;
-    }) =>
-      this.rpc<{ ok: true; stepId: number; dueDate: string | null; dueTime: string | null }>(
+    }) => {
+      const { dueText, ...rest } = params;
+      const wire: Record<string, unknown> = { ...rest };
+      if (wire.text === undefined && dueText !== undefined) {
+        wire.text = dueText;
+      }
+      return this.rpc<{ ok: true; stepId: number; dueDate: string | null; dueTime: string | null }>(
         'projects.setStepDue',
-        params
-      ),
+        wire
+      );
+    },
   };
 
   readonly settings = {
@@ -1184,18 +1390,103 @@ export class BridgeClient {
       preferences?: Partial<Preferences>;
       appearance?: Partial<AppearanceSettings>;
       ui?: Partial<UiPersistenceSettings>;
+      ftue?: FTUEUpdateParams;
     }) => this.rpc<SettingsBundle>('settings.update', params),
     resetTab: (tab: SettingsTab) =>
       this.rpc<SettingsBundle>('settings.resetTab', { tab }),
   };
 
   readonly profile = {
-    get: () =>
-      this.rpc<{ profile: VoiceProfile; isConfigured: boolean; suggested: VoiceProfile | null }>(
-        'profile.get'
-      ),
+    get: () => this.rpc<ProfileGetResult>('profile.get'),
     save: (profile: VoiceProfile) =>
       this.rpc<{ saved: true; profile: VoiceProfile }>('profile.save', { profile }),
+  };
+
+  readonly ftue = {
+    get: () => this.rpc<FTUEState>('ftue.get'),
+    update: (params: FTUEUpdateParams) =>
+      this.rpc<FTUEState>('ftue.update', params as unknown as Record<string, unknown>),
+    complete: () => this.rpc<FTUEState>('ftue.complete'),
+    reset: () => this.rpc<FTUEState>('ftue.reset'),
+  };
+
+  private resolveUpdaterPreload(): WoozyPreloadApi | null {
+    const base = this.resolvePreload();
+    if (base) return base;
+    if (typeof window !== 'undefined' && window.woozy) {
+      return window.woozy;
+    }
+    return null;
+  }
+
+  readonly updates = {
+    check: async (options?: UpdaterCheckOptions): Promise<UpdateCheckResult> => {
+      const preload = this.resolveUpdaterPreload();
+      if (preload?.updater?.check) {
+        return preload.updater.check(options);
+      }
+      if (
+        preload?.platform &&
+        typeof preload.platform !== 'string' &&
+        typeof preload.platform.checkForUpdates === 'function'
+      ) {
+        return preload.platform.checkForUpdates(options);
+      }
+      return {
+        status: 'disabled',
+        currentVersion: '0.14.3',
+        channel: options?.channel ?? 'stable',
+        available: false,
+        latestVersion: null,
+        release: null,
+        checkedAt: new Date().toISOString(),
+        autoCheckEnabled: false,
+      };
+    },
+    openDownload: async (url?: string): Promise<{ ok: boolean; error?: string }> => {
+      const preload = this.resolveUpdaterPreload();
+      if (preload?.updater?.openDownload) {
+        return preload.updater.openDownload(url);
+      }
+      if (
+        preload?.platform &&
+        typeof preload.platform !== 'string' &&
+        typeof preload.platform.openUpdateDownload === 'function'
+      ) {
+        return preload.platform.openUpdateDownload(url);
+      }
+      return { ok: false, error: 'Updater is only available in the desktop app.' };
+    },
+    getState: async (): Promise<UpdateCheckResult> => {
+      const preload = this.resolveUpdaterPreload();
+      if (preload?.updater?.getState) {
+        return preload.updater.getState();
+      }
+      return {
+        status: 'disabled',
+        currentVersion: '0.14.3',
+        channel: 'stable',
+        available: false,
+        latestVersion: null,
+        release: null,
+        checkedAt: null,
+        autoCheckEnabled: false,
+      };
+    },
+    setAutoCheck: async (enabled: boolean): Promise<{ enabled: boolean }> => {
+      const preload = this.resolveUpdaterPreload();
+      if (preload?.updater?.setAutoCheck) {
+        return preload.updater.setAutoCheck(enabled);
+      }
+      return { enabled: Boolean(enabled) };
+    },
+    onStatusChange: (listener: (state: UpdateCheckResult) => void): (() => void) => {
+      const preload = this.resolveUpdaterPreload();
+      if (preload?.updater?.onStatusChange) {
+        return preload.updater.onStatusChange(listener);
+      }
+      return () => {};
+    },
   };
 }
 

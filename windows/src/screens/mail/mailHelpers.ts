@@ -1,4 +1,4 @@
-// Pure formatting, date/deadline/snooze, calendar conflict, URL safety, and inbox grouping helpers for the Mail screen.
+// Pure formatting, fresh-brief guard, Smart Auto-Sort labels & Promo Auto-Fold grouping, Cross-Thread matching, date/deadline/snooze, calendar conflict, unsubscribe, and URL safety helpers for the Mail screen.
 import type { WoozyPlatformAPI } from '../../../electron/ipcTypes';
 import type {
   BriefDeadline,
@@ -21,6 +21,12 @@ import {
   parseIsoDate,
   startOfLocalDay,
 } from '../../utils/dateParser';
+import type {
+  BriefImportance,
+  BriefLabel,
+  V14Brief,
+  V14InboxRow,
+} from '../compose/v14WritingBridge';
 
 const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const WEEKDAY_LONG = [
@@ -143,6 +149,152 @@ export function formatCheckedTooltip(
   return `Checked at ${formatTimeOfDay(new Date(syncedMs), is24Hour)}`;
 }
 
+/** List footer freshness line matching `Words.lastChecked` in Labels.swift:435-444 (amber >15 min stale). */
+export function formatLastCheckedFooter(
+  lastMailSync: string | null,
+  now: Date = new Date(),
+  is24Hour = false
+): { readonly text: string; readonly isStale: boolean } | null {
+  if (!lastMailSync) return null;
+  const syncedMs = Date.parse(lastMailSync);
+  if (!Number.isFinite(syncedMs)) return null;
+  const minutes = Math.max(0, Math.floor((now.getTime() - syncedMs) / 60_000));
+  const isStale = minutes > 15;
+  if (minutes === 0) return { text: 'Last checked just now', isStale };
+  if (minutes < 60) return { text: `Last checked ${minutes} min ago`, isStale };
+  if (minutes < 24 * 60) return { text: `Last checked ${Math.floor(minutes / 60)} h ago`, isStale };
+  return {
+    text: `Last checked ${formatFullTime(lastMailSync, now, is24Hour)}`,
+    isStale,
+  };
+}
+
+// MARK: - Fresh Brief, Smart Auto-Sort Labels & Promo Auto-Fold (v0.14.2)
+
+export interface SmartLabelMeta {
+  readonly id: BriefLabel;
+  readonly displayName: string;
+  readonly symbolName: string;
+}
+
+export const SMART_LABEL_CATALOG: Readonly<Record<BriefLabel, SmartLabelMeta>> = {
+  action: { id: 'action', displayName: 'Action', symbolName: 'bolt.fill' },
+  finance: { id: 'finance', displayName: 'Finance', symbolName: 'creditcard' },
+  meeting: { id: 'meeting', displayName: 'Meeting', symbolName: 'calendar' },
+  travel: { id: 'travel', displayName: 'Travel', symbolName: 'airplane' },
+  shipping: { id: 'shipping', displayName: 'Delivery', symbolName: 'shippingbox' },
+  updates: { id: 'updates', displayName: 'Update', symbolName: 'bell' },
+  personal: { id: 'personal', displayName: 'Personal', symbolName: 'person' },
+  promo: { id: 'promo', displayName: 'Promo', symbolName: 'tag' },
+};
+
+/** Returns the thread's newest incoming message (not sent by me), or null. */
+export function getLastIncomingMessage(row: InboxRow) {
+  const msgs = row.thread.messages;
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (!msgs[i].isFromMe) return msgs[i];
+  }
+  return null;
+}
+
+/**
+ * CONTRACT.md fresh-brief guard (`Labels.swift:278-282`):
+ * Returns `row.brief` ONLY while `brief.messageId` still matches the thread's newest incoming message.
+ * A stale brief is never shown as current.
+ */
+export function getFreshBrief(row: InboxRow): V14Brief | null {
+  const brief = row.brief as V14Brief | null;
+  if (!brief) return null;
+  const lastIncoming = getLastIncomingMessage(row);
+  if (lastIncoming && brief.messageId && brief.messageId !== lastIncoming.id) {
+    return null;
+  }
+  return brief;
+}
+
+/** True when a brief exists on the row but belongs to an older incoming message. */
+export function isBriefStale(row: InboxRow): boolean {
+  return row.brief !== null && getFreshBrief(row) === null;
+}
+
+/** Resolves a row's Smart Auto-Sort semantic label metadata (from fresh brief or wire smartLabel). */
+export function getSmartLabelMeta(row: InboxRow): SmartLabelMeta | null {
+  const v14Row = row as V14InboxRow;
+  const brief = getFreshBrief(row);
+  const labelId = (brief?.label ?? v14Row.smartLabel ?? null) as BriefLabel | null;
+  if (!labelId) return null;
+  const catalogEntry = SMART_LABEL_CATALOG[labelId];
+  if (!catalogEntry) return null;
+  return {
+    id: labelId,
+    displayName: brief?.labelDisplayName || catalogEntry.displayName,
+    symbolName: brief?.labelSymbol || catalogEntry.symbolName,
+  };
+}
+
+/** Resolves a row's AI importance level (`'high' | 'normal' | 'low' | null`). */
+export function getRowImportance(row: InboxRow): BriefImportance | null {
+  const v14Row = row as V14InboxRow;
+  const brief = getFreshBrief(row);
+  return brief?.importance ?? v14Row.importance ?? null;
+}
+
+/**
+ * Promo Auto-Fold guardrail (`Labels.swift:314-354` & `BridgeWire.classifyRow`):
+ * Promotional noise (`label === 'promo' && importance === 'low'`, or `noiseConfidence >= 0.80`) is
+ * cleanly folded out of Needs you into Everything else — EXCEPT starred rows and `senderRule === 'show'`,
+ * which are NEVER auto-folded.
+ */
+export function isPromoAutoFoldedRow(row: InboxRow, promoAutoFold = true): boolean {
+  if (!promoAutoFold) return false;
+  if (row.thread.isStarred || row.senderRule === 'show') return false;
+  const v14Row = row as V14InboxRow;
+  if (v14Row.promoAutoFolded) return true;
+  const brief = getFreshBrief(row);
+  if (!brief) return false;
+  if (brief.label === 'promo' && brief.importance === 'low') return true;
+  if (typeof brief.noiseConfidence === 'number' && brief.noiseConfidence >= 0.8) {
+    return true;
+  }
+  if (brief.kind === 'fyi' && brief.label === 'promo' && brief.noiseConfidence == null) {
+    return true;
+  }
+  return false;
+}
+
+/** True when a row needs the user's attention (`Labels.swift:310-312` with freshBrief & promoAutoFold). */
+export function isRowNeedsYou(
+  row: InboxRow,
+  opts: { promoAutoFold?: boolean } = {}
+): boolean {
+  const promoAutoFold = opts.promoAutoFold ?? true;
+  if (row.thread.isBulk && !row.thread.isStarred) return false;
+  if (isPromoAutoFoldedRow(row, promoAutoFold)) return false;
+  if (row.isHandled) return false;
+  const brief = getFreshBrief(row);
+  return brief?.kind === 'needsYou';
+}
+
+/** Finds up to `limit` other threads from the same primary sender for the Cross-Thread Context strip. */
+export function findCrossThreadRelated(
+  row: InboxRow,
+  allRows: readonly InboxRow[],
+  limit = 4
+): InboxRow[] {
+  const primaryEmail = rowPrimaryAddress(row).email.trim().toLowerCase();
+  if (!primaryEmail) return [];
+  const related: InboxRow[] = [];
+  for (const candidate of allRows) {
+    if (candidate.id === row.id) continue;
+    const candEmail = rowPrimaryAddress(candidate).email.trim().toLowerCase();
+    if (candEmail === primaryEmail) {
+      related.push(candidate);
+      if (related.length >= limit) break;
+    }
+  }
+  return related.sort((a, b) => Date.parse(b.thread.lastDate) - Date.parse(a.thread.lastDate));
+}
+
 // MARK: - Deadlines (CONTRACT.md: dates only when quoted in email)
 
 export interface DeadlineInfo {
@@ -243,11 +395,12 @@ export function formatSnoozeUntil(
 
 export function computeSnoozePresets(
   now: Date = new Date(),
-  prefs?: Pick<Preferences, 'snoozeLaterHours' | 'snoozeMorningHour' | 'clock'>
+  prefs?: Pick<Preferences, 'snoozeLaterHours' | 'snoozeMorningHour' | 'snoozeWeekendHour' | 'clock'>
 ): TimePreset[] {
   const is24 = is24HourClock(prefs);
   const laterHours = prefs?.snoozeLaterHours ?? 3;
   const morningHour = prefs?.snoozeMorningHour ?? 8;
+  const weekendHour = prefs?.snoozeWeekendHour ?? 9;
 
   const later = new Date(now.getTime() + laterHours * 3_600_000);
   later.setMinutes(Math.ceil(later.getMinutes() / 15) * 15, 0, 0);
@@ -255,13 +408,18 @@ export function computeSnoozePresets(
   const tomorrow = addLocalDays(startOfLocalDay(now), 1);
   tomorrow.setHours(morningHour, 0, 0, 0);
 
-  // Next Monday at morningHour
+  // This weekend (upcoming Saturday at snoozeWeekendHour; if already Sat/Sun, next Saturday)
   const dayOfWeek = now.getDay(); // 0=Sun..6=Sat
+  const daysToSaturday = dayOfWeek === 6 ? 7 : (6 - dayOfWeek + 7) % 7 || 7;
+  const thisWeekend = addLocalDays(startOfLocalDay(now), daysToSaturday);
+  thisWeekend.setHours(weekendHour, 0, 0, 0);
+
+  // Next Monday at morningHour
   const daysToMonday = dayOfWeek === 0 ? 1 : 8 - dayOfWeek;
   const nextWeek = addLocalDays(startOfLocalDay(now), daysToMonday);
   nextWeek.setHours(morningHour, 0, 0, 0);
 
-  return [
+  const presets: TimePreset[] = [
     {
       id: 'later-today',
       label: 'Later today',
@@ -274,13 +432,26 @@ export function computeSnoozePresets(
       hint: formatSnoozeUntil(tomorrow.toISOString(), now, is24),
       iso: tomorrow.toISOString(),
     },
-    {
-      id: 'next-week',
-      label: 'Next week',
-      hint: formatSnoozeUntil(nextWeek.toISOString(), now, is24),
-      iso: nextWeek.toISOString(),
-    },
   ];
+
+  // Include "This weekend" whenever it isn't the same day as tomorrow morning
+  if (formatIsoDate(thisWeekend) !== formatIsoDate(tomorrow)) {
+    presets.push({
+      id: 'this-weekend',
+      label: 'This weekend',
+      hint: formatSnoozeUntil(thisWeekend.toISOString(), now, is24),
+      iso: thisWeekend.toISOString(),
+    });
+  }
+
+  presets.push({
+    id: 'next-week',
+    label: 'Next week',
+    hint: formatSnoozeUntil(nextWeek.toISOString(), now, is24),
+    iso: nextWeek.toISOString(),
+  });
+
+  return presets;
 }
 
 export function computeFollowUpPresets(now: Date = new Date()): TimePreset[] {
@@ -466,23 +637,61 @@ function isPrivateOrLocalHost(hostname: string): boolean {
   return false;
 }
 
-/** Extracts a strictly validated public `https://` URL from RFC 2369 `List-Unsubscribe` header. */
-export function extractSafeUnsubscribeUrl(header: string | null | undefined): string | null {
-  if (!header) return null;
-  const matches = header.match(/<([^>]+)>/g);
+export interface UnsubscribeInfo {
+  readonly httpsUrl: string | null;
+  readonly mailto: { readonly address: string; readonly subject: string; readonly body: string } | null;
+  readonly supportsOneClick: boolean;
+}
+
+/** Parses RFC 2369 `List-Unsubscribe` (`https://` and `mailto:`) and RFC 8058 `List-Unsubscribe-Post`. */
+export function extractUnsubscribeInfo(
+  listUnsubscribe: string | null | undefined,
+  listUnsubscribePost?: string | null | undefined
+): UnsubscribeInfo | null {
+  if (!listUnsubscribe) return null;
+  const matches = listUnsubscribe.match(/<([^>]+)>/g);
   if (!matches) return null;
+
+  let httpsUrl: string | null = null;
+  let mailto: UnsubscribeInfo['mailto'] = null;
+
   for (const raw of matches) {
     const candidate = raw.slice(1, -1).trim();
     try {
       const parsed = new URL(candidate);
-      if (parsed.protocol === 'https:' && parsed.hostname && !isPrivateOrLocalHost(parsed.hostname)) {
-        return parsed.toString();
+      if (
+        !httpsUrl &&
+        parsed.protocol === 'https:' &&
+        parsed.hostname &&
+        !isPrivateOrLocalHost(parsed.hostname)
+      ) {
+        httpsUrl = parsed.toString();
+      } else if (!mailto && parsed.protocol === 'mailto:') {
+        const address = decodeURIComponent(parsed.pathname).trim();
+        if (address.includes('@')) {
+          mailto = {
+            address,
+            subject: parsed.searchParams.get('subject') ?? 'Unsubscribe',
+            body: parsed.searchParams.get('body') ?? 'Please unsubscribe me from this list.',
+          };
+        }
       }
     } catch {
-      // Ignore malformed header entry.
+      // Ignore malformed header entry
     }
   }
-  return null;
+
+  if (!httpsUrl && !mailto) return null;
+  const supportsOneClick =
+    Boolean(httpsUrl) &&
+    Boolean(listUnsubscribePost && /List-Unsubscribe\s*=\s*One-Click/i.test(listUnsubscribePost));
+
+  return { httpsUrl, mailto, supportsOneClick };
+}
+
+/** Extracts a strictly validated public `https://` URL from RFC 2369 `List-Unsubscribe` header. */
+export function extractSafeUnsubscribeUrl(header: string | null | undefined): string | null {
+  return extractUnsubscribeInfo(header)?.httpsUrl ?? null;
 }
 
 export function isSafeExternalUrl(rawUrl: string | null | undefined): boolean {
@@ -523,10 +732,10 @@ export async function openExternalUrlSafely(rawUrl: string): Promise<boolean> {
   return false;
 }
 
-// MARK: - Inbox Row Helpers & Section Grouping
+// MARK: - Inbox Row Helpers & Smart Auto-Sort Section Grouping
 
 export function rowPrimaryAddress(row: InboxRow): MailAddress {
-  const lastIncoming = [...row.thread.messages].reverse().find((m) => !m.isFromMe);
+  const lastIncoming = getLastIncomingMessage(row);
   return (
     lastIncoming?.from ??
     row.thread.messages[0]?.from ?? {
@@ -548,51 +757,114 @@ export function rowSenderDisplay(row: InboxRow, filter: MailFilter): string {
 }
 
 export interface GroupedInboxSections {
+  /** Active follow-up reminders ("Remind me if no reply"): always first. */
+  readonly noReply: InboxRow[];
+  /** Non-bulk, unhandled, unreplied emails needing action (high-importance floated first). */
   readonly needsYou: InboxRow[];
+  /** Replied non-bulk threads awaiting a reply (without an explicit follow-up reminder). */
   readonly waiting: InboxRow[];
+  /** Non-bulk FYI emails. */
   readonly reading: InboxRow[];
+  /** Unbriefed / stale-brief non-bulk threads awaiting AI triage. */
+  readonly notSortedYet: InboxRow[];
+  /** Collapsible fold: bulk receipts/newsletters + promo-auto-folded noise (starred NEVER folded!). */
   readonly everythingElse: InboxRow[];
+  /** Threads explicitly marked as handled by the user. */
   readonly handled: InboxRow[];
 }
 
+export interface GroupInboxOptions {
+  readonly smartAutoSort?: boolean;
+  readonly promoAutoFold?: boolean;
+}
+
 /**
- * Splits inbox rows into clean non-overlapping sections:
- * - `needsYou`: active non-bulk, unhandled, unreplied emails needing action (or unsorted unread)
- * - `waiting`: threads with a follow-up reminder or replied threads awaiting a reply
- * - `reading`: non-bulk FYI threads
- * - `everythingElse`: collapsible bulk fold (receipts & newsletters) with `Archive all`
- * - `handled`: threads explicitly marked as handled by the user
+ * Groups inbox rows matching macOS v0.14.2 `Labels.swift:groupRows` with Smart Auto-Sort & Promo Auto-Fold:
+ * 1. `noReply`: threads with an active `followUp` reminder lead the inbox.
+ * 2. `everythingElse`: bulk mail AND promo-auto-folded rows — EXCEPT starred rows (`row.thread.isStarred`)
+ *    and `senderRule === 'show'`, which are NEVER folded away!
+ * 3. `needsYou`: fresh-briefed `needsYou` rows; when `smartAutoSort` is enabled, `importance === 'high'`
+ *    floats cleanly to the top while preserving newest-first order within each tier.
+ * 4. `notSortedYet`: non-bulk rows with no fresh brief yet (unbriefed or stale brief) — never falsely
+ *    inflating `needsYou` before AI finishes scanning.
+ * 5. `waiting`: replied non-bulk threads; `reading`: non-bulk FYI threads; `handled`: user-handled threads.
  */
 export function groupInboxRows(
   rows: readonly InboxRow[],
-  followUps: Record<string, FollowUp>
+  followUps: Record<string, FollowUp>,
+  opts: GroupInboxOptions = {}
 ): GroupedInboxSections {
+  const smartAutoSort = opts.smartAutoSort ?? true;
+  const promoAutoFold = opts.promoAutoFold ?? true;
+
+  const noReply: InboxRow[] = [];
   const needsYou: InboxRow[] = [];
   const waiting: InboxRow[] = [];
   const reading: InboxRow[] = [];
+  const notSortedYet: InboxRow[] = [];
   const everythingElse: InboxRow[] = [];
   const handled: InboxRow[] = [];
 
   for (const row of rows) {
+    const hasFollowUp = Boolean(row.followUp || followUps[row.id]);
+    if (hasFollowUp) {
+      noReply.push(row);
+      continue;
+    }
+
     if (row.isHandled) {
       handled.push(row);
       continue;
     }
-    const hasFollowUp = Boolean(row.followUp || followUps[row.id]);
-    if (hasFollowUp || (!row.thread.isBulk && row.thread.isReplied)) {
-      waiting.push(row);
-      continue;
-    }
-    if (row.thread.isBulk) {
+
+    // Starred threads and `show` sender rules are NEVER folded into Everything else (Labels.swift:319)
+    const isProtected = row.thread.isStarred || row.senderRule === 'show';
+
+    if (row.thread.isBulk && !isProtected) {
       everythingElse.push(row);
       continue;
     }
-    if (row.brief?.kind === 'needsYou' || (!row.brief && row.thread.isUnread)) {
+
+    if (smartAutoSort && isPromoAutoFoldedRow(row, promoAutoFold)) {
+      everythingElse.push(row);
+      continue;
+    }
+
+    if (!row.thread.isBulk && row.thread.isReplied) {
+      waiting.push(row);
+      continue;
+    }
+
+    const brief = getFreshBrief(row);
+    if (!brief) {
+      notSortedYet.push(row);
+      continue;
+    }
+
+    if (brief.kind === 'needsYou') {
       needsYou.push(row);
       continue;
     }
+
     reading.push(row);
   }
 
-  return { needsYou, waiting, reading, everythingElse, handled };
+  // Float high-importance rows to the top of Needs you when Smart Auto-Sort is enabled
+  const orderedNeedsYou =
+    smartAutoSort && needsYou.length > 1
+      ? [
+          ...needsYou.filter((r) => getRowImportance(r) === 'high'),
+          ...needsYou.filter((r) => getRowImportance(r) !== 'high'),
+        ]
+      : needsYou;
+
+  return {
+    noReply,
+    needsYou: orderedNeedsYou,
+    waiting,
+    reading,
+    notSortedYet,
+    everythingElse,
+    handled,
+  };
 }

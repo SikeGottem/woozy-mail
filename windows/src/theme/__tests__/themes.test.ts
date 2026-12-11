@@ -696,4 +696,50 @@ describe('Style theme structural invariants & CSS projection', () => {
     expect(risoVars['--style-picture-filter']).toBe('url(#woozy-duotone-filter)');
     expect(classicVars['--style-picture-filter']).toBe('none');
   });
+
+  it('prefers white onFill when ratio(WHITE, fill) >= 4.5 (AccentColour.swift parity), clears glass on custom panels (ThemeColours.swift parity), and rescues transparent cards under solid/glass Look (Theme.swift parity)', () => {
+    // 1. AccentColour.swift:65-66 — crimson/red and royal blue get crisp white labels on filled controls
+    const classicLight = resolveInk('classic', STANDARD_LOOK, { osDark: false });
+    const surfaces = AccentColour.surfaces(classicLight);
+    for (const hex of ['#C82838', '#2570E6', '#6B21A8']) {
+      const derived = AccentColour.derive(parseHex(hex)!, surfaces, false, false);
+      expect(Contrast.ratio(WHITE, derived.fill)).toBeGreaterThanOrEqual(4.5);
+      expect(rgbaEquals(derived.onFill, WHITE), `${hex} should prefer WHITE onFill`).toBe(true);
+    }
+
+    // 2. ThemeColours.swift:130-135 — custom panel colour on frosted glass clears sheet.glass so dark panel + light glass never collide
+    const bentoCustom = resolveInk('bento', STANDARD_LOOK, {
+      osDark: false,
+      themeColours: { bento: { panels: '#141414' } },
+    });
+    expect(bentoCustom.sheet.glass).toBeNull();
+    const bentoCustomFailures = Contrast.pairs(bentoCustom).filter((p) => p.ratio < p.minimum);
+    expect(bentoCustomFailures).toEqual([]);
+
+    // 3. Theme.swift:298,301 — transparent cards (Noir/Editorial/Atelier) fall back to ink.wash when switched to solid or glass
+    for (const id of ['noir', 'editorial', 'atelier'] as const) {
+      for (const surface of ['solid', 'glass'] as const) {
+        const worn = resolveInk(id, { ...STANDARD_LOOK, surface }, { osDark: false });
+        expect(worn.card.a, `${id} + ${surface} card alpha`).toBeGreaterThan(0.01);
+        const wornFailures = Contrast.pairs(worn).filter((p) => p.ratio < p.minimum);
+        expect(wornFailures, `${id} + ${surface} contrast`).toEqual([]);
+      }
+    }
+
+    // 4. Optical Segoe UI Variable Display for Classic display role + focus-ring & soft semantic tint CSS tokens
+    const displayTypo = resolveRoleTypography(classicLight, 'title', 600, 'display');
+    expect(displayTypo.fontFamily).toContain('Segoe UI Variable Display');
+    const bodyTypo = resolveRoleTypography(classicLight, 'body', 400, 'body');
+    expect(bodyTypo.fontFamily).toContain('Segoe UI Variable Text');
+
+    const vars = inkToCssVars(classicLight);
+    expect(vars['--ink-focus-ring']).toBeTruthy();
+    expect(vars['--ink-focus-width']).toBe('2px');
+    expect(vars['--ink-accent-soft']).toBeTruthy();
+    expect(vars['--ink-green-soft']).toBeTruthy();
+    expect(vars['--ink-amber-soft']).toBeTruthy();
+    expect(vars['--ink-red-soft']).toBeTruthy();
+    expect(vars['--radius-tile']).toBeTruthy();
+    expect(vars['--radius-tile-inner']).toBeTruthy();
+  });
 });

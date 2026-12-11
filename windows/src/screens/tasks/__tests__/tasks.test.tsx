@@ -12,6 +12,7 @@ import {
   StepDateCard,
   TasksScreen,
 } from '../index';
+import { isLikelyEmoji } from '../ProjectIcon';
 import { normalizeBridgeFlowLayout } from '../ProjectTreeView';
 import { ProjectSheetModal } from '../ProjectSheetModal';
 import { StepPopover } from '../StepPopover';
@@ -589,5 +590,124 @@ describe('TasksScreen: 2-pane shell, ProjectsColumn, Tree, Board, Table & Modals
     );
 
     expect((screen.getByLabelText('Project name') as HTMLInputElement).value).toBe('Solar tracker');
+  });
+
+  it('recognizes multi-codepoint ZWJ emojis in isLikelyEmoji (P-12)', () => {
+    expect(isLikelyEmoji('🚀')).toBe(true);
+    expect(isLikelyEmoji('🏃‍♂️')).toBe(true);
+    expect(isLikelyEmoji('👨‍💻')).toBe(true);
+    expect(isLikelyEmoji('cpu')).toBe(false);
+    expect(isLikelyEmoji('Long text 🚀')).toBe(false);
+  });
+
+  it('renders Board columns in macOS order (Doing now -> Can start -> Waiting -> Done) and removes Delete step from StepPopover (P-8, P-10)', async () => {
+    renderTasksScreen();
+    await waitFor(() => {
+      expect(screen.getByRole('radio', { name: 'Board' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('radio', { name: 'Board' }));
+
+    const board = await screen.findByTestId('project-board-view');
+    const columns = within(board).getAllByTestId(/^board-column-/);
+    expect(columns.map((c) => c.getAttribute('data-testid'))).toEqual([
+      'board-column-doingNow',
+      'board-column-canStart',
+      'board-column-waiting',
+      'board-column-done',
+    ]);
+
+    // StepPopover gates Reset on canReopen=false and never exposes a destructive "Delete step" item
+    const onSetStatus = vi.fn();
+    render(
+      <ThemeProvider persist={false}>
+        <StepPopover
+          step={{
+            id: 42,
+            title: 'Historical done step',
+            status: 'done',
+            priority: 'medium',
+            dueDate: null,
+            dueTime: null,
+            isIdea: false,
+            projectId: 1,
+            after: [],
+            sortOrder: 0,
+          }}
+          standing="done"
+          waitingOn={null}
+          label={null}
+          detail={null}
+          layout={null}
+          datePickerOpen={false}
+          canReopen={false}
+          onToggleDatePicker={() => {}}
+          onSelectStep={() => {}}
+          onRename={() => {}}
+          onSetStatus={onSetStatus}
+          onSetPriority={() => {}}
+          onSetLabel={() => {}}
+          onAddDependency={() => {}}
+          onRemoveDependency={() => {}}
+          onAddAfter={() => {}}
+          onAddBeside={() => {}}
+          onRemoveFromProject={() => {}}
+          onClose={() => {}}
+        />
+      </ThemeProvider>
+    );
+    expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More step actions' }));
+    expect(screen.queryByRole('menuitem', { name: 'Delete step' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Remove from project' })).toBeInTheDocument();
+  });
+
+  it('supports StepDateCard Next Mon chip, Clear time, and natural-language time parsing (P-13)', () => {
+    const onSelectDate = vi.fn();
+    const onSelectDueText = vi.fn();
+    const onClearTime = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <ThemeProvider persist={false}>
+        <StepDateCard
+          step={{ id: 5, title: 'Ship release', dueDate: '2026-12-08', dueTime: '14:00' }}
+          now={new Date(2026, 11, 7, 10, 0, 0)}
+          onSelectDate={onSelectDate}
+          onSelectDueText={onSelectDueText}
+          onClearTime={onClearTime}
+          onClose={onClose}
+        />
+      </ThemeProvider>
+    );
+
+    expect(screen.getByRole('button', { name: 'Next Mon' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clear time' })).toBeInTheDocument();
+
+    const input = screen.getByLabelText('Due date') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'fri 2pm' } });
+    expect(screen.getByTestId('date-card-preview').textContent).toMatch(/2:00 pm/i);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSelectDueText).toHaveBeenCalledWith('fri 2pm');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear time' }));
+    expect(onClearTime).toHaveBeenCalledTimes(1);
+  });
+
+  it('never writes projectOverrides localStorage shadow and hides AI buttons when canPlan is false (P-1, P-7)', () => {
+    window.localStorage.removeItem('woozy.tasks.projectOverrides.v1');
+    render(
+      <ThemeProvider persist={false}>
+        <ProjectSheetModal
+          open
+          mode="create"
+          canPlan={false}
+          allProjects={[]}
+          onClose={() => {}}
+          onCreate={() => {}}
+        />
+      </ThemeProvider>
+    );
+    expect(screen.queryByRole('button', { name: 'Plan it with AI' })).toBeNull();
+    expect(window.localStorage.getItem('woozy.tasks.projectOverrides.v1')).toBeNull();
   });
 });

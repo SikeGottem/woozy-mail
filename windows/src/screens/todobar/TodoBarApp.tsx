@@ -1,7 +1,10 @@
-// Dedicated React root for the separate frameless transparent Woozy To-Do Bar floating window (todobar.html): compact pill, smart capture with live chips, Today & Later lanes, 1-level drag subtask nesting, Undo banner, and collapsible Daily Sticky Journal.
+// Dedicated React root for the separate frameless transparent Woozy To-Do Bar floating window (todobar.html):
+// 8-tier Compact Pill, Working Card with live elapsed timer, Smart Capture (#project, !priority, Levenshtein duplicate),
+// Today / Due Soon / Waiting / Later / Inbox Suggestions lanes, Bridge-backed 1-level Subtasks (with C->B->A redirect),
+// Repeating-task Undo with changeId, KeyRouting.swift keyboard engine, Daily Sticky Journal + per-task sticky, and Anchor/Settings controls.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pin } from 'lucide-react';
-import type { TodoBarState } from '../../../electron/ipcTypes';
+import { ChevronDown, ChevronRight, GripVertical, Pin, Settings2, StickyNote as StickyIcon } from 'lucide-react';
+import type { TodoBarAnchor, TodoBarState } from '../../../electron/ipcTypes';
 import type { BridgeClient } from '../../bridge/client';
 import {
   Dot,
@@ -30,7 +33,7 @@ import {
   type LookSettings,
   type ThemeColoursMap,
 } from '../../theme/types';
-import type { Project, TodoTask } from '../../types/models';
+import type { InboxRow, Project, TodoTask } from '../../types/models';
 import {
   addLocalDays,
   diffCivilDays,
@@ -39,15 +42,31 @@ import {
   parseIsoDate,
   parseTaskQuickAdd,
 } from '../../utils/dateParser';
+import { hintText, routeKey, routeStickyKey } from './keyRouting';
+import { formatElapsedDuration, resolvePillContent } from './pillContent';
+import { parseSmartCaptureExtended, titlesAreNearDuplicates } from './smartCapture';
+import {
+  appendingStickyLine,
+  looksLikeTask,
+  removingStickyLine,
+  strippingStickyMarker,
+} from './stickyHelpers';
 
 // ---------------------------------------------------------------------------
 // Storage Keys & Pure Helpers
 // ---------------------------------------------------------------------------
 
 const SUBTASKS_STORAGE_KEY = 'woozy.todobar.subtasks';
-const LANE_OVERRIDE_KEY = 'woozy.todobar.laneOverrides';
 const STEP_ASIDE_KEY = 'woozy.todobar.stepAside';
 const PINNED_KEY = 'woozy.todobar.pinned';
+
+const ANCHOR_OPTIONS: readonly { readonly id: TodoBarAnchor; readonly label: string }[] = [
+  { id: 'top-left', label: 'Top left' },
+  { id: 'top-center', label: 'Top center' },
+  { id: 'top-right', label: 'Top right' },
+  { id: 'bottom-left', label: 'Bottom left' },
+  { id: 'bottom-right', label: 'Bottom right' },
+];
 
 const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTHS_SHORT = [
@@ -64,6 +83,12 @@ const MONTHS_SHORT = [
   'Nov',
   'Dec',
 ] as const;
+
+declare global {
+  interface Window {
+    __woozyTodoBarFlush?: () => Promise<void>;
+  }
+}
 
 function readJsonMap<T>(key: string): Record<string, T> {
   try {
@@ -109,6 +134,36 @@ function writeBoolPref(key: string, value: boolean): void {
   }
 }
 
+function extractChangeId(res: unknown): string | undefined {
+  if (!res || typeof res !== 'object') return undefined;
+  const r = res as Record<string, unknown>;
+  if (typeof r.changeId === 'string' && r.changeId.trim()) return r.changeId;
+  if (typeof r.change_id === 'string' && r.change_id.trim()) return r.change_id;
+  return undefined;
+}
+
+function readTaskParentId(task: TodoTask): number | null {
+  const raw = task as unknown as { parentId?: unknown; parent_id?: unknown };
+  if (typeof raw.parentId === 'number' && Number.isInteger(raw.parentId) && raw.parentId > 0) {
+    return raw.parentId;
+  }
+  if (typeof raw.parent_id === 'number' && Number.isInteger(raw.parent_id) && raw.parent_id > 0) {
+    return raw.parent_id;
+  }
+  return null;
+}
+
+function readTaskCompletedDay(task: TodoTask): string | null {
+  const raw = task as unknown as { completedAt?: unknown; completed_at?: unknown };
+  const val = typeof raw.completedAt === 'string'
+    ? raw.completedAt
+    : typeof raw.completed_at === 'string'
+      ? raw.completed_at
+      : null;
+  if (!val) return null;
+  return val.slice(0, 10);
+}
+
 /** FNV-1a hash of project name mod 8 matching docs/THEMES.md:35. */
 export function projectDotIndex(name: string): number {
   let hash = 0x811c9dc5;
@@ -136,14 +191,6 @@ function formatStickyDayLabel(isoDay: string, logicalToday: string): string {
   const diff = diffCivilDays(isoDay, logicalToday);
   if (diff === 1) return `Yesterday · ${formatted}`;
   return formatted;
-}
-
-function normalizeForDuplicate(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 export interface DueChipInfo {
@@ -281,10 +328,12 @@ function PillProgressRing({
   done,
   total,
   hasInProgress,
+  tone = 'default',
 }: {
   readonly done: number;
   readonly total: number;
   readonly hasInProgress: boolean;
+  readonly tone?: 'default' | 'accent' | 'green' | 'amber' | 'red' | 'quiet';
 }): React.ReactElement {
   const ink = useInk();
   const size = 20;
@@ -293,6 +342,12 @@ function PillProgressRing({
   const circ = 2 * Math.PI * r;
   const fraction = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
   const allDone = total > 0 && done >= total;
+  const strokeColor =
+    tone === 'red'
+      ? rgbaToCss(ink.red)
+      : tone === 'amber'
+        ? rgbaToCss(ink.amber)
+        : rgbaToCss(ink.green);
 
   return (
     <span
@@ -327,7 +382,7 @@ function PillProgressRing({
             cy={size / 2}
             r={r}
             fill="none"
-            stroke={rgbaToCss(ink.green)}
+            stroke={strokeColor}
             strokeWidth={strokeW}
             strokeLinecap="round"
             strokeDasharray={circ}
@@ -347,7 +402,7 @@ function PillProgressRing({
             position: 'absolute',
             width: 6,
             height: 6,
-            backgroundColor: rgbaToCss(ink.green),
+            backgroundColor: strokeColor,
           }}
         />
       ) : null}
@@ -356,12 +411,106 @@ function PillProgressRing({
 }
 
 // ---------------------------------------------------------------------------
-// Daily Sticky Journal View (Date Navigation + Auto-Save + Make Task)
+// Per-Task Inline Sticky Note Line (T-6)
+// ---------------------------------------------------------------------------
+
+function TaskStickyLine({
+  taskId,
+  placeholder = 'Jot a quick note for this task…',
+}: {
+  readonly taskId: number;
+  readonly placeholder?: string;
+}): React.ReactElement {
+  const ink = useInk();
+  const { loadStickyNote, saveStickyNote } = useApp();
+  const [value, setValue] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const baseRef = useRef('');
+  const dirtyRef = useRef(false);
+  const latestRef = useRef('');
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flush = useCallback(async () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (!dirtyRef.current) return;
+    dirtyRef.current = false;
+    try {
+      await saveStickyNote(latestRef.current, { taskId, base: baseRef.current });
+      baseRef.current = latestRef.current;
+    } catch {
+      // Non-fatal scratchpad error
+    }
+  }, [saveStickyNote, taskId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadStickyNote({ taskId }).then((note) => {
+      if (cancelled) return;
+      const content = note?.content ?? '';
+      setValue(content);
+      latestRef.current = content;
+      baseRef.current = note?.base ?? content;
+      dirtyRef.current = false;
+      setLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+      void flush();
+    };
+  }, [taskId, loadStickyNote, flush]);
+
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+
+  return (
+    <input
+      type="text"
+      data-testid={`task-sticky-${taskId}`}
+      aria-label={`Sticky note for task ${taskId}`}
+      value={value}
+      placeholder={loaded ? placeholder : 'Loading note…'}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        const next = e.target.value;
+        setValue(next);
+        latestRef.current = next;
+        dirtyRef.current = true;
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => void flush(), 550);
+      }}
+      onBlur={() => void flush()}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === 'Escape') {
+          e.stopPropagation();
+          e.currentTarget.blur();
+        }
+      }}
+      style={{
+        width: '100%',
+        padding: '3px 8px',
+        border: 'none',
+        outline: 'none',
+        borderRadius: ink.radius.compact,
+        backgroundColor: rgbaToCss(withAlpha(ink.amber, ink.isDark ? 0.12 : 0.08)),
+        fontFamily: smallTypo.fontFamily,
+        fontSize: 11.5,
+        color: rgbaToCss(ink.primary),
+      }}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Daily Sticky Journal View (Live Sync + Saved Days + Verbatim + Promote Removal — T-6)
 // ---------------------------------------------------------------------------
 
 interface StickyJournalProps {
   readonly logicalToday: string;
   readonly onMakeTaskFromLine: (line: string) => Promise<void>;
+  readonly onReturnToCapture?: () => void;
+  readonly registerFlush?: (fn: () => Promise<void>) => () => void;
   readonly compact?: boolean;
   readonly keyboardNavActive?: boolean;
   readonly onError?: (msg: string) => void;
@@ -370,18 +519,24 @@ interface StickyJournalProps {
 function StickyJournalView({
   logicalToday,
   onMakeTaskFromLine,
+  onReturnToCapture,
+  registerFlush,
   compact = false,
   keyboardNavActive = true,
   onError,
 }: StickyJournalProps): React.ReactElement {
   const ink = useInk();
-  const { loadStickyNote, saveStickyNote } = useApp();
+  const { bridge, stickyNote, loadStickyNote, saveStickyNote } = useApp();
 
   const [shownDate, setShownDate] = useState<string>(logicalToday);
   const [text, setText] = useState<string>('');
   const [loadedDate, setLoadedDate] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const [activeLineText, setActiveLineText] = useState<string>('');
+  const [activeLineInfo, setActiveLineInfo] = useState<{
+    stripped: string;
+    lineIndex: number;
+  } | null>(null);
+  const [savedDays, setSavedDays] = useState<string[]>([]);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyRef = useRef(false);
@@ -396,6 +551,25 @@ function StickyJournalView({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const isToday = shownDate === logicalToday;
+
+  // T-6: Fetch saved sticky note dates via `tasks.sticky.days` (graceful empty fallback in demo mode)
+  useEffect(() => {
+    let cancelled = false;
+    void bridge
+      .rpc<{ days?: string[] }>('tasks.sticky.days')
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.days)) {
+          const sorted = [...res.days].filter((d) => typeof d === 'string').sort();
+          setSavedDays(sorted);
+        }
+      })
+      .catch(() => {
+        // Demo adapter — fall back to calendar day stepping
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, logicalToday]);
 
   const flushSave = useCallback(async () => {
     if (saveTimerRef.current !== null) {
@@ -419,6 +593,11 @@ function StickyJournalView({
   }, [onError]);
 
   useEffect(() => {
+    if (!registerFlush) return undefined;
+    return registerFlush(flushSave);
+  }, [registerFlush, flushSave]);
+
+  useEffect(() => {
     let cancelled = false;
     void (async () => {
       const note = await loadStickyNote({ date: shownDate });
@@ -436,7 +615,40 @@ function StickyJournalView({
     };
   }, [shownDate, loadStickyNote]);
 
-  // Flush dirty journal edits on unmount / collapse / tab switch so notes are never lost (UX-041).
+  // T-6: Subscribe to live `useApp().stickyNote` updates (e.g. Shift+Enter capture or Main Window edit)
+  useEffect(() => {
+    if (!stickyNote || dirtyRef.current) return;
+    if (stickyNote.date === shownDate && stickyNote.content !== latestTextRef.current) {
+      setText(stickyNote.content);
+      latestTextRef.current = stickyNote.content;
+      latestBaseRef.current = stickyNote.base ?? stickyNote.content;
+    }
+  }, [stickyNote, shownDate]);
+
+  // T-6: Subscribe directly to bridge push `tasks.stickyUpdated`
+  useEffect(() => {
+    const unsub = bridge.on('tasks.stickyUpdated', (payload: unknown) => {
+      const p = payload as { date?: string; content?: string } | null;
+      if (!p || dirtyRef.current) return;
+      if (p.date && p.date !== shownDateRef.current) return;
+      if (typeof p.content === 'string') {
+        setText(p.content);
+        latestTextRef.current = p.content;
+        latestBaseRef.current = p.content;
+      } else {
+        void loadStickyNote({ date: shownDateRef.current }).then((note) => {
+          if (!dirtyRef.current && note) {
+            setText(note.content);
+            latestTextRef.current = note.content;
+            latestBaseRef.current = note.base ?? note.content;
+          }
+        });
+      }
+    });
+    return unsub;
+  }, [bridge, loadStickyNote]);
+
+  // Flush dirty journal edits on unmount / collapse / tab switch
   useEffect(() => {
     return () => {
       if (saveTimerRef.current !== null) {
@@ -458,15 +670,32 @@ function StickyJournalView({
       if (dirtyRef.current) {
         await flushSave();
       }
+      // Step across saved days when available from Bridge; otherwise step +/-1 calendar day
+      const pastSaved = savedDays.filter((d) => d < logicalToday);
+      if (pastSaved.length > 0) {
+        const ordered = [...pastSaved, logicalToday];
+        if (delta === -1) {
+          const earlier = [...ordered].reverse().find((d) => d < shownDate);
+          if (earlier) {
+            setShownDate(earlier);
+            return;
+          }
+        } else {
+          const later = ordered.find((d) => d > shownDate);
+          if (later && later <= logicalToday) {
+            setShownDate(later);
+            return;
+          }
+        }
+      }
       const base = parseIsoDate(shownDate) ?? new Date();
       const next = formatIsoDate(addLocalDays(base, delta));
       if (next > logicalToday) return;
       setShownDate(next);
     },
-    [flushSave, logicalToday, shownDate]
+    [flushSave, logicalToday, savedDays, shownDate]
   );
 
-  // Ctrl+[ / Ctrl+] navigate journal days ONLY when Journal tab is active or sticky textarea has focus (UX-029).
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.isComposing) return;
@@ -509,17 +738,40 @@ function StickyJournalView({
   const updateCursorLine = (): void => {
     const el = textareaRef.current;
     if (!el || !isToday) {
-      setActiveLineText('');
+      setActiveLineInfo(null);
       return;
     }
     const pos = el.selectionStart ?? 0;
     const before = el.value.slice(0, pos);
+    const lineIndex = before.split('\n').length - 1;
     const lineStart = before.lastIndexOf('\n') + 1;
     const nextBreak = el.value.indexOf('\n', pos);
     const lineEnd = nextBreak === -1 ? el.value.length : nextBreak;
-    const rawLine = el.value.slice(lineStart, lineEnd).replace(/^[\s\-*•\[\]xX]+/, '').trim();
-    setActiveLineText(rawLine.length >= 2 ? rawLine : '');
+    const rawLine = el.value.slice(lineStart, lineEnd);
+    // T-6: Gate "Make task" strictly via StickyLines.looksLikeTask
+    if (!looksLikeTask(rawLine)) {
+      setActiveLineInfo(null);
+      return;
+    }
+    const stripped = strippingStickyMarker(rawLine);
+    setActiveLineInfo(stripped ? { stripped, lineIndex } : null);
   };
+
+  // T-6: Promote active sticky line to task AND remove promoted line from sticky note!
+  const handlePromoteActiveLine = useCallback(async () => {
+    if (!activeLineInfo || !isToday) return;
+    const { stripped, lineIndex } = activeLineInfo;
+    await onMakeTaskFromLine(stripped);
+    const nextContent = removingStickyLine(latestTextRef.current, {
+      lineIndex,
+      strippedText: stripped,
+    });
+    setText(nextContent);
+    latestTextRef.current = nextContent;
+    dirtyRef.current = true;
+    setActiveLineInfo(null);
+    await flushSave();
+  }, [activeLineInfo, isToday, onMakeTaskFromLine, flushSave]);
 
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 500, 'body');
@@ -608,7 +860,7 @@ function StickyJournalView({
         value={text}
         placeholder={
           isToday
-            ? "Jot down quick thoughts for today… (Ctrl+Enter promotes a line to a task)"
+            ? 'Jot down quick thoughts for today… (Ctrl+Enter promotes a line to a task)'
             : 'No note recorded for this day.'
         }
         onChange={(e) => handleChange(e.target.value)}
@@ -616,9 +868,22 @@ function StickyJournalView({
         onKeyUp={updateCursorLine}
         onClick={updateCursorLine}
         onKeyDown={(e) => {
-          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && isToday && activeLineText) {
+          const action = routeStickyKey(e, {
+            isToday,
+            canPromote: Boolean(activeLineInfo),
+          });
+          if (action.kind === 'returnToCapture') {
             e.preventDefault();
-            void onMakeTaskFromLine(activeLineText);
+            e.stopPropagation();
+            void flushSave();
+            e.currentTarget.blur();
+            onReturnToCapture?.();
+          } else if (action.kind === 'promoteLine') {
+            e.preventDefault();
+            void handlePromoteActiveLine();
+          } else if (action.kind === 'stepDay') {
+            e.preventDefault();
+            void stepDay(action.delta);
           }
         }}
         style={{
@@ -637,8 +902,8 @@ function StickyJournalView({
         }}
       />
 
-      {/* Explicit Make Task promotion bar on today's note */}
-      {isToday && activeLineText && (
+      {/* Explicit Make Task promotion bar on today's note (gated on looksLikeTask & removes promoted line) */}
+      {isToday && activeLineInfo && (
         <div
           style={{
             display: 'flex',
@@ -659,13 +924,13 @@ function StickyJournalView({
               whiteSpace: 'nowrap',
             }}
           >
-            Line: {activeLineText}
+            Line: {activeLineInfo.stripped}
           </span>
           <TextButton
             title="Make task"
             tone="accent"
-            help="Create a task from this note line, Ctrl+Enter"
-            onClick={() => void onMakeTaskFromLine(activeLineText)}
+            help="Create a task and move this line off the sticky, Ctrl+Enter"
+            onClick={() => void handlePromoteActiveLine()}
           />
         </div>
       )}
@@ -674,7 +939,7 @@ function StickyJournalView({
 }
 
 // ---------------------------------------------------------------------------
-// Task Row with 1-Click Tick, Due Chips, Project Dot & Drag Subtask Nesting
+// Task Row with Tick, Repeat Badge, Subtask Count/Collapse, Start/Pause, Per-task Sticky & DnD
 // ---------------------------------------------------------------------------
 
 interface TodoRowProps {
@@ -686,9 +951,15 @@ interface TodoRowProps {
   readonly isFocused: boolean;
   readonly isDragTarget: boolean;
   readonly dropBlockedReason: string | null;
+  readonly dropTargetLabel?: string;
+  readonly subtaskStats?: { readonly done: number; readonly total: number; readonly collapsed: boolean } | null;
+  readonly stickyExpanded?: boolean;
   readonly now: Date;
   readonly is24Hour: boolean;
   readonly onTick: (task: TodoTask) => void;
+  readonly onStartWorking?: (task: TodoTask) => void;
+  readonly onToggleSubtasksCollapsed?: (taskId: number) => void;
+  readonly onToggleTaskSticky?: (taskId: number) => void;
   readonly onMoveLane: (task: TodoTask, target: 'today' | 'later') => void;
   readonly onUnnest?: (taskId: number) => void;
   readonly onDragStartTask: (taskId: number) => void;
@@ -707,9 +978,15 @@ function TodoRow({
   isFocused,
   isDragTarget,
   dropBlockedReason,
+  dropTargetLabel = 'Make subtask',
+  subtaskStats = null,
+  stickyExpanded = false,
   now,
   is24Hour,
   onTick,
+  onStartWorking,
+  onToggleSubtasksCollapsed,
+  onToggleTaskSticky,
   onMoveLane,
   onUnnest,
   onDragStartTask,
@@ -757,201 +1034,311 @@ function TodoRow({
   }, [dueChip, ink]);
 
   return (
-    <div
-      data-testid={`todobar-task-${task.id}`}
-      data-subtask={isSubtask ? 'true' : 'false'}
-      draggable={!isStruck}
-      onDragStart={(e) => {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', String(task.id));
-        onDragStartTask(task.id);
-      }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = dropBlockedReason ? 'none' : 'move';
-        onDragOverTask(task.id);
-      }}
-      onDragEnd={onDragEndTask}
-      onDrop={(e) => {
-        e.preventDefault();
-        onDropOnTask(task.id);
-      }}
-      onMouseEnter={() => setHovering(true)}
-      onMouseLeave={() => setHovering(false)}
-      onClick={() => onFocusRow(task.id)}
-      style={{
-        position: 'relative',
-        display: 'flex',
-        alignItems: 'center',
-        gap: SPACE.s,
-        minHeight: 34,
-        paddingLeft: isSubtask ? 28 : SPACE.s,
-        paddingRight: SPACE.s,
-        paddingTop: 5,
-        paddingBottom: 5,
-        borderRadius: ink.radius.control,
-        backgroundColor: isDragTarget
-          ? rgbaToCss(
-              dropBlockedReason
-                ? withAlpha(ink.red, 0.1)
-                : withAlpha(ink.accent, 0.12)
-            )
-          : isFocused
-            ? rgbaToCss(ink.wash)
-            : hovering
-              ? rgbaToCss(ink.hover)
-              : 'transparent',
-        outline: isDragTarget
-          ? `1.5px dashed ${rgbaToCss(dropBlockedReason ? ink.red : ink.accent)}`
-          : 'none',
-        transition: 'background-color 120ms ease-out',
-        cursor: 'grab',
-      }}
-    >
-      {/* Subtle vertical guide for nested 1-level subtasks */}
-      {isSubtask && (
-        <span
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            left: 16,
-            top: 4,
-            bottom: 4,
-            width: 1.5,
-            borderRadius: 99,
-            backgroundColor: rgbaToCss(ink.rule),
-          }}
-        />
-      )}
-
-      {/* One-click Tick button */}
-      <button
-        type="button"
-        aria-label={`Complete ${task.title}`}
-        title="Mark done"
-        onClick={(e) => {
-          e.stopPropagation();
-          onTick(task);
-        }}
-        className="woozy-focusable"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: 24,
-          height: 24,
-          padding: 0,
-          border: 'none',
-          background: 'transparent',
-          cursor: 'pointer',
-          borderRadius: '9999px',
-          flexShrink: 0,
-        }}
-      >
-        <Tick done={isStruck} started={task.inProgress && !isStruck} size={17} />
-      </button>
-
-      {/* Task title — aligned strictly on one clean left edge across all rows (Principle 2) */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
       <div
+        data-testid={`todobar-task-${task.id}`}
+        data-subtask={isSubtask ? 'true' : 'false'}
+        draggable={!isStruck}
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(task.id));
+          onDragStartTask(task.id);
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = dropBlockedReason ? 'none' : 'move';
+          onDragOverTask(task.id);
+        }}
+        onDragEnd={onDragEndTask}
+        onDrop={(e) => {
+          e.preventDefault();
+          onDropOnTask(task.id);
+        }}
+        onMouseEnter={() => setHovering(true)}
+        onMouseLeave={() => setHovering(false)}
+        onClick={() => onFocusRow(task.id)}
         style={{
-          flex: 1,
-          minWidth: 0,
+          position: 'relative',
           display: 'flex',
           alignItems: 'center',
-          gap: 6,
+          gap: SPACE.s,
+          minHeight: 34,
+          paddingLeft: isSubtask ? 28 : SPACE.s,
+          paddingRight: SPACE.s,
+          paddingTop: 5,
+          paddingBottom: 5,
+          borderRadius: ink.radius.control,
+          backgroundColor: isDragTarget
+            ? rgbaToCss(
+                dropBlockedReason
+                  ? withAlpha(ink.red, 0.1)
+                  : withAlpha(ink.accent, 0.12)
+              )
+            : isFocused
+              ? rgbaToCss(ink.wash)
+              : hovering
+                ? rgbaToCss(ink.hover)
+                : 'transparent',
+          outline: isDragTarget
+            ? `1.5px dashed ${rgbaToCss(dropBlockedReason ? ink.red : ink.accent)}`
+            : 'none',
+          transition: 'background-color 120ms ease-out',
+          cursor: 'grab',
         }}
       >
-        <span
-          style={{
-            fontFamily: noteTypo.fontFamily,
-            fontSize: noteTypo.fontSizePx,
-            fontWeight: task.inProgress ? 600 : 400,
-            lineHeight: noteTypo.lineHeightCss,
-            color: rgbaToCss(isStruck ? ink.secondary : ink.primary),
-            textDecoration: isStruck ? 'line-through' : 'none',
-            opacity: isStruck ? 0.65 : 1,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            transition: 'opacity 140ms ease-out',
-          }}
-        >
-          {task.title}
-        </span>
-      </div>
-
-      {/* Drop feedback pill while dragging */}
-      {isDragTarget && (
-        <span
-          style={{
-            fontFamily: smallTypo.fontFamily,
-            fontSize: 11,
-            fontWeight: 600,
-            color: rgbaToCss(dropBlockedReason ? ink.red : ink.accentText),
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {dropBlockedReason ?? 'Make subtask'}
-        </span>
-      )}
-
-      {/* Hover quick actions or trailing project dot + due chip */}
-      {!isDragTarget && hovering && !isStruck ? (
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: SPACE.xs, flexShrink: 0 }}>
-          {isSubtask && onUnnest && (
-            <TextButton
-              title="Un-nest"
-              tone="quiet"
-              help="Move back to top level, Shift+Tab"
-              onClick={(e) => {
-                e.stopPropagation();
-                onUnnest(task.id);
-              }}
-            />
-          )}
-          <TextButton
-            title={isTodayLane ? 'Later' : 'Today'}
-            tone="quiet"
-            help={isTodayLane ? 'Move to Later' : 'Move to Today'}
-            onClick={(e) => {
-              e.stopPropagation();
-              onMoveLane(task, isTodayLane ? 'later' : 'today');
+        {/* Subtle vertical guide for nested 1-level subtasks */}
+        {isSubtask && (
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: 16,
+              top: 4,
+              bottom: 4,
+              width: 1.5,
+              borderRadius: 99,
+              backgroundColor: rgbaToCss(ink.rule),
             }}
           />
-        </div>
-      ) : (
-        !isDragTarget &&
-        (projectColor || (dueChip && dueChipColors)) && (
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            {projectColor && (
-              <span title={task.project ?? 'Project'} style={{ display: 'inline-flex', flexShrink: 0 }}>
-                <Dot color={projectColor} size={7} />
+        )}
+
+        {/* One-click Tick button */}
+        <button
+          type="button"
+          aria-label={`Complete ${task.title}`}
+          title="Mark done"
+          onClick={(e) => {
+            e.stopPropagation();
+            onTick(task);
+          }}
+          className="woozy-focusable"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 24,
+            height: 24,
+            padding: 0,
+            border: 'none',
+            background: 'transparent',
+            cursor: 'pointer',
+            borderRadius: '9999px',
+            flexShrink: 0,
+          }}
+        >
+          <Tick done={isStruck} started={task.inProgress && !isStruck} size={17} />
+        </button>
+
+        {/* Task title + repeat-rule badge + subtask count badge */}
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+          }}
+        >
+          <span
+            style={{
+              fontFamily: noteTypo.fontFamily,
+              fontSize: noteTypo.fontSizePx,
+              fontWeight: task.inProgress ? 600 : 400,
+              lineHeight: noteTypo.lineHeightCss,
+              color: rgbaToCss(isStruck ? ink.secondary : ink.primary),
+              textDecoration: isStruck ? 'line-through' : 'none',
+              opacity: isStruck ? 0.65 : 1,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              transition: 'opacity 140ms ease-out',
+            }}
+          >
+            {task.title}
+          </span>
+
+          {/* T-4: Repeat-rule badge */}
+          {task.recurring && (
+            <span
+              data-testid={`todobar-repeat-${task.id}`}
+              title={`Repeats ${task.recurring}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                padding: '1px 5px',
+                borderRadius: ink.radius.compact,
+                backgroundColor: rgbaToCss(withAlpha(ink.accent, 0.12)),
+                color: rgbaToCss(ink.accentText),
+                fontFamily: smallTypo.fontFamily,
+                fontSize: 10.5,
+                fontWeight: 500,
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <MailIcon icon="repeat" size={9} weight={600} />
+              <span>{task.recurring}</span>
+            </span>
+          )}
+
+          {/* T-2: Subtask count ("done/total") & collapse toggle */}
+          {subtaskStats && subtaskStats.total > 0 && onToggleSubtasksCollapsed && (
+            <button
+              type="button"
+              data-testid={`todobar-subtask-badge-${task.id}`}
+              aria-expanded={!subtaskStats.collapsed}
+              aria-label={`${subtaskStats.done} of ${subtaskStats.total} subtasks done`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSubtasksCollapsed(task.id);
+              }}
+              className="woozy-focusable woozy-tabular-nums"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: '1px 5px',
+                border: 'none',
+                borderRadius: ink.radius.compact,
+                backgroundColor: rgbaToCss(ink.wash),
+                color: rgbaToCss(ink.secondary),
+                fontFamily: smallTypo.fontFamily,
+                fontSize: 10.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              {subtaskStats.collapsed ? (
+                <ChevronRight size={10} strokeWidth={2.2} />
+              ) : (
+                <ChevronDown size={10} strokeWidth={2.2} />
+              )}
+              <span>
+                {subtaskStats.done}/{subtaskStats.total}
               </span>
+            </button>
+          )}
+        </div>
+
+        {/* Drop feedback pill while dragging */}
+        {isDragTarget && (
+          <span
+            style={{
+              fontFamily: smallTypo.fontFamily,
+              fontSize: 11,
+              fontWeight: 600,
+              color: rgbaToCss(dropBlockedReason ? ink.red : ink.accentText),
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {dropBlockedReason ?? dropTargetLabel}
+          </span>
+        )}
+
+        {/* Hover quick actions or trailing project dot + due chip */}
+        {!isDragTarget && hovering && !isStruck ? (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: SPACE.xs, flexShrink: 0 }}>
+            {isTodayLane && !task.inProgress && onStartWorking && (
+              <TextButton
+                title="Start"
+                tone="accent"
+                help="Start working on this task now"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onStartWorking(task);
+                }}
+              />
             )}
-            {dueChip && dueChipColors && (
-              <span
-                data-testid={`todobar-due-${task.id}`}
-                className="woozy-tabular-nums"
+            {onToggleTaskSticky && (
+              <button
+                type="button"
+                aria-label={`Toggle note for ${task.title}`}
+                title="Task sticky note"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleTaskSticky(task.id);
+                }}
+                className="woozy-focusable"
                 style={{
-                  paddingLeft: 6,
-                  paddingRight: 6,
-                  paddingTop: 2,
-                  paddingBottom: 2,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 22,
+                  height: 22,
+                  border: 'none',
                   borderRadius: ink.radius.compact,
-                  backgroundColor: dueChipColors.bg,
-                  color: dueChipColors.fg,
-                  fontFamily: smallTypo.fontFamily,
-                  fontSize: 11,
-                  fontWeight: dueChip.tone === 'late' ? 600 : 500,
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
+                  backgroundColor: stickyExpanded ? rgbaToCss(ink.selection) : 'transparent',
+                  color: rgbaToCss(stickyExpanded ? ink.accentText : ink.secondary),
+                  cursor: 'pointer',
                 }}
               >
-                {dueChip.label}
-              </span>
+                <StickyIcon size={12} strokeWidth={2} />
+              </button>
             )}
+            {isSubtask && onUnnest && (
+              <TextButton
+                title="Un-nest"
+                tone="quiet"
+                help="Move back to top level, Shift+Tab"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUnnest(task.id);
+                }}
+              />
+            )}
+            <TextButton
+              title={isTodayLane ? 'Later' : 'Today'}
+              tone="quiet"
+              help={isTodayLane ? 'Move to Later' : 'Move to Today'}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveLane(task, isTodayLane ? 'later' : 'today');
+              }}
+            />
           </div>
-        )
+        ) : (
+          !isDragTarget &&
+          (projectColor || (dueChip && dueChipColors)) && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              {projectColor && (
+                <span title={task.project ?? 'Project'} style={{ display: 'inline-flex', flexShrink: 0 }}>
+                  <Dot color={projectColor} size={7} />
+                </span>
+              )}
+              {dueChip && dueChipColors && (
+                <span
+                  data-testid={`todobar-due-${task.id}`}
+                  className="woozy-tabular-nums"
+                  style={{
+                    paddingLeft: 6,
+                    paddingRight: 6,
+                    paddingTop: 2,
+                    paddingBottom: 2,
+                    borderRadius: ink.radius.compact,
+                    backgroundColor: dueChipColors.bg,
+                    color: dueChipColors.fg,
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 11,
+                    fontWeight: dueChip.tone === 'late' ? 600 : 500,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  {dueChip.label}
+                </span>
+              )}
+            </div>
+          )
+        )}
+      </div>
+
+      {/* Expandable per-task sticky note line (T-6) */}
+      {stickyExpanded && (
+        <div style={{ paddingLeft: isSubtask ? 52 : 34, paddingRight: SPACE.s }}>
+          <TaskStickyLine taskId={task.id} />
+        </div>
       )}
     </div>
   );
@@ -964,6 +1351,8 @@ function TodoRow({
 interface UndoBannerState {
   readonly label: string;
   readonly completedIds: number[];
+  readonly changeIds: string[];
+  readonly customRevert?: () => Promise<void>;
 }
 
 export interface TodoBarContentProps {
@@ -974,12 +1363,22 @@ export function TodoBarContent({
   initialExpanded = false,
 }: TodoBarContentProps): React.ReactElement {
   const ink = useInk();
+  let reduceMotion = false;
+  try {
+    reduceMotion = useTheme().reduceMotion;
+  } catch {
+    reduceMotion = false;
+  }
   useCrossWindowThemeSync();
 
   const {
+    bridge,
     todayTasks,
     allTasks,
     projects,
+    projectDetails,
+    calendarEvents,
+    mailRows,
     preferences,
     visibleToasts,
     dismissToast,
@@ -987,6 +1386,8 @@ export function TodoBarContent({
     updateTask,
     completeTask,
     uncompleteTask,
+    undoTaskChange,
+    refreshTasksAndProjects,
     loadStickyNote,
     saveStickyNote,
   } = useApp();
@@ -995,12 +1396,88 @@ export function TodoBarContent({
   const [todoBarState, setTodoBarState] = useState<TodoBarState | null>(null);
   const [activeTab, setActiveTab] = useState<'tasks' | 'journal'>('tasks');
   const [inlineStickyOpen, setInlineStickyOpen] = useState<boolean>(false);
+  const [settingsPopoverOpen, setSettingsPopoverOpen] = useState<boolean>(false);
   const inlineStickyRef = useRef<HTMLDivElement | null>(null);
   const tasksScrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollEdges, setScrollEdges] = useState<{ top: boolean; bottom: boolean }>({
     top: false,
     bottom: false,
   });
+  const [laterOpen, setLaterOpen] = useState<boolean>(true);
+  const [dueSoonOpen, setDueSoonOpen] = useState<boolean>(true);
+  const [waitingOpen, setWaitingOpen] = useState<boolean>(false);
+  const [suggestionsOpen, setSuggestionsOpen] = useState<boolean>(true);
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<Set<string>>(() => new Set());
+  const [collapsedParents, setCollapsedParents] = useState<Set<number>>(() => new Set());
+  const [openTaskStickies, setOpenTaskStickies] = useState<Set<number>>(() => new Set());
+  const [pinned, setPinned] = useState<boolean>(() => readBoolPref(PINNED_KEY, false));
+  const [stepAsideEnabled, setStepAsideEnabled] = useState<boolean>(() =>
+    readBoolPref(STEP_ASIDE_KEY, true)
+  );
+  const [inlineError, setInlineError] = useState<string | null>(null);
+
+  // Smart Capture state
+  const [captureText, setCaptureText] = useState<string>('');
+  const [keepAsTyped, setKeepAsTyped] = useState<boolean>(false);
+  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
+  const [duplicateMatch, setDuplicateMatch] = useState<TodoTask | null>(null);
+  const captureInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Instant strike-through, session completion counter, working timer & inline Undo banner
+  const [struckIds, setStruckIds] = useState<Set<number>>(() => new Set());
+  const [sessionCompletedIds, setSessionCompletedIds] = useState<Set<number>>(() => new Set());
+  const [workingStartedAtMs, setWorkingStartedAtMs] = useState<number | null>(null);
+  const [undoBanner, setUndoBanner] = useState<UndoBannerState | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Subtasks local fallback map (used when Bridge doesn't support `tasks.nest` in demo mode)
+  const [localParentMap, setLocalParentMap] = useState<Record<string, number>>(() =>
+    readJsonMap<number>(SUBTASKS_STORAGE_KEY)
+  );
+  // Session-only optimistic lane map (T-1: NEVER writes dueDate and NEVER persists stale localStorage overrides!)
+  const [sessionLaneMap, setSessionLaneMap] = useState<Record<number, 'today' | 'later'>>({});
+
+  // Flush registry for before-quit sticky flush (W-6 / T-6)
+  const flushCallbacksRef = useRef<Set<() => Promise<void>>>(new Set());
+  const registerFlush = useCallback((fn: () => Promise<void>) => {
+    flushCallbacksRef.current.add(fn);
+    return () => {
+      flushCallbacksRef.current.delete(fn);
+    };
+  }, []);
+
+  useEffect(() => {
+    const runAllFlushes = async (): Promise<void> => {
+      await Promise.all(
+        Array.from(flushCallbacksRef.current).map((fn) => fn().catch(() => {}))
+      );
+    };
+    window.__woozyTodoBarFlush = runAllFlushes;
+    const onBeforeUnload = (): void => {
+      void runAllFlushes();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onBeforeUnload);
+      if (window.__woozyTodoBarFlush === runAllFlushes) {
+        delete window.__woozyTodoBarFlush;
+      }
+    };
+  }, []);
+
+  // Drag & keyboard cursor state
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const [dragOverId, setDragOverId] = useState<number | null>(null);
+  const [focusedTaskId, setFocusedTaskId] = useState<number | null>(null);
+
+  // Live clock tick (15s so Working elapsed timer, live events & overdue chips stay accurate)
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 15_000);
+    return () => clearInterval(id);
+  }, []);
 
   const syncScrollEdges = useCallback(() => {
     const el = tasksScrollRef.current;
@@ -1026,48 +1503,11 @@ export function TodoBarContent({
     });
     return () => cancelAnimationFrame(raf);
   }, [inlineStickyOpen, syncScrollEdges]);
-  const [laterOpen, setLaterOpen] = useState<boolean>(true);
+
   useEffect(() => {
     const raf = requestAnimationFrame(syncScrollEdges);
     return () => cancelAnimationFrame(raf);
-  }, [activeTab, laterOpen, inlineStickyOpen, allTasks.length, syncScrollEdges]);
-  const [pinned, setPinned] = useState<boolean>(() => readBoolPref(PINNED_KEY, false));
-  const [stepAsideEnabled, setStepAsideEnabled] = useState<boolean>(() =>
-    readBoolPref(STEP_ASIDE_KEY, true)
-  );
-  const [steppedAsideOffset, setSteppedAsideOffset] = useState<number>(0);
-  const [inlineError, setInlineError] = useState<string | null>(null);
-
-  // Smart Capture state
-  const [captureText, setCaptureText] = useState<string>('');
-  const [keepAsTyped, setKeepAsTyped] = useState<boolean>(false);
-  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
-  const captureInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Instant strike-through & inline Undo banner
-  const [struckIds, setStruckIds] = useState<Set<number>>(() => new Set());
-  const [undoBanner, setUndoBanner] = useState<UndoBannerState | null>(null);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // 1-level subtask parent map (childId -> parentId) & manual Today/Later lane overrides
-  const [parentMap, setParentMap] = useState<Record<string, number>>(() =>
-    readJsonMap<number>(SUBTASKS_STORAGE_KEY)
-  );
-  const [laneOverrides, setLaneOverrides] = useState<Record<string, 'today' | 'later'>>(() =>
-    readJsonMap<'today' | 'later'>(LANE_OVERRIDE_KEY)
-  );
-
-  // Drag & keyboard cursor state
-  const [draggingId, setDraggingId] = useState<number | null>(null);
-  const [dragOverId, setDragOverId] = useState<number | null>(null);
-  const [focusedTaskId, setFocusedTaskId] = useState<number | null>(null);
-
-  // Live clock tick (1 min) so overdue chips and 4am sticky rollover stay accurate
-  const [now, setNow] = useState<Date>(() => new Date());
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(id);
-  }, []);
+  }, [activeTab, laterOpen, dueSoonOpen, inlineStickyOpen, allTasks.length, syncScrollEdges]);
 
   // Ensure document body stays transparent for the frameless transparent Electron window
   useEffect(() => {
@@ -1104,7 +1544,6 @@ export function TodoBarContent({
   }, []);
 
   const expandBar = useCallback(() => {
-    setSteppedAsideOffset(0);
     setExpanded(true);
     if (window.woozy?.todoBar) {
       void window.woozy.todoBar.expand().catch(() => {});
@@ -1114,7 +1553,10 @@ export function TodoBarContent({
 
   const collapseBar = useCallback(() => {
     setExpanded(false);
+    setSettingsPopoverOpen(false);
     setCaptureNotice(null);
+    setDuplicateMatch(null);
+    setFocusedTaskId(null);
     if (window.woozy?.todoBar) {
       void window.woozy.todoBar.collapse().catch(() => {});
     }
@@ -1125,17 +1567,18 @@ export function TodoBarContent({
     else expandBar();
   }, [expanded, collapseBar, expandBar]);
 
-  // Open allTasks merged cleanly with todayTasks (preserving open status)
-  const openTasks = useMemo(() => {
+  // All tasks merged cleanly (both open and done, for accurate subtask done/total & doneTodayCount)
+  const allMergedTasks = useMemo(() => {
     const byId = new Map<number, TodoTask>();
-    for (const t of allTasks) {
-      if (t.status !== 'done' && t.status !== 'skipped') byId.set(t.id, t);
-    }
-    for (const t of todayTasks) {
-      if (t.status !== 'done' && t.status !== 'skipped') byId.set(t.id, t);
-    }
+    for (const t of allTasks) byId.set(t.id, t);
+    for (const t of todayTasks) byId.set(t.id, t);
     return Array.from(byId.values());
   }, [allTasks, todayTasks]);
+
+  const openTasks = useMemo(
+    () => allMergedTasks.filter((t) => t.status !== 'done' && t.status !== 'skipped'),
+    [allMergedTasks]
+  );
 
   const openTaskById = useMemo(() => {
     const m = new Map<number, TodoTask>();
@@ -1143,52 +1586,125 @@ export function TodoBarContent({
     return m;
   }, [openTasks]);
 
-  // Clean 1-level subtask lookup: only keep parent links where parent is open and is itself top-level
-  const { childrenByParent, validParentOf } = useMemo(() => {
-    const children = new Map<number, TodoTask[]>();
-    const parentOf = new Map<number, number>();
-    for (const task of openTasks) {
-      const pid = parentMap[String(task.id)];
-      if (
-        typeof pid === 'number' &&
-        pid !== task.id &&
-        openTaskById.has(pid) &&
-        parentMap[String(pid)] === undefined
-      ) {
-        parentOf.set(task.id, pid);
-        const list = children.get(pid) ?? [];
-        list.push(task);
-        children.set(pid, list);
+  // Track start time for the active working (`in_progress`) task (T-7)
+  const activeWorkingTask = useMemo(
+    () => openTasks.find((t) => t.inProgress) ?? null,
+    [openTasks]
+  );
+  useEffect(() => {
+    if (activeWorkingTask) {
+      setWorkingStartedAtMs((prev) => prev ?? Date.now());
+    } else {
+      setWorkingStartedAtMs(null);
+    }
+  }, [activeWorkingTask?.id]);
+
+  // T-2: Clean 1-level subtask lookup merging Bridge `task.parentId` with local demo fallback
+  const { childrenByParent, subtaskStatsByParent, validParentOf } = useMemo(() => {
+    const rawParent = new Map<number, number>();
+    for (const task of allMergedTasks) {
+      const bridgePid = readTaskParentId(task);
+      const pid = bridgePid ?? localParentMap[String(task.id)];
+      if (typeof pid === 'number' && pid !== task.id) {
+        rawParent.set(task.id, pid);
       }
     }
-    return { childrenByParent: children, validParentOf: parentOf };
-  }, [openTasks, openTaskById, parentMap]);
+
+    const openChildren = new Map<number, TodoTask[]>();
+    const stats = new Map<number, { done: number; total: number }>();
+    const parentOf = new Map<number, number>();
+
+    for (const task of allMergedTasks) {
+      const pid = rawParent.get(task.id);
+      if (pid === undefined) continue;
+      if (!openTaskById.has(pid)) continue;
+      if (rawParent.has(pid)) continue; // Enforce strict 1-level depth
+
+      const st = stats.get(pid) ?? { done: 0, total: 0 };
+      st.total += 1;
+      if (task.status === 'done' || task.status === 'skipped') {
+        st.done += 1;
+      } else {
+        parentOf.set(task.id, pid);
+        const list = openChildren.get(pid) ?? [];
+        list.push(task);
+        openChildren.set(pid, list);
+      }
+      stats.set(pid, st);
+    }
+
+    return {
+      childrenByParent: openChildren,
+      subtaskStatsByParent: stats,
+      validParentOf: parentOf,
+    };
+  }, [allMergedTasks, openTaskById, localParentMap]);
 
   const todayIso = useMemo(() => formatIsoDate(now), [now]);
+  const dueSoonCutoffIso = useMemo(() => formatIsoDate(addLocalDays(now, 7)), [now]);
   const logicalStickyToday = useMemo(() => getLogicalStickyDay(now), [now]);
   const is24Hour = preferences.clock === 'twentyFourHour';
 
-  // Partition top-level tasks into Today and Later lanes
-  const { todayTopLevel, laterTopLevel } = useMemo(() => {
+  // T-10: Identify project steps currently blocked on unfinished prerequisites ("Waiting" lane)
+  const waitingTaskIds = useMemo(() => {
+    const blocked = new Set<number>();
+    for (const detail of Object.values(projectDetails)) {
+      const doneSet = new Set(
+        detail.steps
+          .filter((s) => s.status === 'done' || s.status === 'skipped')
+          .map((s) => s.id)
+      );
+      for (const ext of detail.external) {
+        if (ext.status === 'done' || ext.status === 'skipped') doneSet.add(ext.id);
+      }
+      for (const step of detail.steps) {
+        if (
+          step.status !== 'done' &&
+          step.status !== 'skipped' &&
+          step.after.length > 0 &&
+          step.after.some((depId) => !doneSet.has(depId))
+        ) {
+          blocked.add(step.id);
+        }
+      }
+    }
+    return blocked;
+  }, [projectDetails]);
+
+  // Partition top-level tasks into Today, Due Soon (1..7d), Waiting, and Later lanes
+  const { todayTopLevel, dueSoonTopLevel, waitingTopLevel, laterTopLevel } = useMemo(() => {
     const todayList: TodoTask[] = [];
+    const dueSoonList: TodoTask[] = [];
+    const waitingList: TodoTask[] = [];
     const laterList: TodoTask[] = [];
 
     for (const task of openTasks) {
       if (validParentOf.has(task.id)) continue; // Subtasks render beneath their parent
-      const override = laneOverrides[String(task.id)];
+      const sessionLane = sessionLaneMap[task.id];
       const isDueTodayOrLate = task.dueDate !== null && task.dueDate <= todayIso;
       const inToday =
-        override === 'today'
+        sessionLane === 'today'
           ? true
-          : override === 'later'
+          : sessionLane === 'later'
             ? false
             : task.section === 'today' || task.inProgress || isDueTodayOrLate;
 
-      if (inToday) todayList.push(task);
-      else laterList.push(task);
+      if (inToday) {
+        todayList.push(task);
+      } else if (waitingTaskIds.has(task.id) && !task.inProgress) {
+        waitingList.push(task);
+      } else if (
+        sessionLane !== 'later' &&
+        task.dueDate !== null &&
+        task.dueDate > todayIso &&
+        task.dueDate <= dueSoonCutoffIso
+      ) {
+        dueSoonList.push(task);
+      } else {
+        laterList.push(task);
+      }
     }
 
-    // Order Today: in_progress first, then overdue, then due today, then picks
     todayList.sort((a, b) => {
       if (a.inProgress !== b.inProgress) return a.inProgress ? -1 : 1;
       const aLate = (a.dueDate && a.dueDate < todayIso) || (a.minutesLate ?? 0) > 0;
@@ -1199,37 +1715,66 @@ export function TodoBarContent({
       return a.id - b.id;
     });
 
-    // Order Later: dated soonest first, then undated
-    laterList.sort((a, b) => {
+    const sortByDue = (a: TodoTask, b: TodoTask) => {
       if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
       if (Boolean(a.dueDate) !== Boolean(b.dueDate)) return a.dueDate ? -1 : 1;
       return a.id - b.id;
-    });
+    };
+    dueSoonList.sort(sortByDue);
+    laterList.sort(sortByDue);
+    waitingList.sort(sortByDue);
 
-    return { todayTopLevel: todayList, laterTopLevel: laterList };
-  }, [openTasks, validParentOf, laneOverrides, todayIso]);
+    return {
+      todayTopLevel: todayList,
+      dueSoonTopLevel: dueSoonList,
+      waitingTopLevel: waitingList,
+      laterTopLevel: laterList,
+    };
+  }, [openTasks, validParentOf, sessionLaneMap, todayIso, dueSoonCutoffIso, waitingTaskIds]);
 
-  const orderedVisibleTasks = useMemo(() => {
+  // T-10: Inbox Suggestions (emails with detected brief.task not yet linked — explicit Add only!)
+  const inboxSuggestions = useMemo(() => {
+    return mailRows
+      .filter(
+        (r) =>
+          !r.isHandled &&
+          r.brief?.task !== null &&
+          r.brief?.task !== undefined &&
+          r.link === null &&
+          !dismissedSuggestions.has(r.id)
+      )
+      .slice(0, 3);
+  }, [mailRows, dismissedSuggestions]);
+
+  // Flat ordered visible tasks + lane lookup for KeyRouting
+  const { orderedVisibleTasks, taskLaneMap } = useMemo(() => {
     const list: TodoTask[] = [];
-    for (const t of todayTopLevel) {
-      list.push(t);
-      const subs = childrenByParent.get(t.id) ?? [];
-      list.push(...subs);
+    const laneMap = new Map<number, 'today' | 'later'>();
+    const pushParentAndSubs = (parent: TodoTask, lane: 'today' | 'later') => {
+      list.push(parent);
+      laneMap.set(parent.id, lane);
+      if (!collapsedParents.has(parent.id)) {
+        const subs = childrenByParent.get(parent.id) ?? [];
+        for (const sub of subs) {
+          list.push(sub);
+          laneMap.set(sub.id, lane);
+        }
+      }
+    };
+    for (const t of todayTopLevel) pushParentAndSubs(t, 'today');
+    if (dueSoonOpen) {
+      for (const t of dueSoonTopLevel) pushParentAndSubs(t, 'later');
     }
     if (laterOpen) {
-      for (const t of laterTopLevel) {
-        list.push(t);
-        const subs = childrenByParent.get(t.id) ?? [];
-        list.push(...subs);
-      }
+      for (const t of laterTopLevel) pushParentAndSubs(t, 'later');
     }
-    return list;
-  }, [todayTopLevel, laterTopLevel, childrenByParent, laterOpen]);
+    return { orderedVisibleTasks: list, taskLaneMap: laneMap };
+  }, [todayTopLevel, dueSoonTopLevel, laterTopLevel, dueSoonOpen, laterOpen, collapsedParents, childrenByParent]);
 
-  // Live Smart Capture parser
+  // T-9: Live Smart Capture extended parser (#project, !priority, date/time/repeat/duration)
   const parsedCapture = useMemo(
-    () => parseTaskQuickAdd(captureText, now, is24Hour),
-    [captureText, now, is24Hour]
+    () => parseSmartCaptureExtended(captureText, projects, now, is24Hour),
+    [captureText, projects, now, is24Hour]
   );
 
   const hasParsedTokens =
@@ -1237,12 +1782,22 @@ export function TodoBarContent({
     (parsedCapture.dueDate !== null ||
       parsedCapture.dueTime !== null ||
       parsedCapture.recurring !== null ||
-      parsedCapture.estimatedMinutes !== null);
+      parsedCapture.estimatedMinutes !== null ||
+      parsedCapture.projectId !== null ||
+      parsedCapture.priority !== null);
 
   const captureDefaultLane: 'today' | 'later' =
     !keepAsTyped && parsedCapture.dueDate !== null && parsedCapture.dueDate > todayIso
       ? 'later'
       : 'today';
+
+  const showTimedUndoBanner = useCallback((banner: UndoBannerState) => {
+    if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
+    setUndoBanner(banner);
+    undoTimerRef.current = setTimeout(() => {
+      setUndoBanner(null);
+    }, 7000);
+  }, []);
 
   const handleSubmitCapture = useCallback(
     async (targetLane: 'today' | 'later') => {
@@ -1250,29 +1805,29 @@ export function TodoBarContent({
       if (!raw) return;
 
       const title = keepAsTyped ? raw : parsedCapture.title || raw;
-      const normalized = normalizeForDuplicate(title);
-      const duplicate = openTasks.find((t) => normalizeForDuplicate(t.title) === normalized);
+      // T-9: Levenshtein near-duplicate detection
+      const duplicate = openTasks.find((t) => titlesAreNearDuplicates(t.title, title));
       if (duplicate) {
+        setDuplicateMatch(duplicate);
         setCaptureNotice(`Already on your list: "${duplicate.title}"`);
         return;
       }
 
       setCaptureNotice(null);
+      setDuplicateMatch(null);
       const created = await addTask({
         title,
         dueDate: keepAsTyped ? null : parsedCapture.dueDate,
         dueTime: keepAsTyped ? null : parsedCapture.dueTime,
         recurring: keepAsTyped ? null : parsedCapture.recurring,
         estimatedMinutes: keepAsTyped ? null : parsedCapture.estimatedMinutes,
+        projectId: keepAsTyped ? null : parsedCapture.projectId,
+        priority: keepAsTyped ? undefined : parsedCapture.priority ?? undefined,
         section: targetLane === 'today' ? 'today' : 'this_week',
       });
 
       if (created) {
-        setLaneOverrides((prev) => {
-          const next = { ...prev, [String(created.id)]: targetLane };
-          writeJsonMap(LANE_OVERRIDE_KEY, next);
-          return next;
-        });
+        setSessionLaneMap((prev) => ({ ...prev, [created.id]: targetLane }));
       }
       setCaptureText('');
       setKeepAsTyped(false);
@@ -1280,20 +1835,20 @@ export function TodoBarContent({
     [captureText, keepAsTyped, parsedCapture, openTasks, addTask]
   );
 
+  // T-6: Append verbatim (no "- " prefix!) via StickyLines.appending
   const handleAppendToSticky = useCallback(async () => {
     const line = captureText.trim();
     if (!line) return;
     try {
       const current = await loadStickyNote({ date: logicalStickyToday });
-      const existing = current?.content?.trimEnd() ?? '';
-      const nextContent = existing ? `${existing}\n- ${line}` : `- ${line}`;
-      // Pass explicit target + base from loaded note to avoid stale React closure (UX-032).
+      const nextContent = appendingStickyLine(current?.content ?? '', line);
       await saveStickyNote(nextContent, {
         date: logicalStickyToday,
         base: current?.base ?? current?.content ?? '',
       });
       setCaptureText('');
       setKeepAsTyped(false);
+      setDuplicateMatch(null);
       setInlineError(null);
       setCaptureNotice('Added to today’s sticky note.');
       setTimeout(() => setCaptureNotice(null), 2200);
@@ -1320,7 +1875,31 @@ export function TodoBarContent({
     [addTask, is24Hour, now, todayIso]
   );
 
-  // Instant strike-through completion + Undo banner (completes open subtasks together per docs/TODO-PANEL.md:133)
+  const handleAddInboxSuggestion = useCallback(
+    async (row: InboxRow) => {
+      const suggestion = row.brief?.task;
+      if (!suggestion) return;
+      const matchedProject = suggestion.project
+        ? projects.find(
+            (p) => p.name.toLowerCase() === suggestion.project!.trim().toLowerCase()
+          )
+        : undefined;
+      const created = await addTask({
+        title: suggestion.title,
+        projectId: matchedProject?.id ?? null,
+        priority: suggestion.priority,
+        section: 'today',
+      });
+      if (created) {
+        setDismissedSuggestions((prev) => new Set(prev).add(row.id));
+        setCaptureNotice(`Added from mail: "${suggestion.title}"`);
+        setTimeout(() => setCaptureNotice(null), 2200);
+      }
+    },
+    [addTask, projects]
+  );
+
+  // T-2 & T-4: Instant strike-through completion capturing `changeId` for repeating-task & atomic subtask Undo
   const handleTickTask = useCallback(
     (task: TodoTask) => {
       const openSubs = (childrenByParent.get(task.id) ?? []).filter(
@@ -1333,21 +1912,54 @@ export function TodoBarContent({
         for (const id of idsToComplete) next.add(id);
         return next;
       });
+      setSessionCompletedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of idsToComplete) next.add(id);
+        return next;
+      });
 
-      if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
       const label =
         openSubs.length > 0
           ? `Done: ${task.title} (+${openSubs.length} subtask${openSubs.length === 1 ? '' : 's'})`
           : `Done: ${task.title}`;
-      setUndoBanner({ label, completedIds: idsToComplete });
 
-      undoTimerRef.current = setTimeout(() => {
-        setUndoBanner(null);
-      }, 7000);
+      const bannerObj: UndoBannerState = { label, completedIds: idsToComplete, changeIds: [] };
+      showTimedUndoBanner(bannerObj);
 
       void (async () => {
-        for (const id of idsToComplete) {
-          await completeTask(id);
+        const collectedChangeIds: string[] = [];
+        let atomicHandled = false;
+        if (openSubs.length > 0) {
+          try {
+            const res = await bridge.rpc<unknown>('tasks.complete', {
+              taskId: task.id,
+              includeSubtasks: true,
+            });
+            const cid = extractChangeId(res);
+            if (cid) collectedChangeIds.push(cid);
+            atomicHandled = true;
+          } catch {
+            // Fall back to completing parent + subtasks individually
+          }
+        }
+        if (!atomicHandled) {
+          for (const id of idsToComplete) {
+            try {
+              const res = await bridge.tasks.complete(id);
+              const cid = extractChangeId(res);
+              if (cid) collectedChangeIds.push(cid);
+            } catch {
+              await completeTask(id);
+            }
+          }
+        }
+        await refreshTasksAndProjects();
+        if (collectedChangeIds.length > 0) {
+          setUndoBanner((cur) =>
+            cur && cur.completedIds === idsToComplete
+              ? { ...cur, changeIds: collectedChangeIds }
+              : cur
+          );
         }
         setStruckIds((prev) => {
           const next = new Set(prev);
@@ -1356,21 +1968,42 @@ export function TodoBarContent({
         });
       })();
     },
-    [childrenByParent, completeTask, struckIds]
+    [bridge, childrenByParent, completeTask, refreshTasksAndProjects, showTimedUndoBanner, struckIds]
   );
 
-  const handleUndoComplete = useCallback(async () => {
+  // T-4: Undo completion using `tasks.undo(changeId)` (reverses repeating next-occurrence spawn too!)
+  const handleUndoAction = useCallback(async () => {
     if (!undoBanner) return;
     if (undoTimerRef.current !== null) {
       clearTimeout(undoTimerRef.current);
       undoTimerRef.current = null;
     }
-    const ids = undoBanner.completedIds;
+    const { completedIds, changeIds, customRevert } = undoBanner;
     setUndoBanner(null);
-    for (const id of ids) {
+
+    if (customRevert) {
+      await customRevert();
+      return;
+    }
+
+    setSessionCompletedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of completedIds) next.delete(id);
+      return next;
+    });
+
+    if (changeIds.length > 0) {
+      for (const cid of [...changeIds].reverse()) {
+        await undoTaskChange(cid);
+      }
+      await refreshTasksAndProjects();
+      return;
+    }
+
+    for (const id of completedIds) {
       await uncompleteTask(id);
     }
-  }, [undoBanner, uncompleteTask]);
+  }, [undoBanner, undoTaskChange, refreshTasksAndProjects, uncompleteTask]);
 
   useEffect(() => {
     return () => {
@@ -1378,154 +2011,276 @@ export function TodoBarContent({
     };
   }, []);
 
-  // Strict 1-level subtask nesting validation & mutation
+  // T-2: Strict 1-level subtask nesting validation — C dragged onto subtask B redirects cleanly to B's parent A!
   const getDropBlockedReason = useCallback(
     (sourceId: number | null, targetId: number): string | null => {
       if (sourceId === null || sourceId === targetId) return 'Same task';
       if ((childrenByParent.get(sourceId)?.length ?? 0) > 0) {
         return '1 level max (already has subtasks)';
       }
-      if (validParentOf.has(targetId)) {
-        return '1 level max (already a subtask)';
-      }
+      const effectiveParentId = validParentOf.get(targetId) ?? targetId;
+      if (effectiveParentId === sourceId) return 'Same task';
       return null;
     },
     [childrenByParent, validParentOf]
   );
 
   const nestTaskUnder = useCallback(
-    (childId: number, parentId: number) => {
-      const reason = getDropBlockedReason(childId, parentId);
+    (childId: number, targetId: number) => {
+      const reason = getDropBlockedReason(childId, targetId);
       if (reason) {
         setCaptureNotice(reason);
         setTimeout(() => setCaptureNotice(null), 2200);
         return;
       }
-      setParentMap((prev) => {
-        const next = { ...prev, [String(childId)]: parentId };
+      // T-2 (Subtasks.swift:43): dropping C onto subtask B redirects C to B's parent A
+      const effectiveParentId = validParentOf.get(targetId) ?? targetId;
+      const prevParentId = validParentOf.get(childId) ?? null;
+
+      setLocalParentMap((prev) => {
+        const next = { ...prev, [String(childId)]: effectiveParentId };
         writeJsonMap(SUBTASKS_STORAGE_KEY, next);
         return next;
       });
+
+      void (async () => {
+        let changeId: string | undefined;
+        try {
+          const res = await bridge.rpc<unknown>('tasks.nest', {
+            taskId: childId,
+            childId,
+            parentId: effectiveParentId,
+          });
+          changeId = extractChangeId(res);
+          await refreshTasksAndProjects();
+        } catch {
+          // Demo adapter fallback: keep localParentMap
+        }
+        const childTitle = openTaskById.get(childId)?.title ?? 'Task';
+        showTimedUndoBanner({
+          label: `Nested "${childTitle}"`,
+          completedIds: [],
+          changeIds: changeId ? [changeId] : [],
+          customRevert: changeId
+            ? undefined
+            : async () => {
+                setLocalParentMap((prev) => {
+                  const next = { ...prev };
+                  if (prevParentId !== null) next[String(childId)] = prevParentId;
+                  else delete next[String(childId)];
+                  writeJsonMap(SUBTASKS_STORAGE_KEY, next);
+                  return next;
+                });
+              },
+        });
+      })();
     },
-    [getDropBlockedReason]
+    [bridge, getDropBlockedReason, openTaskById, refreshTasksAndProjects, showTimedUndoBanner, validParentOf]
   );
 
-  const unnestTask = useCallback((childId: number) => {
-    setParentMap((prev) => {
-      if (!(String(childId) in prev)) return prev;
-      const next = { ...prev };
-      delete next[String(childId)];
-      writeJsonMap(SUBTASKS_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const handleMoveLane = useCallback(
-    (task: TodoTask, target: 'today' | 'later') => {
-      setLaneOverrides((prev) => {
-        const next = { ...prev, [String(task.id)]: target };
-        writeJsonMap(LANE_OVERRIDE_KEY, next);
+  const unnestTask = useCallback(
+    (childId: number) => {
+      const prevParentId = validParentOf.get(childId) ?? localParentMap[String(childId)];
+      setLocalParentMap((prev) => {
+        if (!(String(childId) in prev)) return prev;
+        const next = { ...prev };
+        delete next[String(childId)];
+        writeJsonMap(SUBTASKS_STORAGE_KEY, next);
         return next;
       });
-      // Persist lane move via tasks.update so Main Window stays in sync (UX-005).
-      const nextDueDate =
-        target === 'today' ? todayIso : formatIsoDate(addLocalDays(now, 1));
-      void updateTask({ taskId: task.id, dueDate: nextDueDate });
+      void (async () => {
+        try {
+          await bridge.rpc('tasks.unnest', { taskId: childId, childId });
+          await refreshTasksAndProjects();
+        } catch {
+          // Demo adapter fallback
+        }
+        if (prevParentId !== undefined) {
+          const childTitle = openTaskById.get(childId)?.title ?? 'Task';
+          showTimedUndoBanner({
+            label: `Un-nested "${childTitle}"`,
+            completedIds: [],
+            changeIds: [],
+            customRevert: async () => {
+              setLocalParentMap((prev) => {
+                const next = { ...prev, [String(childId)]: prevParentId };
+                writeJsonMap(SUBTASKS_STORAGE_KEY, next);
+                return next;
+              });
+            },
+          });
+        }
+      })();
     },
-    [now, todayIso, updateTask]
+    [bridge, localParentMap, openTaskById, refreshTasksAndProjects, showTimedUndoBanner, validParentOf]
   );
 
-  // Keyboard shortcuts inside To-Do Bar (Alt+Space, Esc, Ctrl+W, Ctrl+Z, Up/Down, Enter, Tab/Shift+Tab)
+  // T-1 (CONTRACT.md MANDATORY FIX): NEVER invent or overwrite `dueDate` when moving lanes!
+  const handleMoveLane = useCallback(
+    (task: TodoTask, target: 'today' | 'later') => {
+      setSessionLaneMap((prev) => ({ ...prev, [task.id]: target }));
+      void (async () => {
+        try {
+          await bridge.rpc('tasks.moveLane', { taskId: task.id, lane: target });
+          await refreshTasksAndProjects();
+          return;
+        } catch {
+          // Older bridge or demo adapter: update section ONLY (NEVER dueDate!)
+        }
+        try {
+          await bridge.rpc('tasks.update', {
+            taskId: task.id,
+            section: target === 'today' ? 'today' : 'this_week',
+          });
+          await refreshTasksAndProjects();
+        } catch {
+          // Keep optimistic sessionLaneMap in demo mode without touching dueDate
+        }
+      })();
+    },
+    [bridge, refreshTasksAndProjects]
+  );
+
+  // T-7: Start / Pause working task
+  const handleStartWorking = useCallback(
+    (task: TodoTask) => {
+      setWorkingStartedAtMs(Date.now());
+      setSessionLaneMap((prev) => ({ ...prev, [task.id]: 'today' }));
+      void updateTask({ taskId: task.id, status: 'in_progress' });
+    },
+    [updateTask]
+  );
+
+  const handlePauseWorking = useCallback(
+    (task: TodoTask) => {
+      setWorkingStartedAtMs(null);
+      void updateTask({ taskId: task.id, status: 'todo' });
+    },
+    [updateTask]
+  );
+
+  const handleSetPinned = useCallback((next: boolean) => {
+    setPinned(next);
+    writeBoolPref(PINNED_KEY, next);
+    const tb = window.woozy?.todoBar as { setPinned?: (v: boolean) => Promise<unknown> } | undefined;
+    void tb?.setPinned?.(next);
+  }, []);
+
+  const handleSetStepAside = useCallback((next: boolean) => {
+    setStepAsideEnabled(next);
+    writeBoolPref(STEP_ASIDE_KEY, next);
+    const tb = window.woozy?.todoBar as { setStepAside?: (v: boolean) => Promise<unknown> } | undefined;
+    void tb?.setStepAside?.(next);
+  }, []);
+
+  // T-5: Central KeyRouting.swift keyboard handler
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.isComposing || event.keyCode === 229) return;
 
-      // Local Alt+Space toggle fallback for browser preview
-      if (
-        event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        (event.code === 'Space' || event.key === ' ')
-      ) {
-        event.preventDefault();
-        toggleExpanded();
-        return;
-      }
-
-      if (!expanded) return;
-
       const targetEl = event.target as HTMLElement | null;
-      const inInput =
-        targetEl?.tagName === 'INPUT' ||
-        targetEl?.tagName === 'TEXTAREA' ||
-        Boolean(targetEl?.isContentEditable);
+      const captureFocused = targetEl === captureInputRef.current;
+      const inOtherInput =
+        !captureFocused &&
+        (targetEl?.tagName === 'INPUT' ||
+          targetEl?.tagName === 'TEXTAREA' ||
+          Boolean(targetEl?.isContentEditable));
 
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'w') {
-        event.preventDefault();
-        collapseBar();
+      // Do not hijack Enter on native buttons/tabs when a row is NOT explicitly focused
+      const onInteractiveControl =
+        !captureFocused &&
+        typeof targetEl?.closest === 'function' &&
+        Boolean(targetEl.closest('button, a, [role="button"], [role="tab"]'));
+
+      const configuredShortcut =
+        todoBarState !== null ? todoBarState.shortcut : 'Alt+Space';
+
+      const action = routeKey(event, {
+        expanded,
+        pinned,
+        activeTab,
+        captureFocused,
+        captureText,
+        inOtherInput,
+        focusedTaskId,
+        focusedTaskLane:
+          focusedTaskId !== null ? taskLaneMap.get(focusedTaskId) ?? 'today' : null,
+        visibleTaskIds: orderedVisibleTasks.map((t) => t.id),
+        hasUndo: undoBanner !== null,
+        configuredShortcut,
+      });
+
+      if (action.kind === 'none') return;
+      if (
+        (action.kind === 'completeFocusedRow' || action.kind === 'moveFocusedRowToToday') &&
+        onInteractiveControl
+      ) {
         return;
       }
 
-      if (event.key === 'Escape') {
-        if (captureText.length > 0 && targetEl === captureInputRef.current) {
+      switch (action.kind) {
+        case 'toggleExpanded':
+          event.preventDefault();
+          toggleExpanded();
+          break;
+        case 'collapse':
+          event.preventDefault();
+          collapseBar();
+          break;
+        case 'clearCapture':
           event.preventDefault();
           setCaptureText('');
           setCaptureNotice(null);
-          return;
-        }
-        if (!pinned) {
+          setDuplicateMatch(null);
+          break;
+        case 'focusCapture':
           event.preventDefault();
-          collapseBar();
-        }
-        return;
-      }
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !inInput && undoBanner) {
-        event.preventDefault();
-        void handleUndoComplete();
-        return;
-      }
-
-      if (activeTab === 'tasks' && (!inInput || (targetEl === captureInputRef.current && captureText.length === 0))) {
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          if (orderedVisibleTasks.length === 0) return;
+          setFocusedTaskId(null);
+          if (action.insertChar) {
+            setCaptureText((prev) => prev + action.insertChar);
+          }
+          captureInputRef.current?.focus();
+          break;
+        case 'focusRow':
           event.preventDefault();
-          const idx = orderedVisibleTasks.findIndex((t) => t.id === focusedTaskId);
-          const delta = event.key === 'ArrowDown' ? 1 : -1;
-          const nextIdx =
-            idx === -1
-              ? delta > 0
-                ? 0
-                : orderedVisibleTasks.length - 1
-              : (idx + delta + orderedVisibleTasks.length) % orderedVisibleTasks.length;
-          setFocusedTaskId(orderedVisibleTasks[nextIdx].id);
-        } else if (
-          event.key === 'Enter' &&
-          !inInput &&
-          focusedTaskId !== null &&
-          !(
-            typeof targetEl?.closest === 'function' &&
-            targetEl.closest('button, a, [role="button"], [role="tab"]')
-          )
-        ) {
-          const focused = orderedVisibleTasks.find((t) => t.id === focusedTaskId);
-          if (focused) {
+          if (captureFocused) {
+            captureInputRef.current?.blur();
+          }
+          setFocusedTaskId(action.taskId);
+          break;
+        case 'completeFocusedRow': {
+          const target = orderedVisibleTasks.find((t) => t.id === action.taskId);
+          if (target) {
             event.preventDefault();
-            handleTickTask(focused);
+            handleTickTask(target);
           }
-        } else if (event.key === 'Tab' && focusedTaskId !== null) {
-          event.preventDefault();
-          if (event.shiftKey) {
-            unnestTask(focusedTaskId);
-          } else {
-            const idx = orderedVisibleTasks.findIndex((t) => t.id === focusedTaskId);
-            if (idx > 0) {
-              const above = orderedVisibleTasks[idx - 1];
-              const targetParentId = validParentOf.get(above.id) ?? above.id;
-              nestTaskUnder(focusedTaskId, targetParentId);
-            }
-          }
+          break;
         }
+        case 'moveFocusedRowToToday': {
+          const target = orderedVisibleTasks.find((t) => t.id === action.taskId);
+          if (target) {
+            event.preventDefault();
+            handleMoveLane(target, 'today');
+          }
+          break;
+        }
+        case 'nestFocusedRow': {
+          const idx = orderedVisibleTasks.findIndex((t) => t.id === action.taskId);
+          if (idx > 0) {
+            event.preventDefault();
+            const above = orderedVisibleTasks[idx - 1];
+            nestTaskUnder(action.taskId, above.id);
+          }
+          break;
+        }
+        case 'unnestFocusedRow':
+          event.preventDefault();
+          unnestTask(action.taskId);
+          break;
+        case 'undo':
+          event.preventDefault();
+          void handleUndoAction();
+          break;
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1533,22 +2288,23 @@ export function TodoBarContent({
   }, [
     expanded,
     pinned,
-    captureText,
-    undoBanner,
     activeTab,
-    orderedVisibleTasks,
+    captureText,
     focusedTaskId,
-    validParentOf,
+    taskLaneMap,
+    orderedVisibleTasks,
+    undoBanner,
+    todoBarState,
     toggleExpanded,
     collapseBar,
-    handleUndoComplete,
     handleTickTask,
+    handleMoveLane,
     nestTaskUnder,
     unnestTask,
+    handleUndoAction,
   ]);
 
   const handleOpenWoozyMail = (): void => {
-    // Direct main-window focus IPC (HIGH-03 / UX-004); never fall back to a silent OS notification toast.
     if (typeof window.woozy?.todoBar?.focusMainWindow === 'function') {
       void window.woozy.todoBar.focusMainWindow().catch(() => {});
       return;
@@ -1562,14 +2318,48 @@ export function TodoBarContent({
     }
   };
 
-  // Summary metrics for Compact Pill
+  // T-4: Accurate `doneTodayCount` from `completedAt` matching logicalStickyToday/todayIso + session completions
+  const doneTodayCount = useMemo(() => {
+    const doneIds = new Set<number>(sessionCompletedIds);
+    for (const t of allMergedTasks) {
+      if (t.status !== 'done') continue;
+      const compDay = readTaskCompletedDay(t);
+      if (
+        compDay === logicalStickyToday ||
+        compDay === todayIso ||
+        (compDay === null && t.section === 'today')
+      ) {
+        doneIds.add(t.id);
+      }
+    }
+    return doneIds.size;
+  }, [allMergedTasks, logicalStickyToday, todayIso, sessionCompletedIds]);
+
   const todayOpenCount = todayTopLevel.length;
-  const doneTodayCount = allTasks.filter((t) => t.status === 'done' && t.section === 'today').length;
-  const pillHeadline = todayTopLevel[0]?.title ?? 'All clear';
-  const pillHasInProgress = todayTopLevel.some((t) => t.inProgress);
-  const pillHasOverdue = todayTopLevel.some(
-    (t) => (t.minutesLate ?? 0) > 0 || (t.dueDate !== null && t.dueDate < todayIso)
+
+  // T-8: 8-tier Pill Content Priority Engine
+  const pillContent = useMemo(
+    () =>
+      resolvePillContent({
+        now,
+        todayTasks: todayTopLevel,
+        doneTodayCount,
+        calendarEvents,
+        confirmationText: !expanded ? undoBanner?.label ?? captureNotice : null,
+        workingStartedAtMs,
+      }),
+    [now, todayTopLevel, doneTodayCount, calendarEvents, expanded, undoBanner?.label, captureNotice, workingStartedAtMs]
   );
+
+  // Sync dataset flags for native Electron TodoBarWindowManager coordination (W-2, W-3)
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const ds = document.documentElement.dataset;
+    ds.todobarPinned = String(pinned);
+    ds.todobarStepAside = String(stepAsideEnabled);
+    ds.todobarNeedsAttention = String(pillContent.needsAttention);
+    ds.todobarReduceMotion = String(reduceMotion);
+  }, [pinned, stepAsideEnabled, pillContent.needsAttention, reduceMotion]);
 
   const edgeColor = boxEdge(ink, ink.isDark || ink.increaseContrast ? ink.rule : ink.rim);
   const edgeW = boxEdgeWidth(ink, STROKE.edge(ink));
@@ -1583,11 +2373,132 @@ export function TodoBarContent({
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const noteSemi = resolveRoleTypography(ink, 'note', 600, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 500, 'body');
+  const shortcutLabel =
+    todoBarState !== null
+      ? todoBarState.shortcut || 'Shortcut off'
+      : 'Alt+Space';
+
+  const renderTaskTree = (parentTasks: readonly TodoTask[], isTodayLane: boolean) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {parentTasks.map((task) => {
+        const subs = childrenByParent.get(task.id) ?? [];
+        const rawStats = subtaskStatsByParent.get(task.id);
+        const isCollapsed = collapsedParents.has(task.id);
+        return (
+          <React.Fragment key={task.id}>
+            <TodoRow
+              task={task}
+              projects={projects}
+              isSubtask={false}
+              isTodayLane={isTodayLane}
+              isStruck={struckIds.has(task.id)}
+              isFocused={focusedTaskId === task.id}
+              isDragTarget={dragOverId === task.id && draggingId !== null && draggingId !== task.id}
+              dropBlockedReason={getDropBlockedReason(draggingId, task.id)}
+              subtaskStats={
+                rawStats && rawStats.total > 0
+                  ? { done: rawStats.done, total: rawStats.total, collapsed: isCollapsed }
+                  : null
+              }
+              stickyExpanded={openTaskStickies.has(task.id)}
+              now={now}
+              is24Hour={is24Hour}
+              onTick={handleTickTask}
+              onStartWorking={handleStartWorking}
+              onToggleSubtasksCollapsed={(id) =>
+                setCollapsedParents((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                })
+              }
+              onToggleTaskSticky={(id) =>
+                setOpenTaskStickies((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                })
+              }
+              onMoveLane={handleMoveLane}
+              onDragStartTask={(id) => setDraggingId(id)}
+              onDragOverTask={(id) => setDragOverId(id)}
+              onDragEndTask={() => {
+                setDraggingId(null);
+                setDragOverId(null);
+              }}
+              onDropOnTask={(targetId) => {
+                if (draggingId !== null) nestTaskUnder(draggingId, targetId);
+                setDraggingId(null);
+                setDragOverId(null);
+              }}
+              onFocusRow={setFocusedTaskId}
+            />
+            {!isCollapsed &&
+              subs.map((sub) => (
+                <TodoRow
+                  key={sub.id}
+                  task={sub}
+                  projects={projects}
+                  isSubtask
+                  isTodayLane={isTodayLane}
+                  isStruck={struckIds.has(sub.id)}
+                  isFocused={focusedTaskId === sub.id}
+                  isDragTarget={dragOverId === sub.id && draggingId !== null && draggingId !== sub.id}
+                  dropBlockedReason={getDropBlockedReason(draggingId, sub.id)}
+                  dropTargetLabel="Add to same parent"
+                  stickyExpanded={openTaskStickies.has(sub.id)}
+                  now={now}
+                  is24Hour={is24Hour}
+                  onTick={handleTickTask}
+                  onToggleTaskSticky={(id) =>
+                    setOpenTaskStickies((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(id)) next.delete(id);
+                      else next.add(id);
+                      return next;
+                    })
+                  }
+                  onMoveLane={handleMoveLane}
+                  onUnnest={unnestTask}
+                  onDragStartTask={(id) => setDraggingId(id)}
+                  onDragOverTask={(id) => setDragOverId(id)}
+                  onDragEndTask={() => {
+                    setDraggingId(null);
+                    setDragOverId(null);
+                  }}
+                  onDropOnTask={(targetId) => {
+                    if (draggingId !== null) nestTaskUnder(draggingId, targetId);
+                    setDraggingId(null);
+                    setDragOverId(null);
+                  }}
+                  onFocusRow={setFocusedTaskId}
+                />
+              ))}
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
 
   // -------------------------------------------------------------------------
-  // Render: Compact Pill State
+  // Render: Compact Pill State (8-tier Pill Content Engine — T-8)
   // -------------------------------------------------------------------------
   if (!expanded) {
+    const pillToneColor =
+      pillContent.tone === 'red'
+        ? rgbaToCss(ink.red)
+        : pillContent.tone === 'amber'
+          ? rgbaToCss(ink.amber)
+          : pillContent.tone === 'green'
+            ? rgbaToCss(ink.green)
+            : pillContent.tone === 'accent'
+              ? rgbaToCss(ink.accentText)
+              : pillContent.tone === 'quiet'
+                ? rgbaToCss(ink.secondary)
+                : rgbaToCss(ink.primary);
+
     return (
       <div
         data-testid="todobar-pill-container"
@@ -1606,9 +2517,10 @@ export function TodoBarContent({
       >
         <div
           data-testid="todobar-pill"
+          data-pill-tier={pillContent.tier}
           role="button"
           tabIndex={0}
-          aria-label={`Woozy To-Do Bar: ${pillHeadline}, ${todayOpenCount} active tasks. Click or press Alt+Space to expand.`}
+          aria-label={`Woozy To-Do Bar: ${pillContent.headline}, ${todayOpenCount} active tasks. Click or press ${shortcutLabel} to expand.`}
           onClick={expandBar}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -1616,16 +2528,6 @@ export function TodoBarContent({
               expandBar();
             }
           }}
-          onMouseMove={(e) => {
-            if (!stepAsideEnabled) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-            // Gentle edge-only step-aside nudge so center clicks always expand cleanly
-            if (relX < 0.08) setSteppedAsideOffset(12);
-            else if (relX > 0.92) setSteppedAsideOffset(-12);
-            else setSteppedAsideOffset(0);
-          }}
-          onMouseLeave={() => setSteppedAsideOffset(0)}
           className="woozy-focusable woozy-crt-scanlines"
           style={{
             display: 'flex',
@@ -1642,16 +2544,30 @@ export function TodoBarContent({
             boxShadow: surfaceShadow,
             color: rgbaToCss(ink.primary),
             cursor: 'pointer',
-            transform: `translateX(${steppedAsideOffset}px)`,
-            transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
             userSelect: 'none',
           }}
         >
-          <PillProgressRing
-            done={doneTodayCount}
-            total={doneTodayCount + todayOpenCount}
-            hasInProgress={pillHasInProgress}
-          />
+          {pillContent.showProgressRing ? (
+            <PillProgressRing
+              done={doneTodayCount}
+              total={doneTodayCount + todayOpenCount}
+              hasInProgress={pillContent.hasInProgress}
+              tone={pillContent.tone}
+            />
+          ) : (
+            <Dot
+              color={
+                pillContent.tone === 'red'
+                  ? ink.red
+                  : pillContent.tone === 'amber'
+                    ? ink.amber
+                    : pillContent.tone === 'green'
+                      ? ink.green
+                      : ink.accent
+              }
+              size={8}
+            />
+          )}
 
           <span
             data-testid="todobar-pill-title"
@@ -1661,14 +2577,31 @@ export function TodoBarContent({
               fontFamily: noteSemi.fontFamily,
               fontSize: Math.min(14, noteSemi.fontSizePx),
               fontWeight: 600,
-              color: rgbaToCss(todayOpenCount > 0 ? ink.primary : ink.secondary),
+              color: pillToneColor,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
             }}
           >
-            {pillHeadline}
+            {pillContent.headline}
           </span>
+
+          {pillContent.meta && (
+            <span
+              data-testid="todobar-pill-meta"
+              className="woozy-tabular-nums"
+              style={{
+                fontFamily: smallTypo.fontFamily,
+                fontSize: 11,
+                fontWeight: 600,
+                color: pillToneColor,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              {pillContent.meta}
+            </span>
+          )}
 
           {/* Active task count pill */}
           <span
@@ -1684,10 +2617,14 @@ export function TodoBarContent({
               paddingLeft: 6,
               paddingRight: 6,
               borderRadius: ink.style.squareShapes ? 0 : 9999,
-              backgroundColor: pillHasOverdue
-                ? rgbaToCss(withAlpha(ink.red, 0.16))
-                : rgbaToCss(ink.wash),
-              color: pillHasOverdue ? rgbaToCss(ink.red) : rgbaToCss(ink.secondary),
+              backgroundColor:
+                pillContent.tier === 'overdue'
+                  ? rgbaToCss(withAlpha(ink.red, 0.16))
+                  : rgbaToCss(ink.wash),
+              color:
+                pillContent.tier === 'overdue'
+                  ? rgbaToCss(ink.red)
+                  : rgbaToCss(ink.secondary),
               fontFamily: smallTypo.fontFamily,
               fontSize: 11.5,
               fontWeight: 600,
@@ -1697,19 +2634,16 @@ export function TodoBarContent({
             {todayOpenCount}
           </span>
 
-          {/* Subtle cursor step-aside toggle */}
+          {/* Native OS cursor step-aside toggle (synced with TodoBarWindowManager — W-3) */}
           <button
             type="button"
             data-testid="todobar-step-aside-toggle"
             aria-pressed={stepAsideEnabled}
             aria-label={`Cursor step-aside: ${stepAsideEnabled ? 'On' : 'Off'}`}
-            title={`Cursor step-aside: ${stepAsideEnabled ? 'On' : 'Off'} — glides out of your way near pill edges`}
+            title={`Cursor step-aside: ${stepAsideEnabled ? 'On' : 'Off'} — glides the bar aside when your cursor passes by`}
             onClick={(e) => {
               e.stopPropagation();
-              const next = !stepAsideEnabled;
-              setStepAsideEnabled(next);
-              writeBoolPref(STEP_ASIDE_KEY, next);
-              if (!next) setSteppedAsideOffset(0);
+              handleSetStepAside(!stepAsideEnabled);
             }}
             className="woozy-focusable"
             style={{
@@ -1775,15 +2709,16 @@ export function TodoBarContent({
           border: `${edgeW}px solid ${rgbaToCss(edgeColor)}`,
           boxShadow: surfaceShadow,
           overflow: 'hidden',
+          position: 'relative',
         }}
       >
-        {/* Panel top chrome bar: Tasks / Journal tab switcher + Pin / Open Woozy Mail / Close */}
+        {/* Panel top chrome bar: drag handle + Tasks / Journal + Open Woozy Mail + Settings + Pin + Close */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: SPACE.xs,
-            paddingLeft: SPACE.m,
+            paddingLeft: SPACE.s,
             paddingRight: SPACE.s,
             paddingTop: SPACE.s,
             paddingBottom: SPACE.s,
@@ -1791,6 +2726,26 @@ export function TodoBarContent({
             flexShrink: 0,
           }}
         >
+          {/* Native OS drag handle for moving across monitors (W-1) */}
+          <span
+            title="Drag to reposition To-Do Bar"
+            aria-hidden="true"
+            style={
+              {
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 18,
+                height: HEIGHT.compact,
+                color: rgbaToCss(withAlpha(ink.secondary, 0.55)),
+                cursor: 'grab',
+                WebkitAppRegion: 'drag',
+              } as React.CSSProperties
+            }
+          >
+            <GripVertical size={13} strokeWidth={2} />
+          </span>
+
           {/* Tasks / Journal view pills */}
           <div role="tablist" aria-label="To-Do Bar views" style={{ display: 'inline-flex', gap: 4 }}>
             <button
@@ -1861,20 +2816,41 @@ export function TodoBarContent({
             leaves
             help="Bring the main Woozy Mail window to front"
             onClick={handleOpenWoozyMail}
-            style={{ marginRight: SPACE.xs }}
+            style={{ marginRight: 2 }}
           />
+
+          {/* Compact Corner Anchor & Quick Settings Popover Trigger (T-10) */}
+          <button
+            type="button"
+            data-testid="todobar-settings-toggle"
+            aria-expanded={settingsPopoverOpen}
+            aria-label="To-Do Bar anchor and settings"
+            title="Position & settings"
+            onClick={() => setSettingsPopoverOpen((v) => !v)}
+            className="woozy-focusable"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: HEIGHT.compact,
+              height: HEIGHT.compact,
+              border: 'none',
+              borderRadius: ink.radius.compact,
+              backgroundColor: settingsPopoverOpen ? rgbaToCss(ink.selection) : 'transparent',
+              color: rgbaToCss(settingsPopoverOpen ? ink.accentText : ink.secondary),
+              cursor: 'pointer',
+            }}
+          >
+            <Settings2 size={14} strokeWidth={1.85} aria-hidden="true" />
+          </button>
 
           <button
             type="button"
             data-testid="todobar-pin-toggle"
             aria-pressed={pinned}
             aria-label={pinned ? 'Unpin To-Do Bar' : 'Pin To-Do Bar open'}
-            title={pinned ? 'Pinned open (Esc will not collapse)' : 'Pin open'}
-            onClick={() => {
-              const next = !pinned;
-              setPinned(next);
-              writeBoolPref(PINNED_KEY, next);
-            }}
+            title={pinned ? 'Pinned open (Esc and blur will not collapse)' : 'Pin open'}
+            onClick={() => handleSetPinned(!pinned)}
             className="woozy-focusable"
             style={{
               display: 'inline-flex',
@@ -1892,7 +2868,10 @@ export function TodoBarContent({
             <Pin
               size={14}
               strokeWidth={1.85}
-              style={{ transform: pinned ? 'rotate(-18deg)' : undefined, transition: 'transform 120ms ease-out' }}
+              style={{
+                transform: pinned ? 'rotate(-18deg)' : undefined,
+                transition: 'transform 120ms ease-out',
+              }}
               aria-hidden="true"
             />
           </button>
@@ -1904,6 +2883,83 @@ export function TodoBarContent({
             onClick={collapseBar}
           />
         </div>
+
+        {/* Anchor & Quick Settings Popover (T-10) */}
+        {settingsPopoverOpen && (
+          <div
+            data-testid="todobar-settings-popover"
+            role="dialog"
+            aria-label="To-Do Bar position and preferences"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: SPACE.s,
+              padding: SPACE.m,
+              backgroundColor: rgbaToCss(ink.raised),
+              borderBottom: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
+              flexShrink: 0,
+            }}
+          >
+            <div
+              style={{
+                fontFamily: smallTypo.fontFamily,
+                fontSize: 11,
+                fontWeight: 600,
+                color: rgbaToCss(ink.secondary),
+              }}
+            >
+              Screen anchor
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {ANCHOR_OPTIONS.map((opt) => {
+                const active = (todoBarState?.anchor ?? 'top-center') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      void window.woozy?.todoBar
+                        ?.setAnchor(opt.id)
+                        .then((s) => setTodoBarState(s))
+                        .catch(() => {});
+                    }}
+                    className="woozy-focusable"
+                    style={{
+                      padding: '3px 8px',
+                      border: `1px solid ${rgbaToCss(active ? ink.accent : ink.rule)}`,
+                      borderRadius: ink.radius.compact,
+                      backgroundColor: active ? rgbaToCss(ink.selection) : 'transparent',
+                      color: rgbaToCss(active ? ink.accentText : ink.primary),
+                      fontFamily: smallTypo.fontFamily,
+                      fontSize: 11,
+                      fontWeight: active ? 600 : 400,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span
+                style={{
+                  fontFamily: smallTypo.fontFamily,
+                  fontSize: 11.5,
+                  color: rgbaToCss(ink.primary),
+                }}
+              >
+                Step aside when cursor passes
+              </span>
+              <TextButton
+                title={stepAsideEnabled ? 'On' : 'Off'}
+                tone={stepAsideEnabled ? 'accent' : 'quiet'}
+                onClick={() => handleSetStepAside(!stepAsideEnabled)}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Shortcut conflict alert if Alt+Space is claimed on Windows */}
         {todoBarState?.shortcutConflict && (
@@ -1940,7 +2996,7 @@ export function TodoBarContent({
           </div>
         )}
 
-        {/* Inline RPC Error Banner so task/sticky failures never fail silently (UX-041) */}
+        {/* Inline RPC Error Banner */}
         {activeErrorMessage && (
           <div
             data-testid="todobar-error-bar"
@@ -1988,13 +3044,18 @@ export function TodoBarContent({
             <StickyJournalView
               logicalToday={logicalStickyToday}
               onMakeTaskFromLine={handleMakeTaskFromStickyLine}
+              onReturnToCapture={() => {
+                setActiveTab('tasks');
+                requestAnimationFrame(() => captureInputRef.current?.focus());
+              }}
+              registerFlush={registerFlush}
               keyboardNavActive
               onError={setInlineError}
             />
           </div>
         ) : (
           <>
-            {/* Smart Capture Quick-Add Bar at top */}
+            {/* Smart Capture Quick-Add Bar at top (#project, !priority, date/time/repeat, Levenshtein duplicate) */}
             <div
               style={{
                 display: 'flex',
@@ -2029,17 +3090,20 @@ export function TodoBarContent({
                   data-testid="todobar-capture-input"
                   type="text"
                   aria-label="Add a task"
-                  placeholder="Add a task, e.g. essay fri 5pm, gym every mon"
+                  placeholder="Add a task, e.g. essay fri 5pm #project !high"
                   value={captureText}
+                  onFocus={() => setFocusedTaskId(null)}
                   onChange={(e) => {
                     setCaptureText(e.target.value);
                     setCaptureNotice(null);
+                    setDuplicateMatch(null);
                     if (e.target.value.trim().length === 0) setKeepAsTyped(false);
                   }}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && captureText.trim().length > 0) {
                       e.preventDefault();
+                      e.stopPropagation();
                       if (e.shiftKey) {
                         void handleAppendToSticky();
                       } else if (e.ctrlKey || e.metaKey) {
@@ -2093,13 +3157,17 @@ export function TodoBarContent({
                                 paddingBottom: 2,
                                 borderRadius: ink.radius.compact,
                                 backgroundColor:
-                                  chip.kind === 'repeat'
+                                  chip.kind === 'repeat' || chip.kind === 'project'
                                     ? rgbaToCss(withAlpha(ink.accent, 0.14))
-                                    : rgbaToCss(ink.selection),
+                                    : chip.kind === 'priority'
+                                      ? rgbaToCss(withAlpha(ink.amber, 0.18))
+                                      : rgbaToCss(ink.selection),
                                 color:
-                                  chip.kind === 'repeat'
+                                  chip.kind === 'repeat' || chip.kind === 'project'
                                     ? rgbaToCss(ink.accentText)
-                                    : rgbaToCss(ink.primary),
+                                    : chip.kind === 'priority'
+                                      ? rgbaToCss(ink.amber)
+                                      : rgbaToCss(ink.primary),
                                 fontFamily: smallTypo.fontFamily,
                                 fontSize: 11.5,
                                 fontWeight: 500,
@@ -2172,25 +3240,48 @@ export function TodoBarContent({
                         />
                       </>
                     )}
+                    <div style={{ flex: 1 }} />
+                    <TextButton
+                      title="To note"
+                      tone="quiet"
+                      help="Append verbatim to today's sticky note, Shift+Enter"
+                      onClick={() => void handleAppendToSticky()}
+                    />
                   </div>
                 </div>
               )}
 
               {captureNotice && (
-                <span
+                <div
                   role="status"
                   style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: SPACE.s,
                     fontFamily: smallTypo.fontFamily,
                     fontSize: 11.5,
                     color: rgbaToCss(ink.amber),
                   }}
                 >
-                  {captureNotice}
-                </span>
+                  <span style={{ flex: 1 }}>{captureNotice}</span>
+                  {duplicateMatch && (
+                    <TextButton
+                      title="Open existing"
+                      tone="accent"
+                      onClick={() => {
+                        setFocusedTaskId(duplicateMatch.id);
+                        setCaptureText('');
+                        setCaptureNotice(null);
+                        setDuplicateMatch(null);
+                        captureInputRef.current?.blur();
+                      }}
+                    />
+                  )}
+                </div>
               )}
             </div>
 
-            {/* Scrolling Today & Later lanes + collapsible Sticky drawer with edge shadows */}
+            {/* Scrolling Working Card, Today, Due Soon, Waiting, Later, Inbox Suggestions & Sticky Drawer */}
             <div
               style={{
                 flex: 1,
@@ -2210,7 +3301,9 @@ export function TodoBarContent({
                     left: 0,
                     right: 0,
                     height: 12,
-                    background: `linear-gradient(to bottom, ${rgbaToCss(withAlpha(ink.shadow, ink.isDark ? 0.35 : 0.08))}, transparent)`,
+                    background: `linear-gradient(to bottom, ${rgbaToCss(
+                      withAlpha(ink.shadow, ink.isDark ? 0.35 : 0.08)
+                    )}, transparent)`,
                     pointerEvents: 'none',
                     zIndex: 4,
                   }}
@@ -2231,238 +3324,276 @@ export function TodoBarContent({
                   flexDirection: 'column',
                 }}
               >
-              {/* Today Lane (drop target to un-nest subtasks; header aligned on shared 22px left axis) */}
-              <div
-                style={{ paddingLeft: 22 }}
-                onDragOver={(e) => {
-                  if (draggingId !== null && validParentOf.has(draggingId)) {
-                    e.preventDefault();
-                  }
-                }}
-                onDrop={(e) => {
-                  if (draggingId !== null && validParentOf.has(draggingId)) {
-                    e.preventDefault();
-                    unnestTask(draggingId);
-                    setDraggingId(null);
-                    setDragOverId(null);
-                  }
-                }}
-              >
-                <SectionHeader
-                  title="Today"
-                  count={todayTopLevel.length}
-                  style={{ paddingTop: SPACE.m, paddingBottom: SPACE.xs }}
-                />
-              </div>
+                {/* T-7: Active Working Card with elapsed timer + TaskStickyLine + Done / Pause */}
+                {activeWorkingTask && !struckIds.has(activeWorkingTask.id) && (
+                  <div
+                    data-testid="todobar-working-card"
+                    style={{
+                      marginTop: SPACE.m,
+                      padding: SPACE.s + 2,
+                      borderRadius: ink.radius.card,
+                      backgroundColor: rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.14 : 0.08)),
+                      border: `1px solid ${rgbaToCss(withAlpha(ink.accent, 0.3))}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: SPACE.xs + 2,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+                      <span
+                        className="woozy-progress-dot"
+                        aria-hidden="true"
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: '9999px',
+                          backgroundColor: rgbaToCss(ink.green),
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontFamily: noteSemi.fontFamily,
+                          fontSize: noteSemi.fontSizePx,
+                          fontWeight: 600,
+                          color: rgbaToCss(ink.primary),
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {activeWorkingTask.title}
+                      </span>
+                      <span
+                        data-testid="todobar-working-elapsed"
+                        className="woozy-tabular-nums"
+                        style={{
+                          fontFamily: smallTypo.fontFamily,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: rgbaToCss(ink.accentText),
+                          flexShrink: 0,
+                        }}
+                      >
+                        {workingStartedAtMs !== null
+                          ? formatElapsedDuration(now.getTime() - workingStartedAtMs)
+                          : 'Working'}
+                      </span>
+                    </div>
+                    <TaskStickyLine
+                      taskId={activeWorkingTask.id}
+                      placeholder="Current focus scratchpad…"
+                    />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+                      <MailButton
+                        title="Done"
+                        size="compact"
+                        onClick={() => handleTickTask(activeWorkingTask)}
+                      />
+                      <TextButton
+                        title="Pause"
+                        tone="quiet"
+                        onClick={() => handlePauseWorking(activeWorkingTask)}
+                      />
+                    </div>
+                  </div>
+                )}
 
-              {todayTopLevel.length === 0 ? (
-                <span
-                  style={{
-                    paddingLeft: SPACE.s,
-                    paddingTop: SPACE.xs,
-                    paddingBottom: SPACE.s,
-                    fontFamily: noteTypo.fontFamily,
-                    fontSize: noteTypo.fontSizePx,
-                    color: rgbaToCss(ink.secondary),
+                {/* Today Lane */}
+                <div
+                  style={{ paddingLeft: 22 }}
+                  onDragOver={(e) => {
+                    if (draggingId !== null && validParentOf.has(draggingId)) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (draggingId !== null && validParentOf.has(draggingId)) {
+                      e.preventDefault();
+                      unnestTask(draggingId);
+                      setDraggingId(null);
+                      setDragOverId(null);
+                    }
                   }}
                 >
-                  Nothing on Today.
-                </span>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  {todayTopLevel.map((task) => {
-                    const subs = childrenByParent.get(task.id) ?? [];
-                    return (
-                      <React.Fragment key={task.id}>
-                        <TodoRow
-                          task={task}
-                          projects={projects}
-                          isSubtask={false}
-                          isTodayLane
-                          isStruck={struckIds.has(task.id)}
-                          isFocused={focusedTaskId === task.id}
-                          isDragTarget={dragOverId === task.id && draggingId !== null && draggingId !== task.id}
-                          dropBlockedReason={getDropBlockedReason(draggingId, task.id)}
-                          now={now}
-                          is24Hour={is24Hour}
-                          onTick={handleTickTask}
-                          onMoveLane={handleMoveLane}
-                          onDragStartTask={(id) => setDraggingId(id)}
-                          onDragOverTask={(id) => setDragOverId(id)}
-                          onDragEndTask={() => {
-                            setDraggingId(null);
-                            setDragOverId(null);
-                          }}
-                          onDropOnTask={(targetId) => {
-                            if (draggingId !== null) nestTaskUnder(draggingId, targetId);
-                            setDraggingId(null);
-                            setDragOverId(null);
-                          }}
-                          onFocusRow={setFocusedTaskId}
-                        />
-                        {subs.map((sub) => (
-                          <TodoRow
-                            key={sub.id}
-                            task={sub}
-                            projects={projects}
-                            isSubtask
-                            isTodayLane
-                            isStruck={struckIds.has(sub.id)}
-                            isFocused={focusedTaskId === sub.id}
-                            isDragTarget={dragOverId === sub.id && draggingId !== null && draggingId !== sub.id}
-                            dropBlockedReason={getDropBlockedReason(draggingId, sub.id)}
-                            now={now}
-                            is24Hour={is24Hour}
-                            onTick={handleTickTask}
-                            onMoveLane={handleMoveLane}
-                            onUnnest={unnestTask}
-                            onDragStartTask={(id) => setDraggingId(id)}
-                            onDragOverTask={(id) => setDragOverId(id)}
-                            onDragEndTask={() => {
-                              setDraggingId(null);
-                              setDragOverId(null);
-                            }}
-                            onDropOnTask={(targetId) => {
-                              if (draggingId !== null) nestTaskUnder(draggingId, targetId);
-                              setDraggingId(null);
-                              setDragOverId(null);
-                            }}
-                            onFocusRow={setFocusedTaskId}
-                          />
-                        ))}
-                      </React.Fragment>
-                    );
-                  })}
+                  <SectionHeader
+                    title="Today"
+                    count={todayTopLevel.length}
+                    style={{ paddingTop: SPACE.m, paddingBottom: SPACE.xs }}
+                  />
                 </div>
-              )}
 
-              {/* Later Lane (collapsible, aligned on shared 22px left axis) */}
-              <div
-                style={{ paddingLeft: 22 }}
-                onDragOver={(e) => {
-                  if (draggingId !== null && validParentOf.has(draggingId)) e.preventDefault();
-                }}
-                onDrop={(e) => {
-                  if (draggingId !== null && validParentOf.has(draggingId)) {
-                    e.preventDefault();
-                    unnestTask(draggingId);
-                    setDraggingId(null);
-                    setDragOverId(null);
-                  }
-                }}
-              >
-                <SectionHeader
-                  title="Later"
-                  count={laterTopLevel.length}
-                  fold={{ open: laterOpen, toggle: () => setLaterOpen((o) => !o) }}
-                  style={{ paddingTop: SPACE.l, paddingBottom: SPACE.xs }}
-                />
-              </div>
-
-              {laterOpen && (
-                laterTopLevel.length === 0 ? (
+                {todayTopLevel.length === 0 ? (
                   <span
                     style={{
                       paddingLeft: SPACE.s,
+                      paddingTop: SPACE.xs,
                       paddingBottom: SPACE.s,
                       fontFamily: noteTypo.fontFamily,
                       fontSize: noteTypo.fontSizePx,
                       color: rgbaToCss(ink.secondary),
                     }}
                   >
-                    Nothing waiting for later.
+                    Nothing on Today.
                   </span>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    {laterTopLevel.map((task) => {
-                      const subs = childrenByParent.get(task.id) ?? [];
-                      return (
-                        <React.Fragment key={task.id}>
-                          <TodoRow
-                            task={task}
-                            projects={projects}
-                            isSubtask={false}
-                            isTodayLane={false}
-                            isStruck={struckIds.has(task.id)}
-                            isFocused={focusedTaskId === task.id}
-                            isDragTarget={dragOverId === task.id && draggingId !== null && draggingId !== task.id}
-                            dropBlockedReason={getDropBlockedReason(draggingId, task.id)}
-                            now={now}
-                            is24Hour={is24Hour}
-                            onTick={handleTickTask}
-                            onMoveLane={handleMoveLane}
-                            onDragStartTask={(id) => setDraggingId(id)}
-                            onDragOverTask={(id) => setDragOverId(id)}
-                            onDragEndTask={() => {
-                              setDraggingId(null);
-                              setDragOverId(null);
-                            }}
-                            onDropOnTask={(targetId) => {
-                              if (draggingId !== null) nestTaskUnder(draggingId, targetId);
-                              setDraggingId(null);
-                              setDragOverId(null);
-                            }}
-                            onFocusRow={setFocusedTaskId}
-                          />
-                          {subs.map((sub) => (
-                            <TodoRow
-                              key={sub.id}
-                              task={sub}
-                              projects={projects}
-                              isSubtask
-                              isTodayLane={false}
-                              isStruck={struckIds.has(sub.id)}
-                              isFocused={focusedTaskId === sub.id}
-                              isDragTarget={dragOverId === sub.id && draggingId !== null && draggingId !== sub.id}
-                              dropBlockedReason={getDropBlockedReason(draggingId, sub.id)}
-                              now={now}
-                              is24Hour={is24Hour}
-                              onTick={handleTickTask}
-                              onMoveLane={handleMoveLane}
-                              onUnnest={unnestTask}
-                              onDragStartTask={(id) => setDraggingId(id)}
-                              onDragOverTask={(id) => setDragOverId(id)}
-                              onDragEndTask={() => {
-                                setDraggingId(null);
-                                setDragOverId(null);
-                              }}
-                              onDropOnTask={(targetId) => {
-                                if (draggingId !== null) nestTaskUnder(draggingId, targetId);
-                                setDraggingId(null);
-                                setDragOverId(null);
-                              }}
-                              onFocusRow={setFocusedTaskId}
-                            />
-                          ))}
-                        </React.Fragment>
-                      );
-                    })}
-                  </div>
-                )
-              )}
+                  renderTaskTree(todayTopLevel, true)
+                )}
 
-              {/* Collapsible Daily Sticky Journal drawer at bottom of Tasks view */}
-              <div ref={inlineStickyRef} style={{ paddingTop: SPACE.l, paddingBottom: SPACE.xs }}>
-                <div style={{ paddingLeft: 22 }}>
+                {/* T-10: Due Soon Lane (next 7 days) */}
+                {dueSoonTopLevel.length > 0 && (
+                  <>
+                    <div style={{ paddingLeft: 22 }}>
+                      <SectionHeader
+                        title="Due soon"
+                        count={dueSoonTopLevel.length}
+                        fold={{ open: dueSoonOpen, toggle: () => setDueSoonOpen((o) => !o) }}
+                        style={{ paddingTop: SPACE.l, paddingBottom: SPACE.xs }}
+                      />
+                    </div>
+                    {dueSoonOpen && renderTaskTree(dueSoonTopLevel, false)}
+                  </>
+                )}
+
+                {/* T-10: Waiting Lane (blocked project steps) */}
+                {waitingTopLevel.length > 0 && (
+                  <>
+                    <div style={{ paddingLeft: 22 }}>
+                      <SectionHeader
+                        title="Waiting"
+                        count={waitingTopLevel.length}
+                        fold={{ open: waitingOpen, toggle: () => setWaitingOpen((o) => !o) }}
+                        style={{ paddingTop: SPACE.l, paddingBottom: SPACE.xs }}
+                      />
+                    </div>
+                    {waitingOpen && renderTaskTree(waitingTopLevel, false)}
+                  </>
+                )}
+
+                {/* Later Lane */}
+                <div
+                  style={{ paddingLeft: 22 }}
+                  onDragOver={(e) => {
+                    if (draggingId !== null && validParentOf.has(draggingId)) e.preventDefault();
+                  }}
+                  onDrop={(e) => {
+                    if (draggingId !== null && validParentOf.has(draggingId)) {
+                      e.preventDefault();
+                      unnestTask(draggingId);
+                      setDraggingId(null);
+                      setDragOverId(null);
+                    }
+                  }}
+                >
                   <SectionHeader
-                    title="Today's note"
-                    fold={{
-                      open: inlineStickyOpen,
-                      toggle: () => setInlineStickyOpen((o) => !o),
-                    }}
-                    style={{ paddingTop: SPACE.xs, paddingBottom: SPACE.xs }}
+                    title="Later"
+                    count={laterTopLevel.length}
+                    fold={{ open: laterOpen, toggle: () => setLaterOpen((o) => !o) }}
+                    style={{ paddingTop: SPACE.l, paddingBottom: SPACE.xs }}
                   />
                 </div>
-                {inlineStickyOpen && (
-                  <StickyJournalView
-                    logicalToday={logicalStickyToday}
-                    onMakeTaskFromLine={handleMakeTaskFromStickyLine}
-                    compact
-                    keyboardNavActive={false}
-                    onError={setInlineError}
-                  />
+
+                {laterOpen &&
+                  (laterTopLevel.length === 0 ? (
+                    <span
+                      style={{
+                        paddingLeft: SPACE.s,
+                        paddingBottom: SPACE.s,
+                        fontFamily: noteTypo.fontFamily,
+                        fontSize: noteTypo.fontSizePx,
+                        color: rgbaToCss(ink.secondary),
+                      }}
+                    >
+                      Nothing waiting for later.
+                    </span>
+                  ) : (
+                    renderTaskTree(laterTopLevel, false)
+                  ))}
+
+                {/* T-10: Inbox Suggestions (explicit user click Add only — CONTRACT.md) */}
+                {inboxSuggestions.length > 0 && (
+                  <div data-testid="todobar-inbox-suggestions">
+                    <div style={{ paddingLeft: 22 }}>
+                      <SectionHeader
+                        title="From your mail"
+                        count={inboxSuggestions.length}
+                        fold={{
+                          open: suggestionsOpen,
+                          toggle: () => setSuggestionsOpen((o) => !o),
+                        }}
+                        style={{ paddingTop: SPACE.l, paddingBottom: SPACE.xs }}
+                      />
+                    </div>
+                    {suggestionsOpen && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {inboxSuggestions.map((row) => {
+                          const taskHint = row.brief?.task;
+                          if (!taskHint) return null;
+                          return (
+                            <div
+                              key={row.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: SPACE.s,
+                                padding: `4px ${SPACE.s}px`,
+                                borderRadius: ink.radius.control,
+                                backgroundColor: rgbaToCss(ink.wash),
+                              }}
+                            >
+                              <span
+                                style={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  fontFamily: noteTypo.fontFamily,
+                                  fontSize: 12.5,
+                                  color: rgbaToCss(ink.primary),
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {taskHint.title}
+                              </span>
+                              <TextButton
+                                title="Add"
+                                tone="accent"
+                                onClick={() => void handleAddInboxSuggestion(row)}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
-              </div>
+
+                {/* Collapsible Daily Sticky Journal drawer at bottom of Tasks view */}
+                <div ref={inlineStickyRef} style={{ paddingTop: SPACE.l, paddingBottom: SPACE.xs }}>
+                  <div style={{ paddingLeft: 22 }}>
+                    <SectionHeader
+                      title="Today's note"
+                      fold={{
+                        open: inlineStickyOpen,
+                        toggle: () => setInlineStickyOpen((o) => !o),
+                      }}
+                      style={{ paddingTop: SPACE.xs, paddingBottom: SPACE.xs }}
+                    />
+                  </div>
+                  {inlineStickyOpen && (
+                    <StickyJournalView
+                      logicalToday={logicalStickyToday}
+                      onMakeTaskFromLine={handleMakeTaskFromStickyLine}
+                      onReturnToCapture={() => captureInputRef.current?.focus()}
+                      registerFlush={registerFlush}
+                      compact
+                      keyboardNavActive={false}
+                      onError={setInlineError}
+                    />
+                  )}
+                </div>
               </div>
               {scrollEdges.bottom && (
                 <div
@@ -2473,7 +3604,9 @@ export function TodoBarContent({
                     left: 0,
                     right: 0,
                     height: 12,
-                    background: `linear-gradient(to top, ${rgbaToCss(withAlpha(ink.shadow, ink.isDark ? 0.35 : 0.08))}, transparent)`,
+                    background: `linear-gradient(to top, ${rgbaToCss(
+                      withAlpha(ink.shadow, ink.isDark ? 0.35 : 0.08)
+                    )}, transparent)`,
                     pointerEvents: 'none',
                     zIndex: 4,
                   }}
@@ -2483,7 +3616,7 @@ export function TodoBarContent({
           </>
         )}
 
-        {/* Inline Undo Banner after ticking a task */}
+        {/* Inline Undo Banner after ticking/nesting a task */}
         {undoBanner && (
           <div
             data-testid="todobar-undo-banner"
@@ -2520,13 +3653,13 @@ export function TodoBarContent({
             <TextButton
               title="Undo"
               tone="accent"
-              help="Undo completion, Ctrl+Z"
-              onClick={() => void handleUndoComplete()}
+              help="Undo, Ctrl+Z"
+              onClick={() => void handleUndoAction()}
             />
           </div>
         )}
 
-        {/* Subtle footer hint */}
+        {/* Context-sensitive footer hint (KeyRouting.swift) */}
         <div
           style={{
             display: 'flex',
@@ -2543,8 +3676,16 @@ export function TodoBarContent({
             flexShrink: 0,
           }}
         >
-          <span>Drag task onto another to nest · Tab / Shift+Tab</span>
-          <span>{todoBarState?.shortcut ?? 'Alt+Space'}</span>
+          <span>
+            {hintText({
+              focusedTaskId,
+              focusedTaskLane:
+                focusedTaskId !== null ? taskLaneMap.get(focusedTaskId) ?? 'today' : null,
+              hasUndo: undoBanner !== null,
+              captureText,
+            })}
+          </span>
+          <span>{shortcutLabel}</span>
         </div>
       </div>
     </div>

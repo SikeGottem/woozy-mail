@@ -28,22 +28,27 @@ import type { CalendarEvent, CalendarSpan, InboxRow, SeriesScope } from '../../t
 import {
   addLocalDays,
   formatIsoDate,
-  parseCalendarQuickAdd,
   parseIsoDate,
-  resolveCalendarQuickAdd,
   startOfLocalDay,
 } from '../../utils/dateParser';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
 import {
   canEditEvent,
+  computeDefaultNewEventTimes,
   EVENT_CARD_WIDTH,
+  eventOccursOnDay,
   formatPeriodTitle,
+  getEventSupportedScopes,
   getVisibleSpanDays,
   HOUR_HEIGHT,
   isAnchorShowingToday,
   isSameLocalDay,
+  isSecondTimeZoneActive,
+  parseCalendarQuickAddSafe,
   placeCardBeside,
   PRIMARY_GUTTER_WIDTH,
+  resolveCalendarQuickAddSafe,
+  resolveEventDurationMinutes,
   SECOND_GUTTER_WIDTH,
   spanNoun,
   type RectBox,
@@ -62,6 +67,7 @@ export interface CalendarScreenProps {
 
 export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React.ReactElement {
   const {
+    bridge,
     calendars,
     calendarEvents,
     calendarSpan,
@@ -71,11 +77,13 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     stepCalendarPeriod,
     goToCalendarToday,
     hiddenCalendarIds,
+    showAllCalendars,
     selectedEventId,
     selectEvent,
     eventForm,
     openNewEventForm,
     openEditEventForm,
+    updateEventFormDraft,
     closeEventForm,
     updateEvent,
     deleteEvent,
@@ -90,6 +98,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     shortcutsOpen,
     accountsModalOpen,
     composeOpen,
+    ftueOpen,
     linkWarning,
     pushToast,
   } = useApp();
@@ -97,6 +106,8 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
   const ink = useInk();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const prevCompactRef = useRef(false);
 
   const [now, setNow] = useState<Date>(() => nowOverride ?? new Date());
   const [rootWidth, setRootWidth] = useState<number>(1240);
@@ -108,6 +119,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
   const [cardAnchor, setCardAnchor] = useState<RectBox | null>(null);
   const [formDirty, setFormDirty] = useState<boolean>(false);
   const [shakeKey, setShakeKey] = useState<number>(0);
+  const [initialConfirmMode, setInitialConfirmMode] = useState<'delete' | 'seriesDelete' | null>(null);
   const [freeTimesOpen, setFreeTimesOpen] = useState<boolean>(false);
   const [quickAddText, setQuickAddText] = useState<string>('');
   const [contextMenu, setContextMenu] = useState<{
@@ -115,6 +127,28 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     x: number;
     y: number;
   } | null>(null);
+
+  // C-1: Track dynamically loaded calendar range + extra fetched events outside the default snapshot
+  const [loadedRange, setLoadedRange] = useState<{ from: string; to: string }>(() => {
+    const base = startOfLocalDay(nowOverride ?? new Date());
+    return {
+      from: formatIsoDate(addLocalDays(base, -14)),
+      to: formatIsoDate(addLocalDays(base, 42)),
+    };
+  });
+  const [extraRangeEvents, setExtraRangeEvents] = useState<CalendarEvent[]>([]);
+  const fetchingRangeKeyRef = useRef<string | null>(null);
+
+  // C-3: 5-second delete grace timers (optimistically hide deleted event, cancel before network on Undo)
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
+  const pendingDeleteTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Sync live clock every 30s unless overridden by prop
   useEffect(() => {
@@ -125,6 +159,15 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     const id = setInterval(() => setNow(new Date()), 30_000);
     return () => clearInterval(id);
   }, [nowOverride]);
+
+  // C-1: 10-minute background calendar refresh timer (skipped during deterministic tests with nowOverride)
+  useEffect(() => {
+    if (nowOverride) return undefined;
+    const id = setInterval(() => {
+      void refreshCalendar();
+    }, 10 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [nowOverride, refreshCalendar]);
 
   // Observe screen & sheet dimensions for responsive toolbar, pane clamping, and smart popover placement
   useLayoutEffect(() => {
@@ -153,13 +196,115 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     [calendarAnchorDate, now]
   );
 
-  const hiddenSet = useMemo(() => new Set(hiddenCalendarIds), [hiddenCalendarIds]);
-  const visibleEvents = useMemo(
-    () => calendarEvents.filter((ev) => !hiddenSet.has(ev.calendarId)),
-    [calendarEvents, hiddenSet]
+  // C-1: Dynamic range expansion when browsing beyond loaded dates or requested by FreeTimesModal
+  const ensureRangeLoaded = useCallback(
+    async (fromIso: string, toIso: string): Promise<boolean> => {
+      if (fromIso >= loadedRange.from && toIso <= loadedRange.to) return true;
+      const expandedFrom = fromIso < loadedRange.from ? fromIso : loadedRange.from;
+      const expandedTo = toIso > loadedRange.to ? toIso : loadedRange.to;
+      const key = `${expandedFrom}:${expandedTo}`;
+      if (fetchingRangeKeyRef.current === key) return true;
+      fetchingRangeKeyRef.current = key;
+      try {
+        const snap = await bridge.calendar.refresh({ from: expandedFrom, to: expandedTo });
+        if (!mountedRef.current) return false;
+        const fetchedEvents = snap?.events;
+        if (Array.isArray(fetchedEvents)) {
+          setExtraRangeEvents((prev) => {
+            const byId = new Map<string, CalendarEvent>();
+            for (const ev of prev) byId.set(ev.id, ev);
+            for (const ev of fetchedEvents) byId.set(ev.id, ev);
+            return Array.from(byId.values());
+          });
+        }
+        setLoadedRange({
+          from: snap?.from ? snap.from.slice(0, 10) : expandedFrom,
+          to: snap?.to ? snap.to.slice(0, 10) : expandedTo,
+        });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        if (fetchingRangeKeyRef.current === key) {
+          fetchingRangeKeyRef.current = null;
+        }
+      }
+    },
+    [bridge, loadedRange.from, loadedRange.to]
   );
 
+  useEffect(() => {
+    const spanDays = getVisibleSpanDays(anchorDate, calendarSpan, {
+      weekStart: preferences.weekStart,
+      showsWeekends: preferences.showsWeekends,
+    });
+    if (spanDays.length === 0) return;
+    const first = spanDays[0];
+    const last = spanDays[spanDays.length - 1];
+    const firstIso = formatIsoDate(first);
+    const lastIso = formatIsoDate(last);
+    if (firstIso < loadedRange.from || lastIso > loadedRange.to) {
+      const paddedFrom = formatIsoDate(addLocalDays(first, -7));
+      const paddedTo = formatIsoDate(addLocalDays(last, 21));
+      void ensureRangeLoaded(paddedFrom, paddedTo);
+    }
+  }, [
+    anchorDate,
+    calendarSpan,
+    preferences.weekStart,
+    preferences.showsWeekends,
+    loadedRange.from,
+    loadedRange.to,
+    ensureRangeLoaded,
+  ]);
+
+  // Merge AppContext events (authoritative for optimistic mutations) + dynamically loaded range events, excluding pending 5s-grace deletes
+  const mergedEvents = useMemo(() => {
+    const byId = new Map<string, CalendarEvent>();
+    for (const ev of extraRangeEvents) {
+      if (!pendingDeleteIds.has(ev.id)) byId.set(ev.id, ev);
+    }
+    for (const ev of calendarEvents) {
+      if (!pendingDeleteIds.has(ev.id)) byId.set(ev.id, ev);
+    }
+    return Array.from(byId.values());
+  }, [calendarEvents, extraRangeEvents, pendingDeleteIds]);
+
+  const hiddenSet = useMemo(() => new Set(hiddenCalendarIds), [hiddenCalendarIds]);
+  const visibleEvents = useMemo(
+    () => mergedEvents.filter((ev) => !hiddenSet.has(ev.calendarId)),
+    [mergedEvents, hiddenSet]
+  );
+
+  // C-17: Detect whether current visible span has events on hidden calendars
+  const hasHiddenEventsInSpan = useMemo(() => {
+    if (hiddenCalendarIds.length === 0) return false;
+    const spanDays = getVisibleSpanDays(anchorDate, calendarSpan, {
+      weekStart: preferences.weekStart,
+      showsWeekends: preferences.showsWeekends,
+    });
+    return mergedEvents.some(
+      (ev) => hiddenSet.has(ev.calendarId) && spanDays.some((d) => eventOccursOnDay(ev, d))
+    );
+  }, [
+    hiddenCalendarIds.length,
+    anchorDate,
+    calendarSpan,
+    preferences.weekStart,
+    preferences.showsWeekends,
+    mergedEvents,
+    hiddenSet,
+  ]);
+
   const compact = rootWidth < ROOT_LAYOUT.compactBreakpoint;
+
+  // C-15: Auto-switch Week -> 3 days when window shrinks below compact breakpoint
+  useEffect(() => {
+    if (compact && !prevCompactRef.current && calendarSpan === 'week') {
+      setCalendarSpan('threeDay');
+    }
+    prevCompactRef.current = compact;
+  }, [compact, calendarSpan, setCalendarSpan]);
   const sidebarRange = useMemo(
     () => PaneMath.range('calendarColumn', rootWidth),
     [rootWidth]
@@ -190,17 +335,17 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
   );
 
   const selectedEvent = useMemo(
-    () => (selectedEventId ? calendarEvents.find((e) => e.id === selectedEventId) ?? null : null),
-    [selectedEventId, calendarEvents]
+    () => (selectedEventId ? mergedEvents.find((e) => e.id === selectedEventId) ?? null : null),
+    [selectedEventId, mergedEvents]
   );
 
   const activeCardEvent = useMemo(() => {
     if (eventForm?.mode === 'edit' && eventForm.eventId) {
-      return calendarEvents.find((e) => e.id === eventForm.eventId) ?? selectedEvent;
+      return mergedEvents.find((e) => e.id === eventForm.eventId) ?? selectedEvent;
     }
     if (eventForm?.mode === 'create') return null;
     return selectedEvent;
-  }, [eventForm, calendarEvents, selectedEvent]);
+  }, [eventForm, mergedEvents, selectedEvent]);
 
   const isCardOpen = Boolean(eventForm?.open || selectedEvent);
 
@@ -216,7 +361,123 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     selectEvent(null);
     setCardAnchor(null);
     setFormDirty(false);
+    setInitialConfirmMode(null);
   }, [closeEventForm, selectEvent]);
+
+  // C-10: 6-second Undo toast when Escape discards a dirty event form
+  const handleDiscardDirty = useCallback(
+    (snapshot: {
+      calendarId: string;
+      draft: import('../../types/models').EventDraft;
+      mode?: 'create' | 'edit';
+      eventId?: string;
+    }): void => {
+      const mode = snapshot.mode ?? eventForm?.mode ?? 'create';
+      const eventId = snapshot.eventId ?? eventForm?.eventId;
+      pushToast({
+        text: mode === 'create' ? 'Discarded new event' : 'Discarded edits',
+        tone: 'note',
+        action: 'Undo',
+        durationMs: 6000,
+        onAction: () => {
+          if (mode === 'edit' && eventId) {
+            const existing = mergedEvents.find((e) => e.id === eventId);
+            if (existing) {
+              openEditEventForm(existing);
+              updateEventFormDraft(snapshot.draft);
+              return;
+            }
+          }
+          openNewEventForm({ ...snapshot.draft, calendarId: snapshot.calendarId });
+          if (snapshot.draft.reminder === null) {
+            updateEventFormDraft({ reminder: null });
+          }
+        },
+      });
+    },
+    [
+      eventForm?.mode,
+      eventForm?.eventId,
+      pushToast,
+      mergedEvents,
+      openEditEventForm,
+      updateEventFormDraft,
+      openNewEventForm,
+    ]
+  );
+
+  // C-3: 5-second delete grace timer — hides event optimistically and cancels before network call on Undo
+  const handleDeleteWithGrace = useCallback(
+    (event: CalendarEvent, scope: SeriesScope): void => {
+      const existingTimer = pendingDeleteTimersRef.current.get(event.id);
+      if (existingTimer) clearTimeout(existingTimer);
+
+      setPendingDeleteIds((prev) => {
+        const next = new Set(prev);
+        next.add(event.id);
+        return next;
+      });
+      closeActiveCard();
+
+      const timer = setTimeout(() => {
+        pendingDeleteTimersRef.current.delete(event.id);
+        void deleteEvent(event.id, scope)
+          .then(() => {
+            if (scope !== 'single') {
+              void refreshCalendar();
+            }
+          })
+          .finally(() => {
+            if (!mountedRef.current) return;
+            setExtraRangeEvents((prev) => prev.filter((e) => e.id !== event.id));
+            setPendingDeleteIds((prev) => {
+              if (!prev.has(event.id)) return prev;
+              const next = new Set(prev);
+              next.delete(event.id);
+              return next;
+            });
+          });
+      }, 5000);
+
+      pendingDeleteTimersRef.current.set(event.id, timer);
+
+      pushToast({
+        text: `Deleted "${event.title}"`,
+        tone: 'done',
+        action: 'Undo',
+        durationMs: 5000,
+        countdown: true,
+        onAction: () => {
+          const pending = pendingDeleteTimersRef.current.get(event.id);
+          if (pending) {
+            clearTimeout(pending);
+            pendingDeleteTimersRef.current.delete(event.id);
+          }
+          if (mountedRef.current) {
+            setPendingDeleteIds((prev) => {
+              if (!prev.has(event.id)) return prev;
+              const next = new Set(prev);
+              next.delete(event.id);
+              return next;
+            });
+          }
+        },
+      });
+    },
+    [closeActiveCard, deleteEvent, refreshCalendar, pushToast]
+  );
+
+  // Helper to open a brand-new event with macOS-accurate reminder: null default (C-11)
+  const openNewWithDefaults = useCallback(
+    (prefill?: Partial<import('../../types/models').EventDraft> & { calendarId?: string }): void => {
+      setInitialConfirmMode(null);
+      openNewEventForm(prefill);
+      if (prefill?.reminder === undefined || prefill.reminder === null) {
+        updateEventFormDraft({ reminder: null });
+      }
+    },
+    [openNewEventForm, updateEventFormDraft]
+  );
 
   const tryDismissCard = useCallback((): void => {
     if (eventForm?.open && formDirty) {
@@ -232,7 +493,13 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         setShakeKey((k) => k + 1);
         return;
       }
+      // C-13: Clicking the already-open event toggles its card closed
+      if (activeCardEvent?.id === event.id) {
+        closeActiveCard();
+        return;
+      }
       setContextMenu(null);
+      setInitialConfirmMode(null);
       setCardAnchor(anchor);
       if (canEditEvent(event, calendars)) {
         openEditEventForm(event);
@@ -241,7 +508,16 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         selectEvent(event.id);
       }
     },
-    [eventForm?.open, formDirty, calendars, openEditEventForm, closeEventForm, selectEvent]
+    [
+      eventForm?.open,
+      formDirty,
+      activeCardEvent?.id,
+      closeActiveCard,
+      calendars,
+      openEditEventForm,
+      closeEventForm,
+      selectEvent,
+    ]
   );
 
   const handleEmptySlotClick = useCallback(
@@ -257,13 +533,13 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
       }
       setCalendarAnchorDate(formatIsoDate(day));
       setCardAnchor(anchor);
-      openNewEventForm({
+      openNewWithDefaults({
         start: start.toISOString(),
         end: end.toISOString(),
         isAllDay: false,
       });
     },
-    [eventForm?.open, tryDismissCard, selectedEvent, selectEvent, setCalendarAnchorDate, openNewEventForm]
+    [eventForm?.open, tryDismissCard, selectedEvent, selectEvent, setCalendarAnchorDate, openNewWithDefaults]
   );
 
   const handleAllDayClick = useCallback(
@@ -275,13 +551,13 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
       const dayStart = startOfLocalDay(day);
       setCalendarAnchorDate(formatIsoDate(dayStart));
       setCardAnchor(anchor);
-      openNewEventForm({
+      openNewWithDefaults({
         start: dayStart.toISOString(),
         end: addLocalDays(dayStart, 1).toISOString(),
         isAllDay: true,
       });
     },
-    [eventForm?.open, formDirty, setCalendarAnchorDate, openNewEventForm]
+    [eventForm?.open, formDirty, setCalendarAnchorDate, openNewWithDefaults]
   );
 
   const handleCreateOnMonthDay = useCallback(
@@ -295,21 +571,10 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         setCardAnchor(null);
         return;
       }
-      const start = new Date(
-        day.getFullYear(),
-        day.getMonth(),
-        day.getDate(),
-        preferences.newEventHour || 9,
-        0,
-        0,
-        0
-      );
-      const lenMin =
-        preferences.eventLength === 'lastUsed' ? 60 : Number(preferences.eventLength) || 60;
-      const end = new Date(start.getTime() + lenMin * 60_000);
+      const { start, end } = computeDefaultNewEventTimes(day, now, preferences);
       setCalendarAnchorDate(formatIsoDate(day));
       setCardAnchor(anchor);
-      openNewEventForm({
+      openNewWithDefaults({
         start: start.toISOString(),
         end: end.toISOString(),
         isAllDay: false,
@@ -320,10 +585,10 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
       tryDismissCard,
       selectedEvent,
       selectEvent,
-      preferences.newEventHour,
-      preferences.eventLength,
+      now,
+      preferences,
       setCalendarAnchorDate,
-      openNewEventForm,
+      openNewWithDefaults,
     ]
   );
 
@@ -331,14 +596,19 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     setContextMenu(null);
     setCardAnchor(null);
     selectEvent(null);
-    openNewEventForm();
-  }, [selectEvent, openNewEventForm]);
+    const { start, end } = computeDefaultNewEventTimes(anchorDate, now, preferences);
+    openNewWithDefaults({
+      start: start.toISOString(),
+      end: end.toISOString(),
+      isAllDay: false,
+    });
+  }, [selectEvent, anchorDate, now, preferences, openNewWithDefaults]);
 
   const handleDuplicateEvent = useCallback(
     (event: CalendarEvent): void => {
       setContextMenu(null);
       setCardAnchor(null);
-      openNewEventForm({
+      openNewWithDefaults({
         calendarId: event.calendarId,
         title: event.title,
         start: event.start,
@@ -349,57 +619,110 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         showAsFree: event.isFree,
       });
     },
-    [openNewEventForm]
+    [openNewWithDefaults]
+  );
+
+  const buildEventPatchDraft = useCallback(
+    (event: CalendarEvent, startIso: string, endIso: string): import('../../types/models').EventDraft => ({
+      title: event.title,
+      start: startIso,
+      end: endIso,
+      isAllDay: event.isAllDay,
+      location: event.location ?? '',
+      notes: event.notes ?? '',
+      repeatRule: null,
+      reminder:
+        event.alertMinutes === 30
+          ? 'thirtyMinutes'
+          : event.alertMinutes === 60
+            ? 'hour'
+            : event.alertMinutes === 1440
+              ? 'day'
+              : event.alertMinutes === 10
+                ? 'tenMinutes'
+                : null,
+      withMeet: Boolean(event.meetingUrl),
+      showAsFree: event.isFree,
+    }),
+    []
+  );
+
+  // C-8: Move event (TimeGrid drag-to-move or MonthGrid drag-to-day) with 6s Undo toast
+  const handleMoveEvent = useCallback(
+    (event: CalendarEvent, nextStart: Date, nextEnd: Date): void => {
+      if (nextEnd.getTime() <= nextStart.getTime()) return;
+      const origStart = event.start;
+      const origEnd = event.end;
+      const nextStartIso = nextStart.toISOString();
+      const nextEndIso = nextEnd.toISOString();
+      if (origStart === nextStartIso && origEnd === nextEndIso) return;
+      void updateEvent(
+        event.id,
+        buildEventPatchDraft(event, nextStartIso, nextEndIso),
+        'single'
+      ).then((updated) => {
+        if (!updated) return;
+        pushToast({
+          text: `Moved "${event.title}"`,
+          tone: 'done',
+          action: 'Undo',
+          durationMs: 6000,
+          onAction: () => {
+            void updateEvent(
+              event.id,
+              buildEventPatchDraft(event, origStart, origEnd),
+              'single'
+            );
+          },
+        });
+      });
+    },
+    [updateEvent, buildEventPatchDraft, pushToast]
   );
 
   const handleResizeEventEnd = useCallback(
     (event: CalendarEvent, nextEnd: Date): void => {
       if (nextEnd.getTime() <= Date.parse(event.start)) return;
+      const origStart = event.start;
+      const origEnd = event.end;
       void updateEvent(
         event.id,
-        {
-          title: event.title,
-          start: event.start,
-          end: nextEnd.toISOString(),
-          isAllDay: event.isAllDay,
-          location: event.location ?? '',
-          notes: event.notes ?? '',
-          repeatRule: null,
-          reminder:
-            event.alertMinutes === 30
-              ? 'thirtyMinutes'
-              : event.alertMinutes === 60
-                ? 'hour'
-                : event.alertMinutes === 1440
-                  ? 'day'
-                  : event.alertMinutes === 10
-                    ? 'tenMinutes'
-                    : null,
-          withMeet: Boolean(event.meetingUrl),
-          showAsFree: event.isFree,
-        },
+        buildEventPatchDraft(event, event.start, nextEnd.toISOString()),
         'single'
-      );
+      ).then((updated) => {
+        if (!updated) return;
+        pushToast({
+          text: `Resized "${event.title}"`,
+          tone: 'done',
+          action: 'Undo',
+          durationMs: 6000,
+          onAction: () => {
+            void updateEvent(
+              event.id,
+              buildEventPatchDraft(event, origStart, origEnd),
+              'single'
+            );
+          },
+        });
+      });
     },
-    [updateEvent]
+    [updateEvent, buildEventPatchDraft, pushToast]
   );
 
   const handleTaskDrop = useCallback(
     (payload: TaskDragPayload, day: Date, start: Date, anchor: RectBox): void => {
-      const lenMin =
-        payload.estimatedMinutes ??
-        (preferences.eventLength === 'lastUsed' ? 60 : Number(preferences.eventLength) || 60);
+      const lenMin = payload.estimatedMinutes ?? resolveEventDurationMinutes(preferences.eventLength);
       const end = new Date(start.getTime() + lenMin * 60_000);
       setCalendarAnchorDate(formatIsoDate(day));
       setCardAnchor(anchor);
-      openNewEventForm({
+      openNewWithDefaults({
         title: payload.title,
         start: start.toISOString(),
         end: end.toISOString(),
         isAllDay: false,
       });
     },
-    [preferences.eventLength, setCalendarAnchorDate, openNewEventForm]
+    [preferences, setCalendarAnchorDate, openNewWithDefaults]
   );
 
   const handleAddMailSuggestion = useCallback(
@@ -434,7 +757,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         } else {
           end = new Date(start.getTime() + 60 * 60_000);
         }
-        openNewEventForm({
+        openNewWithDefaults({
           title: ev.title,
           start: start.toISOString(),
           end: end.toISOString(),
@@ -442,7 +765,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
           location: ev.place ?? '',
         });
       } else {
-        openNewEventForm({
+        openNewWithDefaults({
           title: ev.title,
           start: baseDay.toISOString(),
           end: addLocalDays(baseDay, 1).toISOString(),
@@ -451,25 +774,38 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         });
       }
     },
-    [now, setCalendarAnchorDate, openNewEventForm]
+    [now, setCalendarAnchorDate, openNewWithDefaults]
   );
+
+  // C-13: Safe natural-language Quick Add preview + submit
+  const quickAddPreview = useMemo(() => {
+    const raw = quickAddText.trim();
+    if (!raw) return null;
+    const parsed = parseCalendarQuickAddSafe(raw, now, preferences.clock === 'twentyFourHour');
+    return resolveCalendarQuickAddSafe(parsed, {
+      now,
+      fallbackDay: anchorDate,
+      defaultStartHour: preferences.newEventHour || 9,
+      defaultLengthMinutes: resolveEventDurationMinutes(preferences.eventLength),
+      is24Hour: preferences.clock === 'twentyFourHour',
+    });
+  }, [quickAddText, now, anchorDate, preferences]);
 
   const handleQuickAddSubmit = (): void => {
     const raw = quickAddText.trim();
     if (!raw) return;
-    const parsed = parseCalendarQuickAdd(raw, now);
-    const defaultLengthMinutes =
-      preferences.eventLength === 'lastUsed' ? 60 : Number(preferences.eventLength) || 60;
-    const resolved = resolveCalendarQuickAdd(parsed, {
+    const parsed = parseCalendarQuickAddSafe(raw, now, preferences.clock === 'twentyFourHour');
+    const resolved = resolveCalendarQuickAddSafe(parsed, {
       now,
       fallbackDay: anchorDate,
       defaultStartHour: preferences.newEventHour || 9,
-      defaultLengthMinutes,
+      defaultLengthMinutes: resolveEventDurationMinutes(preferences.eventLength),
+      is24Hour: preferences.clock === 'twentyFourHour',
     });
     const endDate = resolved.isAllDay ? addLocalDays(resolved.end, 1) : resolved.end;
     setCalendarAnchorDate(formatIsoDate(resolved.start));
     setCardAnchor(null);
-    openNewEventForm({
+    openNewWithDefaults({
       title: resolved.title || raw,
       start: resolved.start.toISOString(),
       end: endDate.toISOString(),
@@ -497,6 +833,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         shortcutsOpen ||
         accountsModalOpen ||
         composeOpen ||
+        ftueOpen ||
         linkWarning !== null
       ) {
         return;
@@ -515,6 +852,14 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         }
         if (isCardOpen) {
           e.preventDefault();
+          if (eventForm?.open && formDirty) {
+            handleDiscardDirty({
+              draft: eventForm.draft,
+              calendarId: eventForm.calendarId,
+              mode: eventForm.mode,
+              eventId: eventForm.eventId,
+            });
+          }
           closeActiveCard();
           return;
         }
@@ -552,35 +897,40 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
       } else if (lower === 'k') {
         e.preventDefault();
         stepCalendarPeriod(-1);
-      } else if (e.key === 'ArrowLeft') {
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
-        setCalendarAnchorDate(formatIsoDate(addLocalDays(anchorDate, -1)));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        setCalendarAnchorDate(formatIsoDate(addLocalDays(anchorDate, 1)));
+        const dir = e.key === 'ArrowRight' ? 1 : -1;
+        let nextDay = addLocalDays(anchorDate, dir);
+        // C-13: Skip hidden weekend days in work-week view
+        if (calendarSpan === 'week' && !preferences.showsWeekends) {
+          while (nextDay.getDay() === 0 || nextDay.getDay() === 6) {
+            nextDay = addLocalDays(nextDay, dir);
+          }
+        }
+        setCalendarAnchorDate(formatIsoDate(nextDay));
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         const delta = e.key === 'ArrowDown' ? 1 : -1;
         if (calendarSpan === 'month') {
           e.preventDefault();
           setCalendarAnchorDate(formatIsoDate(addLocalDays(anchorDate, delta * 7)));
         } else if (!eventForm?.open) {
-          const sorted = [...visibleEvents].sort(
-            (a, b) => Date.parse(a.start) - Date.parse(b.start)
-          );
-          if (sorted.length > 0) {
+          // C-13: Cycle only events on the current anchorDate's agenda
+          const dayAgenda = visibleEvents
+            .filter((ev) => eventOccursOnDay(ev, anchorDate))
+            .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+          if (dayAgenda.length > 0) {
             e.preventDefault();
             const curIdx = activeCardEvent
-              ? sorted.findIndex((ev) => ev.id === activeCardEvent.id)
+              ? dayAgenda.findIndex((ev) => ev.id === activeCardEvent.id)
               : -1;
             const nextIdx =
               curIdx === -1
                 ? delta > 0
                   ? 0
-                  : sorted.length - 1
-                : (curIdx + delta + sorted.length) % sorted.length;
-            const targetEv = sorted[nextIdx];
+                  : dayAgenda.length - 1
+                : (curIdx + delta + dayAgenda.length) % dayAgenda.length;
+            const targetEv = dayAgenda[nextIdx];
             if (targetEv) {
-              setCalendarAnchorDate(formatIsoDate(new Date(targetEv.start)));
               selectEvent(targetEv.id);
             }
           }
@@ -617,8 +967,15 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && activeCardEvent) {
         if (canEditEvent(activeCardEvent, calendars)) {
           e.preventDefault();
-          void deleteEvent(activeCardEvent.id, 'single');
-          closeActiveCard();
+          if (activeCardEvent.isRecurring) {
+            // C-2: Prompt for recurring scope instead of silently deleting single
+            setInitialConfirmMode('seriesDelete');
+            if (!eventForm?.open) {
+              openEditEventForm(activeCardEvent);
+            }
+          } else {
+            handleDeleteWithGrace(activeCardEvent, 'single');
+          }
         } else {
           pushToast({ text: 'Change this event in Google Calendar.', tone: 'note' });
         }
@@ -633,17 +990,21 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     shortcutsOpen,
     accountsModalOpen,
     composeOpen,
+    ftueOpen,
     linkWarning,
     contextMenu,
     freeTimesOpen,
     isCardOpen,
+    eventForm,
+    formDirty,
+    handleDiscardDirty,
     closeActiveCard,
     stepCalendarPeriod,
     activeCardEvent,
     handleDuplicateEvent,
     anchorDate,
     calendarSpan,
-    eventForm?.open,
+    preferences.showsWeekends,
     visibleEvents,
     selectEvent,
     openEditEventForm,
@@ -652,7 +1013,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     setCalendarSpan,
     handleOpenNewDefault,
     calendars,
-    deleteEvent,
+    handleDeleteWithGrace,
     pushToast,
   ]);
 
@@ -686,9 +1047,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
           });
           const dayIndex = visibleDays.findIndex((d) => isSameLocalDay(d, startDate));
           if (dayIndex >= 0 && visibleDays.length > 0) {
-            const hasSecondTz = Boolean(
-              preferences.secondTimeZone && preferences.secondTimeZone.trim().length > 0
-            );
+            const hasSecondTz = isSecondTimeZoneActive(preferences.secondTimeZone);
             const totalGutter = PRIMARY_GUTTER_WIDTH + (hasSecondTz ? SECOND_GUTTER_WIDTH : 0);
             const stripW = Math.max(120, sheetSize.width - totalGutter - 18);
             const colWidth = stripW / visibleDays.length;
@@ -866,9 +1225,9 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
 
           <div style={{ flex: 1, minWidth: 0 }} />
 
-          {/* Optional Quick-Add BoxField when room permits */}
+          {/* Optional Quick-Add BoxField when room permits (with live parsed preview — C-13) */}
           {showQuickAdd && (
-            <div style={{ width: 220, flexShrink: 1 }}>
+            <div style={{ width: 220, flexShrink: 1, position: 'relative' }}>
               <BoxField
                 label="Quick add an event"
                 value={quickAddText}
@@ -888,10 +1247,41 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
                     e.preventDefault();
                     handleQuickAddSubmit();
                   } else if (e.key === 'Escape') {
+                    setQuickAddText('');
                     e.currentTarget.blur();
                   }
                 }}
               />
+              {quickAddPreview && (
+                <div
+                  data-testid="calendar-quickadd-preview"
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: 'calc(100% + 4px)',
+                    zIndex: 55,
+                    padding: '4px 8px',
+                    borderRadius: ink.radius.compact,
+                    backgroundColor: rgbaToCss(ink.raised),
+                    border: `1px solid ${rgbaToCss(ink.rule)}`,
+                    boxShadow: shadowsToCss(ink.floatingShadows),
+                    fontSize: 11,
+                    lineHeight: '15px',
+                    color: rgbaToCss(ink.secondary),
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <strong style={{ color: rgbaToCss(ink.primary), fontWeight: 600 }}>
+                    {quickAddPreview.title || quickAddText.trim()}
+                  </strong>
+                  {' · '}
+                  {quickAddPreview.previewLine}
+                </div>
+              )}
             </div>
           )}
 
@@ -1021,6 +1411,8 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
             preferences={preferences}
             selectedEventId={selectedEventId}
             sheetRef={sheetRef}
+            hasHiddenEventsInSpan={hasHiddenEventsInSpan}
+            onShowAllCalendars={() => void showAllCalendars()}
             onHeaderBottomChange={setHeaderBottomPx}
             onShowDay={(day) => {
               setCalendarAnchorDate(formatIsoDate(day));
@@ -1029,6 +1421,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
             onCreateOnDay={handleCreateOnMonthDay}
             onEventClick={(ev, rect) => handleOpenEvent(ev, rect)}
             onEventContextMenu={(ev, x, y) => setContextMenu({ event: ev, x, y })}
+            onMoveEvent={handleMoveEvent}
             onOpenNewDefault={handleOpenNewDefault}
           />
         ) : (
@@ -1042,6 +1435,11 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
             selectedEventId={selectedEventId}
             eventForm={eventForm}
             sheetRef={sheetRef}
+            hasHiddenEventsInSpan={hasHiddenEventsInSpan}
+            onShowAllCalendars={() => void showAllCalendars()}
+            onStepDays={(delta) =>
+              setCalendarAnchorDate(formatIsoDate(addLocalDays(anchorDate, delta)))
+            }
             onHeaderBottomChange={setHeaderBottomPx}
             onDayHeaderClick={(day) => {
               setCalendarAnchorDate(formatIsoDate(day));
@@ -1051,6 +1449,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
             onAllDayClick={handleAllDayClick}
             onEventClick={(ev, rect) => handleOpenEvent(ev, rect)}
             onEventContextMenu={(ev, x, y) => setContextMenu({ event: ev, x, y })}
+            onMoveEvent={handleMoveEvent}
             onResizeEventEnd={handleResizeEventEnd}
             onTaskDrop={handleTaskDrop}
             onOpenNewDefault={handleOpenNewDefault}
@@ -1087,7 +1486,11 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
                 now={now}
                 maxHeight={cardPlacement.maxHeight}
                 shakeKey={shakeKey}
+                initialConfirmMode={initialConfirmMode}
                 onDirtyChange={setFormDirty}
+                onDiscardDirty={handleDiscardDirty}
+                onDeleteEvent={handleDeleteWithGrace}
+                onSeriesMutated={() => void refreshCalendar()}
                 onClose={closeActiveCard}
               />
             </div>
@@ -1095,7 +1498,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         )}
       </main>
 
-      {/* Event Context Menu (Duplicate / Delete with recurring scope confirmation — UX-037) */}
+      {/* Event Context Menu (Duplicate / Delete with recurring scope confirmation — C-2, C-3) */}
       {contextMenu && (
         <EventContextMenuPopover
           x={contextMenu.x}
@@ -1106,16 +1509,18 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
           onDelete={(scope) => {
             const target = contextMenu.event;
             setContextMenu(null);
-            void deleteEvent(target.id, scope);
+            handleDeleteWithGrace(target, scope);
           }}
         />
       )}
 
-      {/* Interactive Share Free Times Modal */}
+      {/* Interactive Share Free Times Modal (honest staleness + auto-range loading — C-1, C-5, C-6) */}
       <FreeTimesModal
         open={freeTimesOpen}
         now={now}
         visibleEvents={visibleEvents}
+        loadedRange={loadedRange}
+        onEnsureRangeLoaded={ensureRangeLoaded}
         onClose={() => setFreeTimesOpen(false)}
       />
     </div>
@@ -1194,7 +1599,9 @@ function EventContextMenuPopover({
               ['future', 'This and following'],
               ['all', 'All events'],
             ] as const
-          ).map(([scope, label]) => (
+          )
+            .filter(([scope]) => getEventSupportedScopes(event).includes(scope))
+            .map(([scope, label]) => (
             <button
               key={scope}
               type="button"

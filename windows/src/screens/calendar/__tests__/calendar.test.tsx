@@ -11,10 +11,19 @@ import { computeDayEventLayout } from '../../../utils/calendarLayout';
 import { addLocalDays, formatIsoDate, startOfLocalDay } from '../../../utils/dateParser';
 import {
   CalendarScreen,
+  computeDefaultNewEventTimes,
+  computeFreeTimesAccurate,
+  formatFreeTimesSlots,
+  getEventSupportedScopes,
+  getFreeTimesDaysAccurate,
   getSafeExternalUrl,
+  isSecondTimeZoneActive,
+  parseCalendarQuickAddSafe,
   parseTypedClockInput,
   placeCardBeside,
+  resolveCalendarQuickAddSafe,
   resolveEventFaceStyle,
+  setLastUsedEventDuration,
   TimeGridView,
 } from '../index';
 
@@ -582,5 +591,140 @@ describe('CalendarScreen full interactive experience', () => {
         'Here are a few times that work on my end:'
       );
     });
+  });
+
+  it('validates Second Time Zone, Free Times Sunday-start + dual-TZ header, Quick Add safe duration, and recurring scopes (C-2, C-4, C-5, C-6, C-11, C-13)', () => {
+    // C-4: Reject empty, 'off', invalid IANA, and same-as-local timezones
+    expect(isSecondTimeZoneActive('off', 'UTC')).toBe(false);
+    expect(isSecondTimeZoneActive('', 'UTC')).toBe(false);
+    expect(isSecondTimeZoneActive('Not/A_Zone', 'UTC')).toBe(false);
+    expect(isSecondTimeZoneActive('UTC', 'UTC')).toBe(false);
+    expect(isSecondTimeZoneActive('America/New_York', 'UTC')).toBe(true);
+
+    // C-5: Sunday-start week must include Friday (Mon..Fri = 5 weekdays, never drops Friday!)
+    const wed = new Date(2026, 11, 9, 9, 0, 0); // Wed Dec 9 2026
+    const days = getFreeTimesDaysAccurate('nextWeek', wed, {
+      weekStart: 'sunday',
+      includeWeekends: false,
+    });
+    expect(days.map((d) => d.getDay())).toEqual([1, 2, 3, 4, 5]);
+
+    // C-6: Dual-TZ Free Times header includes both zones
+    const result = computeFreeTimesAccurate([], {
+      range: 'nextWeek',
+      now: wed,
+      workStartHour: 9,
+      workEndHour: 17,
+      workEndMinute: 30,
+      minimumMinutes: 30,
+      weekStart: 'sunday',
+      localTimeZone: 'Australia/Sydney',
+      secondTimeZone: 'America/New_York',
+      clock: 'twelveHour',
+    });
+    expect(result.slots.length).toBeGreaterThan(0);
+    const formatted = formatFreeTimesSlots(result.slots, {
+      clock: 'twelveHour',
+      localTimeZone: 'Australia/Sydney',
+      secondTimeZone: 'America/New_York',
+    });
+    expect(formatted).toMatch(/^I'm free \(.+ \/ .+\):/);
+
+    // C-13: Quick Add preserves standalone "5m" in "Buy 5m USB cable" without eating title
+    const cable = parseCalendarQuickAddSafe('Buy 5m USB cable', wed);
+    expect(cable.title).toBe('Buy 5m USB cable');
+    expect(cable.durationMinutes).toBeNull();
+    const call = parseCalendarQuickAddSafe('Call Alex for 30m', wed);
+    expect(call.durationMinutes).toBe(30);
+    const resolvedAllDay = resolveCalendarQuickAddSafe(
+      parseCalendarQuickAddSafe('Standup every weekday', wed),
+      { now: wed, fallbackDay: wed, defaultStartHour: 9, defaultLengthMinutes: 30, is24Hour: true }
+    );
+    expect(resolvedAllDay.repeatRule).toBe('weekdays');
+
+    // C-2: Recurring scopes default safely to ['single', 'all'] unless wire explicitly lists 'future'
+    const baseRecurring = { isRecurring: true } as CalendarEvent;
+    expect(getEventSupportedScopes(baseRecurring)).toEqual(['single', 'all']);
+    expect(
+      getEventSupportedScopes({
+        ...baseRecurring,
+        supportedScopes: ['single', 'future', 'all'],
+      } as CalendarEvent)
+    ).toEqual(['single', 'future', 'all']);
+
+    // C-11: New event default uses nextHalfHour on today and honors lastUsed duration
+    setLastUsedEventDuration(45);
+    const tenTen = new Date(2026, 11, 9, 10, 10, 0);
+    const times = computeDefaultNewEventTimes(tenTen, tenTen, {
+      eventLength: 'lastUsed',
+      newEventHour: 9,
+    });
+    expect(times.start.getHours()).toBe(10);
+    expect(times.start.getMinutes()).toBe(30);
+    expect(Math.round((times.end.getTime() - times.start.getTime()) / 60_000)).toBe(45);
+  });
+
+  it('cancels 5-second delete grace timer on Undo without calling bridge deleteEvent (C-3)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let capturedBridge: BridgeClient | null = null;
+    function UndoProbeHarness(): React.ReactElement {
+      const client = React.useMemo(() => new BridgeClient({ preferredMode: 'demo' }), []);
+      capturedBridge = client;
+      function Inner(): React.ReactElement {
+        const app = useApp();
+        return (
+          <>
+            <CalendarScreen />
+            <button
+              type="button"
+              data-testid="probe-undo-toast"
+              onClick={() => app.undoNewestToast()}
+            >
+              Trigger Undo
+            </button>
+          </>
+        );
+      }
+      return (
+        <ThemeProvider initialThemeId="classic" persist={false}>
+          <AppProvider client={client}>
+            <Inner />
+          </AppProvider>
+        </ThemeProvider>
+      );
+    }
+
+    try {
+      render(<UndoProbeHarness />);
+      await waitFor(() => {
+        expect(screen.getByText('Draft Juniper posts')).toBeTruthy();
+      });
+      const deleteSpy = vi.spyOn(capturedBridge!.calendar, 'deleteEvent');
+
+      // Open Draft Juniper posts and confirm delete
+      fireEvent.click(screen.getByText('Draft Juniper posts'));
+      const editDialog = screen.getByRole('dialog', { name: 'Change event' });
+      fireEvent.click(within(editDialog).getByRole('button', { name: 'Delete' }));
+      fireEvent.click(within(editDialog).getByRole('button', { name: 'Delete' }));
+
+      // Optimistically hidden right away while network delete is still deferred
+      await waitFor(() => {
+        expect(screen.queryByText('Draft Juniper posts')).toBeNull();
+      });
+      expect(deleteSpy).not.toHaveBeenCalled();
+
+      // Trigger Undo toast before 5s elapse -> cancels timer & restores event
+      fireEvent.click(screen.getByTestId('probe-undo-toast'));
+      await waitFor(() => {
+        expect(screen.getByText('Draft Juniper posts')).toBeTruthy();
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(6000);
+      });
+      expect(deleteSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

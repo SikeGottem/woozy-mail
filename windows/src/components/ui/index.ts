@@ -54,6 +54,7 @@ export {
   FloatingCard,
   InfoCard,
   KeyCap,
+  KeyCapBadge,
   LoudTick,
   ProgressDot,
   SectionHeader,
@@ -63,6 +64,7 @@ export type {
   DotProps,
   FloatingCardProps,
   InfoCardProps,
+  KeyCapBadgeProps,
   KeyCapProps,
   LoudTickProps,
   ProgressDotProps,
@@ -79,3 +81,38 @@ export type { BannerProps, EmptyStateProps } from './Banner';
 
 export { PANE_BOUNDARY_META, PaneMath, PaneResizeHandle } from './PaneResizeHandle';
 export type { PaneBoundary, PaneResizeHandleProps } from './PaneResizeHandle';
+
+export { Tooltip } from './Tooltip';
+export type { TooltipPlacement, TooltipProps } from './Tooltip';
+
+export {
+  AccentSwatchDot,
+  ActionRow,
+  BadgePill,
+  CardDivider,
+  CardSection,
+  ChoiceCardGrid,
+  ChoiceTile,
+  DisclosureCard,
+  IconChip,
+  PillBar,
+  ThemeSwatchTile,
+  ToggleRow,
+} from './VisualKit';
+export type {
+  AccentSwatchDotProps,
+  ActionRowProps,
+  BadgePillProps,
+  BadgePillTone,
+  CardDividerProps,
+  CardSectionProps,
+  ChoiceCardGridProps,
+  ChoiceCardOption,
+  ChoiceTileProps,
+  DisclosureCardProps,
+  IconChipProps,
+  PillBarProps,
+  PillOption,
+  ThemeSwatchTileProps,
+  ToggleRowProps,
+} from './VisualKit';

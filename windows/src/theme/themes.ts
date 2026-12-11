@@ -204,6 +204,9 @@ export function resolveFontStack(ink: MailInk, role: TypeRole): string {
   if (face.family) {
     return `"${face.family}", ${face.windowsStack}`;
   }
+  if (role === 'display' && face.design === 'default' && face.windowsStack === WINDOWS_FONT_STACKS.system) {
+    return WINDOWS_FONT_STACKS.systemDisplay;
+  }
   return face.windowsStack || DESIGN_WINDOWS_STACK[face.design];
 }
 
@@ -310,6 +313,7 @@ export function wearingLook(ink: MailInk, look: LookSettings): MailInk {
   let radius = ink.radius;
   let ground = ink.ground;
   let sheet = ink.sheet;
+  let card = ink.card;
   let objectShadows = ink.objectShadows;
   let floatingShadows = ink.floatingShadows;
   let modalShadows = ink.modalShadows;
@@ -342,9 +346,11 @@ export function wearingLook(ink: MailInk, look: LookSettings): MailInk {
         sheet = { ...sheet, glass: null };
         if (ground.kind === 'wash') ground = { kind: 'flat', base: ground.base };
         style = { ...style, cards: 'filled' };
+        if (card.a < 0.01) card = ink.wash;
         break;
       case 'glass':
         style = { ...style, cards: 'filled' };
+        if (card.a < 0.01) card = ink.wash;
         if (!ink.increaseContrast && sheet.glass === null) {
           const base = composite(ground.base, WHITE);
           const accent = composite(ink.accent, base);
@@ -471,6 +477,7 @@ export function wearingLook(ink: MailInk, look: LookSettings): MailInk {
     radius,
     ground,
     sheet,
+    card,
     objectShadows,
     floatingShadows,
     modalShadows,
@@ -703,6 +710,12 @@ export function inkToCssVars(ink: MailInk): Record<string, string> {
     '--ink-tick-check': rgbaToCss(contrastInkOn(tickDone(ink), ink.paper)),
     '--ink-box-edge': rgbaToCss(boxEdge(ink, ink.isDark || ink.increaseContrast ? ink.rule : ink.rim)),
     '--ink-box-edge-width': `${boxEdgeWidth(ink, STROKE.edge(ink))}px`,
+    '--ink-focus-ring': rgbaToCss(ink.style.focus === 'outline' ? ink.primary : ink.accent),
+    '--ink-focus-width': `${ink.style.focus === 'outline' ? STROKE.outline : STROKE.ring}px`,
+    '--ink-accent-soft': rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.22 : 0.12)),
+    '--ink-green-soft': rgbaToCss(withAlpha(ink.green, ink.isDark ? 0.22 : 0.12)),
+    '--ink-amber-soft': rgbaToCss(withAlpha(ink.amber, ink.isDark ? 0.22 : 0.12)),
+    '--ink-red-soft': rgbaToCss(withAlpha(ink.red, ink.isDark ? 0.22 : 0.12)),
 
     // 8-colour account/project dots
     '--ink-dot-0': rgbaToCss(ink.dots[0] ?? ink.accent),
@@ -741,6 +754,14 @@ export function inkToCssVars(ink: MailInk): Record<string, string> {
     '--radius-box': `${ink.radius.box}px`,
     '--radius-sheet': `${ink.radius.sheet}px`,
     '--radius-modal': `${ink.radius.modal}px`,
+    '--radius-tile':
+      ink.style.squareShapes || ink.radius.card === 0
+        ? '0px'
+        : `${Math.max(Math.round(ink.radius.card * 0.85), 6)}px`,
+    '--radius-tile-inner':
+      ink.style.squareShapes || ink.radius.control === 0
+        ? '0px'
+        : `${Math.max(Math.round(ink.radius.control * 0.8), 4)}px`,
     '--radius-pill': ink.style.squareShapes ? '0px' : '9999px',
 
     // Shadows

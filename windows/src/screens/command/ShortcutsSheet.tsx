@@ -1,14 +1,32 @@
-// ShortcutsSheet (`?`) keyboard reference modal grouped by Global, Mail, Calendar, Tasks, and To-Do Bar with Windows Ctrl/Alt keycaps.
-import React, { useCallback, useEffect, useMemo, useRef, type CSSProperties } from 'react';
-import { KeyCap, SectionHeader } from '../../components/ui';
+// ShortcutsSheet (`?` / `Ctrl+/`) keyboard reference modal with instant search, category filter pills, tactile Windows Ctrl/Alt/Shift keycap badges, and Home/Mail/Calendar/Tasks/To-Do Bar parity.
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import {
+  BadgePill,
+  CardDivider,
+  CardSection,
+  KeyCap,
+  MailIcon,
+  PillBar,
+  TextButton,
+  type IconInput,
+  type PillOption,
+} from '../../components/ui';
 import { useApp } from '../../state/AppContext';
-import { boxEdge, boxEdgeWidth, rgbaToCss } from '../../theme/contrast';
+import { boxEdge, boxEdgeWidth, choiceMark, rgbaToCss, withAlpha } from '../../theme/contrast';
 import { resolveRoleTypography, shadowsToCss } from '../../theme/themes';
 import { useInk } from '../../theme/ThemeProvider';
-import { SPACE, STROKE } from '../../theme/types';
+import { HEIGHT, ICON_SIZE, SPACE, STROKE } from '../../theme/types';
 import {
   formatShortcut,
   isImeComposing,
+  isPrimaryMod,
   isTypingTarget,
   type ShortcutPlatform,
 } from '../../utils/shortcuts';
@@ -18,7 +36,7 @@ export interface ShortcutsSheetProps {
   readonly open?: boolean;
   /** Optional custom close callback (defaults to `app.setShortcutsOpen(false)`). */
   readonly onClose?: () => void;
-  /** Shortcut display platform (defaults to Windows `Ctrl`/`Alt` keys). */
+  /** Shortcut display platform (defaults to Windows `Ctrl`/`Alt`/`Shift` keys). */
   readonly platform?: ShortcutPlatform;
   readonly className?: string;
   readonly style?: CSSProperties;
@@ -31,20 +49,26 @@ export interface ShortcutReferenceRow {
   readonly description: string;
 }
 
+export type ShortcutSectionId = 'global' | 'home' | 'mail' | 'calendar' | 'tasks' | 'todobar';
+
 export interface ShortcutReferenceSection {
-  readonly id: 'global' | 'mail' | 'calendar' | 'tasks' | 'todobar';
-  readonly title: 'Global' | 'Mail' | 'Calendar' | 'Tasks' | 'To-Do Bar';
+  readonly id: ShortcutSectionId;
+  readonly title: 'Global' | 'Home' | 'Mail' | 'Calendar' | 'Tasks' | 'To-Do Bar';
+  readonly subtitle: string;
+  readonly icon: IconInput;
   readonly rows: readonly ShortcutReferenceRow[];
 }
 
 /**
- * Authoritative Windows keyboard shortcut reference grouped by Global, Mail, Calendar, Tasks,
- * and To-Do Bar (audit-ui-screens.md §3.2–§3.3). Never lists fake shortcuts or mail deletion.
+ * Authoritative Windows keyboard shortcut reference grouped by Global, Home, Mail, Calendar, Tasks,
+ * and To-Do Bar (macOS v0.14.3 KeyHelp.swift & SettingsShortcuts.swift parity). Never lists fake shortcuts or mail deletion.
  */
 export const SHORTCUT_REFERENCE_SECTIONS: readonly ShortcutReferenceSection[] = [
   {
     id: 'global',
     title: 'Global',
+    subtitle: 'Shortcuts that work from anywhere in Woozy Mail.',
+    icon: 'command',
     rows: [
       { id: 'g-cmd', chords: ['Mod+K'], description: 'Command bar' },
       { id: 'g-find', chords: ['Mod+F'], description: 'Find in current view' },
@@ -57,13 +81,27 @@ export const SHORTCUT_REFERENCE_SECTIONS: readonly ShortcutReferenceSection[] = 
       { id: 'g-tasks', chords: ['Mod+3'], description: 'Switch to Tasks' },
       { id: 'g-new', chords: ['Mod+N'], description: 'New email (or event in Calendar)' },
       { id: 'g-new-alt', chords: ['Mod+Shift+N'], description: 'New event (or email in Calendar)' },
-      { id: 'g-keys', chords: ['?'], description: 'Show or hide these shortcuts' },
+      { id: 'g-keys', chords: ['?', 'Mod+/'], description: 'Show or hide these shortcuts' },
       { id: 'g-esc', chords: ['Esc'], description: 'Close modal, pane, or clear focus' },
+    ],
+  },
+  {
+    id: 'home',
+    title: 'Home',
+    subtitle: 'Move through emails that need you on the Home overview.',
+    icon: 'house',
+    rows: [
+      { id: 'h-nav', chords: ['J', 'K', 'Down', 'Up'], description: 'Next and previous email needing you' },
+      { id: 'h-open', chords: ['Enter'], description: 'Open selected email in Mail' },
+      { id: 'h-tab', chords: ['Tab'], description: 'Move through Home cards' },
+      { id: 'h-esc', chords: ['Esc'], description: 'Clear selection, then go to Mail' },
     ],
   },
   {
     id: 'mail',
     title: 'Mail',
+    subtitle: 'Triage, reply, snooze, and create tasks without touching the mouse.',
+    icon: 'envelope',
     rows: [
       { id: 'm-nav', chords: ['J', 'K', 'Down', 'Up'], description: 'Next and previous email' },
       { id: 'm-open', chords: ['Enter'], description: 'Open selected email' },
@@ -73,11 +111,11 @@ export const SHORTCUT_REFERENCE_SECTIONS: readonly ShortcutReferenceSection[] = 
       { id: 'm-forward', chords: ['F'], description: 'Forward email' },
       { id: 'm-archive', chords: ['E'], description: 'Archive email (never deletes)' },
       { id: 'm-star', chords: ['S'], description: 'Star or unstar' },
-      { id: 'm-unread', chords: ['U'], description: 'Mark as unread' },
+      { id: 'm-unread', chords: ['U'], description: 'Mark as read or unread' },
       { id: 'm-snooze', chords: ['B'], description: 'Snooze email' },
       { id: 'm-handled', chords: ['H'], description: 'Mark as handled or not handled' },
       { id: 'm-followup', chords: ['W'], description: 'Remind me if no reply' },
-      { id: 'm-task', chords: ['T'], description: 'Add task from email (Alt-click to edit)' },
+      { id: 'm-task', chords: ['T'], description: 'Add task from email' },
       { id: 'm-send', chords: ['Mod+Enter'], description: 'Send reply or new email' },
       { id: 'm-send-later', chords: ['Mod+Shift+Enter'], description: 'Send later menu' },
       { id: 'm-print', chords: ['Mod+P'], description: 'Print open email' },
@@ -86,6 +124,8 @@ export const SHORTCUT_REFERENCE_SECTIONS: readonly ShortcutReferenceSection[] = 
   {
     id: 'calendar',
     title: 'Calendar',
+    subtitle: 'Jump across days, weeks, months, and manage events.',
+    icon: 'calendar',
     rows: [
       { id: 'c-period', chords: ['J', 'K', 'Mod+]', 'Mod+['], description: 'Next and previous period' },
       { id: 'c-day', chords: ['Left', 'Right'], description: 'Previous and next day' },
@@ -102,6 +142,8 @@ export const SHORTCUT_REFERENCE_SECTIONS: readonly ShortcutReferenceSection[] = 
   {
     id: 'tasks',
     title: 'Tasks',
+    subtitle: 'Add steps, navigate projects, and manage plans.',
+    icon: 'checklist',
     rows: [
       { id: 't-add', chords: ['Enter'], description: 'Add typed step in inline line' },
       { id: 't-esc', chords: ['Esc'], description: 'Close step card or AI sort preview' },
@@ -113,6 +155,8 @@ export const SHORTCUT_REFERENCE_SECTIONS: readonly ShortcutReferenceSection[] = 
   {
     id: 'todobar',
     title: 'To-Do Bar',
+    subtitle: 'Global quick-capture bar and daily sticky notes.',
+    icon: 'menubar.rectangle',
     rows: [
       { id: 'tb-toggle', chords: ['Alt+Space'], description: 'Toggle floating To-Do Bar globally' },
       { id: 'tb-enter', chords: ['Enter'], description: 'Add task or run focused row action' },
@@ -126,6 +170,27 @@ export const SHORTCUT_REFERENCE_SECTIONS: readonly ShortcutReferenceSection[] = 
   },
 ];
 
+type CategoryFilter = 'all' | ShortcutSectionId;
+
+function keyAliasesForSearch(formattedCap: string): string {
+  const parts = [formattedCap];
+  const lower = formattedCap.toLowerCase();
+  if (lower.includes('ctrl')) parts.push('control mod');
+  if (lower.includes('alt')) parts.push('option opt');
+  if (lower.includes('shift')) parts.push('shift');
+  if (lower.includes('enter')) parts.push('return');
+  if (lower.includes('esc')) parts.push('escape');
+  if (lower.includes('del')) parts.push('delete backspace');
+  if (formattedCap.includes('↑')) parts.push('up arrow');
+  if (formattedCap.includes('↓')) parts.push('down arrow');
+  if (formattedCap.includes('←')) parts.push('left arrow');
+  if (formattedCap.includes('→')) parts.push('right arrow');
+  if (lower.includes('space')) parts.push('spacebar');
+  if (formattedCap === '/') parts.push('slash search');
+  if (formattedCap === '?') parts.push('question help');
+  return parts.join(' ');
+}
+
 function ShortcutSectionBlock({
   section,
   platform,
@@ -137,69 +202,72 @@ function ShortcutSectionBlock({
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
 
   return (
-    <section
-      aria-label={section.title}
-      data-testid={`shortcuts-section-${section.id}`}
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        minWidth: 0,
-      }}
-    >
-      <SectionHeader
+    <div data-testid={`shortcuts-section-${section.id}`}>
+      <CardSection
+        icon={section.icon}
         title={section.title}
-        style={{ paddingTop: SPACE.l, paddingBottom: SPACE.s }}
-      />
-      <div
-        role="list"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(118px, auto) 1fr',
-          columnGap: SPACE.l,
-          rowGap: SPACE.s,
-          alignItems: 'baseline',
-        }}
+        subtitle={section.subtitle}
+        trailing={<BadgePill text={String(section.rows.length)} tone="neutral" />}
       >
-        {section.rows.map((row) => {
-          const formattedChords = row.chords.map((c) => formatShortcut(c, platform));
-          return (
-            <React.Fragment key={row.id}>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  gap: SPACE.s,
-                }}
-              >
-                {formattedChords.map((cap, idx) => (
-                  <KeyCap key={`${row.id}-${idx}`} text={cap} />
-                ))}
-              </div>
-              <span
-                role="listitem"
-                aria-label={`${formattedChords.join(', ')}: ${row.description}`}
-                style={{
-                  fontFamily: noteTypo.fontFamily,
-                  fontSize: noteTypo.fontSizePx,
-                  fontWeight: noteTypo.fontWeight,
-                  lineHeight: noteTypo.lineHeightCss,
-                  color: rgbaToCss(ink.primary),
-                }}
-              >
-                {row.description}
-              </span>
-            </React.Fragment>
-          );
-        })}
-      </div>
-    </section>
+        <div role="list" style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
+          {section.rows.map((row, index) => {
+            const formattedChords = row.chords.map((c) => formatShortcut(c, platform));
+            return (
+              <React.Fragment key={row.id}>
+                {index > 0 && <CardDivider />}
+                <div
+                  role="listitem"
+                  aria-label={`${formattedChords.join(', ')}: ${row.description}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: SPACE.m,
+                    minHeight: 30,
+                    paddingTop: index === 0 ? 0 : SPACE.s,
+                    paddingBottom: index === section.rows.length - 1 ? 0 : SPACE.s,
+                  }}
+                >
+                  <span
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontFamily: noteTypo.fontFamily,
+                      fontSize: noteTypo.fontSizePx,
+                      fontWeight: noteTypo.fontWeight,
+                      lineHeight: noteTypo.lineHeightCss,
+                      color: rgbaToCss(ink.primary),
+                    }}
+                  >
+                    {row.description}
+                  </span>
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'flex-end',
+                      gap: SPACE.xs,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {formattedChords.map((cap, idx) => (
+                      <KeyCap key={`${row.id}-${idx}`} text={cap} variant="badge" />
+                    ))}
+                  </div>
+                </div>
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </CardSection>
+    </div>
   );
 }
 
 /**
- * Clean `?` keyboard shortcut reference modal (`Radius.modal`, `.modal` elevation)
- * grouped by Global, Mail, Calendar, Tasks, and To-Do Bar with Windows `Ctrl`/`Alt` keycaps.
+ * Clean `?` / `Ctrl+/` keyboard shortcut reference modal (`Radius.modal`, `.modal` elevation)
+ * with instant search, category filter pills, and tactile Windows `Ctrl`/`Alt`/`Shift` keycap badges.
  */
 export function ShortcutsSheet({
   open: controlledOpen,
@@ -212,7 +280,12 @@ export function ShortcutsSheet({
   const app = useApp();
 
   const isOpen = controlledOpen !== undefined ? controlledOpen : app.shortcutsOpen;
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<CategoryFilter>('all');
+  const [filterFocused, setFilterFocused] = useState(false);
+
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const filterRef = useRef<HTMLInputElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const closeSheet = useCallback(() => {
@@ -235,6 +308,8 @@ export function ShortcutsSheet({
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       previousFocusRef.current = document.activeElement;
     }
+    setQuery('');
+    setCategory('all');
     const raf = requestAnimationFrame(() => {
       dialogRef.current?.focus();
     });
@@ -245,10 +320,23 @@ export function ShortcutsSheet({
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (isImeComposing(event)) return;
+      const mod = isPrimaryMod(event, platform);
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
+        if (query.trim().length > 0) {
+          setQuery('');
+          return;
+        }
         closeSheet();
+      } else if (mod && event.key === '/') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeSheet();
+      } else if (mod && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        event.stopPropagation();
+        filterRef.current?.focus();
       } else if (event.key === '?' && !isTypingTarget(event.target)) {
         event.preventDefault();
         event.stopPropagation();
@@ -257,22 +345,85 @@ export function ShortcutsSheet({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isOpen, closeSheet]);
+  }, [isOpen, closeSheet, platform, query]);
 
-  const sections = useMemo(() => SHORTCUT_REFERENCE_SECTIONS, []);
+  const categoryOptions = useMemo<readonly PillOption<CategoryFilter>[]>(
+    () => [
+      { value: 'all', title: 'All', icon: 'square.grid.2x2', help: 'Show shortcuts for every area' },
+      ...SHORTCUT_REFERENCE_SECTIONS.map((s) => ({
+        value: s.id as CategoryFilter,
+        title: s.title,
+        icon: s.icon,
+        help: `Show ${s.title} shortcuts`,
+      })),
+    ],
+    []
+  );
+
+  const totalCount = useMemo(
+    () => SHORTCUT_REFERENCE_SECTIONS.reduce((sum, s) => sum + s.rows.length, 0),
+    []
+  );
+
+  const filteredSections = useMemo(() => {
+    const tokens = query
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    return SHORTCUT_REFERENCE_SECTIONS.filter((sec) => category === 'all' || sec.id === category)
+      .map((sec) => {
+        if (tokens.length === 0) return sec;
+        const rows = sec.rows.filter((row) => {
+          const formatted = row.chords.map((c) => formatShortcut(c, platform));
+          const aliases = formatted.map(keyAliasesForSearch).join(' ');
+          const haystack = `${row.description} ${sec.title} ${formatted.join(' ')} ${aliases}`.toLowerCase();
+          return tokens.every((tok) => haystack.includes(tok));
+        });
+        return { ...sec, rows };
+      })
+      .filter((sec) => sec.rows.length > 0);
+  }, [query, category, platform]);
+
+  const shownCount = useMemo(
+    () => filteredSections.reduce((sum, s) => sum + s.rows.length, 0),
+    [filteredSections]
+  );
 
   if (!isOpen) return null;
 
   const titleTypo = resolveRoleTypography(ink, 'title', 700, 'display');
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
   const modalRadius = ink.style.squareShapes ? 0 : ink.radius.modal;
+  const inputRadius = ink.style.squareShapes ? 0 : ink.radius.compact;
   const edgeColor = boxEdge(ink, ink.isDark || ink.increaseContrast ? ink.rule : ink.rim);
   const edgeWidth = boxEdgeWidth(ink, STROKE.edge(ink));
+  const hasFilter = query.trim().length > 0 || category !== 'all';
 
-  // Balance into two crisp columns: left = Global + Tasks + To-Do Bar, right = Mail + Calendar
-  const leftSections = sections.filter(
-    (s) => s.id === 'global' || s.id === 'tasks' || s.id === 'todobar'
-  );
-  const rightSections = sections.filter((s) => s.id === 'mail' || s.id === 'calendar');
+  // Balance visible sections evenly across two columns when showing multiple sections
+  const leftSections: ShortcutReferenceSection[] = [];
+  const rightSections: ShortcutReferenceSection[] = [];
+  if (filteredSections.length <= 1) {
+    leftSections.push(...filteredSections);
+  } else {
+    for (const sec of filteredSections) {
+      if (sec.id === 'global' || sec.id === 'home' || sec.id === 'tasks' || sec.id === 'todobar') {
+        leftSections.push(sec);
+      } else {
+        rightSections.push(sec);
+      }
+    }
+    if (leftSections.length === 0 || rightSections.length === 0) {
+      const combined = [...leftSections, ...rightSections];
+      leftSections.length = 0;
+      rightSections.length = 0;
+      combined.forEach((sec, idx) => {
+        if (idx % 2 === 0) leftSections.push(sec);
+        else rightSections.push(sec);
+      });
+    }
+  }
 
   return (
     <div
@@ -305,8 +456,8 @@ export function ShortcutsSheet({
         style={{
           outline: 'none',
           width: '100%',
-          maxWidth: 820,
-          maxHeight: '84vh',
+          maxWidth: 860,
+          maxHeight: '86vh',
           display: 'flex',
           flexDirection: 'column',
           borderRadius: modalRadius,
@@ -317,13 +468,12 @@ export function ShortcutsSheet({
           overflow: 'hidden',
         }}
       >
-        {/* Header */}
+        {/* Header + Filter Controls */}
         <div
           style={{
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: SPACE.l,
+            flexDirection: 'column',
+            gap: SPACE.m,
             paddingLeft: SPACE.xl,
             paddingRight: SPACE.xl,
             paddingTop: SPACE.xl,
@@ -332,39 +482,138 @@ export function ShortcutsSheet({
             flexShrink: 0,
           }}
         >
-          <h1
-            className="woozy-role-display"
+          <div
             style={{
-              margin: 0,
-              fontFamily: titleTypo.fontFamily,
-              fontSize: titleTypo.fontSizePx,
-              fontWeight: titleTypo.fontWeight,
-              letterSpacing: titleTypo.letterSpacingPx,
-              lineHeight: titleTypo.lineHeightCss,
-              color: rgbaToCss(ink.primary),
-            }}
-          >
-            Keyboard shortcuts
-          </h1>
-
-          <button
-            type="button"
-            aria-label="Close keyboard shortcuts"
-            title="Esc or ? closes this"
-            onClick={closeSheet}
-            className="woozy-focusable"
-            style={{
-              display: 'inline-flex',
+              display: 'flex',
               alignItems: 'center',
-              padding: `${SPACE.xs}px ${SPACE.s}px`,
-              border: 'none',
-              borderRadius: ink.style.squareShapes ? 0 : ink.radius.compact,
-              background: 'transparent',
-              cursor: 'pointer',
+              justifyContent: 'space-between',
+              gap: SPACE.l,
             }}
           >
-            <KeyCap text="Esc" />
-          </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+              <h1
+                className="woozy-role-display"
+                style={{
+                  margin: 0,
+                  fontFamily: titleTypo.fontFamily,
+                  fontSize: titleTypo.fontSizePx,
+                  fontWeight: titleTypo.fontWeight,
+                  letterSpacing: titleTypo.letterSpacingPx,
+                  lineHeight: titleTypo.lineHeightCss,
+                  color: rgbaToCss(ink.primary),
+                }}
+              >
+                Keyboard shortcuts
+              </h1>
+              <BadgePill
+                text={hasFilter ? `${shownCount} of ${totalCount}` : `${totalCount} shortcuts`}
+                tone="neutral"
+              />
+            </div>
+
+            <button
+              type="button"
+              aria-label="Close keyboard shortcuts"
+              title={`Esc, ?, or ${formatShortcut('Mod+/', platform)} closes this`}
+              onClick={closeSheet}
+              className="woozy-focusable"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: `${SPACE.xs}px`,
+                border: 'none',
+                borderRadius: inputRadius,
+                background: 'transparent',
+                cursor: 'pointer',
+              }}
+            >
+              <KeyCap text="Esc" variant="badge" />
+            </button>
+          </div>
+
+          {/* Inline Filter Field (SettingsShortcuts.swift:118-176) */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: SPACE.xs + 2,
+              height: HEIGHT.compact + 4,
+              paddingLeft: SPACE.s,
+              paddingRight: SPACE.s,
+              borderRadius: inputRadius,
+              backgroundColor:
+                ink.style.controls === 'lined'
+                  ? 'transparent'
+                  : ink.style.outline
+                    ? rgbaToCss(ink.raised)
+                    : rgbaToCss(withAlpha(ink.wash, ink.wash.a * 0.45)),
+              border: filterFocused
+                ? `${STROKE.focus}px solid ${rgbaToCss(choiceMark(ink))}`
+                : ink.style.outline
+                  ? `${Math.min(ink.style.outline.width, 1.5)}px solid ${rgbaToCss(ink.style.outline.colour)}`
+                  : `${ink.increaseContrast || ink.style.controls === 'lined' ? STROKE.outline : ink.hairline}px solid ${rgbaToCss(ink.rule)}`,
+              transition: 'border-color 120ms ease-out',
+            }}
+          >
+            <MailIcon
+              icon="magnifyingglass"
+              size={ICON_SIZE.inline}
+              color={rgbaToCss(filterFocused ? ink.accentText : ink.secondary)}
+            />
+            <input
+              ref={filterRef}
+              type="text"
+              data-testid="shortcuts-filter-input"
+              aria-label="Filter keyboard shortcuts"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => setFilterFocused(true)}
+              onBlur={() => setFilterFocused(false)}
+              placeholder={`Filter shortcuts or keys (e.g. archive, ${formatShortcut('Mod+K', platform)}, Alt+Space)…`}
+              autoComplete="off"
+              spellCheck={false}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                border: 'none',
+                outline: 'none',
+                background: 'transparent',
+                fontFamily: smallTypo.fontFamily,
+                fontSize: smallTypo.fontSizePx,
+                lineHeight: smallTypo.lineHeightCss,
+                color: rgbaToCss(ink.primary),
+              }}
+            />
+            {query.trim().length > 0 && (
+              <button
+                type="button"
+                aria-label="Clear shortcut filter"
+                onClick={() => setQuery('')}
+                className="woozy-focusable"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 18,
+                  height: 18,
+                  padding: 0,
+                  border: 'none',
+                  background: 'transparent',
+                  cursor: 'pointer',
+                  borderRadius: '9999px',
+                }}
+              >
+                <MailIcon icon="xmark.circle.fill" size={ICON_SIZE.inline} color={rgbaToCss(ink.secondary)} />
+              </button>
+            )}
+          </div>
+
+          <PillBar<CategoryFilter>
+            label="Shortcut categories"
+            value={category}
+            options={categoryOptions}
+            onChange={setCategory}
+          />
         </div>
 
         {/* Two-column responsive body */}
@@ -373,25 +622,79 @@ export function ShortcutsSheet({
             overflowY: 'auto',
             paddingLeft: SPACE.xl,
             paddingRight: SPACE.xl,
-            paddingTop: SPACE.xs,
+            paddingTop: SPACE.l,
             paddingBottom: SPACE.xl,
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-            columnGap: SPACE.xxl,
-            rowGap: SPACE.m,
-            alignItems: 'start',
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
-            {leftSections.map((section) => (
-              <ShortcutSectionBlock key={section.id} section={section} platform={platform} />
-            ))}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
-            {rightSections.map((section) => (
-              <ShortcutSectionBlock key={section.id} section={section} platform={platform} />
-            ))}
-          </div>
+          {filteredSections.length === 0 ? (
+            <div
+              data-testid="shortcuts-empty-results"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: SPACE.s,
+                paddingTop: SPACE.xxl,
+                paddingBottom: SPACE.xxl,
+                textAlign: 'center',
+              }}
+            >
+              <MailIcon icon="keyboard" size={22} weight={400} color={rgbaToCss(ink.secondary)} />
+              <span
+                style={{
+                  fontFamily: titleTypo.fontFamily,
+                  fontSize: 15,
+                  fontWeight: 600,
+                  color: rgbaToCss(ink.primary),
+                }}
+              >
+                No shortcuts match “{query.trim()}”
+              </span>
+              <span
+                style={{
+                  fontFamily: smallTypo.fontFamily,
+                  fontSize: smallTypo.fontSizePx,
+                  color: rgbaToCss(ink.secondary),
+                }}
+              >
+                Try searching by action (archive, snooze, reply) or key ({formatShortcut('Mod+K', platform)}, Esc, Enter).
+              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: SPACE.m, marginTop: SPACE.xs }}>
+                {category !== 'all' && (
+                  <TextButton title="Show all areas" tone="accent" onClick={() => setCategory('all')} />
+                )}
+                <TextButton
+                  title="Clear filter"
+                  tone={category !== 'all' ? 'quiet' : 'accent'}
+                  onClick={() => setQuery('')}
+                />
+              </div>
+            </div>
+          ) : (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns:
+                  rightSections.length > 0 ? 'repeat(auto-fit, minmax(340px, 1fr))' : 'minmax(0, 1fr)',
+                columnGap: SPACE.l,
+                rowGap: SPACE.l,
+                alignItems: 'start',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
+                {leftSections.map((section) => (
+                  <ShortcutSectionBlock key={section.id} section={section} platform={platform} />
+                ))}
+              </div>
+              {rightSections.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
+                  {rightSections.map((section) => (
+                    <ShortcutSectionBlock key={section.id} section={section} platform={platform} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -14,6 +14,7 @@ import {
   isLegacyFocusMainNotification,
   parseAppArgs,
   resolveIconAssetPath,
+  WINDOWS_APP_USER_MODEL_ID,
 } from '../appIcons';
 
 const WINDOWS_DIR = path.resolve(__dirname, '../..');
@@ -154,6 +155,19 @@ describe('parseAppArgs (--demo and CLI flag handling)', () => {
       logLevel: 'debug',
     });
     expect(parseAppArgs(['electron', '.'], { WOOZY_MAIL_DEMO: '1' })).toEqual({ demo: true });
+    expect(
+      parseAppArgs(
+        ['WoozyMail.exe', '--launched-at-login', '--no-updates', '--new-email', 'mailto:alex@example.com'],
+        {}
+      )
+    ).toEqual({
+      demo: false,
+      launchedAtLogin: true,
+      noUpdates: true,
+      initialAction: 'new-email',
+      mailtoUrl: 'mailto:alex@example.com',
+    });
+    expect(WINDOWS_APP_USER_MODEL_ID).toBe('com.woozy.mail');
   });
 });
 

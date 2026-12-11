@@ -8,7 +8,12 @@ import { BLACK, HomeContrast, WHITE } from '../../../theme/contrast';
 import { resolveInk, THEMES } from '../../../theme/themes';
 import { ThemeProvider } from '../../../theme/ThemeProvider';
 import { STANDARD_LOOK } from '../../../theme/types';
-import { HomeScreen } from '../index';
+import {
+  HomeScreen,
+  buildV14HomeSnapshot,
+  computeV14HomeCardPill,
+} from '../index';
+import type { InboxRow, TodoTask } from '../../../types/models';
 
 function makeDemoClient(): BridgeClient {
   return new BridgeClient({ preferredMode: 'demo' });
@@ -197,5 +202,222 @@ describe('HomeScreen', () => {
         }
       }
     }
+  });
+
+  it('computes v0.14.3 Home snapshot: loose tasks only, freshBrief guard, high-importance ordering, promoAutoFold exclusion, starred bulk preservation, Waiting Reply & >6d deadline pill', () => {
+    const fixedNow = new Date('2026-12-10T10:00:00');
+    const makeRow = (overrides: {
+      id: string;
+      subject: string;
+      msgId?: string;
+      briefMsgId?: string;
+      kind?: 'needsYou' | 'fyi';
+      importance?: 'high' | 'normal' | 'low';
+      isBulk?: boolean;
+      isStarred?: boolean;
+      promoAutoFolded?: boolean;
+      deadlineDate?: string | null;
+      followUpDue?: string | null;
+    }): InboxRow => {
+      const msgId = overrides.msgId ?? `${overrides.id}-m1`;
+      return {
+        id: overrides.id,
+        account: {
+          id: 'acc-1',
+          email: 'me@woozy.example',
+          kind: 'gmail',
+          label: 'Studio',
+          colorIndex: 0,
+        },
+        thread: {
+          id: overrides.id,
+          key: overrides.id,
+          accountId: 'acc-1',
+          subject: overrides.subject,
+          lastDate: fixedNow.toISOString(),
+          isUnread: true,
+          isStarred: overrides.isStarred ?? false,
+          isImportant: false,
+          isBulk: overrides.isBulk ?? false,
+          isReplied: false,
+          hasAttachments: false,
+          webUrl: null,
+          messages: [
+            {
+              id: msgId,
+              threadId: overrides.id,
+              from: { name: 'Sender', email: 'sender@example.com', displayName: 'Sender' },
+              to: [{ name: 'Me', email: 'me@woozy.example', displayName: 'Me' }],
+              cc: [],
+              replyTo: [],
+              date: fixedNow.toISOString(),
+              subject: overrides.subject,
+              snippet: '',
+              bodyText: 'Hello',
+              quotedText: null,
+              isFromMe: false,
+              isAutomated: false,
+              hasHtml: false,
+              attachments: [],
+              listUnsubscribe: null,
+              listUnsubscribePost: null,
+            },
+          ],
+        },
+        senderRule: null,
+        brief: {
+          threadKey: overrides.id,
+          messageId: overrides.briefMsgId ?? msgId,
+          kind: overrides.kind ?? 'needsYou',
+          ask: overrides.subject,
+          want: overrides.subject,
+          deadline: overrides.deadlineDate
+            ? { date: overrides.deadlineDate, time: null, quote: overrides.deadlineDate }
+            : null,
+          directions: [],
+          task: { title: overrides.subject, project: null, priority: 'medium' },
+          event: null,
+          label: overrides.promoAutoFolded ? 'promo' : 'action',
+          importance: overrides.importance ?? 'normal',
+          generatedAt: fixedNow.toISOString(),
+        },
+        link: null,
+        event: null,
+        snooze: null,
+        followUp: overrides.followUpDue
+          ? { threadKey: overrides.id, due: overrides.followUpDue, since: fixedNow.toISOString() }
+          : null,
+        handled: null,
+        isHandled: false,
+        promoAutoFolded: overrides.promoAutoFolded ?? false,
+        importance: overrides.importance ?? 'normal',
+      };
+    };
+
+    const normalRow = makeRow({ id: 'r-normal', subject: 'Normal request', importance: 'normal', deadlineDate: '2026-12-14' });
+    const highRow = makeRow({ id: 'r-high', subject: 'Urgent contract', importance: 'high', deadlineDate: '2026-12-25' });
+    const staleRow = makeRow({ id: 'r-stale', subject: 'Stale brief', msgId: 'm2', briefMsgId: 'm1', deadlineDate: '2026-12-11' });
+    const promoRow = makeRow({ id: 'r-promo', subject: '50% off sale', promoAutoFolded: true });
+    const starredBulkRow = makeRow({ id: 'r-starred-bulk', subject: 'Starred newsletter', isBulk: true, isStarred: true });
+    const waitingRow = makeRow({ id: 'r-wait', subject: 'Waiting on Tessa', kind: 'fyi', followUpDue: '2026-12-12T09:00:00Z' });
+
+    const tasks: TodoTask[] = [
+      {
+        id: 1,
+        title: 'Project step',
+        status: 'todo',
+        priority: 'medium',
+        dueDate: '2026-12-10',
+        dueTime: null,
+        minutesLate: null,
+        project: 'Robot',
+        projectId: 1,
+        inProgress: false,
+        section: 'today',
+        estimatedMinutes: null,
+        recurring: null,
+        description: null,
+        originSender: null,
+        originUrl: null,
+        stickyNote: null,
+      },
+      {
+        id: 2,
+        title: 'Loose errand',
+        status: 'todo',
+        priority: 'medium',
+        dueDate: '2026-12-10',
+        dueTime: null,
+        minutesLate: null,
+        project: null,
+        projectId: null,
+        inProgress: false,
+        section: 'today',
+        estimatedMinutes: null,
+        recurring: null,
+        description: null,
+        originSender: null,
+        originUrl: null,
+        stickyNote: null,
+      },
+    ];
+
+    const snap = buildV14HomeSnapshot({
+      now: fixedNow,
+      rows: [normalRow, highRow, staleRow, promoRow, starredBulkRow, waitingRow],
+      events: [],
+      hiddenCalendarIds: [],
+      projects: [],
+      todayTasks: tasks,
+      smartAutoSort: true,
+      promoAutoFold: true,
+    });
+
+    // High-importance floats first; promoAutoFolded & stale brief excluded; starred bulk preserved!
+    expect(snap.cards.map((c) => c.id)).toEqual(['r-high', 'r-normal', 'r-starred-bulk']);
+    // Loose tasks only (projectId == null)
+    expect(snap.todos.map((t) => t.id)).toEqual([2]);
+    // Waiting reply captured
+    expect(snap.waitingReplies.map((r) => r.id)).toEqual(['r-wait']);
+
+    // Deadline pill: <=6 days -> weekday, >6 days -> day+month, stale brief -> null
+    expect(computeV14HomeCardPill(normalRow, false, fixedNow)?.words).toBe('Due Mon');
+    expect(computeV14HomeCardPill(highRow, false, fixedNow)?.words).toBe('Due 25 Dec');
+    expect(computeV14HomeCardPill(staleRow, false, fixedNow)).toBeNull();
+    expect(computeV14HomeCardPill(staleRow, true, fixedNow)?.words).toBe('Reply drafted');
+  });
+
+  it('renders AI Health alert banner with Fix AI -> AI Settings and Dismiss, Waiting Reply list, and zero Mac glyphs', async () => {
+    const client = makeDemoClient();
+    const fixedNow = new Date();
+    fixedNow.setHours(9, 30, 0, 0);
+
+    function AlertHarness(): React.ReactElement {
+      const app = useApp();
+      return (
+        <div>
+          <span data-testid="settings-open">{String(app.settingsOpen)}</span>
+          <span data-testid="settings-tab">{app.settingsTab}</span>
+          <HomeScreen
+            compact={false}
+            now={fixedNow}
+            aiHealthAlert={{
+              id: 'alert-home-1',
+              providerName: 'OpenAI',
+              detail: 'API key expired',
+              fellBackToOnDevice: true,
+              summary: 'OpenAI connection failed — using on-device fallback.',
+              timestamp: fixedNow.toISOString(),
+            }}
+          />
+        </div>
+      );
+    }
+
+    const { container } = render(
+      <ThemeProvider initialThemeId="classic" persist={false}>
+        <AppProvider client={client}>
+          <AlertHarness />
+        </AppProvider>
+      </ThemeProvider>
+    );
+
+    const banner = await screen.findByTestId('ai-health-alert-banner');
+    expect(banner.textContent).toContain('OpenAI connection failed');
+    // Seeded demo follow-up renders under Waiting reply section
+    expect(await screen.findByTestId('home-waiting-reply-section')).toBeTruthy();
+    // Zero macOS command symbols anywhere in Home
+    expect(container.textContent).not.toContain('⌘');
+
+    // Fix AI opens Settings -> Writing
+    fireEvent.click(screen.getByRole('button', { name: 'Fix AI' }));
+    expect(screen.getByTestId('settings-open').textContent).toBe('true');
+    expect(screen.getByTestId('settings-tab').textContent).toBe('writing');
+
+    // Dismiss hides alert banner
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('ai-health-alert-banner')).toBeNull();
+    });
   });
 });

@@ -1,3 +1,7 @@
 // Barrel export for the Home dashboard screen.
-export { HomeScreen } from './HomeScreen';
-export type { HomeBackdropPicture, HomeScreenProps } from './HomeScreen';
+export {
+  HomeScreen,
+  buildV14HomeSnapshot,
+  computeV14HomeCardPill,
+} from './HomeScreen';
+export type { HomeBackdropPicture, HomeScreenProps, V14HomeSnapshot } from './HomeScreen';

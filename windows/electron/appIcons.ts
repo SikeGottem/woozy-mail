@@ -11,12 +11,18 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { NativeNotificationOptions } from './ipcTypes';
 
+export const WINDOWS_APP_USER_MODEL_ID = 'com.woozy.mail';
+
 export interface ParsedAppArgs {
   demo: boolean;
   demoScenario?: string;
   homeDir?: string;
   todoDbPath?: string;
   logLevel?: string;
+  launchedAtLogin?: boolean;
+  noUpdates?: boolean;
+  initialAction?: 'new-email' | 'new-event' | 'open-settings';
+  mailtoUrl?: string;
 }
 
 function parseBoolFlagValue(raw: string): boolean {
@@ -69,6 +75,18 @@ export function parseAppArgs(
     } else if (arg.startsWith('--log-level=')) {
       const value = arg.slice('--log-level='.length);
       if (value) result.logLevel = value;
+    } else if (arg === '--launched-at-login') {
+      result.launchedAtLogin = true;
+    } else if (arg === '--no-updates' || arg === '--snapshot' || arg === '--liveshot') {
+      result.noUpdates = true;
+    } else if (arg === '--new-email') {
+      result.initialAction = 'new-email';
+    } else if (arg === '--new-event') {
+      result.initialAction = 'new-event';
+    } else if (arg === '--open-settings') {
+      result.initialAction = 'open-settings';
+    } else if (/^mailto:/i.test(arg.trim()) && !result.mailtoUrl) {
+      result.mailtoUrl = arg.trim();
     }
   }
 

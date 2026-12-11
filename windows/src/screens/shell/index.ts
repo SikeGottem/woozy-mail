@@ -6,9 +6,9 @@ export {
   CAPTION_BUTTON_WIDTH,
   deriveStatusPill,
 } from './TitleBar';
-export type { StatusPillInfo, TitleBarProps } from './TitleBar';
+export type { StatusPillInfo, TitleBarAiHealthAlert, TitleBarProps } from './TitleBar';
 
 export { NavRail } from './NavRail';
 export type { NavRailProps } from './NavRail';
 
-export { computeRowSurface } from './shellChrome';
+export { AccountsGlyph, computeRowSurface, SetupGlyph } from './shellChrome';

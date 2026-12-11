@@ -669,4 +669,196 @@ describe('ScheduledListView', () => {
     expect(await screen.findByTestId('waiting-reply-card')).toBeTruthy();
     expect(screen.getByText('Not sent')).toBeTruthy();
   });
+
+  it('prevents Forward draft leak via buildForwardPrefill and preserves forwarded attachments', () => {
+    const fakeRow = {
+      id: 'acc-1/t-fwd',
+      account: { id: 'acc-1', email: 'me@woozy.example', label: 'Studio', provider: 'gmail', colorIndex: 0 },
+      thread: {
+        key: 'acc-1/t-fwd',
+        accountId: 'acc-1',
+        threadId: 't-fwd',
+        subject: 'Contract PDF',
+        snippet: 'See attached',
+        lastDate: '2026-12-09T10:00:00Z',
+        isUnread: false,
+        isStarred: false,
+        isImportant: false,
+        isBulk: false,
+        isReplied: false,
+        messageCount: 1,
+        messages: [
+          {
+            id: 'm-fwd',
+            from: { name: 'Nadia', email: 'nadia@juniper.example', displayName: 'Nadia' },
+            to: [{ name: 'Alex', email: 'me@woozy.example', displayName: 'Alex' }],
+            cc: [],
+            bcc: [],
+            date: '2026-12-09T10:00:00Z',
+            subject: 'Contract PDF',
+            snippet: 'See attached',
+            bodyText: 'Signed copy attached.',
+            bodyHtml: null,
+            isFromMe: false,
+            isUnread: false,
+            attachments: [{ id: 'att-1', name: 'contract.pdf', mimeType: 'application/pdf', size: 4096 }],
+          },
+        ],
+      },
+      senderRule: null,
+      brief: null,
+      link: null,
+      event: null,
+      snooze: null,
+      followUp: null,
+      handled: null,
+      isHandled: false,
+    } as const;
+
+    const prefill = buildForwardPrefill(fakeRow as unknown as Parameters<typeof buildForwardPrefill>[0]);
+    expect(prefill.to).toBe('');
+    expect(prefill.cc).toBe('');
+    expect(prefill.bcc).toBe('');
+    expect(prefill.showsCc).toBe(false);
+    expect(prefill.showsBcc).toBe(false);
+    expect(prefill.line).toBe('');
+    expect(prefill.subject).toBe('Fwd: Contract PDF');
+    expect(prefill.files).toHaveLength(1);
+    expect(prefill.files?.[0]?.name).toBe('contract.pdf');
+    expect(prefill.files?.[0]?.source.kind).toBe('forwarded');
+  });
+
+  it('renders AIWriterPicker, WritingToneChips with Undo rewrite, modal Close button, subject validation, and AIHealthAlertBanner in ComposeModal', async () => {
+    const client = new BridgeClient({ preferredMode: 'demo' });
+
+    function ComposeV14Harness(): React.ReactElement {
+      const app = useApp();
+      useEffect(() => {
+        if (!app.isBootstrapping && !app.composeOpen) {
+          app.openCompose({
+            to: 'nadia@juniper.example',
+            subject: '',
+            body: 'Hey Nadia, just checking in on the launch deck for Friday!',
+          });
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [app.isBootstrapping]);
+      return (
+        <div>
+          <span data-testid="compose-open">{String(app.composeOpen)}</span>
+          <div data-testid="toasts">{app.visibleToasts.map((t) => t.text).join('|')}</div>
+          <ComposeModal
+            presentation="modal"
+            aiHealthAlert={{
+              id: 'compose-alert-1',
+              providerName: 'Anthropic',
+              detail: 'Rate limit exceeded',
+              fellBackToOnDevice: true,
+              summary: 'Anthropic hit a rate limit — using on-device fallback.',
+              timestamp: new Date().toISOString(),
+            }}
+          />
+        </div>
+      );
+    }
+
+    const { container } = render(
+      <ThemeProvider initialThemeId="classic" persist={false}>
+        <AppProvider client={client}>
+          <ComposeV14Harness />
+        </AppProvider>
+      </ThemeProvider>
+    );
+
+    const modal = await screen.findByTestId('compose-modal');
+    expect(container.textContent).not.toContain('⌘');
+
+    // AI Health banner renders & can be dismissed
+    expect(within(modal).getByTestId('ai-health-alert-banner')).toBeTruthy();
+
+    // Header Close button exists in modal mode
+    expect(within(modal).getByRole('button', { name: 'Close and keep draft' })).toBeTruthy();
+
+    // Subject validation blocks sending without subject
+    fireEvent.click(within(modal).getByRole('button', { name: 'Send' }));
+    expect(await within(modal).findByText('Give it a subject.')).toBeTruthy();
+
+    // AI Writer Picker opens and lets user pick On-device AI
+    fireEvent.click(within(modal).getByTestId('ai-writer-picker-trigger'));
+    const writerMenu = await screen.findByTestId('ai-writer-picker-menu');
+    fireEvent.click(within(writerMenu).getByRole('menuitemradio', { name: /On-device AI/i }));
+    expect(within(modal).getByTestId('ai-writer-picker-trigger').textContent).toContain('On-device AI');
+
+    // Writing Tone Chips (Shorter / Warmer / Direct / Polish) rewrite body and offer Undo rewrite
+    const bodyEl = within(modal).getByLabelText('Email body') as HTMLTextAreaElement;
+    const originalBody = bodyEl.value;
+    fireEvent.click(within(modal).getByRole('button', { name: 'Direct' }));
+    await waitFor(() => {
+      expect(bodyEl.value).not.toBe(originalBody);
+    });
+    const undoBtn = await within(modal).findByRole('button', { name: 'Undo rewrite' });
+    fireEvent.click(undoBtn);
+    expect(bodyEl.value).toBe(originalBody);
+  });
+
+  it('renders AIWriterPicker, Cross-Thread Past threads toggle, and WritingToneChips in ReplyPane with zero hardcoded Claude prompt', async () => {
+    const client = new BridgeClient({ preferredMode: 'demo' });
+
+    function ReplyV14Harness(): React.ReactElement {
+      const app = useApp();
+      const nadiaRow = app.mailRows.find((r) => r.thread.subject.includes('December'));
+      useEffect(() => {
+        if (nadiaRow && !app.replyDraft) {
+          app.startReply(nadiaRow.id, { body: 'Hi Nadia, I will send the deck over tomorrow morning.' });
+        }
+      }, [nadiaRow, app]);
+      if (!nadiaRow) return <div />;
+      return <ReplyPane row={nadiaRow} />;
+    }
+
+    const { container } = render(
+      <ThemeProvider initialThemeId="classic" persist={false}>
+        <AppProvider client={client}>
+          <ReplyV14Harness />
+        </AppProvider>
+      </ThemeProvider>
+    );
+
+    const pane = await screen.findByTestId('reply-pane');
+    expect(container.textContent).not.toContain('⌘');
+    expect(container.textContent).not.toContain('Tell Claude');
+
+    // AI Writer Picker and Cross-Thread Past threads toggle present
+    expect(within(pane).getByTestId('ai-writer-picker-trigger')).toBeTruthy();
+    const pastThreadsToggle = within(pane).getByTestId('reply-cross-thread-toggle');
+    expect(pastThreadsToggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(pastThreadsToggle);
+    expect(pastThreadsToggle.getAttribute('aria-pressed')).toBe('false');
+
+    // Writing tone chips present (Shorter, Warmer, Direct, Polish)
+    expect(within(pane).getByRole('button', { name: 'Warmer' })).toBeTruthy();
+    expect(within(pane).getByRole('button', { name: 'Polish' })).toBeTruthy();
+  });
+
+  it('shows To recipient line and Drafting a reply state on WaitingReplyCard', async () => {
+    function WaitingStateHarness(): React.ReactElement {
+      const app = useApp();
+      const parkedRow = app.mailRows.find((r) => Boolean(app.parkedDrafts[r.id]));
+      const cleanRow = app.mailRows.find((r) => !app.parkedDrafts[r.id] && !app.predrafts[r.id]);
+      if (!parkedRow || !cleanRow) return <div />;
+      return (
+        <div>
+          <WaitingReplyCard row={parkedRow} />
+          <WaitingReplyCard row={cleanRow} predrafting testId="waiting-predrafting" />
+        </div>
+      );
+    }
+
+    renderWithApp(<WaitingStateHarness />);
+    const card = await screen.findByTestId('waiting-reply-card');
+    expect(within(card).getByTestId('waiting-reply-recipient').textContent).toMatch(/^To /);
+
+    const loadingCard = screen.getByTestId('waiting-predrafting');
+    expect(loadingCard.textContent).toContain('Drafting a reply…');
+  });
 });

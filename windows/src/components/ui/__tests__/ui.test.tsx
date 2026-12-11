@@ -4,9 +4,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { FloodPane, STANDARD_LOOK, STORAGE_KEYS, ThemeProvider, useInk, useTheme } from '../../../theme';
 import {
+  AccentSwatchDot,
+  ActionRow,
+  BadgePill,
   Banner,
   BoxField,
+  CardDivider,
+  CardSection,
   Chip,
+  ChoiceCardGrid,
+  DisclosureCard,
   Dropdown,
   EmptyState,
   FilledField,
@@ -15,25 +22,32 @@ import {
   getToastTone,
   GlassIconButton,
   IconButton,
+  IconChip,
   InfoCard,
   KeyCap,
+  KeyCapBadge,
   LineField,
   MailButton,
   MailIcon,
   MenuWord,
   PaneMath,
   PaneResizeHandle,
+  PillBar,
   ProgressDot,
   SectionHeader,
   Segmented,
   SwitchToggle,
   TabRow,
   TextButton,
+  ThemeSwatchTile,
   Tick,
   ToastStack,
+  ToggleRow,
   ToolButton,
   ToolGroup,
+  Tooltip,
 } from '../index';
+import { getTheme } from '../../../theme';
 
 describe('ThemeProvider & UI primitive controls', () => {
   it('injects CSS vars & data-theme onto documentElement and exercises all core UI primitives', () => {
@@ -387,6 +401,135 @@ describe('ThemeProvider & UI primitive controls', () => {
     expect(getToastTone('Unable to connect.')).toBe('failed');
     expect(getToastTone('Sending to Nadia')).toBe('note');
     expect(getToastTone('Archived')).toBe('done');
+
+    cleanup();
+  });
+
+  it('supports v0.14.3 Controls & VisualKit craft (SwitchToggle showsLabel, KeyCapBadge, Banner details/dismiss, Tooltip, VisualKit tiles/grids/cards, expanded MailIcon set)', () => {
+    const onSwitch = vi.fn();
+    const onSecondary = vi.fn();
+    const onDismiss = vi.fn();
+    const onPill = vi.fn();
+    const onChoice = vi.fn();
+    const onAction = vi.fn();
+    const onAccent = vi.fn();
+    const onTheme = vi.fn();
+
+    render(
+      <ThemeProvider initialThemeId="bento" persist={false}>
+        <SwitchToggle title="Hidden label switch" showsLabel={false} checked={true} onChange={onSwitch} />
+        <KeyCap text="Ctrl+K" variant="badge" />
+        <KeyCapBadge text="Alt+Space" />
+        <Banner
+          tone="amber"
+          icon="exclamationmark.triangle.fill"
+          text="AI provider paused"
+          detail="Switched to local rules until connection returns."
+          actionTitle="Check AI"
+          onAction={onAction}
+          secondaryActionTitle="Retry"
+          onSecondaryAction={onSecondary}
+          onDismiss={onDismiss}
+        />
+        <Tooltip content="Open Command Bar" shortcut="Ctrl+K">
+          <button type="button">Command Trigger</button>
+        </Tooltip>
+        <CardSection
+          title="AI & Appearance"
+          subtitle="Visual kit controls"
+          trailing={<BadgePill text="3 active" tone="accent" />}
+        >
+          <IconChip icon="sparkles" active />
+          <PillBar<'all' | 'mail'>
+            label="Filter"
+            value="all"
+            options={[
+              { value: 'all', title: 'All' },
+              { value: 'mail', title: 'Mail', icon: 'tray' },
+            ]}
+            onChange={onPill}
+          />
+          <CardDivider />
+          <ChoiceCardGrid<'warm' | 'crisp'>
+            label="Tone"
+            value="warm"
+            columns={2}
+            options={[
+              { value: 'warm', title: 'Warm', subtitle: 'Friendly and clear' },
+              { value: 'crisp', title: 'Crisp', subtitle: 'Direct and brief' },
+            ]}
+            renderGraphic={(v) => <MailIcon icon={v === 'warm' ? 'sun.max' : 'bolt'} />}
+            onChange={onChoice}
+          />
+          <ToggleRow
+            title="Auto-brief inbox"
+            subtitle="Summarise new mail quietly"
+            icon="wand.and.stars"
+            checked={false}
+            onChange={onSwitch}
+          />
+          <ActionRow
+            title="Manage Connections"
+            subtitle="OpenAI, Gemini, Ollama"
+            icon="globe"
+            control={<MailButton title="Manage" onClick={onAction} />}
+          />
+        </CardSection>
+        <DisclosureCard title="Advanced rules" subtitle="Optional overrides" icon="sliders">
+          <span data-testid="disclosure-body">Hidden details</span>
+        </DisclosureCard>
+        <AccentSwatchDot name="Royal" hex="#2570E6" active={false} onPick={onAccent} />
+        <ThemeSwatchTile theme={getTheme('noir')} active={false} onPick={onTheme} />
+        <MailIcon icon="gearshape" />
+        <MailIcon icon="paintpalette" />
+        <MailIcon icon="keyboard" />
+        <MailIcon icon="cpu" />
+        <MailIcon icon="at" />
+      </ThemeProvider>
+    );
+
+    // ThemeProvider sets forced-colors attribute cleanly
+    expect(document.documentElement.getAttribute('data-forced-colors')).toBe('false');
+
+    // SwitchToggle showsLabel={false} keeps accessible role name without visible text
+    const hiddenLabelSwitch = screen.getByRole('switch', { name: 'Hidden label switch' });
+    expect(hiddenLabelSwitch.textContent).toBe('');
+    fireEvent.click(hiddenLabelSwitch);
+    expect(onSwitch).toHaveBeenCalledWith(false);
+
+    // KeyCapBadge renders tactile keycap text
+    expect(screen.getByText('Alt+Space')).toBeTruthy();
+
+    // Banner detail, secondary action, and dismiss button work
+    expect(screen.getByText('Switched to local rules until connection returns.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onSecondary).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    // Tooltip opens immediately on keyboard focus and closes on Escape
+    const trigger = screen.getByRole('button', { name: 'Command Trigger' });
+    fireEvent.focus(trigger);
+    expect(screen.getByRole('tooltip').textContent).toContain('Open Command Bar');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // VisualKit PillBar, ChoiceCardGrid, ActionRow, DisclosureCard, Swatches
+    fireEvent.click(screen.getByRole('radio', { name: 'Mail' }));
+    expect(onPill).toHaveBeenCalledWith('mail');
+    fireEvent.click(screen.getByRole('radio', { name: /Crisp/ }));
+    expect(onChoice).toHaveBeenCalledWith('crisp');
+    fireEvent.click(screen.getByRole('button', { name: 'Manage' }));
+    expect(onAction).toHaveBeenCalledTimes(1);
+
+    expect(screen.queryByTestId('disclosure-body')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Advanced rules/ }));
+    expect(screen.getByTestId('disclosure-body')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('radio', { name: /Royal/ }));
+    expect(onAccent).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('radio', { name: /Noir/ }));
+    expect(onTheme).toHaveBeenCalledTimes(1);
 
     cleanup();
   });

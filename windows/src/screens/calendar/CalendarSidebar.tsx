@@ -62,6 +62,8 @@ export function CalendarSidebar({
   onAddMailEventSuggestion,
 }: CalendarSidebarProps): React.ReactElement {
   const {
+    bridge,
+    bridgeMode,
     calendars,
     calendarSpan,
     calendarAnchorDate,
@@ -77,8 +79,11 @@ export function CalendarSidebar({
     refreshCalendar,
     status,
     todayTasks,
+    allTasks,
     addTask,
     completeTask,
+    updateTask,
+    refreshTasksAndProjects,
     mailRows,
     openThreadInMail,
     setActivePlace,
@@ -103,10 +108,44 @@ export function CalendarSidebar({
 
   const [savingSet, setSavingSet] = useState(false);
   const [newSetName, setNewSetName] = useState('');
+  const [bridgeSets, setBridgeSets] = useState<Array<{ id: string; name: string; shownIds: string[] }> | null>(null);
+  const [activeBridgeSetId, setActiveBridgeSetId] = useState<string | null>(null);
   const [taskDraft, setTaskDraft] = useState('');
   const [tickedIds, setTickedIds] = useState<Set<number>>(() => new Set());
+  const [catchUpOpen, setCatchUpOpen] = useState(false);
+  const [reschedulingTaskId, setReschedulingTaskId] = useState<number | null>(null);
   const [hoveredTaskId, setHoveredTaskId] = useState<number | null>(null);
   const [hoveredNeedId, setHoveredNeedId] = useState<string | null>(null);
+
+  // Sync persisted Calendar Sets from the native Electron Bridge when live (use AppContext sets in demo mode).
+  useEffect(() => {
+    if (bridgeMode !== 'electron') {
+      setBridgeSets(null);
+      return;
+    }
+    let cancelled = false;
+    void bridge
+      .rpc<{ sets?: Array<{ id: string; name: string; shownIds?: string[]; calendarIds?: string[] }> }>('calendar.sets.list')
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.sets)) return;
+        setBridgeSets(
+          res.sets.map((s) => ({
+            id: s.id,
+            name: s.name,
+            shownIds: Array.isArray(s.shownIds) ? s.shownIds : Array.isArray(s.calendarIds) ? s.calendarIds : [],
+          }))
+        );
+      })
+      .catch(() => {
+        // Older bridge — keep AppContext local sets.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, bridgeMode]);
+
+  const effectiveSets = bridgeSets ?? calendarSets;
+  const effectiveActiveSetId = bridgeSets ? activeBridgeSetId : activeCalendarSetId;
 
   const titleTypo = resolveRoleTypography(ink, 'title', 700, 'display');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
@@ -173,10 +212,53 @@ export function CalendarSidebar({
       .slice(0, 3);
   }, [mailRows]);
 
+  const todayIso = useMemo(() => formatIsoDate(today), [today]);
+
   const openTasks = useMemo(
     () => todayTasks.filter((t) => t.status !== 'done'),
     [todayTasks]
   );
+
+  // Overdue open tasks from earlier days for the Catch-Up Pass ("N from earlier" — P-11)
+  const earlierTasks = useMemo(() => {
+    const source = allTasks.length > 0 ? allTasks : todayTasks;
+    const seen = new Set<number>();
+    const list: TodoTask[] = [];
+    for (const t of source) {
+      if (t.status === 'done' || seen.has(t.id)) continue;
+      if (t.dueDate && t.dueDate < todayIso) {
+        seen.add(t.id);
+        list.push(t);
+      }
+    }
+    return list;
+  }, [allTasks, todayTasks, todayIso]);
+
+  const handleRescheduleEarlierTask = async (
+    task: TodoTask,
+    dueDate: string | null,
+    label: string
+  ): Promise<void> => {
+    if (reschedulingTaskId === task.id) return;
+    setReschedulingTaskId(task.id);
+    try {
+      let rpcHandled = false;
+      try {
+        await bridge.rpc('tasks.reschedule', { taskId: task.id, dueDate });
+        rpcHandled = true;
+      } catch {
+        // Fallback to standard updateTask when bridge does not expose tasks.reschedule
+      }
+      if (rpcHandled) {
+        await refreshTasksAndProjects();
+      } else {
+        await updateTask({ taskId: task.id, dueDate });
+      }
+      pushToast({ text: `Moved "${task.title}" to ${label}`, tone: 'done' });
+    } finally {
+      setReschedulingTaskId((cur) => (cur === task.id ? null : cur));
+    }
+  };
 
   const handleStepMiniMonth = (delta: -1 | 1): void => {
     setMiniMonthDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
@@ -186,15 +268,82 @@ export function CalendarSidebar({
     setCalendarAnchorDate(formatIsoDate(day));
   };
 
+  const handleApplyEffectiveSet = async (setId: string): Promise<void> => {
+    if (!bridgeSets) {
+      await applyCalendarSet(setId);
+      return;
+    }
+    const target = bridgeSets.find((s) => s.id === setId);
+    if (!target) return;
+    const keep = new Set(target.shownIds);
+    const nextHidden = calendars.filter((c) => !keep.has(c.id)).map((c) => c.id);
+    const curHidden = new Set(hiddenCalendarIds);
+    const targetHidden = new Set(nextHidden);
+    for (const cal of calendars) {
+      const shouldHide = targetHidden.has(cal.id);
+      if (curHidden.has(cal.id) !== shouldHide) {
+        await toggleCalendarVisibility(cal.id);
+      }
+    }
+    setActiveBridgeSetId(setId);
+  };
+
   const handleCommitCalendarSet = (): void => {
     const trimmed = newSetName.trim();
     if (!trimmed) return;
+    const visibleIds = calendars
+      .filter((c) => !hiddenSet.has(c.id))
+      .map((c) => c.id);
+    if (bridgeSets) {
+      void bridge
+        .rpc<{ set?: { id: string; name: string; shownIds: string[] }; sets?: Array<{ id: string; name: string; shownIds: string[] }> }>(
+          'calendar.sets.save',
+          { name: trimmed, shownIds: visibleIds }
+        )
+        .then((res) => {
+          if (Array.isArray(res?.sets)) {
+            setBridgeSets(res.sets);
+          } else if (res?.set) {
+            setBridgeSets((prev) => [...(prev ?? []).filter((s) => s.id !== res.set!.id), res.set!]);
+          }
+          pushToast({ text: `Saved set "${trimmed}"`, tone: 'done' });
+          setSavingSet(false);
+          setNewSetName('');
+        })
+        .catch(() => {
+          const saved = saveCalendarSet(trimmed);
+          if (saved) {
+            pushToast({ text: `Saved set "${saved.name}"`, tone: 'done' });
+            setSavingSet(false);
+            setNewSetName('');
+          }
+        });
+      return;
+    }
     const saved = saveCalendarSet(trimmed);
     if (saved) {
       pushToast({ text: `Saved set "${saved.name}"`, tone: 'done' });
       setSavingSet(false);
       setNewSetName('');
     }
+  };
+
+  const handleDeleteSetById = (setId: string, setName: string): void => {
+    if (bridgeSets) {
+      void bridge
+        .rpc('calendar.sets.delete', { id: setId, setId })
+        .then(() => {
+          setBridgeSets((prev) => (prev ? prev.filter((s) => s.id !== setId) : prev));
+          setActiveBridgeSetId((cur) => (cur === setId ? null : cur));
+          pushToast({ text: `Removed set "${setName}"`, tone: 'done' });
+        })
+        .catch(() => {
+          deleteCalendarSet(setId);
+        });
+      return;
+    }
+    deleteCalendarSet(setId);
+    pushToast({ text: `Removed set "${setName}"`, tone: 'done' });
   };
 
   const handleAddTask = async (): Promise<void> => {
@@ -459,115 +608,136 @@ export function CalendarSidebar({
           </div>
         )}
 
-        {/* Calendar Sets Quick Switcher (All, Studio/Work, University, Personal...) */}
-        {calendars.length > 1 && (
+        {/* Calendar Sets Quick Switcher + Free times (Free times always reachable even with <=1 calendar — C-9) */}
+        <div
+          style={{
+            paddingLeft: EDGE.text,
+            paddingRight: EDGE.box + SPACE.xs,
+            paddingTop: SPACE.s,
+            flexShrink: 0,
+          }}
+        >
           <div
+            role="group"
+            aria-label="Calendar sets"
             style={{
-              paddingLeft: EDGE.text,
-              paddingRight: EDGE.box + SPACE.xs,
-              paddingTop: SPACE.s,
-              flexShrink: 0,
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              columnGap: SPACE.m,
+              rowGap: SPACE.xs,
             }}
           >
-            <div
-              role="group"
-              aria-label="Calendar sets"
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                columnGap: SPACE.l,
-                rowGap: SPACE.xs,
-              }}
-            >
-              <Chip
-                kind="choice"
-                title="All"
-                on={allVisible}
-                help="Show all calendars"
-                onClick={() => void showAllCalendars()}
-              />
-              {calendarSets.map((set) => {
-                const isActive = activeCalendarSetId === set.id && !allVisible;
-                return (
-                  <span
-                    key={set.id}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
-                  >
-                    <Chip
-                      kind="choice"
-                      title={set.name}
-                      on={isActive}
-                      help={`Show ${set.name} calendars`}
-                      onClick={() => void applyCalendarSet(set.id)}
-                    />
-                  </span>
-                );
-              })}
-              <TextButton
-                title={savingSet ? 'Cancel' : '+ Set'}
-                tone="quiet"
-                help="Save visible calendars as a set"
-                onClick={() => {
-                  setSavingSet((v) => !v);
-                  setNewSetName('');
-                }}
-              />
-              <TextButton
-                title="Free times"
-                tone="quiet"
-                help="Share open slots from visible calendars"
-                onClick={onOpenFreeTimes}
-              />
-            </div>
-
-            {savingSet && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: SPACE.s,
-                  marginTop: SPACE.xs,
-                }}
-              >
-                <LineField
-                  label="Calendar set name"
-                  value={newSetName}
-                  onChange={setNewSetName}
-                  placeholder="Set name (e.g. Work)"
-                  typeStyle="note"
-                  autoFocus
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleCommitCalendarSet();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setSavingSet(false);
-                    }
+            {calendars.length > 1 && (
+              <>
+                <Chip
+                  kind="choice"
+                  title="All"
+                  on={allVisible}
+                  help="Show all calendars"
+                  onClick={() => {
+                    setActiveBridgeSetId(null);
+                    void showAllCalendars();
                   }}
                 />
+                {effectiveSets.map((set) => {
+                  const isActive = effectiveActiveSetId === set.id && !allVisible;
+                  return (
+                    <span
+                      key={set.id}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                    >
+                      <Chip
+                        kind="choice"
+                        title={set.name}
+                        on={isActive}
+                        help={`Show ${set.name} calendars`}
+                        onClick={() => void handleApplyEffectiveSet(set.id)}
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remove ${set.name} set`}
+                        title={`Remove ${set.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteSetById(set.id, set.name);
+                        }}
+                        className="woozy-focusable"
+                        style={{
+                          width: 16,
+                          height: 16,
+                          padding: 0,
+                          border: 'none',
+                          borderRadius: '9999px',
+                          background: 'transparent',
+                          color: rgbaToCss(ink.secondary),
+                          fontSize: 11,
+                          lineHeight: 1,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                })}
                 <TextButton
-                  title="Save"
-                  tone="accent"
-                  disabled={newSetName.trim().length === 0}
-                  onClick={handleCommitCalendarSet}
+                  title={savingSet ? 'Cancel' : '+ Set'}
+                  tone="quiet"
+                  help="Save visible calendars as a set"
+                  onClick={() => {
+                    setSavingSet((v) => !v);
+                    setNewSetName('');
+                  }}
                 />
-                {activeCalendarSetId && (
-                  <TextButton
-                    title="Remove"
-                    tone="destructive"
-                    help="Delete active custom set"
-                    onClick={() => {
-                      deleteCalendarSet(activeCalendarSetId);
-                      setSavingSet(false);
-                    }}
-                  />
-                )}
-              </div>
+              </>
             )}
+            <TextButton
+              title="Free times"
+              tone="quiet"
+              help="Share open slots from visible calendars"
+              onClick={onOpenFreeTimes}
+            />
           </div>
-        )}
+
+          {savingSet && calendars.length > 1 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: SPACE.s,
+                marginTop: SPACE.xs,
+              }}
+            >
+              <LineField
+                label="Calendar set name"
+                value={newSetName}
+                onChange={setNewSetName}
+                placeholder="Set name (e.g. Work)"
+                typeStyle="note"
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleCommitCalendarSet();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSavingSet(false);
+                  }
+                }}
+              />
+              <TextButton
+                title="Save"
+                tone="accent"
+                disabled={newSetName.trim().length === 0}
+                onClick={handleCommitCalendarSet}
+              />
+            </div>
+          )}
+        </div>
 
         {/* Scrollable Lower Lists: Today's TasksList, Needs you, In your mail */}
         <div
@@ -580,7 +750,7 @@ export function CalendarSidebar({
             paddingBottom: SPACE.l,
           }}
         >
-          {/* Today's TasksList */}
+          {/* Today's TasksList + Catch-Up Pass ("N from earlier" — P-11) */}
           {preferences.showsTasks && (
             <section aria-label="Today's tasks">
               <SectionHeader
@@ -588,6 +758,126 @@ export function CalendarSidebar({
                 count={openTasks.length > 0 ? openTasks.length : undefined}
                 style={{ paddingLeft: rowMargin, paddingRight: SPACE.m }}
               />
+              {earlierTasks.length > 0 && (
+                <div
+                  data-testid="calendar-catchup-pass"
+                  style={{
+                    marginLeft: rowMargin - 4,
+                    marginRight: SPACE.s,
+                    marginBottom: SPACE.xs,
+                    padding: `${SPACE.xs}px ${SPACE.s}px`,
+                    borderRadius: ink.radius.control,
+                    backgroundColor: rgbaToCss(ink.wash),
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={catchUpOpen}
+                    onClick={() => setCatchUpOpen((v) => !v)}
+                    className="woozy-focusable"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      width: '100%',
+                      padding: 0,
+                      border: 'none',
+                      background: 'transparent',
+                      cursor: 'pointer',
+                      fontFamily: noteSemibold.fontFamily,
+                      fontSize: smallTypo.fontSizePx,
+                      fontWeight: 600,
+                      color: rgbaToCss(ink.accent),
+                    }}
+                  >
+                    <span>
+                      {earlierTasks.length} from earlier
+                    </span>
+                    <span style={{ color: rgbaToCss(ink.secondary), fontWeight: 400 }}>
+                      {catchUpOpen ? 'Hide' : 'Catch up'}
+                    </span>
+                  </button>
+                  {catchUpOpen && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: SPACE.s,
+                        marginTop: SPACE.s,
+                      }}
+                    >
+                      {earlierTasks.slice(0, 5).map((task) => {
+                        const busy = reschedulingTaskId === task.id;
+                        return (
+                          <div
+                            key={task.id}
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 4,
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontFamily: noteTypo.fontFamily,
+                                fontSize: smallTypo.fontSizePx,
+                                color: rgbaToCss(ink.primary),
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {task.title}
+                            </span>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: SPACE.s }}>
+                              <TextButton
+                                title="Today"
+                                tone="accent"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleRescheduleEarlierTask(task, todayIso, 'Today')
+                                }
+                              />
+                              <TextButton
+                                title="Tomorrow"
+                                tone="quiet"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleRescheduleEarlierTask(
+                                    task,
+                                    formatIsoDate(addLocalDays(today, 1)),
+                                    'Tomorrow'
+                                  )
+                                }
+                              />
+                              <TextButton
+                                title="Next week"
+                                tone="quiet"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleRescheduleEarlierTask(
+                                    task,
+                                    formatIsoDate(addLocalDays(today, 7)),
+                                    'Next week'
+                                  )
+                                }
+                              />
+                              <TextButton
+                                title="Drop date"
+                                tone="quiet"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleRescheduleEarlierTask(task, null, 'Later')
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
               {openTasks.length === 0 ? (
                 <div
                   style={{

@@ -43,10 +43,11 @@ import {
   type TaskRowItem,
 } from './tasksHelpers';
 
+// P-8: Column order matches macOS ProjectBoardView.swift (Doing now -> Can start -> Waiting -> Done)
 const BOARD_COLUMNS: readonly StepStanding[] = [
-  'waiting',
-  'canStart',
   'doingNow',
+  'canStart',
+  'waiting',
   'done',
 ] as const;
 
@@ -61,6 +62,7 @@ export interface ProjectBoardViewProps {
   readonly weekStart?: Preferences['weekStart'];
   readonly layout: FlowLayoutResult | null;
   readonly stepLabels: Record<number, string>;
+  readonly canReopenStep?: (stepId: number) => boolean;
   readonly onChangeScope: (scope: TableScope) => void;
   readonly onChangeSort: (sort: TableSortField) => void;
   readonly onToggleHideDone: () => void;
@@ -79,8 +81,9 @@ export interface ProjectBoardViewProps {
     removeAfter?: number[];
   }) => void;
   readonly onSetStepLabel: (stepId: number, label: string | null, projectId?: number) => void;
-  readonly onSetStepDue: (stepId: number, isoDate: string | null) => void;
-  readonly onDeleteStep: (stepId: number) => void;
+  readonly onSetStepDue: (stepId: number, isoDate: string | null, dueTime?: string | null) => void;
+  readonly onSetStepDueText?: (stepId: number, rawText: string) => void;
+  readonly onDeleteStep?: (stepId: number) => void;
 }
 
 export function ProjectBoardView({
@@ -94,6 +97,7 @@ export function ProjectBoardView({
   weekStart = 'monday',
   layout,
   stepLabels,
+  canReopenStep,
   onChangeScope,
   onChangeSort,
   onToggleHideDone,
@@ -101,7 +105,7 @@ export function ProjectBoardView({
   onUpdateStep,
   onSetStepLabel,
   onSetStepDue,
-  onDeleteStep,
+  onSetStepDueText,
 }: ProjectBoardViewProps): React.ReactElement {
   const ink = useInk();
   const [targetedColumn, setTargetedColumn] = useState<StepStanding | null>(null);
@@ -201,12 +205,17 @@ export function ProjectBoardView({
     const stepId = Number(raw);
     if (!Number.isInteger(stepId) || stepId <= 0) return;
 
+    const existing = rows.find((r) => r.id === stepId);
     const nextStatus: StepStatus =
       standing === 'doingNow'
         ? 'in_progress'
         : standing === 'done'
           ? 'done'
           : 'todo';
+    // P-10: Do not reopen historical done steps outside this session
+    if (existing?.standing === 'done' && nextStatus !== 'done' && canReopenStep && !canReopenStep(stepId)) {
+      return;
+    }
     onUpdateStep({ stepId, status: nextStatus });
   };
 
@@ -518,6 +527,7 @@ export function ProjectBoardView({
             }
             layout={layout}
             datePickerOpen={datePickerOpen}
+            canReopen={canReopenStep ? canReopenStep(detailRow.id) : true}
             onToggleDatePicker={() => setDatePickerOpen((o) => !o)}
             onSelectStep={(id) => {
               setDetailStepId(id);
@@ -544,10 +554,6 @@ export function ProjectBoardView({
             onRemoveFromProject={() =>
               onUpdateStep({ stepId: detailRow.id, projectId: null })
             }
-            onDeleteStep={() => {
-              onDeleteStep(detailRow.id);
-              setDetailStepId(null);
-            }}
             onClose={() => {
               setDetailStepId(null);
               setDatePickerOpen(false);
@@ -558,7 +564,10 @@ export function ProjectBoardView({
             <StepDateCard
               step={detailRow.step}
               weekStart={weekStart}
-              onSelectDate={(iso) => onSetStepDue(detailRow.id, iso)}
+              onSelectDate={(iso, dueTime) => onSetStepDue(detailRow.id, iso, dueTime)}
+              onSelectDueText={
+                onSetStepDueText ? (raw) => onSetStepDueText(detailRow.id, raw) : undefined
+              }
               onClose={() => setDatePickerOpen(false)}
             />
           )}

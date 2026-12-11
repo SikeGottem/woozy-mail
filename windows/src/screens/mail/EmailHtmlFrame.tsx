@@ -1,4 +1,4 @@
-// Sandboxed email HTML iframe viewer (strict CSP, remote images blocked by default, tracker badge, plain-text toggle, and safe link inspection banner).
+// Sandboxed email HTML iframe viewer (strict CSP, zero iframe JS, remote images blocked by default, tracker badge, persistent QuotedText.swift toggle, mailto + quoted-text links, truncation notice, and hardened LinkSafety banner).
 import React, { useMemo, useState } from 'react';
 import { EyeOff, ImageOff, ShieldAlert } from 'lucide-react';
 import { InfoCard, TextButton } from '../../components/ui';
@@ -9,19 +9,39 @@ import { HEIGHT, SPACE } from '../../theme/types';
 import type { MailMessage, SanitizedMessageHtml } from '../../types/models';
 import {
   blockRemoteImages,
-  checkLinkSafety,
   enforceSafeAnchorTargets,
   linkHoverLine,
   restoreBlockedImages,
   sanitizeEmailHtml,
-  scanHtmlLinks,
   stripDangerousHtmlMarkup,
   stripTrackers,
   TRUSTED_BODY_HTML_PREFIX_RE,
   type HtmlLinkWarning,
   type LinkWarning,
 } from '../../utils/htmlSanitizer';
+import { checkHardenedLinkSafety, scanHardenedHtmlLinks } from './linkSafety';
 import { openExternalUrlSafely } from './mailHelpers';
+
+// MARK: - Persistent per-message QuoteChoices (mirrors Sources/WoozyMail/QuotedText.swift)
+
+const shownQuotedMessageIds = new Set<string>();
+
+export function isMessageQuotedShown(messageId: string): boolean {
+  return shownQuotedMessageIds.has(messageId);
+}
+
+export function getShownQuotedMessageIds(): ReadonlySet<string> {
+  return shownQuotedMessageIds;
+}
+
+export function toggleMessageQuotedShown(messageId: string): boolean {
+  if (shownQuotedMessageIds.has(messageId)) {
+    shownQuotedMessageIds.delete(messageId);
+    return false;
+  }
+  shownQuotedMessageIds.add(messageId);
+  return true;
+}
 
 export interface EmailHtmlFrameProps {
   readonly threadKey: string;
@@ -33,11 +53,20 @@ export interface EmailHtmlFrameProps {
   readonly onLoadRemoteImages: () => void;
   /** Respect Settings › Mail › Block tracking pixels (defaults to true). */
   readonly blockTrackers?: boolean;
+  /** Optional provider web URL for the long-email truncation notice. */
+  readonly webUrl?: string | null;
+  /** Optional provider kind label ("Gmail", "Outlook", or "browser"). */
+  readonly providerLabel?: string;
   readonly onInspectLink?: (warning: LinkWarning) => void;
   readonly onHoverLink?: (hoverText: string | null) => void;
+  /** Optional callback for clicking `mailto:` links in plain-text messages. */
+  readonly onClickMailto?: (email: string) => void;
 }
 
-const URL_TOKEN_RE = /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'])/gi;
+const LINK_TOKEN_RE =
+  /((?:https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'])|(?:mailto:[^\s<>()]+[^\s<>().,;:!?"']))/gi;
+
+const TRUNCATION_CHAR_THRESHOLD = 20_000;
 
 function estimateIframeHeight(
   html: string,
@@ -48,7 +77,6 @@ function estimateIframeHeight(
   const imgMatches = html.match(/<img\b[^>]*>/gi) ?? [];
   let imgHeight = 0;
   for (const tag of imgMatches) {
-    // Blocked remote images are hidden via CSS until loaded, so do not reserve void height for them.
     if (!remoteImagesLoaded && /\bdata-blocked-src\s*=/i.test(tag)) {
       continue;
     }
@@ -73,7 +101,8 @@ function splitQuotedPlainText(text: string): { main: string; quoted: string | nu
     return (
       t.startsWith('>') ||
       /^On .+ wrote:$/i.test(t) ||
-      t.startsWith('-----Original Message-----')
+      t.startsWith('-----Original Message-----') ||
+      /^From:\s.+$/i.test(t)
     );
   });
   if (quoteIdx <= 0) return { main: text, quoted: null };
@@ -83,19 +112,34 @@ function splitQuotedPlainText(text: string): { main: string; quoted: string | nu
   return { main, quoted };
 }
 
+function isBodyLikelyTruncated(text: string): boolean {
+  return (
+    text.length >= TRUNCATION_CHAR_THRESHOLD ||
+    /\[\s*(?:message clipped|truncated|\.{3}\s*truncated)\s*\]/i.test(text)
+  );
+}
+
 function PlainTextBody({
+  messageId,
   text,
   quotedText,
+  webUrl,
+  providerLabel,
   onInspectLink,
   onHoverLink,
+  onClickMailto,
 }: {
+  readonly messageId: string;
   readonly text: string;
   readonly quotedText: string | null;
+  readonly webUrl?: string | null;
+  readonly providerLabel?: string;
   readonly onInspectLink?: (warning: LinkWarning) => void;
   readonly onHoverLink?: (hoverText: string | null) => void;
+  readonly onClickMailto?: (email: string) => void;
 }): React.ReactElement {
   const ink = useInk();
-  const [showQuoted, setShowQuoted] = useState(false);
+  const [showQuoted, setShowQuoted] = useState<boolean>(() => isMessageQuotedShown(messageId));
   const bodyTypo = resolveRoleTypography(ink, 'body', 400, 'body');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
 
@@ -106,13 +150,16 @@ function PlainTextBody({
     return splitQuotedPlainText(text);
   }, [text, quotedText]);
 
+  const truncated = useMemo(() => isBodyLikelyTruncated(text), [text]);
+
   const renderLineWithLinks = (content: string): React.ReactNode[] => {
-    const parts = content.split(URL_TOKEN_RE);
+    const parts = content.split(LINK_TOKEN_RE);
     return parts.map((part, idx) => {
-      if (!/^https?:\/\//i.test(part)) {
+      if (!/^(?:https?:\/\/|mailto:)/i.test(part)) {
         return <React.Fragment key={idx}>{part}</React.Fragment>;
       }
-      const warning = checkLinkSafety(part, part);
+      const isMailto = /^mailto:/i.test(part);
+      const warning = isMailto ? null : checkHardenedLinkSafety(part, part);
       const hoverLabel = linkHoverLine(part);
       return (
         <a
@@ -124,6 +171,15 @@ function PlainTextBody({
           onMouseLeave={() => onHoverLink?.(null)}
           onClick={(e) => {
             e.preventDefault();
+            if (isMailto) {
+              const addr = part.slice(7).split('?', 1)[0] ?? '';
+              if (onClickMailto && addr) {
+                onClickMailto(addr);
+              } else {
+                void openExternalUrlSafely(part);
+              }
+              return;
+            }
             if (warning) {
               onInspectLink?.(warning);
             } else {
@@ -160,15 +216,51 @@ function PlainTextBody({
         {renderLineWithLinks(split.main)}
       </div>
 
+      {truncated && (
+        <div
+          data-testid="email-truncated-notice"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: SPACE.s,
+            fontFamily: noteTypo.fontFamily,
+            fontSize: noteTypo.fontSizePx,
+            color: rgbaToCss(ink.secondary),
+          }}
+        >
+          <span>
+            This email is longer than Woozy Mail shows. Open in {providerLabel || 'your browser'} to read the rest.
+          </span>
+          {webUrl && (
+            <TextButton
+              title={`Open in ${providerLabel || 'browser'}`}
+              tone="accent"
+              leaves
+              onClick={() => void openExternalUrlSafely(webUrl)}
+            />
+          )}
+        </div>
+      )}
+
       {split.quoted && (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: SPACE.xs }}>
           <TextButton
-            title={showQuoted ? 'Hide quoted text' : 'Show quoted text'}
+            title={showQuoted ? 'Hide quoted text' : '··· Show quoted text'}
             tone="quiet"
-            onClick={() => setShowQuoted((v) => !v)}
+            help={
+              showQuoted
+                ? 'Hide the quoted earlier mail'
+                : 'Show the earlier mail this reply quotes'
+            }
+            onClick={() => {
+              const next = toggleMessageQuotedShown(messageId);
+              setShowQuoted(next);
+            }}
           />
           {showQuoted && (
             <div
+              data-testid={`quoted-text-${messageId}`}
               style={{
                 width: '100%',
                 paddingLeft: SPACE.m,
@@ -182,7 +274,7 @@ function PlainTextBody({
                 userSelect: 'text',
               }}
             >
-              {split.quoted}
+              {renderLineWithLinks(split.quoted)}
             </div>
           )}
         </div>
@@ -193,11 +285,11 @@ function PlainTextBody({
 
 /**
  * Renders an email message safely:
- * - Strict sandboxed `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={...}>` with CSP `default-src 'none'`.
+ * - Strict sandboxed `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={...}>` with CSP `default-src 'none'` (zero iframe JS).
  * - Remote images blocked by default with `"Images hidden · Load images"` banner.
  * - Tracker count badge (`"2 trackers blocked"`).
- * - Safe link inspection banner on suspicious/mismatched/punycode/raw-IP/unsafe-scheme links.
- * - Clean `Show plain text` / `Show original` toggle.
+ * - Hardened LinkSafety banner (zero-width/bidi spoofing, non-ASCII IDN, `%`-encoded host, shorthand/octal IPv4, IPv6, unsafe schemes).
+ * - Clean `Show plain text` / `Show original` toggle & persistent `··· Show quoted text` disclosure.
  */
 export function EmailHtmlFrame({
   threadKey,
@@ -208,11 +300,14 @@ export function EmailHtmlFrame({
   remoteImagesLoaded,
   onLoadRemoteImages,
   blockTrackers = true,
+  webUrl,
+  providerLabel,
   onInspectLink,
   onHoverLink,
+  onClickMailto,
 }: EmailHtmlFrameProps): React.ReactElement {
   const ink = useInk();
-  const [showQuotes, setShowQuotes] = useState(false);
+  const [showQuotes, setShowQuotes] = useState<boolean>(() => isMessageQuotedShown(message.id));
   const [expanded, setExpanded] = useState(false);
 
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
@@ -233,15 +328,13 @@ export function EmailHtmlFrame({
     let linkWarnings: HtmlLinkWarning[];
 
     if (hasTrustedCsp) {
-      // Defense-in-depth on Bridge BodyHTML documents: always run tracker-domain stripping,
-      // unsafe-URI / unquoted-handler / <noscript> scrubbing, and strict remote-image blocking.
       const bodyOpenMatch = /<body\b[^>]*>/i.exec(raw);
       let hardened: string;
       if (bodyOpenMatch) {
         const splitAt = bodyOpenMatch.index + bodyOpenMatch[0].length;
         const headPart = raw.slice(0, splitAt);
         const bodyPart = raw.slice(splitAt);
-        linkWarnings = scanHtmlLinks(bodyPart);
+        linkWarnings = scanHardenedHtmlLinks(bodyPart);
         const cleanedMarkup = stripDangerousHtmlMarkup(bodyPart);
         if (blockTrackers) {
           const trackerResult = stripTrackers(cleanedMarkup);
@@ -252,7 +345,7 @@ export function EmailHtmlFrame({
           hardened = headPart + cleanedMarkup;
         }
       } else {
-        linkWarnings = scanHtmlLinks(raw);
+        linkWarnings = scanHardenedHtmlLinks(raw);
         const cleanedMarkup = stripDangerousHtmlMarkup(raw);
         if (blockTrackers) {
           const trackerResult = stripTrackers(cleanedMarkup);
@@ -295,10 +388,9 @@ export function EmailHtmlFrame({
       hasWebPictures = hasWebPictures || sanitized.hasWebPictures;
       hidesQuotes = hidesQuotes || sanitized.hidesQuotes;
       isDesigned = isDesigned || sanitized.isDesigned;
-      linkWarnings = sanitized.linkWarnings;
+      linkWarnings = scanHardenedHtmlLinks(sanitized.sanitizedBody);
     }
 
-    // Unconditionally strip sender target=/rel= attributes and force target="_blank" rel="noopener noreferrer"
     const safeSrcDoc = enforceSafeAnchorTargets(documentHtml);
 
     return {
@@ -313,19 +405,20 @@ export function EmailHtmlFrame({
     };
   }, [messageHtml, remoteImagesLoaded, blockTrackers, showQuotes]);
 
-  // Also check plain text for suspicious links so plain-text mode never drops safety warnings
+  // Also check plain text (including quoted text) for suspicious links
   const plainTextWarnings = useMemo(() => {
     const found: HtmlLinkWarning[] = [];
     const seen = new Set<string>();
-    const matches = message.bodyText.match(URL_TOKEN_RE) ?? [];
+    const combined = [message.bodyText, message.quotedText ?? ''].join('\n');
+    const matches = combined.match(LINK_TOKEN_RE) ?? [];
     for (const url of matches) {
-      if (seen.has(url)) continue;
+      if (/^mailto:/i.test(url) || seen.has(url)) continue;
       seen.add(url);
-      const warning = checkLinkSafety(url, url);
+      const warning = checkHardenedLinkSafety(url, url);
       if (warning) found.push({ href: url, text: url, warning });
     }
     return found;
-  }, [message.bodyText]);
+  }, [message.bodyText, message.quotedText]);
 
   const activeWarnings =
     prepared && !plainTextMode ? prepared.linkWarnings : plainTextWarnings;
@@ -344,7 +437,7 @@ export function EmailHtmlFrame({
       data-thread-key={threadKey}
       style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}
     >
-      {/* Privacy bar: remote images banner, tracker count badge, and plain-text / HTML toggle */}
+      {/* Privacy bar: remote images banner, tracker count badge, quoted toggle, and plain-text / HTML toggle */}
       {hasHtml && (
         <div
           style={{
@@ -418,9 +511,17 @@ export function EmailHtmlFrame({
 
           {!plainTextMode && prepared?.hidesQuotes && (
             <TextButton
-              title={showQuotes ? 'Hide quoted text' : 'Show quoted text'}
+              title={showQuotes ? 'Hide quoted text' : '··· Show quoted text'}
               tone="quiet"
-              onClick={() => setShowQuotes((q) => !q)}
+              help={
+                showQuotes
+                  ? 'Hide the quoted earlier mail'
+                  : 'Show the earlier mail this reply quotes'
+              }
+              onClick={() => {
+                const next = toggleMessageQuotedShown(message.id);
+                setShowQuotes(next);
+              }}
             />
           )}
 
@@ -437,7 +538,7 @@ export function EmailHtmlFrame({
         </div>
       )}
 
-      {/* Safe Link Inspection Banner for suspicious / mismatched / punycode / raw IP links */}
+      {/* Hardened Safe Link Inspection Banner */}
       {activeWarnings.length > 0 && (
         <InfoCard tone="amber" className="woozy-link-inspection-banner">
           <div
@@ -537,10 +638,14 @@ export function EmailHtmlFrame({
         </div>
       ) : (
         <PlainTextBody
+          messageId={message.id}
           text={message.bodyText}
           quotedText={message.quotedText}
+          webUrl={webUrl}
+          providerLabel={providerLabel}
           onInspectLink={onInspectLink}
           onHoverLink={onHoverLink}
+          onClickMailto={onClickMailto}
         />
       )}
     </div>

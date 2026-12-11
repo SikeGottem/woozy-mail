@@ -1,5 +1,5 @@
-// All 8 Settings tab bodies (General, Accounts, Mail, Calendar, Tasks, Writing, Appearance, Shortcuts) wired to AppContext & Windows desktop APIs.
-import React, { useEffect, useMemo, useState } from 'react';
+// All 9 redesigned Visual Settings tab bodies (General + Updates, Accounts, AI Connections, Mail + Smart Auto-Sort, Calendar + Dual Clock, Tasks + To-Do Bar, Writing + Tone/Voice/Bridge Snippets, Appearance, Searchable Windows Shortcuts).
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { TodoBarState } from '../../../electron/ipcTypes';
 import {
   BoxField,
@@ -12,93 +12,216 @@ import {
   type MenuOption,
 } from '../../components/ui';
 import { useApp } from '../../state/AppContext';
-import { rgbaToCss } from '../../theme/contrast';
+import { rgbaToCss, withAlpha } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
 import { useInk } from '../../theme/ThemeProvider';
-import { SPACE, STROKE } from '../../theme/types';
-import type { Preferences, SettingsTab, TableSortField } from '../../types/models';
+import { SPACE } from '../../theme/types';
+import type {
+  Preferences,
+  ReplySnippet,
+  TableSortField,
+} from '../../types/models';
 import { MailAccountsPanel } from '../accounts/MailAccountsPanel';
 import { AppearanceTab } from './AppearanceTab';
+import { SettingsAIConnectionsCard } from './SettingsAIConnectionsCard';
 import {
   buildHourOptions,
   isTabChanged,
+  isVisualTabChanged,
   ResetRow,
-  SETTING_LABEL_WIDTH,
   SettingRow,
-  SettingsSection,
+  type VisualSettingsTab,
 } from './SettingsChrome';
+import {
+  AfterArchiveFlowDiagram,
+  CalendarViewDiagram,
+  ClockFormatMiniPreview,
+  DualClockBadgePreview,
+  KitIcon,
+  LiveMiniCalendarPreview,
+  NotifyBannerMiniDiagram,
+  OpensOnMiniDiagram,
+  QuietHoursBar,
+  ReceiptsFoldDiagram,
+  ReplyDefaultDiagram,
+  SecondLineWireframe,
+  SettingsBadgePill,
+  SettingsCardSection,
+  SetupReadinessCard,
+  SnoozeSlotCard,
+  TaskbarBadgeMiniDiagram,
+  TasksViewModeDiagram,
+  TodayBesideMailWireframe,
+  TodoBarMiniIllustration,
+  TreeFlowDiagram,
+  VisualActionRow,
+  VisualCardDivider,
+  VisualChoiceCardGrid,
+  VisualDisclosureCard,
+  VisualPillBar,
+  VisualToggleRow,
+} from './SettingsVisualKit';
+import {
+  BUILT_IN_LABELS,
+  checkWindowsUpdates,
+  DEFAULT_V14_PREFERENCES,
+  openExternalSafe,
+  readV14Preferences,
+  rpcAIConnectionsList,
+  rpcAIHealthGet,
+  rpcAIRoutingSet,
+  rpcCalendarSetsList,
+  rpcMailRebriefInbox,
+  rpcSnippetsDelete,
+  rpcSnippetsList,
+  rpcSnippetsSave,
+  rpcWritingTones,
+  subscribeDemoV14Store,
+  updateV14Preferences,
+  WRITING_TONE_STARTERS,
+  type AIConnectionsListResult,
+  type UpdaterCheckResult,
+  type V14ExtendedPreferences,
+  type WritingTonePreset,
+  type WritingToneStarter,
+} from './v14Bridge';
 
 // ---------------------------------------------------------------------------
-// Constants
+// Constants & Helpers
 // ---------------------------------------------------------------------------
 
 const SECOND_TIME_ZONES: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'America/Los_Angeles', label: 'San Francisco (SF)' },
-  { id: 'America/New_York', label: 'New York (NYC)' },
-  { id: 'Europe/London', label: 'London (LON)' },
+  { id: 'America/Los_Angeles', label: 'San Francisco (PST/PDT)' },
+  { id: 'America/New_York', label: 'New York (EST/EDT)' },
+  { id: 'America/Chicago', label: 'Chicago (CST/CDT)' },
+  { id: 'Europe/London', label: 'London (GMT/BST)' },
   { id: 'Europe/Berlin', label: 'Berlin / Paris (CET)' },
-  { id: 'Asia/Dubai', label: 'Dubai (DXB)' },
+  { id: 'Asia/Dubai', label: 'Dubai (GST)' },
   { id: 'Asia/Kolkata', label: 'India (IST)' },
-  { id: 'Asia/Singapore', label: 'Singapore (SGP)' },
-  { id: 'Asia/Tokyo', label: 'Tokyo (TYO)' },
-  { id: 'Australia/Sydney', label: 'Sydney (SYD)' },
-  { id: 'Pacific/Auckland', label: 'Auckland (AKL)' },
+  { id: 'Asia/Singapore', label: 'Singapore (SGT)' },
+  { id: 'Asia/Tokyo', label: 'Tokyo (JST)' },
+  { id: 'Australia/Sydney', label: 'Sydney (AEST/AEDT)' },
+  { id: 'Pacific/Auckland', label: 'Auckland (NZST)' },
   { id: 'UTC', label: 'UTC' },
 ];
 
-type AiEngineChoice = 'claude' | 'local' | 'plain';
-
-const AI_ENGINE_KEY = 'woozy.aiEngine';
-const LOCAL_AI_ENDPOINT_KEY = 'woozy.localAiEndpoint';
-const LOCAL_AI_MODEL_KEY = 'woozy.localAiModel';
-const DEFAULT_LOCAL_AI_ENDPOINT = 'http://127.0.0.1:11434/v1';
-const DEFAULT_LOCAL_AI_MODEL = 'qwen2.5:7b';
 const TODOBAR_VISIBLE_FALLBACK_KEY = 'woozy.todobar.visible';
 
-function readStorage(key: string, fallback: string): string {
+function readTodoBarFallback(): boolean {
   try {
-    if (typeof window === 'undefined') return fallback;
-    return window.localStorage.getItem(key) ?? fallback;
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem(TODOBAR_VISIBLE_FALLBACK_KEY) !== 'false';
   } catch {
-    return fallback;
+    return true;
   }
 }
 
-function writeStorage(key: string, value: string): void {
+function writeTodoBarFallback(visible: boolean): void {
   try {
-    if (typeof window !== 'undefined') window.localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-function removeStorage(key: string): void {
-  try {
-    if (typeof window !== 'undefined') window.localStorage.removeItem(key);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(TODOBAR_VISIBLE_FALLBACK_KEY, String(visible));
+    }
   } catch {
     // Ignore storage errors
   }
 }
 
-function isLocalhostEndpoint(raw: string): boolean {
-  try {
-    const u = new URL(raw.trim());
-    const h = u.hostname.toLowerCase();
-    return (
-      (u.protocol === 'http:' || u.protocol === 'https:') &&
-      (h === 'localhost' || h === '127.0.0.1' || h === '::1')
-    );
-  } catch {
-    return false;
+/** Converts multi-line sign-off (`"Cheers,\nAlex"`) to single-line comma display (`"Cheers, Alex"`). */
+export function signOffToSingleLine(raw: string): string {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length <= 1) return lines[0] ?? '';
+  const first = lines[0].endsWith(',') ? lines[0] : `${lines[0]},`;
+  return `${first} ${lines.slice(1).join(' ')}`;
+}
+
+/** Normalizes single-line comma sign-off (`"Cheers, Alex"`) to two-line stored format (`"Cheers,\nAlex"`). */
+export function normalizeSignOffForSave(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('\n')) {
+    return trimmed
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join('\n');
   }
+  const commaIdx = trimmed.indexOf(',');
+  if (commaIdx > 0 && commaIdx < trimmed.length - 1) {
+    const head = trimmed.slice(0, commaIdx + 1).trim();
+    const tail = trimmed.slice(commaIdx + 1).trim();
+    if (tail) return `${head}\n${tail}`;
+  }
+  return trimmed;
+}
+
+export function defaultCasualSignOffForName(fullName: string): string {
+  const first = fullName.trim().split(/\s+/)[0] || '';
+  return first ? `Cheers, ${first}` : '';
+}
+
+export function defaultFormalSignOffForName(fullName: string): string {
+  const clean = fullName.trim();
+  return clean ? `Kind Regards, ${clean}` : '';
+}
+
+function useV14Preferences(): {
+  v14Prefs: V14ExtendedPreferences;
+  patchV14: (patch: Partial<V14ExtendedPreferences>) => Promise<void>;
+} {
+  const { bridge, preferences } = useApp();
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const unsubDemo = subscribeDemoV14Store(bridge, () => setTick((t) => t + 1));
+    const unsubAny = bridge.onAny((n) => {
+      const m = n.method as string;
+      if (m === 'ai.configChanged' || m === 'settings.updated') {
+        setTick((t) => t + 1);
+      }
+    });
+    return () => {
+      unsubDemo();
+      unsubAny();
+    };
+  }, [bridge]);
+
+  const v14Prefs = readV14Preferences(bridge, preferences);
+
+  const patchV14 = useCallback(
+    async (patch: Partial<V14ExtendedPreferences>) => {
+      await updateV14Preferences(bridge, patch);
+      setTick((t) => t + 1);
+    },
+    [bridge]
+  );
+
+  return { v14Prefs, patchV14 };
+}
+
+export interface SettingsTabNavCallbacks {
+  readonly onNavigateTab?: (tab: VisualSettingsTab) => void;
+  readonly onReplayFtue?: () => void;
 }
 
 // ---------------------------------------------------------------------------
-// 1. General Tab
+// 1. General Tab (Readiness, Workspace/Startup, Notifications + 24h Quiet Bar, Clock, Updates)
 // ---------------------------------------------------------------------------
 
-export function GeneralTab(): React.ReactElement {
+export function GeneralTab({
+  onNavigateTab,
+  onReplayFtue,
+}: SettingsTabNavCallbacks = {}): React.ReactElement {
+  const ink = useInk();
   const {
+    bridge,
+    hello,
+    bridgeMode,
+    accounts,
+    profileConfigured,
     activePlace,
     setActivePlace,
     preferences,
@@ -106,14 +229,68 @@ export function GeneralTab(): React.ReactElement {
     updatePreferences,
     updateUiSettings,
     resetSettingsTab,
+    updateState,
+    isCheckingUpdates,
+    currentAppVersion,
+    latestAppVersion,
+    updateDownloadUrl,
+    checkForUpdates,
+    openUpdateDownload,
+    setAutoUpdateCheck,
   } = useApp();
 
   const [todoBarState, setTodoBarState] = useState<TodoBarState | null>(null);
-  const [todoBarFallbackOn, setTodoBarFallbackOn] = useState<boolean>(
-    () => readStorage(TODOBAR_VISIBLE_FALLBACK_KEY, 'true') !== 'false'
-  );
+  const [todoBarFallbackOn, setTodoBarFallbackOn] = useState<boolean>(() => readTodoBarFallback());
   const [launchAtLogin, setLaunchAtLogin] = useState<boolean>(false);
   const [hasLaunchAtLoginApi, setHasLaunchAtLoginApi] = useState<boolean>(false);
+  const [appVersion, setAppVersion] = useState<string>(currentAppVersion || hello?.bridgeVersion || '0.14.3');
+  const [aiReadyCount, setAiReadyCount] = useState<number>(1);
+  const [aiBrokenCount, setAiBrokenCount] = useState<number>(0);
+
+  // Updates panel state (`updater:check`, synced with AppContext.updateState)
+  const [checkingUpdatesLocal, setCheckingUpdatesLocal] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdaterCheckResult | null>(null);
+  const checkingUpdates = checkingUpdatesLocal || isCheckingUpdates;
+
+  useEffect(() => {
+    if (currentAppVersion) {
+      setAppVersion(currentAppVersion);
+    }
+  }, [currentAppVersion]);
+
+  useEffect(() => {
+    if (updateState.available && latestAppVersion) {
+      setUpdateResult({
+        status: 'updateAvailable',
+        currentVersion: currentAppVersion,
+        latestVersion: latestAppVersion,
+        releaseNotesUrl: updateState.release?.releaseUrl ?? null,
+        downloadUrl: updateDownloadUrl,
+        publishedAt: updateState.release?.publishedAt ?? null,
+        error: null,
+      });
+    } else if (updateState.status === 'up-to-date') {
+      setUpdateResult({
+        status: 'upToDate',
+        currentVersion: currentAppVersion,
+        latestVersion: latestAppVersion ?? currentAppVersion,
+        releaseNotesUrl: null,
+        downloadUrl: null,
+        publishedAt: null,
+        error: null,
+      });
+    } else if (updateState.status === 'error') {
+      setUpdateResult({
+        status: 'error',
+        currentVersion: currentAppVersion,
+        latestVersion: latestAppVersion,
+        releaseNotesUrl: null,
+        downloadUrl: null,
+        publishedAt: null,
+        error: updateState.error ?? 'Could not check for updates.',
+      });
+    }
+  }, [updateState, currentAppVersion, latestAppVersion, updateDownloadUrl]);
 
   useEffect(() => {
     const tb = window.woozy?.todoBar;
@@ -130,29 +307,53 @@ export function GeneralTab(): React.ReactElement {
 
   useEffect(() => {
     const plat = window.woozy?.platform;
-    if (plat && typeof plat !== 'string' && typeof plat.getLaunchAtLogin === 'function') {
-      setHasLaunchAtLoginApi(true);
-      void plat
-        .getLaunchAtLogin()
-        .then((res) => setLaunchAtLogin(Boolean(res.enabled)))
-        .catch(() => {});
+    if (plat && typeof plat !== 'string') {
+      if (typeof plat.getLaunchAtLogin === 'function') {
+        setHasLaunchAtLoginApi(true);
+        void plat
+          .getLaunchAtLogin()
+          .then((res) => setLaunchAtLogin(Boolean(res.enabled)))
+          .catch(() => {});
+      }
+      if (typeof plat.getPlatformInfo === 'function') {
+        void plat
+          .getPlatformInfo()
+          .then((info) => {
+            if (info?.appVersion) setAppVersion(info.appVersion);
+          })
+          .catch(() => {});
+      }
     }
   }, []);
 
-  const opensOnOptions = useMemo<MenuOption[]>(() => {
-    const all: Array<{ value: Preferences['opensOn']; label: string; enabled: boolean }> = [
-      { value: 'home', label: 'Home', enabled: uiSettings.homeShown },
-      { value: 'mail', label: 'Mail', enabled: true },
-      { value: 'calendar', label: 'Calendar', enabled: preferences.showsCalendar },
-      { value: 'tasks', label: 'Tasks', enabled: preferences.showsTasks },
-      { value: 'lastUsed', label: 'Where you left off', enabled: true },
-    ];
-    return all.filter((o) => o.enabled).map(({ value, label }) => ({ value, label }));
-  }, [uiSettings.homeShown, preferences.showsCalendar, preferences.showsTasks]);
+  useEffect(() => {
+    if (hello?.bridgeVersion) {
+      setAppVersion((prev) => (prev === '0.10.0' || !prev ? hello.bridgeVersion : prev));
+    }
+  }, [hello?.bridgeVersion]);
 
-  const effectiveOpensOn = opensOnOptions.some((o) => o.value === preferences.opensOn)
-    ? preferences.opensOn
-    : 'mail';
+  useEffect(() => {
+    let active = true;
+    const loadAI = async (): Promise<void> => {
+      try {
+        const [list, health] = await Promise.all([
+          rpcAIConnectionsList(bridge),
+          rpcAIHealthGet(bridge),
+        ]);
+        if (!active) return;
+        setAiReadyCount(list.connections.filter((c) => c.enabled).length);
+        setAiBrokenCount(health.brokenCount);
+      } catch {
+        // Ignore
+      }
+    };
+    void loadAI();
+    const unsub = subscribeDemoV14Store(bridge, () => void loadAI());
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [bridge]);
 
   const todoBarOn = todoBarState ? todoBarState.visible : todoBarFallbackOn;
   const todoBarShortcut = todoBarState?.shortcut ?? 'Alt+Space';
@@ -165,7 +366,7 @@ export function GeneralTab(): React.ReactElement {
       return;
     }
     setTodoBarFallbackOn(next);
-    writeStorage(TODOBAR_VISIBLE_FALLBACK_KEY, String(next));
+    writeTodoBarFallback(next);
   };
 
   const handleToggleLaunchAtLogin = async (next: boolean): Promise<void> => {
@@ -174,6 +375,19 @@ export function GeneralTab(): React.ReactElement {
     if (plat && typeof plat !== 'string' && typeof plat.setLaunchAtLogin === 'function') {
       const res = await plat.setLaunchAtLogin(next);
       setLaunchAtLogin(res.enabled);
+    }
+  };
+
+  const handleCheckUpdates = async (): Promise<void> => {
+    setCheckingUpdatesLocal(true);
+    try {
+      const ctxRes = await checkForUpdates({ userInitiated: true });
+      if (ctxRes.status === 'disabled') {
+        const res = await checkWindowsUpdates(appVersion);
+        setUpdateResult(res);
+      }
+    } finally {
+      setCheckingUpdatesLocal(false);
     }
   };
 
@@ -186,193 +400,150 @@ export function GeneralTab(): React.ReactElement {
     [preferences.clock]
   );
 
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
-      <SettingsSection title="Opening">
-        <SettingRow label="Opens on">
-          <MenuWord
-            label="Opens on"
-            value={effectiveOpensOn}
-            options={opensOnOptions}
-            onChange={(val) =>
-              void updatePreferences({ opensOn: val as Preferences['opensOn'] })
-            }
-          />
-        </SettingRow>
-        <SettingRow
-          label="Home"
-          note="A screen of the day's top things, first in the places at the left."
-        >
-          <SwitchToggle
-            title="Show Home screen"
-            checked={uiSettings.homeShown}
-            onChange={(checked) => {
-              void updateUiSettings({ homeShown: checked });
-              if (!checked && activePlace === 'home') {
-                setActivePlace('mail');
-              }
-            }}
-          />
-        </SettingRow>
-      </SettingsSection>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
+      {/* Setup Readiness Card + Replay Setup Wizard */}
+      <SetupReadinessCard
+        items={[
+          {
+            id: 'accounts',
+            label: 'Mail Accounts',
+            detail:
+              accounts.length > 0
+                ? `${accounts.length} connected`
+                : 'Connect Gmail, Outlook or IMAP',
+            ready: accounts.length > 0,
+            onFix: () => onNavigateTab?.('accounts'),
+          },
+          {
+            id: 'ai',
+            label: 'AI Connections',
+            detail:
+              aiBrokenCount > 0
+                ? `${aiBrokenCount} provider needs attention`
+                : aiReadyCount > 0
+                  ? `${aiReadyCount} active provider${aiReadyCount === 1 ? '' : 's'}`
+                  : 'Set up Groq, Gemini, Jev or Ollama',
+            ready: aiReadyCount > 0 && aiBrokenCount === 0,
+            onFix: () => onNavigateTab?.('ai'),
+          },
+          {
+            id: 'voice',
+            label: 'Writing Voice',
+            detail: profileConfigured ? 'Name & sign-offs saved' : 'Set your name & tone',
+            ready: profileConfigured,
+            onFix: () => onNavigateTab?.('writing'),
+          },
+        ]}
+        onReplayTour={() => onReplayFtue?.()}
+      />
 
-      <SettingsSection title="Places">
-        <SettingRow
-          label="Calendar"
-          note="Off, Calendar leaves the rail, menus and the command bar."
-        >
-          <SwitchToggle
-            title="Show Calendar"
-            checked={preferences.showsCalendar}
-            onChange={(checked) => void updatePreferences({ showsCalendar: checked })}
-          />
-        </SettingRow>
-        <SettingRow label="Tasks" note="Off, Tasks leaves the same places.">
-          <SwitchToggle
-            title="Show Tasks"
-            checked={preferences.showsTasks}
-            onChange={(checked) => void updatePreferences({ showsTasks: checked })}
-          />
-        </SettingRow>
-        <SettingRow
-          label="Projects in rail"
-          note="Your active projects under Tasks, a click from each one's tree."
+      {/* Workspace & Startup */}
+      <SettingsCardSection
+        icon="home"
+        title="Workspace & Windows startup"
+        subtitle="Pick where Woozy Mail opens, which places live in your rail, and Windows login/tray basics."
+      >
+        <VisualChoiceCardGrid<Preferences['opensOn']>
+          label="Opens on"
+          value={preferences.opensOn}
+          columns={3}
+          options={[
+            {
+              value: 'home',
+              label: 'Home',
+              subtitle: 'Daily overview',
+              disabled: !uiSettings.homeShown,
+              graphic: <OpensOnMiniDiagram kind="home" />,
+            },
+            {
+              value: 'mail',
+              label: 'Mail',
+              subtitle: 'Straight to inbox',
+              graphic: <OpensOnMiniDiagram kind="mail" />,
+            },
+            {
+              value: 'calendar',
+              label: 'Calendar',
+              subtitle: 'Schedule first',
+              disabled: !preferences.showsCalendar,
+              graphic: <OpensOnMiniDiagram kind="calendar" />,
+            },
+            {
+              value: 'tasks',
+              label: 'Tasks',
+              subtitle: 'Project trees',
+              disabled: !preferences.showsTasks,
+              graphic: <OpensOnMiniDiagram kind="tasks" />,
+            },
+            {
+              value: 'lastUsed',
+              label: 'Where you left off',
+              subtitle: 'Last open place',
+              graphic: <OpensOnMiniDiagram kind="lastUsed" />,
+            },
+          ]}
+          onChange={(val) => void updatePreferences({ opensOn: val })}
+        />
+
+        <VisualCardDivider />
+
+        <VisualToggleRow
+          icon="home"
+          title="Home screen"
+          switchTitle="Show Home screen"
+          subtitle="A calm screen of today's top emails, schedule, and tasks at the top of the rail."
+          checked={uiSettings.homeShown}
+          onChange={(checked) => {
+            void updateUiSettings({ homeShown: checked });
+            if (!checked && activePlace === 'home') setActivePlace('mail');
+          }}
+        />
+        <VisualToggleRow
+          icon="calendar"
+          title="Calendar"
+          switchTitle="Show Calendar"
+          subtitle="Turn off to hide Calendar from the rail, menus, and command bar."
+          checked={preferences.showsCalendar}
+          onChange={(checked) => void updatePreferences({ showsCalendar: checked })}
+        />
+        <VisualToggleRow
+          icon="tasks"
+          title="Tasks"
+          switchTitle="Show Tasks"
+          subtitle="Turn off to hide Tasks & project trees from the rail."
+          checked={preferences.showsTasks}
+          onChange={(checked) => void updatePreferences({ showsTasks: checked })}
+        />
+        <VisualToggleRow
+          icon="layoutGrid"
+          title="Active projects in rail"
+          switchTitle="Show projects in rail"
+          subtitle="Quick jump to each active project tree right under Tasks."
+          checked={preferences.railProjects}
           disabled={!preferences.showsTasks}
-        >
-          <SwitchToggle
-            title="Show projects in rail"
-            checked={preferences.railProjects}
-            disabled={!preferences.showsTasks}
-            onChange={(checked) => void updatePreferences({ railProjects: checked })}
-          />
-        </SettingRow>
-      </SettingsSection>
+          onChange={(checked) => void updatePreferences({ railProjects: checked })}
+        />
 
-      <SettingsSection title="Notifications">
-        <SettingRow label="Windows toasts for">
-          <MenuWord
-            label="Windows toasts for"
-            value={preferences.notifications}
-            options={[
-              { value: 'needsYou', label: 'Mail that needs you' },
-              { value: 'allUnread', label: 'All unread mail' },
-              { value: 'off', label: 'Off' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({ notifications: val as Preferences['notifications'] })
-            }
-          />
-        </SettingRow>
-        <SettingRow
-          label="Quiet hours"
-          note="No toast banners in these hours. The taskbar badge still counts."
-          disabled={preferences.notifications === 'off'}
-        >
-          <SwitchToggle
-            title="Keep quiet at night"
-            checked={preferences.quietHours}
-            disabled={preferences.notifications === 'off'}
-            onChange={(checked) => void updatePreferences({ quietHours: checked })}
-          />
-        </SettingRow>
-        {preferences.quietHours && preferences.notifications !== 'off' && (
-          <>
-            <SettingRow label="From">
-              <MenuWord
-                label="Quiet hours from"
-                value={String(preferences.quietFrom)}
-                options={quietHoursOptions}
-                onChange={(val) => void updatePreferences({ quietFrom: Number(val) })}
-              />
-            </SettingRow>
-            <SettingRow label="Until">
-              <MenuWord
-                label="Quiet hours until"
-                value={String(preferences.quietTo)}
-                options={quietHoursOptions}
-                onChange={(val) => void updatePreferences({ quietTo: Number(val) })}
-              />
-            </SettingRow>
-          </>
-        )}
-        <SettingRow label="Events">
-          <SwitchToggle
-            title="Alert before each event"
-            checked={preferences.eventAlerts}
-            onChange={(checked) => void updatePreferences({ eventAlerts: checked })}
-          />
-        </SettingRow>
-        {preferences.eventAlerts && (
-          <>
-            <SettingRow label="Alert" note="For events that set no alert of their own.">
-              <MenuWord
-                label="Alert before event"
-                value={String(preferences.eventAlertMinutes)}
-                options={[
-                  { value: '5', label: '5 min before' },
-                  { value: '10', label: '10 min before' },
-                  { value: '15', label: '15 min before' },
-                  { value: '30', label: '30 min before' },
-                ]}
-                onChange={(val) =>
-                  void updatePreferences({
-                    eventAlertMinutes: Number(val) as Preferences['eventAlertMinutes'],
-                  })
-                }
-              />
-            </SettingRow>
-            <SettingRow label="All-day events">
-              <SwitchToggle
-                title="Alert that morning"
-                checked={preferences.allDayMorning}
-                onChange={(checked) => void updatePreferences({ allDayMorning: checked })}
-              />
-            </SettingRow>
-            {preferences.allDayMorning && (
-              <SettingRow label="At">
-                <MenuWord
-                  label="All-day alert hour"
-                  value={String(preferences.allDayHour)}
-                  options={allDayHourOptions}
-                  onChange={(val) => void updatePreferences({ allDayHour: Number(val) })}
-                />
-              </SettingRow>
-            )}
-          </>
-        )}
-        <SettingRow label="Tasks" note="At the time a task for today is due.">
-          <SwitchToggle
-            title="Remind me"
-            checked={preferences.taskReminders}
-            onChange={(checked) => void updatePreferences({ taskReminders: checked })}
-          />
-        </SettingRow>
-      </SettingsSection>
+        <VisualCardDivider />
 
-      <SettingsSection title="Taskbar and To-Do Bar">
-        <SettingRow label="Taskbar badge">
-          <MenuWord
-            label="Taskbar badge"
-            value={preferences.dockBadge}
-            options={[
-              { value: 'needsYou', label: 'Unread mail that needs you' },
-              { value: 'allUnread', label: 'All unread mail' },
-              { value: 'off', label: 'No badge' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({ dockBadge: val as Preferences['dockBadge'] })
-            }
-          />
-        </SettingRow>
-        <SettingRow
-          label="To-Do Bar"
-          note={
-            todoBarState?.shortcutConflict
-              ? `${todoBarShortcut} is claimed by another Windows app (like PowerToys Run). Open the To-Do Bar or pick a fallback shortcut.`
-              : `Your tasks in a floating bar at the top of the screen. ${todoBarShortcut} opens it from any app.`
-          }
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.m, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m, flex: 1, minWidth: 220 }}>
+            <TodoBarMiniIllustration shortcut={todoBarShortcut} />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: rgbaToCss(ink.primary) }}>
+                Floating To-Do Bar
+              </span>
+              <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+                {todoBarState?.shortcutConflict
+                  ? `${todoBarShortcut} is claimed by another Windows app (like PowerToys Run).`
+                  : `Press ${todoBarShortcut} from any Windows app to capture tasks or sticky notes.`}
+              </span>
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
             <SwitchToggle
               title={`Show To-Do Bar (${todoBarShortcut})`}
               checked={todoBarOn}
@@ -390,40 +561,274 @@ export function GeneralTab(): React.ReactElement {
               />
             )}
           </div>
-        </SettingRow>
-        {hasLaunchAtLoginApi && (
-          <SettingRow label="Startup" note="Start Woozy Mail quietly when you sign in to Windows.">
-            <SwitchToggle
-              title="Launch at Windows login"
-              checked={launchAtLogin}
-              onChange={(checked) => void handleToggleLaunchAtLogin(checked)}
-            />
-          </SettingRow>
-        )}
-      </SettingsSection>
+        </div>
 
-      <SettingsSection title="Time and updates">
-        <SettingRow label="Clock">
-          <MenuWord
-            label="Clock"
-            value={preferences.clock}
-            options={[
-              { value: 'twelveHour', label: '12-hour, 2:30 pm' },
-              { value: 'twentyFourHour', label: '24-hour, 14:30' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({ clock: val as Preferences['clock'] })
-            }
+        <VisualToggleRow
+          icon="monitor"
+          title="Launch at Windows login"
+          switchTitle="Launch at Windows login"
+          subtitle={
+            hasLaunchAtLoginApi
+              ? 'Start Woozy Mail quietly in the system tray when you sign in to Windows.'
+              : 'Available in the packaged Windows desktop app — keeps mail syncing in the system tray.'
+          }
+          checked={launchAtLogin}
+          disabled={!hasLaunchAtLoginApi}
+          onChange={(checked) => void handleToggleLaunchAtLogin(checked)}
+        />
+      </SettingsCardSection>
+
+      {/* Notifications & Quiet Hours */}
+      <SettingsCardSection
+        icon="bell"
+        title="Notifications, Quiet Hours & Taskbar"
+        subtitle="Control Windows toast banners, night quiet hours, event reminders, and your taskbar badge."
+      >
+        <VisualChoiceCardGrid<Preferences['notifications']>
+          label="Windows toasts for"
+          value={preferences.notifications}
+          columns={3}
+          options={[
+            {
+              value: 'needsYou',
+              label: 'Needs you',
+              subtitle: 'Calm priority alerts',
+              graphic: <NotifyBannerMiniDiagram mode="needsYou" />,
+            },
+            {
+              value: 'allUnread',
+              label: 'All unread',
+              subtitle: 'Every new email',
+              graphic: <NotifyBannerMiniDiagram mode="allUnread" />,
+            },
+            {
+              value: 'off',
+              label: 'Off',
+              subtitle: 'No toast banners',
+              graphic: <NotifyBannerMiniDiagram mode="off" />,
+            },
+          ]}
+          onChange={(val) => void updatePreferences({ notifications: val })}
+        />
+
+        <VisualToggleRow
+          icon="moon"
+          title="Quiet hours"
+          switchTitle="Keep quiet at night"
+          subtitle="Silence toast banners during these hours. Your taskbar badge still counts quietly."
+          checked={preferences.quietHours}
+          disabled={preferences.notifications === 'off'}
+          onChange={(checked) => void updatePreferences({ quietHours: checked })}
+        />
+
+        {preferences.quietHours && preferences.notifications !== 'off' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
+            <QuietHoursBar
+              fromHour={preferences.quietFrom}
+              toHour={preferences.quietTo}
+              clock={preferences.clock}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+                <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+                  From
+                </span>
+                <MenuWord
+                  label="Quiet hours from"
+                  value={String(preferences.quietFrom)}
+                  options={quietHoursOptions}
+                  onChange={(val) => void updatePreferences({ quietFrom: Number(val) })}
+                />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+                <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+                  Until
+                </span>
+                <MenuWord
+                  label="Quiet hours until"
+                  value={String(preferences.quietTo)}
+                  options={quietHoursOptions}
+                  onChange={(val) => void updatePreferences({ quietTo: Number(val) })}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        <VisualCardDivider />
+
+        <VisualToggleRow
+          icon="calendar"
+          title="Event reminders"
+          switchTitle="Alert before each event"
+          subtitle="Alert before upcoming calendar events that don't set their own reminder."
+          checked={preferences.eventAlerts}
+          onChange={(checked) => void updatePreferences({ eventAlerts: checked })}
+        />
+
+        {preferences.eventAlerts && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s, paddingLeft: 38 }}>
+            <VisualPillBar<string>
+              label="Event alert lead time"
+              value={String(preferences.eventAlertMinutes)}
+              options={[
+                { value: '5', label: '5 min' },
+                { value: '10', label: '10 min' },
+                { value: '15', label: '15 min' },
+                { value: '30', label: '30 min' },
+              ]}
+              onChange={(val) =>
+                void updatePreferences({
+                  eventAlertMinutes: Number(val) as Preferences['eventAlertMinutes'],
+                })
+              }
+            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m, flexWrap: 'wrap' }}>
+              <SwitchToggle
+                title="Alert that morning for all-day events"
+                checked={preferences.allDayMorning}
+                onChange={(checked) => void updatePreferences({ allDayMorning: checked })}
+              />
+              {preferences.allDayMorning && (
+                <MenuWord
+                  label="All-day alert hour"
+                  value={String(preferences.allDayHour)}
+                  options={allDayHourOptions}
+                  onChange={(val) => void updatePreferences({ allDayHour: Number(val) })}
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        <VisualToggleRow
+          icon="tasks"
+          title="Task due reminders"
+          switchTitle="Remind me"
+          subtitle="Toast alert when a task scheduled for today reaches its due time."
+          checked={preferences.taskReminders}
+          onChange={(checked) => void updatePreferences({ taskReminders: checked })}
+        />
+
+        <VisualCardDivider />
+
+        <VisualChoiceCardGrid<Preferences['dockBadge']>
+          label="Taskbar badge"
+          value={preferences.dockBadge}
+          columns={3}
+          options={[
+            {
+              value: 'needsYou',
+              label: 'Needs you',
+              subtitle: 'Calm badge count',
+              graphic: <TaskbarBadgeMiniDiagram mode="needsYou" />,
+            },
+            {
+              value: 'allUnread',
+              label: 'All unread',
+              subtitle: 'Every unread thread',
+              graphic: <TaskbarBadgeMiniDiagram mode="allUnread" />,
+            },
+            {
+              value: 'off',
+              label: 'No badge',
+              subtitle: 'Clean taskbar icon',
+              graphic: <TaskbarBadgeMiniDiagram mode="off" />,
+            },
+          ]}
+          onChange={(val) => void updatePreferences({ dockBadge: val })}
+        />
+      </SettingsCardSection>
+
+      {/* Time & Clock */}
+      <SettingsCardSection icon="clock" title="Time & clock format">
+        <VisualChoiceCardGrid<Preferences['clock']>
+          label="Clock format"
+          value={preferences.clock}
+          columns={2}
+          options={[
+            {
+              value: 'twelveHour',
+              label: '12-hour clock',
+              subtitle: '2:30 PM',
+              graphic: <ClockFormatMiniPreview clock="twelveHour" />,
+            },
+            {
+              value: 'twentyFourHour',
+              label: '24-hour clock',
+              subtitle: '14:30',
+              graphic: <ClockFormatMiniPreview clock="twentyFourHour" />,
+            },
+          ]}
+          onChange={(val) => void updatePreferences({ clock: val })}
+        />
+      </SettingsCardSection>
+
+      {/* Updates Panel (GitHub Releases via `updater:check`) */}
+      <SettingsCardSection
+        icon="download"
+        title="Updates"
+        subtitle="Check GitHub Releases for new Windows builds and installers."
+        trailing={
+          <SettingsBadgePill
+            label={`v${appVersion} · ${bridgeMode === 'electron' ? 'Live' : 'Demo'}`}
+            tone="neutral"
           />
-        </SettingRow>
-        <SettingRow label="Updates" note="New versions come from GitHub releases.">
-          <SwitchToggle
-            title="Check for updates automatically"
-            checked={preferences.checksForUpdates}
-            onChange={(checked) => void updatePreferences({ checksForUpdates: checked })}
-          />
-        </SettingRow>
-      </SettingsSection>
+        }
+        testId="settings-updates-card"
+      >
+        <VisualToggleRow
+          icon="refresh"
+          title="Check for updates automatically"
+          switchTitle="Check for updates automatically"
+          subtitle="Quietly checks GitHub Releases in the background on launch."
+          checked={preferences.checksForUpdates}
+          onChange={(checked) => {
+            void setAutoUpdateCheck(checked);
+          }}
+        />
+
+        <VisualActionRow
+          icon="download"
+          title={
+            updateResult?.status === 'updateAvailable' && updateResult.latestVersion
+              ? `Update v${updateResult.latestVersion} is available`
+              : updateResult?.status === 'upToDate'
+                ? `You're up to date (v${updateResult.currentVersion})`
+                : updateResult?.status === 'error'
+                  ? 'Could not check for updates'
+                  : `Current Windows version: v${appVersion}`
+          }
+          subtitle={
+            updateResult?.status === 'error'
+              ? (updateResult.error ?? 'Check your internet connection and try again.')
+              : updateResult?.status === 'updateAvailable'
+                ? 'Download the signed Windows installer directly from GitHub Releases.'
+                : 'Manual update check queries GitHub Releases safely over HTTPS.'
+          }
+          action={
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+              {updateResult?.status === 'updateAvailable' && updateResult.downloadUrl && (
+                <MailButton
+                  title={`Download v${updateResult.latestVersion}`}
+                  size="compact"
+                  onClick={() => {
+                    void openUpdateDownload(updateResult.downloadUrl!).then((res) => {
+                      if (!res.ok) openExternalSafe(updateResult.downloadUrl!);
+                    });
+                  }}
+                />
+              )}
+              <TextButton
+                title={checkingUpdates ? 'Checking…' : 'Check for updates'}
+                tone="accent"
+                busy={checkingUpdates}
+                onClick={() => void handleCheckUpdates()}
+              />
+            </div>
+          }
+        />
+      </SettingsCardSection>
 
       <ResetRow
         changed={isTabChanged(preferences, 'general') || uiSettings.homeShown !== true}
@@ -437,7 +842,7 @@ export function GeneralTab(): React.ReactElement {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Accounts Tab
+// 2. Accounts Tab (Sync/Send Defaults + MailAccountsPanel)
 // ---------------------------------------------------------------------------
 
 export function AccountsTab(): React.ReactElement {
@@ -464,12 +869,13 @@ export function AccountsTab(): React.ReactElement {
     : 'lastUsed';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
-      <SettingsSection title="Sending">
-        <SettingRow
-          label="Send new mail from"
-          note="Replies and forwards go from the account the email came to."
-        >
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
+      <SettingsCardSection
+        icon="send"
+        title="Sending & sync defaults"
+        subtitle="Replies and forwards always go from the account that received the thread."
+      >
+        <SettingRow label="Send new mail from">
           <MenuWord
             label="Send new mail from"
             value={effectiveFrom}
@@ -477,11 +883,32 @@ export function AccountsTab(): React.ReactElement {
             onChange={(val) => void updatePreferences({ newMailFrom: val })}
           />
         </SettingRow>
-      </SettingsSection>
+        <SettingRow label="Background sync">
+          <VisualPillBar<string>
+            label="Sync frequency"
+            value={String(preferences.refreshSeconds)}
+            options={[
+              { value: '30', label: '30s' },
+              { value: '60', label: '1 min' },
+              { value: '300', label: '5 min' },
+              { value: '900', label: '15 min' },
+            ]}
+            onChange={(val) =>
+              void updatePreferences({
+                refreshSeconds: Number(val) as Preferences['refreshSeconds'],
+              })
+            }
+          />
+        </SettingRow>
+      </SettingsCardSection>
 
-      <SettingsSection title="Your accounts">
+      <SettingsCardSection
+        icon="accounts"
+        title="Connected mail & calendar accounts"
+        subtitle="Native Google OAuth connects Gmail + Google Calendar in one click. All tokens stay in Windows Credential Manager."
+      >
         <MailAccountsPanel embedded />
-      </SettingsSection>
+      </SettingsCardSection>
 
       <ResetRow
         changed={isTabChanged(preferences, 'accounts')}
@@ -492,11 +919,29 @@ export function AccountsTab(): React.ReactElement {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Mail Tab
+// 3. AI Connections Tab (Two-Role Routing + 8+1 Providers + CLI Subscriptions)
 // ---------------------------------------------------------------------------
 
-export function MailTab(): React.ReactElement {
-  const { preferences, updatePreferences, resetSettingsTab } = useApp();
+export function AIConnectionsTab({
+  onHealthOrConfigChanged,
+}: {
+  readonly onHealthOrConfigChanged?: () => void;
+} = {}): React.ReactElement {
+  return <SettingsAIConnectionsCard onHealthOrConfigChanged={onHealthOrConfigChanged} />;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Mail Tab (Smart Auto-Sort, Promo Fold, Custom Labels, Re-sort, Wireframes, Snooze, Privacy)
+// ---------------------------------------------------------------------------
+
+export function MailTab({ onNavigateTab }: SettingsTabNavCallbacks = {}): React.ReactElement {
+  const ink = useInk();
+  const { bridge, preferences, updatePreferences, resetSettingsTab, pushToast } = useApp();
+  const { v14Prefs, patchV14 } = useV14Preferences();
+
+  const [newLabelDraft, setNewLabelDraft] = useState('');
+  const [resorting, setResorting] = useState(false);
+  const [resortStatus, setResortStatus] = useState<string | null>(null);
 
   const morningHours = useMemo(
     () => buildHourOptions(5, 12, preferences.clock),
@@ -507,22 +952,319 @@ export function MailTab(): React.ReactElement {
     [preferences.clock]
   );
 
+  const handleToggleSmartAutoSort = async (checked: boolean): Promise<void> => {
+    await patchV14({ smartAutoSort: checked });
+    void rpcAIRoutingSet(bridge, { smartAutoSort: checked }).catch(() => {});
+  };
+
+  const handleTogglePromoAutoFold = async (checked: boolean): Promise<void> => {
+    await patchV14({ promoAutoFold: checked });
+    void rpcAIRoutingSet(bridge, { promoAutoFold: checked }).catch(() => {});
+  };
+
+  const handleAddCustomLabel = async (): Promise<void> => {
+    const cleaned = newLabelDraft.trim().slice(0, 40);
+    if (!cleaned) return;
+    if (v14Prefs.customAutoSortLabels.length >= 12) {
+      pushToast({ text: 'Up to 12 custom auto-sort labels are supported.', tone: 'note' });
+      return;
+    }
+    const exists = v14Prefs.customAutoSortLabels.some(
+      (l) => l.toLowerCase() === cleaned.toLowerCase()
+    );
+    if (exists) {
+      setNewLabelDraft('');
+      return;
+    }
+    const next = [...v14Prefs.customAutoSortLabels, cleaned];
+    setNewLabelDraft('');
+    await patchV14({ customAutoSortLabels: next });
+    void rpcAIRoutingSet(bridge, { customAutoSortLabels: next }).catch(() => {});
+  };
+
+  const handleRemoveCustomLabel = async (labelToRemove: string): Promise<void> => {
+    const next = v14Prefs.customAutoSortLabels.filter((l) => l !== labelToRemove);
+    await patchV14({ customAutoSortLabels: next });
+    void rpcAIRoutingSet(bridge, { customAutoSortLabels: next }).catch(() => {});
+  };
+
+  const handleResortInbox = async (): Promise<void> => {
+    setResorting(true);
+    setResortStatus(null);
+    try {
+      const res = await rpcMailRebriefInbox(bridge);
+      const msg = `Re-sorted ${res.count} inbox threads.`;
+      setResortStatus(msg);
+      pushToast({ text: msg, tone: 'done' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not re-sort inbox.';
+      setResortStatus(msg);
+      pushToast({ text: msg, tone: 'failed' });
+    } finally {
+      setResorting(false);
+    }
+  };
+
+  const handleResetMail = async (): Promise<void> => {
+    await resetSettingsTab('mail');
+    await patchV14({
+      smartAutoSort: DEFAULT_V14_PREFERENCES.smartAutoSort,
+      promoAutoFold: DEFAULT_V14_PREFERENCES.promoAutoFold,
+      customAutoSortLabels: [...DEFAULT_V14_PREFERENCES.customAutoSortLabels],
+    });
+    void rpcAIRoutingSet(bridge, {
+      smartAutoSort: DEFAULT_V14_PREFERENCES.smartAutoSort,
+      promoAutoFold: DEFAULT_V14_PREFERENCES.promoAutoFold,
+      customAutoSortLabels: [],
+    }).catch(() => {});
+  };
+
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+  const tinyTypo = resolveRoleTypography(ink, 'tiny', 400, 'body');
+  const mailChanged = isVisualTabChanged(preferences, v14Prefs, 'mail');
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
-      <SettingsSection title="Sending and replying">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
+      {/* Smart Auto-Sort & Promo Auto-Fold Guardrail (v0.14.2/3) */}
+      <SettingsCardSection
+        icon="tag"
+        title="Smart Auto-Sort & Promo Fold"
+        subtitle="Uses your Fast Scanner AI to classify incoming mail into calm categories and keep low-signal promos folded."
+        trailing={
+          <SettingsBadgePill
+            label={v14Prefs.smartAutoSort ? 'Active' : 'Off'}
+            icon="sparkles"
+            tone={v14Prefs.smartAutoSort ? 'green' : 'neutral'}
+          />
+        }
+        testId="mail-smart-autosort-card"
+      >
+        <VisualToggleRow
+          icon="tag"
+          title="Smart Auto-Sort & labels"
+          switchTitle="Enable Smart Auto-Sort"
+          subtitle="Tags incoming mail with Finance, Meetings, Travel, Delivery, Personal, Updates, or Promos in a single pass."
+          checked={v14Prefs.smartAutoSort}
+          onChange={(checked) => void handleToggleSmartAutoSort(checked)}
+        />
+
+        <VisualToggleRow
+          icon="archive"
+          title="Promo Auto-Fold guardrail"
+          switchTitle="Auto-fold promos and newsletters"
+          subtitle="Never lets low-importance promotional emails interrupt Needs You — keeps them quietly folded."
+          checked={v14Prefs.promoAutoFold}
+          disabled={!v14Prefs.smartAutoSort}
+          onChange={(checked) => void handleTogglePromoAutoFold(checked)}
+        />
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+          {BUILT_IN_LABELS.map((lbl) => (
+            <SettingsBadgePill key={lbl.id} label={lbl.displayName} tone="neutral" />
+          ))}
+        </div>
+
+        <VisualCardDivider />
+
+        {/* Custom Auto-Sort Labels Chip Editor */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
+          <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.primary) }}>
+            Custom auto-sort labels
+          </span>
+          {v14Prefs.customAutoSortLabels.length > 0 && (
+            <div data-testid="custom-autosort-labels" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {v14Prefs.customAutoSortLabels.map((lbl) => (
+                <span
+                  key={lbl}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '3px 9px',
+                    borderRadius: ink.style.squareShapes ? 0 : 9999,
+                    backgroundColor: rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.2 : 0.12)),
+                    border: `1px solid ${rgbaToCss(withAlpha(ink.accent, 0.35))}`,
+                    color: rgbaToCss(ink.accentText),
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  <span>{lbl}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove label ${lbl}`}
+                    onClick={() => void handleRemoveCustomLabel(lbl)}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'inherit',
+                      cursor: 'pointer',
+                      padding: 0,
+                      lineHeight: 1,
+                      fontSize: 13,
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, maxWidth: 360 }}>
+            <div style={{ flex: 1 }}>
+              <LineField
+                label="Add custom auto-sort label"
+                value={newLabelDraft}
+                onChange={setNewLabelDraft}
+                placeholder="Add label (e.g. Clients, Uni, Receipts)…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleAddCustomLabel();
+                  }
+                }}
+              />
+            </div>
+            <TextButton
+              title="+ Add"
+              tone="accent"
+              disabled={!newLabelDraft.trim()}
+              onClick={() => void handleAddCustomLabel()}
+            />
+          </div>
+        </div>
+
+        <VisualCardDivider />
+
+        <VisualActionRow
+          icon="refresh"
+          title="Re-sort inbox now"
+          subtitle={
+            resortStatus ??
+            'Re-classifies current inbox threads using your active Fast Scanner (read-only — never moves or deletes mail).'
+          }
+          action={
+            <MailButton
+              title={resorting ? 'Re-sorting…' : 'Re-sort inbox now'}
+              size="compact"
+              busy={resorting}
+              onClick={() => void handleResortInbox()}
+            />
+          }
+        />
+      </SettingsCardSection>
+
+      {/* Inbox Layout Wireframe Cards */}
+      <SettingsCardSection
+        icon="columns"
+        title="Inbox layout & list"
+        subtitle="Control how threads appear in the inbox list and side panels."
+      >
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: SPACE.m }}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: SPACE.s,
+              padding: SPACE.m,
+              borderRadius: ink.style.squareShapes ? 0 : 8,
+              backgroundColor: rgbaToCss(ink.paper),
+              border: `1px solid ${rgbaToCss(ink.rule)}`,
+            }}
+          >
+            <SecondLineWireframe enabled={preferences.secondLine} />
+            <VisualToggleRow
+              title="Second line summary"
+              switchTitle="Show second line in the list"
+              subtitle="Shows what the email asks of you under each sender."
+              checked={preferences.secondLine}
+              onChange={(checked) => void updatePreferences({ secondLine: checked })}
+            />
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: SPACE.s,
+              padding: SPACE.m,
+              borderRadius: ink.style.squareShapes ? 0 : 8,
+              backgroundColor: rgbaToCss(ink.paper),
+              border: `1px solid ${rgbaToCss(ink.rule)}`,
+            }}
+          >
+            <TodayBesideMailWireframe enabled={preferences.todayBesideMail} />
+            <VisualToggleRow
+              title="Today strip beside Mail"
+              switchTitle="Show Today strip beside Mail"
+              subtitle="Shows today's events beside the open email in wide windows."
+              checked={preferences.todayBesideMail}
+              onChange={(checked) => void updatePreferences({ todayBesideMail: checked })}
+            />
+          </div>
+        </div>
+
+        <VisualChoiceCardGrid<Preferences['receiptsStartOpen']>
+          label="Receipts & newsletters fold"
+          value={preferences.receiptsStartOpen}
+          columns={3}
+          options={[
+            {
+              value: 'folded',
+              label: 'Folded away',
+              subtitle: 'Quiet by default',
+              graphic: <ReceiptsFoldDiagram mode="folded" />,
+            },
+            {
+              value: 'lastUsed',
+              label: 'As you left them',
+              subtitle: 'Remembers fold state',
+              graphic: <ReceiptsFoldDiagram mode="lastUsed" />,
+            },
+            {
+              value: 'open',
+              label: 'Always open',
+              subtitle: 'Show inline',
+              graphic: <ReceiptsFoldDiagram mode="open" />,
+            },
+          ]}
+          onChange={(val) => void updatePreferences({ receiptsStartOpen: val })}
+        />
+
+        <SettingRow label="Opening filter">
+          <VisualPillBar<Preferences['openingFilter']>
+            label="Opening filter"
+            value={preferences.openingFilter}
+            options={[
+              { value: 'lastUsed', label: 'Last used' },
+              { value: 'all', label: 'All' },
+              { value: 'unread', label: 'Unread' },
+              { value: 'important', label: 'Important' },
+            ]}
+            onChange={(val) => void updatePreferences({ openingFilter: val })}
+          />
+        </SettingRow>
+      </SettingsCardSection>
+
+      {/* Replying & Sending */}
+      <SettingsCardSection
+        icon="send"
+        title="Replying, Undo Send & Archiving"
+        subtitle="Explicit send only — Woozy Mail never deletes or trashes mail."
+      >
         <SettingRow
-          label="Undo send"
-          note="How long you have to take an email back after clicking Send."
+          label="Undo send delay"
+          note="How long you can pull an email back after clicking Send."
         >
-          <MenuWord
+          <VisualPillBar<string>
             label="Undo send duration"
             value={String(preferences.undoSendSeconds)}
             options={[
-              { value: '0', label: 'Off, send at once' },
-              { value: '5', label: '5 seconds' },
-              { value: '8', label: '8 seconds' },
-              { value: '15', label: '15 seconds' },
-              { value: '30', label: '30 seconds' },
+              { value: '0', label: 'Off' },
+              { value: '5', label: '5s' },
+              { value: '8', label: '8s' },
+              { value: '15', label: '15s' },
+              { value: '30', label: '30s' },
             ]}
             onChange={(val) =>
               void updatePreferences({
@@ -532,18 +1274,15 @@ export function MailTab(): React.ReactElement {
           />
         </SettingRow>
 
-        <SettingRow
-          label="Undo toast stays for"
-          note="After Archive, Star, Snooze and other mail actions."
-        >
-          <MenuWord
+        <SettingRow label="Undo toast stays for">
+          <VisualPillBar<string>
             label="Undo toast duration"
             value={String(preferences.undoSeconds)}
             options={[
-              { value: '5', label: '5 seconds' },
-              { value: '7', label: '7 seconds' },
-              { value: '10', label: '10 seconds' },
-              { value: '15', label: '15 seconds' },
+              { value: '5', label: '5s' },
+              { value: '7', label: '7s' },
+              { value: '10', label: '10s' },
+              { value: '15', label: '15s' },
             ]}
             onChange={(val) =>
               void updatePreferences({
@@ -553,213 +1292,197 @@ export function MailTab(): React.ReactElement {
           />
         </SettingRow>
 
-        <SettingRow label="Reply default" note="What R and Reply do.">
-          <MenuWord
-            label="Reply default"
-            value={preferences.replyDefault}
-            options={[
-              { value: 'replyAll', label: 'Reply all (everyone on the thread)' },
-              { value: 'reply', label: 'Sender only' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({ replyDefault: val as Preferences['replyDefault'] })
+        <VisualChoiceCardGrid<Preferences['replyDefault']>
+          label="Reply default"
+          value={preferences.replyDefault}
+          columns={2}
+          options={[
+            {
+              value: 'replyAll',
+              label: 'Reply all',
+              subtitle: 'Everyone on the thread when pressing R',
+              graphic: <ReplyDefaultDiagram mode="replyAll" />,
+            },
+            {
+              value: 'reply',
+              label: 'Sender only',
+              subtitle: 'Just the sender when pressing R',
+              graphic: <ReplyDefaultDiagram mode="reply" />,
+            },
+          ]}
+          onChange={(val) => void updatePreferences({ replyDefault: val })}
+        />
+
+        <VisualChoiceCardGrid<Preferences['afterArchive']>
+          label="After archiving"
+          value={preferences.afterArchive}
+          columns={3}
+          options={[
+            {
+              value: 'automatic',
+              label: 'Automatic',
+              subtitle: 'Next wide, list narrow',
+              graphic: <AfterArchiveFlowDiagram mode="automatic" />,
+            },
+            {
+              value: 'nextEmail',
+              label: 'Next email',
+              subtitle: 'Keep flowing',
+              graphic: <AfterArchiveFlowDiagram mode="nextEmail" />,
+            },
+            {
+              value: 'backToList',
+              label: 'Back to inbox',
+              subtitle: 'Return to list',
+              graphic: <AfterArchiveFlowDiagram mode="backToList" />,
+            },
+          ]}
+          onChange={(val) => void updatePreferences({ afterArchive: val })}
+        />
+
+        {onNavigateTab && (
+          <VisualActionRow
+            icon="accounts"
+            title="Per-account signatures"
+            subtitle="Edit custom email signatures for each connected account."
+            action={
+              <TextButton
+                title="Manage signatures →"
+                tone="accent"
+                onClick={() => onNavigateTab('accounts')}
+              />
             }
           />
-        </SettingRow>
-      </SettingsSection>
+        )}
+      </SettingsCardSection>
 
-      <SettingsSection title="Reading">
-        <SettingRow label="Mark read on open">
-          <SwitchToggle
-            title="Mark email as read when opened"
-            checked={preferences.marksReadOnOpen}
-            onChange={(checked) => void updatePreferences({ marksReadOnOpen: checked })}
-          />
-        </SettingRow>
+      {/* Snooze Presets */}
+      <SettingsCardSection icon="clock" title="Snooze defaults">
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: SPACE.s }}>
+          <SnoozeSlotCard icon="sun" title="Tomorrow morning" subtitle="Default morning wake">
+            <MenuWord
+              label="Tomorrow morning hour"
+              value={String(preferences.snoozeMorningHour)}
+              options={morningHours}
+              onChange={(val) => void updatePreferences({ snoozeMorningHour: Number(val) })}
+            />
+          </SnoozeSlotCard>
+          <SnoozeSlotCard icon="calendar" title="This weekend" subtitle="Saturday morning">
+            <MenuWord
+              label="This weekend hour"
+              value={String(preferences.snoozeWeekendHour)}
+              options={weekendHours}
+              onChange={(val) => void updatePreferences({ snoozeWeekendHour: Number(val) })}
+            />
+          </SnoozeSlotCard>
+          <SnoozeSlotCard icon="clock" title="Later today" subtitle="Hours from now">
+            <MenuWord
+              label="Later today offset"
+              value={String(preferences.snoozeLaterHours)}
+              options={[
+                { value: '1', label: '1 hour on' },
+                { value: '2', label: '2 hours on' },
+                { value: '3', label: '3 hours on' },
+                { value: '4', label: '4 hours on' },
+                { value: '6', label: '6 hours on' },
+              ]}
+              onChange={(val) =>
+                void updatePreferences({
+                  snoozeLaterHours: Number(val) as Preferences['snoozeLaterHours'],
+                })
+              }
+            />
+          </SnoozeSlotCard>
+        </div>
+      </SettingsCardSection>
 
-        <SettingRow
-          label="Remote images"
-          note="Loading web pictures can let the sender see that you opened the email."
-        >
-          <MenuWord
-            label="Remote images"
-            value={preferences.remoteImages}
-            options={[
-              { value: 'block', label: 'Ask before loading' },
-              { value: 'load', label: 'Always load' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({ remoteImages: val as Preferences['remoteImages'] })
-            }
-          />
-        </SettingRow>
+      {/* Privacy & Reading Details */}
+      <VisualDisclosureCard
+        icon="shield"
+        title="Privacy shields, remote images & quoted text"
+        summary={
+          preferences.remoteImages === 'block'
+            ? 'Remote images blocked · Trackers stripped'
+            : 'Remote images loaded · Trackers stripped'
+        }
+        defaultOpen
+      >
+        <VisualChoiceCardGrid<Preferences['remoteImages']>
+          label="Remote images policy"
+          value={preferences.remoteImages}
+          columns={2}
+          options={[
+            {
+              value: 'block',
+              label: 'Block remote images',
+              subtitle: 'Ask before loading external pictures (recommended)',
+              graphic: <KitIcon name="shieldCheck" size={20} color={rgbaToCss(ink.green)} />,
+            },
+            {
+              value: 'load',
+              label: 'Always load images',
+              subtitle: 'Load remote HTML images automatically',
+              graphic: <KitIcon name="eye" size={20} color={rgbaToCss(ink.secondary)} />,
+            },
+          ]}
+          onChange={(val) => void updatePreferences({ remoteImages: val })}
+        />
 
-        <SettingRow
-          label="Trackers"
-          note="Strips 1×1 tracking pixels before HTML email bodies render."
-        >
-          <SwitchToggle
-            title="Block tracking pixels"
-            checked={preferences.blockTrackers}
-            onChange={(checked) => void updatePreferences({ blockTrackers: checked })}
-          />
-        </SettingRow>
+        <VisualToggleRow
+          icon="shield"
+          title="Block tracking pixels"
+          switchTitle="Block tracking pixels"
+          subtitle="Strips 1×1 open-tracking pixels before HTML messages render."
+          checked={preferences.blockTrackers}
+          onChange={(checked) => void updatePreferences({ blockTrackers: checked })}
+        />
+        <VisualToggleRow
+          icon="mail"
+          title="Mark read on open"
+          switchTitle="Mark email as read when opened"
+          subtitle="Automatically marks a thread read when you open it."
+          checked={preferences.marksReadOnOpen}
+          onChange={(checked) => void updatePreferences({ marksReadOnOpen: checked })}
+        />
+        <VisualToggleRow
+          icon="fileText"
+          title="Plain text & collapsed quotes first"
+          switchTitle="Open designed emails as plain text first"
+          subtitle="Shows crisp plain text and hides noisy quoted thread history by default."
+          checked={preferences.plainTextFirst}
+          onChange={(checked) => void updatePreferences({ plainTextFirst: checked })}
+        />
+        <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+          Quoted replies are automatically folded when viewing multi-message threads and can be expanded per message.
+        </span>
+      </VisualDisclosureCard>
 
-        <SettingRow label="Plain text mode">
-          <SwitchToggle
-            title="Open designed emails as plain text first"
-            checked={preferences.plainTextFirst}
-            onChange={(checked) => void updatePreferences({ plainTextFirst: checked })}
-          />
-        </SettingRow>
-
-        <SettingRow label="After archiving">
-          <MenuWord
-            label="After archiving"
-            value={preferences.afterArchive}
-            options={[
-              { value: 'nextEmail', label: 'Next email' },
-              { value: 'backToList', label: 'Return to list' },
-              { value: 'automatic', label: 'Next when wide, return to list when narrow' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({ afterArchive: val as Preferences['afterArchive'] })
-            }
-          />
-        </SettingRow>
-      </SettingsSection>
-
-      <SettingsSection title="The list">
-        <SettingRow label="Check frequency">
-          <MenuWord
-            label="Check for new mail every"
-            value={String(preferences.refreshSeconds)}
-            options={[
-              { value: '30', label: '30 seconds' },
-              { value: '60', label: '1 minute' },
-              { value: '300', label: '5 minutes' },
-              { value: '900', label: '15 minutes' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({
-                refreshSeconds: Number(val) as Preferences['refreshSeconds'],
-              })
-            }
-          />
-        </SettingRow>
-
-        <SettingRow label="Opening filter">
-          <MenuWord
-            label="Opening filter"
-            value={preferences.openingFilter}
-            options={[
-              { value: 'lastUsed', label: 'Where you left off' },
-              { value: 'all', label: 'All' },
-              { value: 'unread', label: 'Unread' },
-              { value: 'important', label: 'Important' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({ openingFilter: val as Preferences['openingFilter'] })
-            }
-          />
-        </SettingRow>
-
-        <SettingRow label="Receipts & bulk fold">
-          <MenuWord
-            label="Receipts and newsletters"
-            value={preferences.receiptsStartOpen}
-            options={[
-              { value: 'lastUsed', label: 'As you left them' },
-              { value: 'folded', label: 'Folded away' },
-              { value: 'open', label: 'Open' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({
-                receiptsStartOpen: val as Preferences['receiptsStartOpen'],
-              })
-            }
-          />
-        </SettingRow>
-      </SettingsSection>
-
-      <SettingsSection title="Layout">
-        <SettingRow
-          label="Second line style"
-          note="Under each sender: what the email asks of you, or its subject."
-        >
-          <SwitchToggle
-            title="Show second line in the list"
-            checked={preferences.secondLine}
-            onChange={(checked) => void updatePreferences({ secondLine: checked })}
-          />
-        </SettingRow>
-
-        <SettingRow
-          label="Today strip"
-          note="In a wide window, today's schedule sits beside the open email. Off, the email takes that room."
-        >
-          <SwitchToggle
-            title="Show Today strip beside Mail"
-            checked={preferences.todayBesideMail}
-            onChange={(checked) => void updatePreferences({ todayBesideMail: checked })}
-          />
-        </SettingRow>
-      </SettingsSection>
-
-      <SettingsSection title="Snooze presets">
-        <SettingRow label="Tomorrow morning">
-          <MenuWord
-            label="Tomorrow morning hour"
-            value={String(preferences.snoozeMorningHour)}
-            options={morningHours}
-            onChange={(val) => void updatePreferences({ snoozeMorningHour: Number(val) })}
-          />
-        </SettingRow>
-        <SettingRow label="This weekend" note="On Saturday.">
-          <MenuWord
-            label="This weekend hour"
-            value={String(preferences.snoozeWeekendHour)}
-            options={weekendHours}
-            onChange={(val) => void updatePreferences({ snoozeWeekendHour: Number(val) })}
-          />
-        </SettingRow>
-        <SettingRow label="Later today">
-          <MenuWord
-            label="Later today offset"
-            value={String(preferences.snoozeLaterHours)}
-            options={[
-              { value: '1', label: '1 hour on' },
-              { value: '2', label: '2 hours on' },
-              { value: '3', label: '3 hours on' },
-              { value: '4', label: '4 hours on' },
-              { value: '6', label: '6 hours on' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({
-                snoozeLaterHours: Number(val) as Preferences['snoozeLaterHours'],
-              })
-            }
-          />
-        </SettingRow>
-      </SettingsSection>
-
-      <ResetRow
-        changed={isTabChanged(preferences, 'mail')}
-        onReset={() => void resetSettingsTab('mail')}
-      />
+      <ResetRow changed={mailChanged} onReset={() => void handleResetMail()} />
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// 4. Calendar Tab
+// 5. Calendar Tab (Live Mini Calendar, Schedule, Dual Clock Second TZ, Synced Calendars)
 // ---------------------------------------------------------------------------
 
-export function CalendarTab(): React.ReactElement {
-  const { calendars, preferences, updatePreferences, resetSettingsTab } = useApp();
+export function CalendarTab({ onNavigateTab }: SettingsTabNavCallbacks = {}): React.ReactElement {
+  const ink = useInk();
+  const { bridge, calendars, calendarSets, preferences, updatePreferences, resetSettingsTab } =
+    useApp();
   const [lastPickedZone, setLastPickedZone] = useState<string>(
     preferences.secondTimeZone !== 'off' ? preferences.secondTimeZone : 'America/New_York'
   );
+  const [tzFilter, setTzFilter] = useState('');
+  const [bridgeSetsCount, setBridgeSetsCount] = useState<number>(calendarSets.length);
+
+  useEffect(() => {
+    void rpcCalendarSetsList(bridge)
+      .then((sets) => {
+        if (sets.length > 0) setBridgeSetsCount(sets.length);
+      })
+      .catch(() => {});
+  }, [bridge]);
 
   const dayStartHours = useMemo(
     () => buildHourOptions(0, 12, preferences.clock),
@@ -773,11 +1496,7 @@ export function CalendarTab(): React.ReactElement {
   const calendarOptions = useMemo<MenuOption[]>(() => {
     const base: MenuOption[] = [{ value: 'lastUsed', label: 'Your main calendar' }];
     for (const cal of calendars.filter((c) => c.canEdit)) {
-      base.push({
-        value: cal.id,
-        label: cal.title,
-        dot: cal.colorHex,
-      });
+      base.push({ value: cal.id, label: cal.title, dot: cal.colorHex });
     }
     return base;
   }, [calendars]);
@@ -790,18 +1509,69 @@ export function CalendarTab(): React.ReactElement {
     preferences.secondTimeZone !== 'off' && preferences.secondTimeZone.trim().length > 0;
 
   const zoneOptions = useMemo<MenuOption[]>(() => {
+    const q = tzFilter.trim().toLowerCase();
     const list: MenuOption[] = SECOND_TIME_ZONES.map((z) => ({ value: z.id, label: z.label }));
-    if (secondZoneEnabled && !list.some((o) => o.value === preferences.secondTimeZone)) {
-      list.push({ value: preferences.secondTimeZone, label: preferences.secondTimeZone });
+    // Include Intl supported IANA zones when searching
+    if (q.length >= 2 && typeof Intl !== 'undefined' && 'supportedValuesOf' in Intl) {
+      try {
+        const allIana = (Intl as unknown as { supportedValuesOf: (k: string) => string[] }).supportedValuesOf(
+          'timeZone'
+        );
+        for (const tz of allIana) {
+          if (tz.toLowerCase().includes(q) && !list.some((o) => o.value === tz)) {
+            list.push({ value: tz, label: tz.replace(/_/g, ' ') });
+            if (list.length >= 28) break;
+          }
+        }
+      } catch {
+        // Ignore on environments without supportedValuesOf
+      }
     }
-    return list;
-  }, [secondZoneEnabled, preferences.secondTimeZone]);
+    const filtered = q
+      ? list.filter(
+          (o) => o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q)
+        )
+      : list;
+    if (secondZoneEnabled && !filtered.some((o) => o.value === preferences.secondTimeZone)) {
+      filtered.unshift({ value: preferences.secondTimeZone, label: preferences.secondTimeZone });
+    }
+    return filtered;
+  }, [tzFilter, secondZoneEnabled, preferences.secondTimeZone]);
+
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
-      <SettingsSection title="The calendar">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
+      {/* Live Mini Calendar Preview */}
+      <LiveMiniCalendarPreview
+        opensOn={preferences.calendarOpensOn}
+        weekStart={preferences.weekStart}
+        showsWeekends={preferences.showsWeekends}
+        dayStartsHour={preferences.dayStartsHour}
+        clock={preferences.clock}
+      />
+
+      {/* View & Working Hours */}
+      <SettingsCardSection
+        icon="calendar"
+        title="Calendar view & working hours"
+        subtitle="Changes update the live preview above immediately."
+      >
+        <VisualChoiceCardGrid<Preferences['calendarOpensOn']>
+          label="Calendar opens on"
+          value={preferences.calendarOpensOn}
+          columns={4}
+          options={[
+            { value: 'day', label: 'Day', graphic: <CalendarViewDiagram view="day" /> },
+            { value: 'week', label: 'Week', graphic: <CalendarViewDiagram view="week" /> },
+            { value: 'month', label: 'Month', graphic: <CalendarViewDiagram view="month" /> },
+            { value: 'lastUsed', label: 'Last used', graphic: <CalendarViewDiagram view="lastUsed" /> },
+          ]}
+          onChange={(val) => void updatePreferences({ calendarOpensOn: val })}
+        />
+
         <SettingRow label="Week starts on">
-          <MenuWord
+          <VisualPillBar<Preferences['weekStart']>
             label="Week starts on"
             value={preferences.weekStart}
             options={[
@@ -809,120 +1579,59 @@ export function CalendarTab(): React.ReactElement {
               { value: 'sunday', label: 'Sunday' },
               { value: 'saturday', label: 'Saturday' },
             ]}
-            onChange={(val) =>
-              void updatePreferences({ weekStart: val as Preferences['weekStart'] })
-            }
+            onChange={(val) => void updatePreferences({ weekStart: val })}
           />
         </SettingRow>
 
-        <SettingRow label="Calendar opens on">
-          <MenuWord
-            label="Calendar opens on"
-            value={preferences.calendarOpensOn}
-            options={[
-              { value: 'lastUsed', label: 'Where you left off' },
-              { value: 'day', label: 'Day' },
-              { value: 'week', label: 'Week' },
-              { value: 'month', label: 'Month' },
-            ]}
-            onChange={(val) =>
-              void updatePreferences({
-                calendarOpensOn: val as Preferences['calendarOpensOn'],
-              })
-            }
-          />
-        </SettingRow>
+        <VisualToggleRow
+          icon="sun"
+          title="Show weekends"
+          switchTitle="Show Saturday and Sunday"
+          subtitle="Off shows Monday to Friday in Week view; Month view still keeps all seven days."
+          checked={preferences.showsWeekends}
+          onChange={(checked) => void updatePreferences({ showsWeekends: checked })}
+        />
 
-        <SettingRow
-          label="Show weekends"
-          note="Off, the week is Monday to Friday. The month keeps all seven days, and nothing is deleted."
-        >
-          <SwitchToggle
-            title="Show Saturday and Sunday"
-            checked={preferences.showsWeekends}
-            onChange={(checked) => void updatePreferences({ showsWeekends: checked })}
-          />
-        </SettingRow>
-
-        <SettingRow
-          label="Days start at"
-          note="The first hour in view when the calendar shows a day or week without today in it."
-        >
-          <MenuWord
-            label="Days start at"
-            value={String(preferences.dayStartsHour)}
-            options={dayStartHours}
-            onChange={(val) => void updatePreferences({ dayStartsHour: Number(val) })}
-          />
-        </SettingRow>
-
-        <SettingRow
-          label="Second time zone"
-          note="Shown beside the day and week hours, and included when you share free times."
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, flexWrap: 'wrap' }}>
-            <SwitchToggle
-              title="Show second time zone"
-              checked={secondZoneEnabled}
-              onChange={(checked) => {
-                if (checked) {
-                  void updatePreferences({ secondTimeZone: lastPickedZone });
-                } else {
-                  if (preferences.secondTimeZone !== 'off') {
-                    setLastPickedZone(preferences.secondTimeZone);
-                  }
-                  void updatePreferences({ secondTimeZone: 'off' });
-                }
-              }}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: SPACE.m }}>
+          <SettingRow label="Day starts at">
+            <MenuWord
+              label="Days start at"
+              value={String(preferences.dayStartsHour)}
+              options={dayStartHours}
+              onChange={(val) => void updatePreferences({ dayStartsHour: Number(val) })}
             />
-            {secondZoneEnabled && (
-              <MenuWord
-                label="Pick second time zone"
-                value={preferences.secondTimeZone}
-                options={zoneOptions}
-                onChange={(zoneId) => {
-                  setLastPickedZone(zoneId);
-                  void updatePreferences({ secondTimeZone: zoneId });
-                }}
-              />
-            )}
-          </div>
-        </SettingRow>
-      </SettingsSection>
+          </SettingRow>
+          <SettingRow label="New events start at">
+            <MenuWord
+              label="New events start at"
+              value={String(preferences.newEventHour)}
+              options={newEventHours}
+              onChange={(val) => void updatePreferences({ newEventHour: Number(val) })}
+            />
+          </SettingRow>
+        </div>
 
-      <SettingsSection title="New events">
         <SettingRow label="Default event length">
-          <MenuWord
+          <VisualPillBar<Preferences['eventLength']>
             label="Default event length"
             value={preferences.eventLength}
             options={[
-              { value: 'lastUsed', label: 'The last length you picked' },
-              { value: '30', label: '30 min' },
-              { value: '60', label: '1 h' },
-              { value: '90', label: '1 h 30 min' },
-              { value: '120', label: '2 h' },
+              { value: 'lastUsed', label: 'Last picked' },
+              { value: '30', label: '30m' },
+              { value: '60', label: '1h' },
+              { value: '90', label: '1.5h' },
+              { value: '120', label: '2h' },
             ]}
-            onChange={(val) =>
-              void updatePreferences({ eventLength: val as Preferences['eventLength'] })
-            }
-          />
-        </SettingRow>
-
-        <SettingRow label="Starts at" note="On a day that isn't today.">
-          <MenuWord
-            label="New events start at"
-            value={String(preferences.newEventHour)}
-            options={newEventHours}
-            onChange={(val) => void updatePreferences({ newEventHour: Number(val) })}
+            onChange={(val) => void updatePreferences({ eventLength: val })}
           />
         </SettingRow>
 
         <SettingRow
-          label="Goes in"
+          label="Default calendar"
           note={
             calendars.length === 0
-              ? "Your calendars show here once they've loaded."
-              : "An event from an email goes in that account's calendar."
+              ? 'Connect Google or Outlook to sync your calendars here.'
+              : `${calendars.length} synced calendar${calendars.length === 1 ? '' : 's'} · ${bridgeSetsCount} focus set${bridgeSetsCount === 1 ? '' : 's'}.`
           }
         >
           <MenuWord
@@ -932,7 +1641,70 @@ export function CalendarTab(): React.ReactElement {
             onChange={(val) => void updatePreferences({ newEventCalendar: val })}
           />
         </SettingRow>
-      </SettingsSection>
+      </SettingsCardSection>
+
+      {/* Time Zones & Dual Clock */}
+      <SettingsCardSection
+        icon="globe"
+        title="Second time zone & dual clock"
+        subtitle="Displayed beside day and week hours, and included automatically when you share free times."
+      >
+        <DualClockBadgePreview
+          secondTimeZone={preferences.secondTimeZone}
+          clock={preferences.clock}
+        />
+
+        <VisualToggleRow
+          icon="globe"
+          title="Show second time zone"
+          switchTitle="Show second time zone"
+          checked={secondZoneEnabled}
+          onChange={(checked) => {
+            if (checked) {
+              void updatePreferences({ secondTimeZone: lastPickedZone });
+            } else {
+              if (preferences.secondTimeZone !== 'off') {
+                setLastPickedZone(preferences.secondTimeZone);
+              }
+              void updatePreferences({ secondTimeZone: 'off' });
+            }
+          }}
+        />
+
+        {secondZoneEnabled && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m, flexWrap: 'wrap' }}>
+              <MenuWord
+                label="Pick second time zone"
+                value={preferences.secondTimeZone}
+                options={zoneOptions}
+                onChange={(zoneId) => {
+                  setLastPickedZone(zoneId);
+                  void updatePreferences({ secondTimeZone: zoneId });
+                }}
+              />
+              <div style={{ width: 220 }}>
+                <LineField
+                  label="Filter time zones"
+                  value={tzFilter}
+                  onChange={setTzFilter}
+                  placeholder="Search IANA zone (e.g. Tokyo, Berlin)…"
+                />
+              </div>
+            </div>
+            <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+              Google Calendar and Outlook Calendar sync automatically from your connected accounts.{' '}
+              {onNavigateTab && (
+                <TextButton
+                  title="Manage accounts →"
+                  tone="accent"
+                  onClick={() => onNavigateTab('accounts')}
+                />
+              )}
+            </span>
+          </div>
+        )}
+      </SettingsCardSection>
 
       <ResetRow
         changed={isTabChanged(preferences, 'calendar')}
@@ -943,10 +1715,11 @@ export function CalendarTab(): React.ReactElement {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Tasks Tab
+// 6. Tasks Tab (Visual View/Tree Diagrams + Floating To-Do Bar Card)
 // ---------------------------------------------------------------------------
 
 export function TasksTab(): React.ReactElement {
+  const ink = useInk();
   const {
     preferences,
     updatePreferences,
@@ -956,50 +1729,92 @@ export function TasksTab(): React.ReactElement {
     setTableSort,
   } = useApp();
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
-      <SettingsSection title="Projects">
-        <SettingRow label="Tasks opens on">
-          <MenuWord
-            label="Tasks opens on"
-            value={preferences.tasksOpenOn}
-            options={[
-              { value: 'tree', label: 'Tree' },
-              { value: 'board', label: 'Board' },
-              { value: 'table', label: 'Table' },
-              { value: 'lastUsed', label: 'Where you left off' },
-            ]}
-            onChange={(val) => {
-              const next = val as Preferences['tasksOpenOn'];
-              void updatePreferences({ tasksOpenOn: next });
-              if (next === 'tree' || next === 'board' || next === 'table') {
-                setTasksView(next);
-              }
-            }}
-          />
-        </SettingRow>
+  const [todoBarState, setTodoBarState] = useState<TodoBarState | null>(null);
+  const [todoBarFallbackOn, setTodoBarFallbackOn] = useState<boolean>(() => readTodoBarFallback());
 
-        <SettingRow label="Trees run" note="For a project you haven't turned yourself.">
-          <MenuWord
-            label="Trees run"
-            value={preferences.treeDirection}
-            options={[
-              { value: 'lastUsed', label: 'The last way you picked' },
-              { value: 'horizontal', label: 'Left to right' },
-              { value: 'vertical', label: 'Top to bottom' },
-            ]}
-            onChange={(val) => {
-              const next = val as Preferences['treeDirection'];
-              void updatePreferences({ treeDirection: next });
-              if (next === 'horizontal' || next === 'vertical') {
-                void setFlowAxis(next);
-              }
-            }}
-          />
-        </SettingRow>
+  useEffect(() => {
+    const tb = window.woozy?.todoBar;
+    if (tb) {
+      void tb.getState().then((s) => setTodoBarState(s)).catch(() => {});
+      return tb.onStateChange?.((s) => setTodoBarState(s));
+    }
+    return undefined;
+  }, []);
+
+  const todoBarOn = todoBarState ? todoBarState.visible : todoBarFallbackOn;
+  const todoBarShortcut = todoBarState?.shortcut ?? 'Alt+Space';
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+
+  const handleToggleTodoBar = async (next: boolean): Promise<void> => {
+    const tb = window.woozy?.todoBar;
+    if (tb) {
+      const updated = next ? await tb.show() : await tb.hide();
+      setTodoBarState(updated);
+      return;
+    }
+    setTodoBarFallbackOn(next);
+    writeTodoBarFallback(next);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}>
+      <SettingsCardSection
+        icon="tasks"
+        title="Projects & task views"
+        subtitle="Pick how your project trees, boards, and tables open by default."
+      >
+        <VisualChoiceCardGrid<Preferences['tasksOpenOn']>
+          label="Tasks opens on"
+          value={preferences.tasksOpenOn}
+          columns={4}
+          options={[
+            { value: 'tree', label: 'Tree', graphic: <TasksViewModeDiagram mode="tree" /> },
+            { value: 'board', label: 'Board', graphic: <TasksViewModeDiagram mode="board" /> },
+            { value: 'table', label: 'Table', graphic: <TasksViewModeDiagram mode="table" /> },
+            { value: 'lastUsed', label: 'Last used', graphic: <TasksViewModeDiagram mode="lastUsed" /> },
+          ]}
+          onChange={(next) => {
+            void updatePreferences({ tasksOpenOn: next });
+            if (next === 'tree' || next === 'board' || next === 'table') {
+              setTasksView(next);
+            }
+          }}
+        />
+
+        <VisualChoiceCardGrid<Preferences['treeDirection']>
+          label="Trees run"
+          value={preferences.treeDirection}
+          columns={3}
+          options={[
+            {
+              value: 'horizontal',
+              label: 'Left to right',
+              subtitle: 'Wide dependency flow',
+              graphic: <TreeFlowDiagram direction="horizontal" />,
+            },
+            {
+              value: 'vertical',
+              label: 'Top to bottom',
+              subtitle: 'Stacked stages',
+              graphic: <TreeFlowDiagram direction="vertical" />,
+            },
+            {
+              value: 'lastUsed',
+              label: 'Last picked',
+              subtitle: 'Per-project memory',
+              graphic: <TreeFlowDiagram direction="lastUsed" />,
+            },
+          ]}
+          onChange={(next) => {
+            void updatePreferences({ treeDirection: next });
+            if (next === 'horizontal' || next === 'vertical') {
+              void setFlowAxis(next);
+            }
+          }}
+        />
 
         <SettingRow label="Table default sort">
-          <MenuWord
+          <VisualPillBar<TableSortField>
             label="Table default sort"
             value={preferences.tableSort}
             options={[
@@ -1008,14 +1823,78 @@ export function TasksTab(): React.ReactElement {
               { value: 'priority', label: 'Priority' },
               { value: 'title', label: 'Title' },
             ]}
-            onChange={(val) => {
-              const next = val as TableSortField;
+            onChange={(next) => {
               void updatePreferences({ tableSort: next });
               setTableSort(next);
             }}
           />
         </SettingRow>
-      </SettingsSection>
+
+        <VisualToggleRow
+          icon="layoutGrid"
+          title="Active projects in sidebar rail"
+          switchTitle="Show active projects in rail"
+          checked={preferences.railProjects}
+          onChange={(checked) => void updatePreferences({ railProjects: checked })}
+        />
+      </SettingsCardSection>
+
+      {/* Floating To-Do Bar Card */}
+      <SettingsCardSection
+        icon="zap"
+        title="Floating To-Do Bar & Sticky Notes"
+        subtitle="Stay on top of today's tasks from any Windows app without switching windows."
+        trailing={
+          <SettingsBadgePill
+            label={todoBarOn ? 'Shown' : 'Hidden'}
+            tone={todoBarOn ? 'green' : 'neutral'}
+          />
+        }
+        testId="tasks-todobar-card"
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE.m }}>
+          <TodoBarMiniIllustration shortcut={todoBarShortcut} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+            <SwitchToggle
+              title="Enable Floating To-Do Bar"
+              checked={todoBarOn}
+              onChange={(checked) => void handleToggleTodoBar(checked)}
+            />
+            {todoBarState?.shortcutConflict && window.woozy?.todoBar && (
+              <TextButton
+                title="Use Ctrl+Alt+Space"
+                tone="accent"
+                onClick={() => {
+                  void window.woozy?.todoBar
+                    ?.setGlobalShortcut('Control+Alt+Space')
+                    .then((s) => setTodoBarState(s));
+                }}
+              />
+            )}
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: SPACE.s }}>
+          <div style={{ padding: SPACE.s + 2, borderRadius: 8, backgroundColor: rgbaToCss(ink.paper), border: `1px solid ${rgbaToCss(ink.rule)}` }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+              <KeyCap text={todoBarShortcut} />
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: rgbaToCss(ink.primary) }}>Smart capture</span>
+            </div>
+            <span style={{ fontFamily: smallTypo.fontFamily, fontSize: 11.5, color: rgbaToCss(ink.secondary) }}>
+              Natural date parsing (e.g. &ldquo;Call dentist tomorrow 3pm&rdquo;). Press Ctrl+Enter to force Today.
+            </span>
+          </div>
+          <div style={{ padding: SPACE.s + 2, borderRadius: 8, backgroundColor: rgbaToCss(ink.paper), border: `1px solid ${rgbaToCss(ink.rule)}` }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+              <KeyCap text="Shift+Enter" />
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: rgbaToCss(ink.primary) }}>Daily sticky notes</span>
+            </div>
+            <span style={{ fontFamily: smallTypo.fontFamily, fontSize: 11.5, color: rgbaToCss(ink.secondary) }}>
+              Appends quick scratchpad notes directly to your synced daily sticky journal with 3-way merge.
+            </span>
+          </div>
+        </div>
+      </SettingsCardSection>
 
       <ResetRow
         changed={isTabChanged(preferences, 'tasks')}
@@ -1026,44 +1905,168 @@ export function TasksTab(): React.ReactElement {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Writing Tab (Explicit Save + Cancel, AI Engine, Local AI, Snippets)
+// 7. Writing & Voice Tab (Tone Chips, Live Reply Preview, Sent-Mail Voice Matching, Bridge Snippets — ZERO localStorage AI!)
 // ---------------------------------------------------------------------------
 
-export function WritingTab(): React.ReactElement {
+export function WritingLiveReplyPreview({
+  fullName,
+  casualSignOff,
+  formalSignOff,
+  toneStarter,
+}: {
+  readonly fullName: string;
+  readonly casualSignOff: string;
+  readonly formalSignOff: string;
+  readonly toneStarter: WritingToneStarter;
+}): React.ReactElement {
+  const ink = useInk();
+  const [register, setRegister] = useState<'casual' | 'formal'>('casual');
+  const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
+  const tinySemi = resolveRoleTypography(ink, 'tiny', 600, 'label');
+
+  const signOffText =
+    register === 'casual'
+      ? normalizeSignOffForSave(casualSignOff || defaultCasualSignOffForName(fullName || 'Alex'))
+      : normalizeSignOffForSave(formalSignOff || defaultFormalSignOffForName(fullName || 'Alex Chen'));
+  const body = register === 'casual' ? toneStarter.sampleCasual : toneStarter.sampleFormal;
+
+  return (
+    <div
+      data-testid="writing-live-reply-preview"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: SPACE.s,
+        padding: SPACE.m,
+        borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact, 8),
+        backgroundColor: rgbaToCss(ink.paper),
+        border: `1px solid ${rgbaToCss(ink.rule)}`,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.s }}>
+        <span style={{ fontFamily: tinySemi.fontFamily, fontSize: tinySemi.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.secondary) }}>
+          LIVE REPLY PREVIEW · {toneStarter.title.toUpperCase()}
+        </span>
+        <VisualPillBar<'casual' | 'formal'>
+          label="Preview formality"
+          value={register}
+          options={[
+            { value: 'casual', label: 'Casual' },
+            { value: 'formal', label: 'Formal' },
+          ]}
+          onChange={setRegister}
+        />
+      </div>
+      <div
+        style={{
+          whiteSpace: 'pre-line',
+          fontFamily: noteTypo.fontFamily,
+          fontSize: noteTypo.fontSizePx,
+          lineHeight: 1.5,
+          color: rgbaToCss(ink.primary),
+        }}
+      >
+        {`${body}\n\n${signOffText}`}
+      </div>
+    </div>
+  );
+}
+
+export function WritingTab({ onNavigateTab }: SettingsTabNavCallbacks = {}): React.ReactElement {
   const ink = useInk();
   const {
+    bridge,
     voiceProfile,
     preferences,
-    engineStatus,
-    snippets,
     saveVoiceProfile,
     updatePreferences,
     resetSettingsTab,
-    addSnippet,
-    removeSnippet,
+    pushToast,
   } = useApp();
+  const { v14Prefs, patchV14 } = useV14Preferences();
 
-  // Explicit Save/Cancel form state per docs/DESIGN.md:197
+  // Explicit Save/Cancel profile state with macOS nameChanged() untouched sign-off auto-fill (BUG-7)
   const [fullName, setFullName] = useState(voiceProfile.fullName);
-  const [casualSignOff, setCasualSignOff] = useState(voiceProfile.casualSignOff);
-  const [formalSignOff, setFormalSignOff] = useState(voiceProfile.formalSignOff);
+  const [casualSignOff, setCasualSignOff] = useState(() =>
+    signOffToSingleLine(voiceProfile.casualSignOff)
+  );
+  const [formalSignOff, setFormalSignOff] = useState(() =>
+    signOffToSingleLine(voiceProfile.formalSignOff)
+  );
+  const [casualTouched, setCasualTouched] = useState(false);
+  const [formalTouched, setFormalTouched] = useState(false);
   const [styleNotes, setStyleNotes] = useState(voiceProfile.style);
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // Sync if profile reloads externally
+  // Tone starters + active AI summary + bridge-backed snippets (BUG-2)
+  const [toneStarters, setToneStarters] = useState<readonly WritingToneStarter[]>(
+    WRITING_TONE_STARTERS
+  );
+  const [aiList, setAiList] = useState<AIConnectionsListResult | null>(null);
+  const [snippets, setSnippets] = useState<ReplySnippet[]>([]);
+  const [editingSnippetId, setEditingSnippetId] = useState<string | null>(null);
+  const [addingSnippet, setAddingSnippet] = useState(false);
+  const [snipName, setSnipName] = useState('');
+  const [snipShortcut, setSnipShortcut] = useState('');
+  const [snipBody, setSnipBody] = useState('');
+  const [savingSnippet, setSavingSnippet] = useState(false);
+
   useEffect(() => {
     setFullName(voiceProfile.fullName);
-    setCasualSignOff(voiceProfile.casualSignOff);
-    setFormalSignOff(voiceProfile.formalSignOff);
+    setCasualSignOff(signOffToSingleLine(voiceProfile.casualSignOff));
+    setFormalSignOff(signOffToSingleLine(voiceProfile.formalSignOff));
     setStyleNotes(voiceProfile.style);
+    setCasualTouched(false);
+    setFormalTouched(false);
   }, [voiceProfile]);
 
+  const loadWritingBridgeData = useCallback(async () => {
+    try {
+      const [tonesRes, snipRes, aiRes] = await Promise.all([
+        rpcWritingTones(bridge),
+        rpcSnippetsList(bridge),
+        rpcAIConnectionsList(bridge),
+      ]);
+      if (tonesRes.tones.length > 0) setToneStarters(tonesRes.tones);
+      setSnippets(snipRes);
+      setAiList(aiRes);
+    } catch {
+      // Keep fallback data
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    void loadWritingBridgeData();
+    const unsub = subscribeDemoV14Store(bridge, () => void loadWritingBridgeData());
+    return unsub;
+  }, [bridge, loadWritingBridgeData]);
+
+  // BUG-7 FIX: Auto-update untouched casual & formal sign-offs as fullName changes
+  const handleFullNameChange = (nextName: string): void => {
+    const prevAutoCasual = defaultCasualSignOffForName(fullName);
+    const prevAutoFormal = defaultFormalSignOffForName(fullName);
+    setFullName(nextName);
+    if (!casualTouched && (!casualSignOff.trim() || casualSignOff.trim() === prevAutoCasual)) {
+      setCasualSignOff(defaultCasualSignOffForName(nextName));
+    }
+    if (!formalTouched && (!formalSignOff.trim() || formalSignOff.trim() === prevAutoFormal)) {
+      setFormalSignOff(defaultFormalSignOffForName(nextName));
+    }
+  };
+
+  const baselineCasual = signOffToSingleLine(voiceProfile.casualSignOff);
+  const baselineFormal = signOffToSingleLine(voiceProfile.formalSignOff);
   const profileDirty =
     fullName !== voiceProfile.fullName ||
-    casualSignOff !== voiceProfile.casualSignOff ||
-    formalSignOff !== voiceProfile.formalSignOff ||
+    casualSignOff !== baselineCasual ||
+    formalSignOff !== baselineFormal ||
     styleNotes !== voiceProfile.style;
-  const canSaveProfile = fullName.trim().length > 0 && profileDirty && !savingProfile;
+  const canSaveProfile =
+    fullName.trim().length > 0 &&
+    casualSignOff.trim().length > 0 &&
+    formalSignOff.trim().length > 0 &&
+    profileDirty &&
+    !savingProfile;
 
   const handleSaveProfile = async (): Promise<void> => {
     if (!canSaveProfile) return;
@@ -1074,8 +2077,8 @@ export function WritingTab(): React.ReactElement {
         ...voiceProfile,
         name: firstName,
         fullName: fullName.trim(),
-        casualSignOff: casualSignOff.trim(),
-        formalSignOff: formalSignOff.trim(),
+        casualSignOff: normalizeSignOffForSave(casualSignOff),
+        formalSignOff: normalizeSignOffForSave(formalSignOff),
         style: styleNotes.trim(),
       });
     } finally {
@@ -1085,71 +2088,108 @@ export function WritingTab(): React.ReactElement {
 
   const handleCancelProfile = (): void => {
     setFullName(voiceProfile.fullName);
-    setCasualSignOff(voiceProfile.casualSignOff);
-    setFormalSignOff(voiceProfile.formalSignOff);
+    setCasualSignOff(baselineCasual);
+    setFormalSignOff(baselineFormal);
     setStyleNotes(voiceProfile.style);
+    setCasualTouched(false);
+    setFormalTouched(false);
   };
 
-  // Windows AI Engine selector: Claude CLI, Local AI (Ollama / Foundry), Plain mail only
-  const [aiEngine, setAiEngine] = useState<AiEngineChoice>(() => {
-    const saved = readStorage(AI_ENGINE_KEY, '');
-    if (saved === 'claude' || saved === 'local' || saved === 'plain') return saved;
-    return preferences.draftWriter === 'onDeviceOnly' ? 'local' : 'claude';
-  });
-  const [localEndpoint, setLocalEndpoint] = useState<string>(() =>
-    readStorage(LOCAL_AI_ENDPOINT_KEY, DEFAULT_LOCAL_AI_ENDPOINT)
-  );
-  const [localModel, setLocalModel] = useState<string>(() =>
-    readStorage(LOCAL_AI_MODEL_KEY, DEFAULT_LOCAL_AI_MODEL)
-  );
-
-  const handleAiEngineChange = (next: AiEngineChoice): void => {
-    setAiEngine(next);
-    writeStorage(AI_ENGINE_KEY, next);
-    if (next === 'claude') {
-      void updatePreferences({ draftWriter: 'claudeWhenAvailable' });
-    } else if (next === 'local') {
-      void updatePreferences({ draftWriter: 'onDeviceOnly' });
-    } else {
-      void updatePreferences({ draftWriter: 'onDeviceOnly', draftsAhead: false });
+  const handlePickTone = async (starter: WritingToneStarter): Promise<void> => {
+    setStyleNotes(starter.styleText);
+    await patchV14({ writingTonePreset: starter.id });
+    if (fullName.trim() && casualSignOff.trim() && formalSignOff.trim()) {
+      const firstName = fullName.trim().split(/\s+/)[0] || fullName.trim();
+      await saveVoiceProfile({
+        ...voiceProfile,
+        name: firstName,
+        fullName: fullName.trim(),
+        casualSignOff: normalizeSignOffForSave(casualSignOff),
+        formalSignOff: normalizeSignOffForSave(formalSignOff),
+        style: starter.styleText,
+      });
     }
   };
 
-  // Quick snippets form
-  const [addingSnippet, setAddingSnippet] = useState(false);
-  const [snipName, setSnipName] = useState('');
-  const [snipShortcut, setSnipShortcut] = useState('');
-  const [snipBody, setSnipBody] = useState('');
-
-  const handleCreateSnippet = (): void => {
-    if (!snipName.trim() || !snipBody.trim()) return;
-    addSnippet(snipName, snipShortcut, snipBody);
-    setSnipName('');
-    setSnipShortcut('');
-    setSnipBody('');
-    setAddingSnippet(false);
+  const handleSaveSnippet = async (): Promise<void> => {
+    if (!snipName.trim() || !snipBody.trim() || savingSnippet) return;
+    setSavingSnippet(true);
+    try {
+      await rpcSnippetsSave(bridge, {
+        ...(editingSnippetId ? { id: editingSnippetId } : {}),
+        name: snipName.trim(),
+        shortcut: snipShortcut.trim(),
+        body: snipBody.trim(),
+      });
+      setSnipName('');
+      setSnipShortcut('');
+      setSnipBody('');
+      setEditingSnippetId(null);
+      setAddingSnippet(false);
+      await loadWritingBridgeData();
+      pushToast({
+        text: editingSnippetId ? 'Snippet updated' : 'Snippet saved',
+        tone: 'done',
+      });
+    } catch (err) {
+      pushToast({
+        text: err instanceof Error ? err.message : 'Could not save snippet.',
+        tone: 'failed',
+      });
+    } finally {
+      setSavingSnippet(false);
+    }
   };
+
+  const handleStartEditSnippet = (snippet: ReplySnippet): void => {
+    setEditingSnippetId(snippet.id);
+    setSnipName(snippet.name);
+    setSnipShortcut(snippet.shortcut);
+    setSnipBody(snippet.body);
+    setAddingSnippet(true);
+  };
+
+  const handleDeleteSnippet = async (id: string): Promise<void> => {
+    try {
+      await rpcSnippetsDelete(bridge, id);
+      if (editingSnippetId === id) {
+        setEditingSnippetId(null);
+        setAddingSnippet(false);
+      }
+      await loadWritingBridgeData();
+    } catch (err) {
+      pushToast({
+        text: err instanceof Error ? err.message : 'Could not delete snippet.',
+        tone: 'failed',
+      });
+    }
+  };
+
+  const activeToneStarter = useMemo(
+    () =>
+      toneStarters.find((t) => t.id === v14Prefs.writingTonePreset) ??
+      toneStarters[0] ??
+      WRITING_TONE_STARTERS[0],
+    [toneStarters, v14Prefs.writingTonePreset]
+  );
+
+  const activeWriterLabel = useMemo(() => {
+    const target = aiList?.routing.writer;
+    if (target?.kind === 'connection') {
+      const conn = aiList?.connections.find((c) => c.id === target.connectionId);
+      if (conn) return `${conn.name} · ${conn.writerModel}`;
+    }
+    return 'Automatic (Subscription CLI / Built-in)';
+  }, [aiList]);
 
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const noteSemi = resolveRoleTypography(ink, 'note', 600, 'body');
-
-  const claudeStatusNote =
-    engineStatus.state === 'ready'
-      ? 'Claude CLI (claude.exe) runs with zero tools and email text on stdin only.'
-      : engineStatus.state === 'signedOut'
-        ? `Claude CLI is signed out. ${engineStatus.fix}`
-        : engineStatus.state === 'missing'
-          ? 'claude.exe was not found on PATH. Install Claude CLI or switch to Local AI.'
-          : engineStatus.message;
-
-  const endpointWarning =
-    localEndpoint.trim().length > 0 && !isLocalhostEndpoint(localEndpoint)
-      ? 'This URL is not localhost. Email text will be sent over the network to that host.'
-      : null;
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+  const writingChanged = isVisualTabChanged(preferences, v14Prefs, 'writing');
 
   return (
     <div
-      style={{ display: 'flex', flexDirection: 'column' }}
+      style={{ display: 'flex', flexDirection: 'column', gap: SPACE.l }}
       onKeyDown={(e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && canSaveProfile) {
           e.preventDefault();
@@ -1157,35 +2197,169 @@ export function WritingTab(): React.ReactElement {
         }
       }}
     >
-      <SettingsSection title="Whose mail is this?">
-        <span
-          style={{
-            fontFamily: noteTypo.fontFamily,
-            fontSize: noteTypo.fontSizePx,
-            lineHeight: noteTypo.lineHeightCss,
-            color: rgbaToCss(ink.secondary),
-          }}
-        >
-          Replies are drafted in your name and signed the way you sign. Nothing is ever sent
-          without your click.
-        </span>
+      {/* Active AI Engine Summary Strip */}
+      <div
+        data-testid="writing-active-ai-strip"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: SPACE.m,
+          flexWrap: 'wrap',
+          padding: `${SPACE.s + 2}px ${SPACE.m}px`,
+          borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact, 8),
+          backgroundColor: rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.14 : 0.08)),
+          border: `1px solid ${rgbaToCss(withAlpha(ink.accent, 0.28))}`,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+          <KitIcon name="ai" size={15} color={rgbaToCss(ink.accentText)} />
+          <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.primary) }}>
+            Active AI Writer: <strong>{activeWriterLabel}</strong>
+          </span>
+        </div>
+        {onNavigateTab && (
+          <TextButton
+            title="Configure AI →"
+            tone="accent"
+            onClick={() => onNavigateTab('ai')}
+          />
+        )}
+      </div>
 
+      {/* Tone Starter Chips & Live Reply Preview */}
+      <SettingsCardSection
+        icon="sparkles"
+        title="Writing tone & live preview"
+        subtitle="Pick a tone starter or customize your style notes below. Nothing is ever sent without your click."
+      >
+        <div
+          data-testid="writing-tone-chips"
+          role="radiogroup"
+          aria-label="Writing tone starter"
+          style={{ display: 'flex', flexWrap: 'wrap', gap: SPACE.s }}
+        >
+          {toneStarters.map((starter) => {
+            const active = v14Prefs.writingTonePreset === starter.id;
+            return (
+              <button
+                key={starter.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => void handlePickTone(starter)}
+                className="woozy-focusable"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 12px',
+                  borderRadius: ink.style.squareShapes ? 0 : 9999,
+                  border: active
+                    ? `1.5px solid ${rgbaToCss(ink.accent)}`
+                    : `1px solid ${rgbaToCss(ink.rule)}`,
+                  backgroundColor: active
+                    ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.2 : 0.12))
+                    : rgbaToCss(ink.paper),
+                  color: rgbaToCss(active ? ink.accentText : ink.primary),
+                  fontSize: 12.5,
+                  fontWeight: active ? 600 : 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>{starter.title}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <WritingLiveReplyPreview
+          fullName={fullName}
+          casualSignOff={casualSignOff}
+          formalSignOff={formalSignOff}
+          toneStarter={activeToneStarter}
+        />
+
+        <VisualCardDivider />
+
+        <VisualToggleRow
+          icon="userCheck"
+          title="Sent-mail voice matching"
+          switchTitle="Enable sent-mail voice matching"
+          subtitle="Samples your real sent emails locally from mail.db so drafted replies match your phrasing."
+          checked={v14Prefs.sentMailVoiceMatching}
+          onChange={(checked) => {
+            void patchV14({ sentMailVoiceMatching: checked });
+            void rpcAIRoutingSet(bridge, { sentMailVoiceMatching: checked }).catch(() => {});
+          }}
+        />
+
+        {v14Prefs.sentMailVoiceMatching && (
+          <SettingRow label="Voice sample count">
+            <VisualPillBar<string>
+              label="Sent-mail voice samples"
+              value={String(v14Prefs.voiceSampleCount)}
+              options={[
+                { value: '0', label: 'Off (0)' },
+                { value: '2', label: '2 emails' },
+                { value: '3', label: '3 emails' },
+                { value: '5', label: '5 emails' },
+              ]}
+              onChange={(val) => {
+                const count = Number(val);
+                void patchV14({ voiceSampleCount: count });
+                void rpcAIRoutingSet(bridge, { voiceSampleCount: count }).catch(() => {});
+              }}
+            />
+          </SettingRow>
+        )}
+
+        <VisualToggleRow
+          icon="message"
+          title="Cross-thread context"
+          switchTitle="Include cross-thread context"
+          subtitle="References up to 4 recent threads with the same sender when drafting replies."
+          checked={v14Prefs.includeCrossThreadContext}
+          onChange={(checked) => {
+            void patchV14({ includeCrossThreadContext: checked });
+            void rpcAIRoutingSet(bridge, { includeCrossThreadContext: checked }).catch(() => {});
+          }}
+        />
+
+        <VisualToggleRow
+          icon="zap"
+          title="Pre-draft replies ahead"
+          switchTitle="Write replies ahead"
+          subtitle="Prepares a draft when an email needs you. Never sends anything automatically."
+          checked={preferences.draftsAhead}
+          onChange={(checked) => void updatePreferences({ draftsAhead: checked })}
+        />
+      </SettingsCardSection>
+
+      {/* Your Identity Card */}
+      <SettingsCardSection
+        icon="writing"
+        title="Whose mail is this?"
+        subtitle="Replies are drafted in your name and signed the way you sign."
+      >
         <SettingRow label="Your name">
           <LineField
             label="Your name"
             value={fullName}
-            onChange={setFullName}
+            onChange={handleFullNameChange}
             placeholder="First and last name"
           />
         </SettingRow>
 
-        <SettingRow label="Casual sign-off">
+        <SettingRow label="Casual sign-off" note="Comma separates closing and name into two lines on save.">
           <LineField
             label="Casual sign-off"
             value={casualSignOff}
-            onChange={setCasualSignOff}
+            onChange={(val) => {
+              setCasualTouched(true);
+              setCasualSignOff(val);
+            }}
             placeholder="Cheers, Alex"
-            maxLines={3}
           />
         </SettingRow>
 
@@ -1193,9 +2367,11 @@ export function WritingTab(): React.ReactElement {
           <LineField
             label="Formal sign-off"
             value={formalSignOff}
-            onChange={setFormalSignOff}
+            onChange={(val) => {
+              setFormalTouched(true);
+              setFormalSignOff(val);
+            }}
             placeholder="Kind Regards, Alex Chen"
-            maxLines={3}
           />
         </SettingRow>
 
@@ -1206,23 +2382,19 @@ export function WritingTab(): React.ReactElement {
           <LineField
             label="Writing style notes"
             value={styleNotes}
-            onChange={setStyleNotes}
+            onChange={(val) => {
+              setStyleNotes(val);
+              if (!toneStarters.some((t) => t.styleText === val)) {
+                void patchV14({ writingTonePreset: 'custom' as WritingTonePreset });
+              }
+            }}
             typeStyle="note"
             maxLines={6}
             placeholder="A few lines on how your emails sound"
           />
         </SettingRow>
 
-        {/* Explicit Save (primary) + Cancel (quiet) per docs/DESIGN.md:197 */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: SPACE.l,
-            paddingLeft: SETTING_LABEL_WIDTH + SPACE.l,
-            paddingTop: SPACE.xs,
-          }}
-        >
+        <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, paddingTop: SPACE.xs }}>
           <MailButton
             title={savingProfile ? 'Saving…' : 'Save'}
             busy={savingProfile}
@@ -1240,152 +2412,58 @@ export function WritingTab(): React.ReactElement {
             />
           )}
         </div>
-      </SettingsSection>
+      </SettingsCardSection>
 
-      <SettingsSection title="AI & replies written ahead">
-        <SettingRow
-          label="Pre-draft replies"
-          note="Mail that needs you has a reply waiting when you open it. Nothing is sent without your click."
-          disabled={aiEngine === 'plain'}
-        >
-          <SwitchToggle
-            title="Write replies ahead"
-            checked={aiEngine !== 'plain' && preferences.draftsAhead}
-            disabled={aiEngine === 'plain'}
-            onChange={(checked) => void updatePreferences({ draftsAhead: checked })}
-          />
-        </SettingRow>
-
-        <SettingRow
-          label="AI engine"
-          note={
-            aiEngine === 'claude'
-              ? claudeStatusNote
-              : aiEngine === 'local'
-                ? 'Connects to an OpenAI-compatible local runtime (Ollama or Windows AI Foundry) with zero tool access.'
-                : 'No AI is called. Woozy Mail runs as a calm plain mail client.'
-          }
-        >
-          <MenuWord
-            label="AI engine"
-            value={aiEngine}
-            options={[
-              { value: 'claude', label: 'Claude CLI' },
-              { value: 'local', label: 'Local AI (Ollama / Foundry)' },
-              { value: 'plain', label: 'Plain mail only' },
-            ]}
-            onChange={(val) => handleAiEngineChange(val as AiEngineChoice)}
-          />
-        </SettingRow>
-
-        {aiEngine === 'local' && (
-          <>
-            <SettingRow
-              label="Local AI endpoint"
-              note={
-                endpointWarning ??
-                'Default Ollama endpoint: http://127.0.0.1:11434/v1. Foundry Local uses http://127.0.0.1:5272/v1.'
-              }
-            >
-              <LineField
-                label="Local AI endpoint"
-                value={localEndpoint}
-                onChange={(val) => {
-                  setLocalEndpoint(val);
-                  writeStorage(LOCAL_AI_ENDPOINT_KEY, val);
-                }}
-                placeholder="http://127.0.0.1:11434/v1"
-                bad={Boolean(endpointWarning)}
-              />
-            </SettingRow>
-
-            <SettingRow
-              label="Local AI model"
-              note="The model tag installed in Ollama or Foundry Local."
-            >
-              <LineField
-                label="Local AI model"
-                value={localModel}
-                onChange={(val) => {
-                  setLocalModel(val);
-                  writeStorage(LOCAL_AI_MODEL_KEY, val);
-                }}
-                placeholder="qwen2.5:7b"
-              />
-            </SettingRow>
-          </>
-        )}
-      </SettingsSection>
-
-      <SettingsSection title="Snippets">
-        <span
-          style={{
-            fontFamily: noteTypo.fontFamily,
-            fontSize: noteTypo.fontSizePx,
-            lineHeight: noteTypo.lineHeightCss,
-            color: rgbaToCss(ink.secondary),
-          }}
-        >
-          Type a shortcut like <code style={{ fontFamily: 'var(--font-mono)' }}>;ok</code> while
-          composing to expand a saved phrase.
-        </span>
-
+      {/* Bridge-Backed Reply Snippets Card (BUG-2 fix — supports Add, Inline Edit, Delete) */}
+      <SettingsCardSection
+        icon="message"
+        title="Reply snippets"
+        subtitle="Stored in snippets.json via WoozyMailBridge. Type a shortcut like ;cal while composing or pick from Ctrl+K."
+        testId="writing-snippets-card"
+      >
         {snippets.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
             {snippets.map((s) => (
               <div
                 key={s.id}
+                data-testid={`snippet-row-${s.id}`}
                 style={{
                   display: 'flex',
                   alignItems: 'flex-start',
                   gap: SPACE.m,
                   padding: SPACE.m,
-                  borderRadius: ink.radius.card,
-                  backgroundColor: rgbaToCss(ink.card),
-                  border: ink.increaseContrast
-                    ? `${STROKE.outline}px solid ${rgbaToCss(ink.rule)}`
-                    : undefined,
+                  borderRadius: ink.style.squareShapes ? 0 : ink.radius.card,
+                  backgroundColor: rgbaToCss(ink.paper),
+                  border: `1px solid ${rgbaToCss(ink.rule)}`,
                 }}
               >
                 <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
-                    <span
-                      style={{
-                        fontFamily: noteSemi.fontFamily,
-                        fontSize: noteSemi.fontSizePx,
-                        fontWeight: 600,
-                        color: rgbaToCss(ink.primary),
-                      }}
-                    >
+                    <span style={{ fontFamily: noteSemi.fontFamily, fontSize: noteSemi.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.primary) }}>
                       {s.name}
                     </span>
                     {s.shortcut && (
-                      <code
-                        style={{
-                          fontFamily: 'var(--font-mono)',
-                          fontSize: 12,
-                          color: rgbaToCss(ink.accentText),
-                        }}
-                      >
+                      <code style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: rgbaToCss(ink.accentText) }}>
                         {s.shortcut}
                       </code>
                     )}
                   </div>
-                  <span
-                    style={{
-                      fontFamily: noteTypo.fontFamily,
-                      fontSize: noteTypo.fontSizePx,
-                      color: rgbaToCss(ink.secondary),
-                    }}
-                  >
+                  <span style={{ fontFamily: noteTypo.fontFamily, fontSize: noteTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
                     {s.body}
                   </span>
                 </div>
-                <TextButton
-                  title="Remove"
-                  tone="quiet"
-                  onClick={() => removeSnippet(s.id)}
-                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+                  <TextButton
+                    title="Edit"
+                    tone="accent"
+                    onClick={() => handleStartEditSnippet(s)}
+                  />
+                  <TextButton
+                    title="Remove"
+                    tone="quiet"
+                    onClick={() => void handleDeleteSnippet(s.id)}
+                  />
+                </div>
               </div>
             ))}
           </div>
@@ -1393,13 +2471,15 @@ export function WritingTab(): React.ReactElement {
 
         {addingSnippet ? (
           <div
+            data-testid="snippet-editor-form"
             style={{
               display: 'flex',
               flexDirection: 'column',
               gap: SPACE.s,
               padding: SPACE.m,
-              borderRadius: ink.radius.card,
-              backgroundColor: rgbaToCss(ink.card),
+              borderRadius: ink.style.squareShapes ? 0 : ink.radius.card,
+              backgroundColor: rgbaToCss(ink.paper),
+              border: `1px solid ${rgbaToCss(ink.rule)}`,
             }}
           >
             <div style={{ display: 'flex', gap: SPACE.m }}>
@@ -1411,7 +2491,7 @@ export function WritingTab(): React.ReactElement {
                   placeholder="Snippet name"
                 />
               </div>
-              <div style={{ width: 120 }}>
+              <div style={{ width: 130 }}>
                 <LineField
                   label="Shortcut"
                   value={snipShortcut}
@@ -1430,15 +2510,22 @@ export function WritingTab(): React.ReactElement {
             />
             <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l }}>
               <MailButton
-                title="Add snippet"
+                title={editingSnippetId ? 'Save snippet' : 'Add snippet'}
                 size="compact"
-                disabled={!snipName.trim() || !snipBody.trim()}
-                onClick={handleCreateSnippet}
+                busy={savingSnippet}
+                disabled={!snipName.trim() || !snipBody.trim() || savingSnippet}
+                onClick={() => void handleSaveSnippet()}
               />
               <TextButton
                 title="Cancel"
                 tone="quiet"
-                onClick={() => setAddingSnippet(false)}
+                onClick={() => {
+                  setAddingSnippet(false);
+                  setEditingSnippetId(null);
+                  setSnipName('');
+                  setSnipShortcut('');
+                  setSnipBody('');
+                }}
               />
             </div>
           </div>
@@ -1448,27 +2535,28 @@ export function WritingTab(): React.ReactElement {
               title="Add snippet"
               tone="accent"
               icon="plus"
-              onClick={() => setAddingSnippet(true)}
+              onClick={() => {
+                setEditingSnippetId(null);
+                setSnipName('');
+                setSnipShortcut('');
+                setSnipBody('');
+                setAddingSnippet(true);
+              }}
             />
           </div>
         )}
-      </SettingsSection>
+      </SettingsCardSection>
 
       <ResetRow
-        changed={
-          isTabChanged(preferences, 'writing') ||
-          aiEngine !== 'claude' ||
-          localEndpoint !== DEFAULT_LOCAL_AI_ENDPOINT ||
-          localModel !== DEFAULT_LOCAL_AI_MODEL
-        }
+        changed={writingChanged}
         onReset={() => {
-          setAiEngine('claude');
-          setLocalEndpoint(DEFAULT_LOCAL_AI_ENDPOINT);
-          setLocalModel(DEFAULT_LOCAL_AI_MODEL);
-          removeStorage(AI_ENGINE_KEY);
-          removeStorage(LOCAL_AI_ENDPOINT_KEY);
-          removeStorage(LOCAL_AI_MODEL_KEY);
           void resetSettingsTab('writing');
+          void patchV14({
+            writingTonePreset: DEFAULT_V14_PREFERENCES.writingTonePreset,
+            sentMailVoiceMatching: DEFAULT_V14_PREFERENCES.sentMailVoiceMatching,
+            voiceSampleCount: DEFAULT_V14_PREFERENCES.voiceSampleCount,
+            includeCrossThreadContext: DEFAULT_V14_PREFERENCES.includeCrossThreadContext,
+          });
         }}
       />
     </div>
@@ -1476,16 +2564,20 @@ export function WritingTab(): React.ReactElement {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Shortcuts Tab (Read-Only Grouped Windows Keyboard Shortcut Table)
+// 8. Shortcuts Tab (Searchable Windows Reference with Modifier Aliases & Category Pills — ZERO ⌘!)
 // ---------------------------------------------------------------------------
 
+type ShortcutCategory = 'all' | 'everywhere' | 'home' | 'mail' | 'calendar' | 'tasks' | 'todobar';
+
 interface ShortcutGroupDef {
+  readonly category: Exclude<ShortcutCategory, 'all'>;
   readonly title: string;
   readonly rows: ReadonlyArray<{ readonly keys: readonly string[]; readonly action: string }>;
 }
 
 const WINDOWS_SHORTCUT_GROUPS: readonly ShortcutGroupDef[] = [
   {
+    category: 'everywhere',
     title: 'Everywhere',
     rows: [
       { keys: ['Ctrl+,'], action: 'Settings' },
@@ -1503,10 +2595,12 @@ const WINDOWS_SHORTCUT_GROUPS: readonly ShortcutGroupDef[] = [
       { keys: ['Ctrl+]'], action: 'Next day, week or month in Calendar' },
       { keys: ['Ctrl+P'], action: 'Print open email' },
       { keys: ['?'], action: 'Show keyboard shortcuts for what is on show' },
-      { keys: ['Alt+Space'], action: 'Show or hide the To-Do Bar, from any app' },
+      { keys: ['Alt+Space'], action: 'Show or hide the Floating To-Do Bar, from any app' },
+      { keys: ['Alt+F4'], action: 'Close Woozy Mail window' },
     ],
   },
   {
+    category: 'home',
     title: 'Home',
     rows: [
       { keys: ['J', 'K'], action: 'Move through Needs you cards (or ↑ / ↓)' },
@@ -1515,7 +2609,8 @@ const WINDOWS_SHORTCUT_GROUPS: readonly ShortcutGroupDef[] = [
     ],
   },
   {
-    title: 'Mail list',
+    category: 'mail',
+    title: 'Mail list & Open email',
     rows: [
       { keys: ['J', 'K'], action: 'Select next or previous thread (or ↑ / ↓)' },
       { keys: ['Enter'], action: 'Open selected thread' },
@@ -1527,26 +2622,16 @@ const WINDOWS_SHORTCUT_GROUPS: readonly ShortcutGroupDef[] = [
       { keys: ['B'], action: 'Snooze thread' },
       { keys: ['H'], action: 'Mark as handled' },
       { keys: ['W'], action: 'Remind me if no reply' },
-    ],
-  },
-  {
-    title: 'Open email',
-    rows: [
       { keys: ['R'], action: 'Reply to thread' },
       { keys: ['F'], action: 'Forward thread' },
       { keys: ['T'], action: 'Add task from email (Alt+Click edits first)' },
+      { keys: ['Ctrl+Enter'], action: 'Send reply or new email' },
+      { keys: ['Ctrl+Shift+Enter'], action: 'Open Send later menu' },
       { keys: ['Esc'], action: 'Close reply pane or close thread' },
     ],
   },
   {
-    title: 'Reply and compose',
-    rows: [
-      { keys: ['Ctrl+Enter'], action: 'Send reply or new email' },
-      { keys: ['Ctrl+Shift+Enter'], action: 'Open Send later menu' },
-      { keys: ['Esc'], action: 'Close and keep draft' },
-    ],
-  },
-  {
+    category: 'calendar',
     title: 'Calendar',
     rows: [
       { keys: ['J', 'K'], action: 'Next or previous period' },
@@ -1563,12 +2648,12 @@ const WINDOWS_SHORTCUT_GROUPS: readonly ShortcutGroupDef[] = [
     ],
   },
   {
+    category: 'tasks',
     title: 'Tasks',
-    rows: [
-      { keys: ['Esc'], action: 'Close step card or sort preview' },
-    ],
+    rows: [{ keys: ['Esc'], action: 'Close step card or sort preview' }],
   },
   {
+    category: 'todobar',
     title: 'Floating To-Do Bar',
     rows: [
       { keys: ['Alt+Space'], action: 'Toggle To-Do Bar and focus Quick Add' },
@@ -1582,65 +2667,190 @@ const WINDOWS_SHORTCUT_GROUPS: readonly ShortcutGroupDef[] = [
   },
 ];
 
+const SHORTCUT_ALIASES: Record<string, readonly string[]> = {
+  ctrl: ['ctrl', 'control', 'cmd', 'command'],
+  alt: ['alt', 'opt', 'option'],
+  shift: ['shift'],
+  enter: ['enter', 'return'],
+  esc: ['esc', 'escape'],
+  del: ['del', 'delete', 'backspace'],
+  space: ['space', 'spacebar'],
+};
+
+function expandShortcutToken(tok: string): readonly string[] {
+  for (const group of Object.values(SHORTCUT_ALIASES)) {
+    if (group.includes(tok)) return group;
+  }
+  return [tok];
+}
+
 export function ShortcutsTab(): React.ReactElement {
   const ink = useInk();
+  const [filterText, setFilterText] = useState('');
+  const [category, setCategory] = useState<ShortcutCategory>('all');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
+  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+
+  const totalCount = useMemo(
+    () => WINDOWS_SHORTCUT_GROUPS.reduce((sum, g) => sum + g.rows.length, 0),
+    []
+  );
+
+  const filteredGroups = useMemo(() => {
+    const tokens = filterText
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    return WINDOWS_SHORTCUT_GROUPS.filter(
+      (g) => category === 'all' || g.category === category
+    )
+      .map((g) => {
+        if (tokens.length === 0) return g;
+        const matchedRows = g.rows.filter((row) => {
+          const hay = `${g.title} ${row.keys.join(' ')} ${row.action}`.toLowerCase();
+          return tokens.every((tok) =>
+            expandShortcutToken(tok).some((variant) => hay.includes(variant))
+          );
+        });
+        return { ...g, rows: matchedRows };
+      })
+      .filter((g) => g.rows.length > 0);
+  }, [filterText, category]);
+
+  const shownCount = useMemo(
+    () => filteredGroups.reduce((sum, g) => sum + g.rows.length, 0),
+    [filteredGroups]
+  );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
-      <span
-        style={{
-          paddingTop: SPACE.l,
-          fontFamily: noteTypo.fontFamily,
-          fontSize: noteTypo.fontSizePx,
-          lineHeight: noteTypo.lineHeightCss,
-          color: rgbaToCss(ink.secondary),
-        }}
-      >
-        Shortcuts can&apos;t be changed yet.
-      </span>
-
-      {WINDOWS_SHORTCUT_GROUPS.map((group) => (
-        <SettingsSection key={group.title} title={group.title}>
-          {group.rows.map((row) => (
-            <div
-              key={`${group.title}-${row.keys.join('-')}-${row.action}`}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}>
+      {/* Filter input + category pills */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+          <div
+            style={{
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              gap: SPACE.s,
+              padding: '6px 10px',
+              borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact, 8),
+              backgroundColor: rgbaToCss(ink.paper),
+              border: `1px solid ${rgbaToCss(ink.rule)}`,
+            }}
+          >
+            <KitIcon name="search" size={14} color={rgbaToCss(ink.secondary)} />
+            <input
+              data-testid="shortcuts-filter-input"
+              type="text"
+              aria-label="Filter keyboard shortcuts"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              placeholder="Filter shortcuts or keys (e.g. ctrl, alt+space, snooze, del)…"
               style={{
-                display: 'flex',
-                alignItems: 'baseline',
-                gap: SPACE.l,
+                flex: 1,
+                border: 'none',
+                outline: 'none',
+                background: 'transparent',
+                fontFamily: smallTypo.fontFamily,
+                fontSize: smallTypo.fontSizePx,
+                color: rgbaToCss(ink.primary),
               }}
-            >
+            />
+            {filterText && (
+              <TextButton title="×" tone="quiet" onClick={() => setFilterText('')} />
+            )}
+          </div>
+          <SettingsBadgePill label="Custom remapping coming soon" tone="neutral" />
+        </div>
+
+        <VisualPillBar<ShortcutCategory>
+          label="Shortcut categories"
+          value={category}
+          options={[
+            { value: 'all', label: 'All' },
+            { value: 'everywhere', label: 'Everywhere' },
+            { value: 'home', label: 'Home' },
+            { value: 'mail', label: 'Mail' },
+            { value: 'calendar', label: 'Calendar' },
+            { value: 'tasks', label: 'Tasks' },
+            { value: 'todobar', label: 'To-Do Bar' },
+          ]}
+          onChange={setCategory}
+        />
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.s }}>
+          <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+            Showing {shownCount} of {totalCount} Windows shortcuts. Shortcuts can&apos;t be changed yet.
+          </span>
+          {(filterText || category !== 'all') && (
+            <TextButton
+              title="Clear filter"
+              tone="accent"
+              onClick={() => {
+                setFilterText('');
+                setCategory('all');
+              }}
+            />
+          )}
+        </div>
+      </div>
+
+      {filteredGroups.length === 0 ? (
+        <SettingsCardSection title="No matching shortcuts">
+          <span style={{ fontFamily: noteTypo.fontFamily, fontSize: noteTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+            Try searching for Ctrl, Alt+Space, Archive, Reply, or Del.
+          </span>
+        </SettingsCardSection>
+      ) : (
+        filteredGroups.map((group) => (
+          <SettingsCardSection
+            key={group.title}
+            title={group.title}
+            trailing={<SettingsBadgePill label={String(group.rows.length)} tone="neutral" />}
+          >
+            {group.rows.map((row) => (
               <div
+                key={`${group.title}-${row.keys.join('-')}-${row.action}`}
                 style={{
-                  width: SETTING_LABEL_WIDTH,
-                  flexShrink: 0,
                   display: 'flex',
                   alignItems: 'baseline',
-                  gap: SPACE.s,
-                  flexWrap: 'wrap',
+                  gap: SPACE.l,
                 }}
               >
-                {row.keys.map((k) => (
-                  <KeyCap key={k} text={k} />
-                ))}
+                <div
+                  style={{
+                    width: 158,
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    gap: SPACE.s,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  {row.keys.map((k) => (
+                    <KeyCap key={k} text={k} />
+                  ))}
+                </div>
+                <span
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    fontFamily: noteTypo.fontFamily,
+                    fontSize: noteTypo.fontSizePx,
+                    lineHeight: noteTypo.lineHeightCss,
+                    color: rgbaToCss(ink.primary),
+                  }}
+                >
+                  {row.action}
+                </span>
               </div>
-              <span
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  fontFamily: noteTypo.fontFamily,
-                  fontSize: noteTypo.fontSizePx,
-                  lineHeight: noteTypo.lineHeightCss,
-                  color: rgbaToCss(ink.primary),
-                }}
-              >
-                {row.action}
-              </span>
-            </div>
-          ))}
-        </SettingsSection>
-      ))}
+            ))}
+          </SettingsCardSection>
+        ))
+      )}
     </div>
   );
 }
@@ -1649,20 +2859,32 @@ export function ShortcutsTab(): React.ReactElement {
 // Router component for the active Settings tab
 // ---------------------------------------------------------------------------
 
-export function SettingsTabBody({ tab }: { readonly tab: SettingsTab }): React.ReactElement {
+export function SettingsTabBody({
+  tab,
+  onNavigateTab,
+  onReplayFtue,
+  onAiStateChanged,
+}: {
+  readonly tab: VisualSettingsTab;
+  readonly onNavigateTab?: (tab: VisualSettingsTab) => void;
+  readonly onReplayFtue?: () => void;
+  readonly onAiStateChanged?: () => void;
+}): React.ReactElement {
   switch (tab) {
     case 'general':
-      return <GeneralTab />;
+      return <GeneralTab onNavigateTab={onNavigateTab} onReplayFtue={onReplayFtue} />;
     case 'accounts':
       return <AccountsTab />;
+    case 'ai':
+      return <AIConnectionsTab onHealthOrConfigChanged={onAiStateChanged} />;
     case 'mail':
-      return <MailTab />;
+      return <MailTab onNavigateTab={onNavigateTab} />;
     case 'calendar':
-      return <CalendarTab />;
+      return <CalendarTab onNavigateTab={onNavigateTab} />;
     case 'tasks':
       return <TasksTab />;
     case 'writing':
-      return <WritingTab />;
+      return <WritingTab onNavigateTab={onNavigateTab} />;
     case 'appearance':
       return <AppearanceTab />;
     case 'shortcuts':

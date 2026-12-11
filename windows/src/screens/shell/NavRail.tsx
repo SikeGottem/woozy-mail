@@ -9,6 +9,7 @@ import { HEIGHT, ICON_SIZE, NAV_RAIL, SPACE, type RGBA } from '../../theme/types
 import type { Project } from '../../types/models';
 import { formatShortcut, type ShortcutPlatform } from '../../utils/shortcuts';
 import {
+  AccountsGlyph,
   CalendarDayGlyph,
   computeRowSurface,
   HomeGlyph,
@@ -27,6 +28,12 @@ export interface NavRailProps {
   /** Optional external To-Do Bar visibility override & toggle handler (defaults to Electron preload `window.woozy.todoBar`). */
   readonly todoBarVisible?: boolean;
   readonly onToggleTodoBar?: () => void;
+  /** Optional AI health state override for the Settings status indicator (`healthy` | `warning` | `error`). */
+  readonly aiHealthState?: 'healthy' | 'warning' | 'error';
+  /** Optional FTUE setup-needs-attention indicator override. */
+  readonly ftueNeedsAttention?: boolean;
+  /** Optional quick Mail Accounts handler (defaults to opening the Mail Accounts modal). */
+  readonly onOpenAccounts?: () => void;
   /** Optional shortcut platform override (defaults to Windows `Ctrl`/`Alt` keycaps). */
   readonly platform?: ShortcutPlatform;
   /** Optional clock override (for deterministic tests / snapshots). */
@@ -68,6 +75,8 @@ interface RailCellProps {
   /** Non-empty status description draws an 8px status dot beside glyph. */
   readonly dot?: string;
   readonly dotFailed?: boolean;
+  /** Optional custom status dot tone ('accent' | 'amber' | 'red'). */
+  readonly dotTone?: 'accent' | 'amber' | 'red';
   /** Accent-tinted cell (used for a waiting update). */
   readonly accent?: boolean;
   readonly onClick: () => void;
@@ -83,6 +92,7 @@ function RailCell({
   count = 0,
   dot,
   dotFailed = false,
+  dotTone,
   accent = false,
   onClick,
   testId,
@@ -125,6 +135,13 @@ function RailCell({
     : count > 0
       ? `${title}, ${count} waiting`
       : title;
+
+  const resolvedDotColor: RGBA =
+    dotTone === 'red' || dotFailed
+      ? ink.red
+      : dotTone === 'amber'
+        ? ink.amber
+        : ink.accent;
 
   return (
     <button
@@ -188,6 +205,7 @@ function RailCell({
         ) : dot ? (
           <span
             aria-hidden="true"
+            data-testid={testId ? `${testId}-status-dot` : undefined}
             style={{
               position: 'absolute',
               top: -3,
@@ -197,7 +215,7 @@ function RailCell({
               pointerEvents: 'none',
             }}
           >
-            <Dot color={dotFailed ? ink.red : ink.accent} size={8} />
+            <Dot color={resolvedDotColor} size={8} />
           </span>
         ) : subtleActive ? (
           <span
@@ -227,8 +245,8 @@ function RailCell({
           lineHeight: 1.1,
           whiteSpace: 'nowrap',
           maxWidth: NAV_RAIL.cellWidth,
-          paddingLeft: 1,
-          paddingRight: 1,
+          paddingLeft: 2,
+          paddingRight: 2,
           overflow: 'hidden',
           textOverflow: 'ellipsis',
         }}
@@ -323,6 +341,9 @@ export function NavRail({
   onInstallUpdate,
   todoBarVisible: controlledTodoBarVisible,
   onToggleTodoBar,
+  aiHealthState: propAiHealthState,
+  ftueNeedsAttention: propFtueNeedsAttention,
+  onOpenAccounts,
   platform = 'windows',
   now: controlledNow,
   className,
@@ -397,6 +418,41 @@ export function NavRail({
   const calendarKept = app.activePlace !== 'calendar' && Boolean(app.eventForm?.open);
   const calendarChanging = app.eventForm?.mode === 'edit';
   const waiting = app.needsYouCount;
+  const hasAccountErrors = Object.keys(app.accountErrors ?? {}).length > 0;
+
+  const activeAiAlert = app.aiHealthAlert ?? app.status?.aiHealthAlert ?? null;
+  const resolvedAiHealth: 'healthy' | 'warning' | 'error' =
+    propAiHealthState ??
+    (activeAiAlert
+      ? activeAiAlert.fellBackToOnDevice === false
+        ? 'error'
+        : 'warning'
+      : app.brokenAiCount > 0 || app.engineStatus?.state === 'failing'
+        ? 'error'
+        : app.engineStatus?.state === 'signedOut'
+          ? 'warning'
+          : 'healthy');
+
+  const resolvedFtueAttention =
+    propFtueNeedsAttention ??
+    (!app.isBootstrapping &&
+      app.status.mode === 'live' &&
+      (app.accounts.length === 0 || !app.ftueCompleted));
+
+  const settingsDot =
+    resolvedAiHealth === 'error'
+      ? 'AI provider needs attention'
+      : resolvedAiHealth === 'warning'
+        ? 'AI paused'
+        : resolvedFtueAttention
+          ? 'finish setup'
+          : undefined;
+  const settingsDotTone: 'red' | 'amber' | undefined =
+    resolvedAiHealth === 'error'
+      ? 'red'
+      : resolvedAiHealth === 'warning' || resolvedFtueAttention
+        ? 'amber'
+        : undefined;
 
   const shortcutHome = formatShortcut('Mod+0', platform);
   const shortcutMail = formatShortcut('Mod+1', platform);
@@ -511,17 +567,22 @@ export function NavRail({
         />
       )}
 
-      {/* Up to 6 active project tiles underneath Tasks */}
-      {app.preferences.showsTasks && app.preferences.railProjects && pinnedProjects.length > 0 && (
+      {/* Up to 6 active project tiles underneath Tasks (scrolls gracefully on short viewports per NavRail.swift:39-47) */}
+      {app.preferences.showsTasks && app.preferences.railProjects && pinnedProjects.length > 0 ? (
         <div
           role="group"
           aria-label="Active projects"
+          className="woozy-scroll-hidden"
           style={{
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             gap: SPACE.hair,
             paddingTop: SPACE.s,
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            width: '100%',
           }}
         >
           {pinnedProjects.map((project) => (
@@ -533,9 +594,9 @@ export function NavRail({
             />
           ))}
         </div>
+      ) : (
+        <div style={{ flex: 1, minHeight: SPACE.l }} />
       )}
-
-      <div style={{ flex: 1, minHeight: SPACE.l }} />
 
       {/* Bottom Utility Actions */}
       {updateVersion && (
@@ -572,10 +633,35 @@ export function NavRail({
       />
 
       <RailCell
+        testId="rail-utility-accounts"
+        title="Accounts"
+        help={
+          hasAccountErrors
+            ? 'Mail Accounts — sync issue'
+            : app.accounts.length > 0
+              ? `Mail Accounts (${app.accounts.length} connected)`
+              : 'Mail Accounts'
+        }
+        subtleActive={app.accountsModalOpen}
+        dot={hasAccountErrors ? 'sync issue' : undefined}
+        dotTone={hasAccountErrors ? 'red' : undefined}
+        icon={(color, active) => (
+          <AccountsGlyph ink={ink} size={ICON_SIZE.rail} weight={active ? 600 : 500} color={color} />
+        )}
+        onClick={() => (onOpenAccounts ? onOpenAccounts() : app.setAccountsModalOpen(true))}
+      />
+
+      <RailCell
         testId="rail-utility-settings"
         title="Settings"
-        help={`Settings, ${shortcutSettings}`}
+        help={
+          settingsDot
+            ? `Settings — ${settingsDot}, ${shortcutSettings}`
+            : `Settings, ${shortcutSettings}`
+        }
         subtleActive={app.settingsOpen}
+        dot={settingsDot}
+        dotTone={settingsDotTone}
         icon={(color, active) => (
           <SettingsGlyph ink={ink} size={ICON_SIZE.rail} weight={active ? 600 : 500} color={color} />
         )}

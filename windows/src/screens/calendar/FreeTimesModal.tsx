@@ -18,14 +18,16 @@ import { useInk } from '../../theme/ThemeProvider';
 import { HEIGHT, SPACE, STROKE } from '../../theme/types';
 import type { CalendarEvent, FreeSlot, FreeTimesRange } from '../../types/models';
 import {
-  computeFreeTimes,
   getLocalTimeZone,
-  isValidTimeZone,
   secondTimeZoneAbbreviation,
 } from '../../utils/calendarLayout';
-import { pad2, parseIsoDate } from '../../utils/dateParser';
+import { addLocalDays, pad2, parseIsoDate, startOfLocalDay } from '../../utils/dateParser';
 import {
+  computeFreeTimesAccurate,
   formatClock,
+  formatFreeTimesSlots,
+  getFreeTimesDaysAccurate,
+  isSecondTimeZoneActive,
   SHORT_MONTHS,
   SHORT_WEEKDAYS,
 } from './calendarHelpers';
@@ -34,23 +36,41 @@ export interface FreeTimesModalProps {
   readonly open: boolean;
   readonly now: Date;
   readonly visibleEvents: readonly CalendarEvent[];
+  readonly loadedRange?: { readonly from: string | null; readonly to: string | null };
+  readonly onEnsureRangeLoaded?: (fromIso: string, toIso: string) => Promise<boolean>;
   readonly onClose: () => void;
 }
 
 type DurationChoice = '30' | '60' | '90';
 
 const START_HOURS = [6, 7, 8, 9, 10, 11, 12] as const;
-const END_HOURS = [13, 14, 15, 16, 17, 18, 19, 20, 21, 22] as const;
+const END_TIMES: ReadonlyArray<{ readonly hour: number; readonly minute: number; readonly value: string }> = [
+  { hour: 13, minute: 0, value: '13:00' },
+  { hour: 14, minute: 0, value: '14:00' },
+  { hour: 15, minute: 0, value: '15:00' },
+  { hour: 16, minute: 0, value: '16:00' },
+  { hour: 17, minute: 0, value: '17:00' },
+  { hour: 17, minute: 30, value: '17:30' },
+  { hour: 18, minute: 0, value: '18:00' },
+  { hour: 19, minute: 0, value: '19:00' },
+  { hour: 20, minute: 0, value: '20:00' },
+  { hour: 21, minute: 0, value: '21:00' },
+  { hour: 22, minute: 0, value: '22:00' },
+];
 
 function slotKey(slot: FreeSlot): string {
   return `${slot.day}|${slot.start}|${slot.end}`;
 }
 
-function formatHourMenuLabel(hour: number, clock: 'twelveHour' | 'twentyFourHour'): string {
-  if (clock === 'twentyFourHour') return `${pad2(hour)}:00`;
+function formatHourMenuLabel(
+  hour: number,
+  minute: number,
+  clock: 'twelveHour' | 'twentyFourHour'
+): string {
+  if (clock === 'twentyFourHour') return `${pad2(hour)}:${pad2(minute)}`;
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
   const mer = hour < 12 ? 'AM' : 'PM';
-  return `${h12}:00 ${mer}`;
+  return `${h12}:${pad2(minute)} ${mer}`;
 }
 
 function formatSlotHumanRange(
@@ -79,9 +99,12 @@ export function FreeTimesModal({
   open,
   now,
   visibleEvents,
+  loadedRange,
+  onEnsureRangeLoaded,
   onClose,
 }: FreeTimesModalProps): React.ReactElement | null {
   const {
+    bridge,
     preferences,
     replyDraft,
     updateReplyDraft,
@@ -94,16 +117,27 @@ export function FreeTimesModal({
   } = useApp();
   const ink = useInk();
 
+  // macOS FreeTimes.swift defaults: 9:00–17:30, minimum 30m
   const [range, setRange] = useState<FreeTimesRange>('nextThreeWorkdays');
-  const [duration, setDuration] = useState<DurationChoice>('60');
+  const [duration, setDuration] = useState<DurationChoice>('30');
   const [workStartHour, setWorkStartHour] = useState<number>(9);
-  const [workEndHour, setWorkEndHour] = useState<number>(17);
+  const [workEndTime, setWorkEndTime] = useState<string>('17:30');
   const [includeWeekends, setIncludeWeekends] = useState<boolean>(false);
   const [addBuffer, setAddBuffer] = useState<boolean>(true);
   const [uncheckedKeys, setUncheckedKeys] = useState<Set<string>>(() => new Set());
   const [copied, setCopied] = useState(false);
+  const [loadingRange, setLoadingRange] = useState(false);
+  const [rangeLoadFailed, setRangeLoadFailed] = useState(false);
+  const [loadedDaysOverride, setLoadedDaysOverride] = useState<{ from: number; to: number } | null>(
+    null
+  );
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  const [workEndHour, workEndMinute] = useMemo(() => {
+    const [h, m] = workEndTime.split(':').map(Number);
+    return [Number.isFinite(h) ? h : 17, Number.isFinite(m) ? m : 30] as const;
+  }, [workEndTime]);
 
   // Capture/restore focus cleanly on open/close
   useEffect(() => {
@@ -142,18 +176,100 @@ export function FreeTimesModal({
   const localZone = useMemo(() => getLocalTimeZone(), []);
   const activeSecondZone = useMemo(() => {
     const tz = preferences.secondTimeZone;
-    if (!tz || tz === 'off' || !isValidTimeZone(tz) || tz === localZone) return null;
-    return tz;
+    return isSecondTimeZoneActive(tz, localZone) ? tz.trim() : null;
   }, [preferences.secondTimeZone, localZone]);
+
+  const targetDays = useMemo(
+    () =>
+      getFreeTimesDaysAccurate(range, now, {
+        weekStart: preferences.weekStart,
+        includeWeekends,
+      }),
+    [range, now, preferences.weekStart, includeWeekends]
+  );
+
+  // Honest-staleness check (C-6): verify targetDays fall inside the loaded calendar window
+  const rangeCoverage = useMemo(() => {
+    if (targetDays.length === 0) return { covered: true, fromIso: '', toIso: '' };
+    const firstDay = startOfLocalDay(targetDays[0]);
+    const lastDayEnd = addLocalDays(startOfLocalDay(targetDays[targetDays.length - 1]), 1);
+    const fromMs = firstDay.getTime();
+    const toMs = lastDayEnd.getTime();
+    const fromIso = firstDay.toISOString();
+    const toIso = lastDayEnd.toISOString();
+
+    if (
+      loadedDaysOverride &&
+      loadedDaysOverride.from <= fromMs &&
+      loadedDaysOverride.to >= toMs
+    ) {
+      return { covered: true, fromIso, toIso };
+    }
+
+    if (!loadedRange || !loadedRange.from || !loadedRange.to) {
+      return { covered: true, fromIso, toIso };
+    }
+    const loadedFromMs = Date.parse(loadedRange.from);
+    const loadedToMs = Date.parse(loadedRange.to);
+    if (!Number.isFinite(loadedFromMs) || !Number.isFinite(loadedToMs)) {
+      return { covered: true, fromIso, toIso };
+    }
+    return {
+      covered: loadedFromMs <= fromMs && loadedToMs >= toMs,
+      fromIso,
+      toIso,
+    };
+  }, [targetDays, loadedRange, loadedDaysOverride]);
+
+  const triggerRangeLoad = async (): Promise<void> => {
+    if (!rangeCoverage.fromIso || !rangeCoverage.toIso) return;
+    setLoadingRange(true);
+    setRangeLoadFailed(false);
+    try {
+      let ok = false;
+      if (onEnsureRangeLoaded) {
+        ok = await onEnsureRangeLoaded(rangeCoverage.fromIso, rangeCoverage.toIso);
+      } else {
+        const res = await bridge.calendar.refresh({
+          from: rangeCoverage.fromIso,
+          to: rangeCoverage.toIso,
+        });
+        ok = Boolean(res.refreshed || !res.error);
+      }
+      if (ok) {
+        setLoadedDaysOverride({
+          from: Date.parse(rangeCoverage.fromIso),
+          to: Date.parse(rangeCoverage.toIso),
+        });
+      } else {
+        setRangeLoadFailed(true);
+      }
+    } catch {
+      setRangeLoadFailed(true);
+    } finally {
+      setLoadingRange(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) {
+      setRangeLoadFailed(false);
+      return;
+    }
+    if (!rangeCoverage.covered && !loadingRange && !rangeLoadFailed) {
+      void triggerRangeLoad();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, rangeCoverage.covered, rangeCoverage.fromIso, rangeCoverage.toIso]);
 
   const computed = useMemo(
     () =>
-      computeFreeTimes([...visibleEvents], {
+      computeFreeTimesAccurate(visibleEvents, {
         range,
         now,
         workStartHour,
         workEndHour,
-        workEndMinute: 0,
+        workEndMinute,
         bufferMinutes: addBuffer ? 15 : 0,
         minimumMinutes: Number(duration),
         weekStart: preferences.weekStart,
@@ -168,6 +284,7 @@ export function FreeTimesModal({
       now,
       workStartHour,
       workEndHour,
+      workEndMinute,
       addBuffer,
       duration,
       preferences.weekStart,
@@ -182,7 +299,7 @@ export function FreeTimesModal({
   useEffect(() => {
     setUncheckedKeys(new Set());
     setCopied(false);
-  }, [range, duration, workStartHour, workEndHour, includeWeekends, addBuffer, open]);
+  }, [range, duration, workStartHour, workEndTime, includeWeekends, addBuffer, open]);
 
   // Group slots by day
   const dayGroups = useMemo(() => {
@@ -200,32 +317,22 @@ export function FreeTimesModal({
     return Array.from(map.entries()).map(([iso, val]) => ({ iso, ...val }));
   }, [computed.slots]);
 
-  const selectedCount = useMemo(
-    () => computed.slots.filter((s) => !uncheckedKeys.has(slotKey(s))).length,
+  const selectedSlots = useMemo(
+    () => computed.slots.filter((s) => !uncheckedKeys.has(slotKey(s))),
     [computed.slots, uncheckedKeys]
   );
+  const selectedCount = selectedSlots.length;
 
-  // Build crisp human-readable availability string matching "Thu 12 Dec: 10:00 AM – 12:30 PM, 2:00 PM – 4:00 PM"
+  // Build macOS FreeTimes.swift formatted text with "I'm free (LOCAL / SECOND):" header and cross-midnight second-zone day label
   const formattedText = useMemo(() => {
-    const lines: string[] = [];
-    for (const group of dayGroups) {
-      const picked = group.slots.filter((s) => !uncheckedKeys.has(slotKey(s)));
-      if (picked.length === 0) continue;
-      const parts = picked.map((s) => {
-        const start = new Date(s.start);
-        const end = new Date(s.end);
-        const localStr = formatSlotHumanRange(start, end, preferences.clock);
-        if (activeSecondZone) {
-          const otherStr = formatSlotHumanRange(start, end, preferences.clock, activeSecondZone);
-          const otherAbbr = secondTimeZoneAbbreviation(activeSecondZone, start);
-          return `${localStr} (${otherStr} ${otherAbbr})`;
-        }
-        return localStr;
-      });
-      lines.push(`${group.dayLabel}: ${parts.join(', ')}`);
-    }
-    return lines.join('\n');
-  }, [dayGroups, uncheckedKeys, preferences.clock, activeSecondZone]);
+    if (!rangeCoverage.covered || selectedSlots.length === 0) return '';
+    return formatFreeTimesSlots(selectedSlots, {
+      now,
+      localTimeZone: localZone,
+      secondTimeZone: activeSecondZone,
+      clock: preferences.clock,
+    });
+  }, [rangeCoverage.covered, selectedSlots, now, localZone, activeSecondZone, preferences.clock]);
 
   if (!open) return null;
 
@@ -287,14 +394,18 @@ export function FreeTimesModal({
     onClose();
   };
 
-  const startHourOptions: MenuOption[] = START_HOURS.filter((h) => h < workEndHour).map((h) => ({
+  const startHourOptions: MenuOption[] = START_HOURS.filter(
+    (h) => h * 60 < workEndHour * 60 + workEndMinute
+  ).map((h) => ({
     value: String(h),
-    label: formatHourMenuLabel(h, preferences.clock),
+    label: formatHourMenuLabel(h, 0, preferences.clock),
   }));
 
-  const endHourOptions: MenuOption[] = END_HOURS.filter((h) => h > workStartHour).map((h) => ({
-    value: String(h),
-    label: formatHourMenuLabel(h, preferences.clock),
+  const endHourOptions: MenuOption[] = END_TIMES.filter(
+    (t) => t.hour * 60 + t.minute > workStartHour * 60
+  ).map((t) => ({
+    value: t.value,
+    label: formatHourMenuLabel(t.hour, t.minute, preferences.clock),
   }));
 
   const titleTypo = resolveRoleTypography(ink, 'title', 700, 'display');
@@ -444,9 +555,9 @@ export function FreeTimesModal({
               <span style={{ color: rgbaToCss(ink.secondary) }}>–</span>
               <MenuWord
                 label="Work day ends"
-                value={String(workEndHour)}
+                value={workEndTime}
                 options={endHourOptions}
-                onChange={(v) => setWorkEndHour(Number(v))}
+                onChange={setWorkEndTime}
               />
             </div>
           </div>
@@ -486,7 +597,23 @@ export function FreeTimesModal({
             gap: SPACE.m,
           }}
         >
-          {dayGroups.length === 0 ? (
+          {!rangeCoverage.covered ? (
+            <EmptyState
+              title={
+                loadingRange
+                  ? 'Checking your calendar…'
+                  : 'Calendar not loaded for these dates.'
+              }
+              detail={
+                loadingRange
+                  ? 'Fetching events for this range before suggesting open times.'
+                  : 'Load this range first so you do not offer times you are already busy.'
+              }
+              busy={loadingRange}
+              actionTitle={loadingRange ? undefined : 'Load dates'}
+              onAction={loadingRange ? undefined : () => void triggerRangeLoad()}
+            />
+          ) : dayGroups.length === 0 ? (
             <EmptyState
               title="No open slots match these hours."
               detail="Try widening your working hours, lowering the minimum duration, or switching ranges."

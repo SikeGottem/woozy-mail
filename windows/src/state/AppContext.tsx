@@ -20,9 +20,26 @@ import {
   RPC_ERROR_CODE,
   type AccountsListResponse,
   type ActiveReadingPane,
+  type AIConnection,
+  type AIConnectionPreset,
+  type AIConnectionSaveParams,
+  type AIConnectionSaveResult,
+  type AIConnectionTestParams,
+  type AIConnectionTestResult,
+  type AIHealthAlert,
+  type AIHealthGetResult,
+  type AIRoutingPayload,
+  type AIRoutingSetParams,
+  type AISubscriptionInfo,
+  type AISubscriptionLoginResult,
+  type AISubscriptionPreset,
+  type AISubscriptionProvider,
+  type AISubscriptionsDetectResult,
   type AppearanceSettings,
   type AppPlace,
+  type AppSettingsTab,
   type BridgeStatusInfo,
+  type Brief,
   type CalendarAccount,
   type CalendarEvent,
   type CalendarItem,
@@ -38,6 +55,18 @@ import {
   type FollowUp,
   type FreeTimesRange,
   type FreeTimesResult,
+  type FTUEState,
+  type FTUEUpdateParams,
+  type GeminiOAuthProgressEvent,
+  type GeminiOAuthStartResult,
+  type GeminiOAuthStatusResult,
+  type GeminiSignOutResult,
+  type GmailImportOAuthClientResult,
+  type GmailListNativeResult,
+  type GmailOAuthProgressEvent,
+  type GmailOAuthStartResult,
+  type GmailOAuthStatusResult,
+  type GmailSignOutResult,
   type HomeSnapshot,
   type ImapEndpoint,
   type ImapTestResult,
@@ -46,6 +75,8 @@ import {
   type ListedAccount,
   type MailAccount,
   type MailAddress,
+  type MailBriefSingleResult,
+  type MailDraftParams,
   type MailFilter,
   type OutlookDevicePollResult,
   type OutlookDeviceStartResult,
@@ -76,7 +107,14 @@ import {
   type ToastTone,
   type TodoTask,
   type UiPersistenceSettings,
+  type UpdateCheckResult,
+  type UpdaterCheckOptions,
   type VoiceProfile,
+  type WriterOverride,
+  type WritingRewriteParams,
+  type WritingRewriteResult,
+  type WritingTonePreset,
+  type WritingToneStarter,
 } from '../types/models';
 import { stepCalendarAnchor } from '../utils/calendarLayout';
 import { formatIsoDate, mentionsAttachment, parseIsoDate } from '../utils/dateParser';
@@ -134,6 +172,40 @@ export interface PushToastOptions {
   onAction?: () => void;
   onExtra?: () => void;
 }
+
+export interface AIConfigSnapshot {
+  readonly connections: AIConnection[];
+  readonly routing: AIRoutingPayload | null;
+  readonly presets: AIConnectionPreset[];
+  readonly subscriptionPresets: AISubscriptionPreset[];
+  readonly subscriptions: AISubscriptionInfo[];
+  readonly onDeviceAvailable: boolean;
+  readonly geminiOAuth: {
+    readonly signedIn: boolean;
+    readonly email: string | null;
+    readonly clientConfigured: boolean;
+  };
+  readonly health: AIHealthGetResult | null;
+  readonly activeAlert: AIHealthAlert | null;
+  readonly brokenCount: number;
+}
+
+const DEFAULT_GEMINI_OAUTH = {
+  signedIn: false,
+  email: null as string | null,
+  clientConfigured: false,
+};
+
+const DEFAULT_UPDATE_STATE: UpdateCheckResult = {
+  status: 'idle',
+  currentVersion: '0.14.3',
+  channel: 'stable',
+  available: false,
+  latestVersion: null,
+  release: null,
+  checkedAt: null,
+  autoCheckEnabled: true,
+};
 
 const DEFAULT_SYNC_STATUS: SyncStatus = {
   mode: 'demo',
@@ -313,6 +385,54 @@ function parseAddressList(raw: string): string[] {
     .filter((s) => s.includes('@'));
 }
 
+function getFreshBriefLocal(row: InboxRow): Brief | null {
+  const brief = row.brief;
+  if (!brief) return null;
+  const msgs = row.thread.messages;
+  let lastIncomingId: string | null = null;
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (!msgs[i].isFromMe) {
+      lastIncomingId = msgs[i].id;
+      break;
+    }
+  }
+  if (lastIncomingId && brief.messageId && brief.messageId !== lastIncomingId) {
+    return null;
+  }
+  return brief;
+}
+
+function isRowPromoAutoFoldedLocal(row: InboxRow, promoAutoFold: boolean): boolean {
+  if (!promoAutoFold) return false;
+  if (row.thread.isStarred || row.senderRule === 'show') return false;
+  if (row.promoAutoFolded) return true;
+  const brief = getFreshBriefLocal(row);
+  if (!brief) return false;
+  if (brief.label === 'promo' && brief.importance === 'low') return true;
+  if (typeof brief.noiseConfidence === 'number' && brief.noiseConfidence >= 0.8) return true;
+  if (brief.kind === 'fyi' && brief.label === 'promo' && brief.noiseConfidence == null) return true;
+  return false;
+}
+
+function isRowNeedsYouLocal(row: InboxRow, promoAutoFold: boolean): boolean {
+  if (row.thread.isBulk && !row.thread.isStarred) return false;
+  if (isRowPromoAutoFoldedLocal(row, promoAutoFold)) return false;
+  if (row.thread.isReplied || row.isHandled) return false;
+  return getFreshBriefLocal(row)?.kind === 'needsYou';
+}
+
+function isMethodNotFoundRpcError(err: unknown): boolean {
+  if (err instanceof BridgeRpcError && err.code === RPC_ERROR_CODE.METHOD_NOT_FOUND) return true;
+  if (err && typeof err === 'object') {
+    const rec = err as { code?: unknown; message?: unknown };
+    if (rec.code === RPC_ERROR_CODE.METHOD_NOT_FOUND) return true;
+    if (typeof rec.message === 'string' && /method not found|unknown rpc/i.test(rec.message)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // MARK: - Context Value Shape
 
 export interface AppContextValue {
@@ -417,8 +537,17 @@ export interface AppContextValue {
     opts?: { replyAll?: boolean; direction?: string; body?: string; files?: ComposeFile[] }
   ) => void;
   updateReplyDraft: (patch: Partial<ActiveReplyDraft>) => void;
-  generateReplyDraft: (threadKey: string, direction: string, facts?: string[]) => Promise<void>;
-  adjustReplyDraft: (instruction: string) => Promise<void>;
+  generateReplyDraft: (
+    threadKey: string,
+    direction: string,
+    facts?: string[],
+    opts?: Omit<MailDraftParams, 'threadKey' | 'direction' | 'facts'>
+  ) => Promise<void>;
+  adjustReplyDraft: (
+    instruction: string,
+    opts?: { tone?: string; writerOverride?: WriterOverride }
+  ) => Promise<void>;
+  rewriteDraft: (params: WritingRewriteParams) => Promise<WritingRewriteResult | null>;
   closeReplyPane: (discard?: boolean) => Promise<void>;
   sendReply: (opts?: {
     skipAttachmentCheck?: boolean;
@@ -431,6 +560,18 @@ export interface AppContextValue {
       answering?: string | null;
     };
   }) => Promise<void>;
+
+  // Smart Auto-Sort, Writing Tones, AI Writer Override & Sent-Mail Voice Matching (v0.14.3)
+  rebriefThread: (threadKey: string, force?: boolean) => Promise<MailBriefSingleResult | null>;
+  rebriefInbox: () => Promise<number>;
+  writingTones: WritingToneStarter[];
+  activeWritingTone: WritingTonePreset;
+  setWritingTonePreset: (preset: WritingTonePreset) => Promise<void>;
+  activeWriterOverride: WriterOverride | null;
+  setActiveWriterOverride: (override: WriterOverride | null) => void;
+  sentMailVoiceMatching: boolean;
+  voiceSampleCount: number;
+  voiceSamples: string[];
 
   composeOpen: boolean;
   composeDraft: ComposeNewEmailDraft;
@@ -620,10 +761,93 @@ export interface AppContextValue {
   removeSnippet: (id: string) => void;
 
   settingsOpen: boolean;
-  settingsTab: SettingsTab;
-  openSettings: (tab?: SettingsTab) => void;
+  settingsTab: AppSettingsTab;
+  openSettings: (tab?: AppSettingsTab) => void;
   closeSettings: () => void;
-  setSettingsTab: (tab: SettingsTab) => void;
+  setSettingsTab: (tab: AppSettingsTab) => void;
+
+  // FTUE Onboarding Studio (v0.14.3)
+  ftueState: FTUEState | null;
+  ftueCompleted: boolean;
+  ftueOpen: boolean;
+  ftueReplay: boolean;
+  openFtue: (replay?: boolean) => void;
+  closeFtue: () => void;
+  updateFtueState: (params: FTUEUpdateParams) => Promise<FTUEState | null>;
+  completeFtue: () => Promise<FTUEState | null>;
+  resetFtue: () => Promise<FTUEState | null>;
+
+  // Multi-Provider AI Connections, Two-Role Routing, Subscriptions & AI Health (v0.14.3)
+  aiConfig: AIConfigSnapshot;
+  aiConnections: AIConnection[];
+  aiRouting: AIRoutingPayload | null;
+  aiPresets: AIConnectionPreset[];
+  aiSubscriptionPresets: AISubscriptionPreset[];
+  aiSubscriptions: AISubscriptionInfo[];
+  aiOnDeviceAvailable: boolean;
+  aiGeminiOAuth: {
+    signedIn: boolean;
+    email: string | null;
+    clientConfigured: boolean;
+  };
+  aiHealth: AIHealthGetResult | null;
+  aiHealthAlert: AIHealthAlert | null;
+  brokenAiCount: number;
+  geminiOAuthProgress: GeminiOAuthProgressEvent | null;
+  refreshAiState: () => Promise<void>;
+  refreshAiHealth: () => Promise<AIHealthGetResult | null>;
+  dismissAiHealthAlert: (id?: string) => Promise<void>;
+  saveAiConnection: (params: AIConnectionSaveParams) => Promise<AIConnectionSaveResult | null>;
+  deleteAiConnection: (id: string, clearApiKey?: boolean) => Promise<void>;
+  testAiConnection: (params: AIConnectionTestParams) => Promise<AIConnectionTestResult | null>;
+  setAiRouting: (params: AIRoutingSetParams) => Promise<AIRoutingPayload | null>;
+  detectAiSubscriptions: () => Promise<AISubscriptionsDetectResult | null>;
+  loginAiSubscription: (params: {
+    provider: AISubscriptionProvider;
+    selectAsWriter?: boolean;
+    loginHint?: string;
+    enableConnection?: boolean;
+  }) => Promise<AISubscriptionLoginResult>;
+  startGeminiOAuth: (params?: {
+    loginHint?: string;
+    enableConnection?: boolean;
+  }) => Promise<GeminiOAuthStartResult>;
+  pollGeminiOAuth: (params?: {
+    sessionId?: string;
+    cancel?: boolean;
+  }) => Promise<GeminiOAuthStatusResult>;
+  signOutGeminiOAuth: () => Promise<GeminiSignOutResult>;
+
+  // Native Google OAuth for Gmail + Calendar (v0.14.3)
+  gmailOAuthProgress: GmailOAuthProgressEvent | null;
+  nativeGmailAccounts: GmailListNativeResult | null;
+  startGmailOAuth: (params?: {
+    loginHint?: string;
+    label?: string;
+    colorIndex?: number;
+  }) => Promise<GmailOAuthStartResult>;
+  pollGmailOAuth: (params?: {
+    sessionId?: string;
+    cancel?: boolean;
+  }) => Promise<GmailOAuthStatusResult>;
+  signOutGmail: (params: { email?: string; accountId?: string }) => Promise<GmailSignOutResult>;
+  listNativeGmail: () => Promise<GmailListNativeResult>;
+  importGmailOAuthClient: (params: {
+    path?: string;
+    json?: string;
+  }) => Promise<GmailImportOAuthClientResult>;
+
+  // Windows Updater & Desktop Window State (v0.14.3)
+  updateState: UpdateCheckResult;
+  isCheckingUpdates: boolean;
+  currentAppVersion: string;
+  latestAppVersion: string | null;
+  updateAvailableVersion: string | null;
+  updateDownloadUrl: string | null;
+  checkForUpdates: (options?: UpdaterCheckOptions) => Promise<UpdateCheckResult>;
+  openUpdateDownload: (url?: string) => Promise<{ ok: boolean; error?: string }>;
+  setAutoUpdateCheck: (enabled: boolean) => Promise<void>;
+  isWindowMaximized: boolean;
 
   commandBarOpen: boolean;
   setCommandBarOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -828,12 +1052,45 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     return Array.isArray(stored) ? stored : DEFAULT_SNIPPETS;
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [settingsTab, setSettingsTab] = useState<AppSettingsTab>('general');
   const [commandBarOpen, setCommandBarOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [accountsModalOpen, setAccountsModalOpen] = useState(false);
   const [linkWarning, setLinkWarning] = useState<LinkWarning | null>(null);
   const [paneWidths, setPaneWidths] = useState<StoredPaneWidths>(() => loadPaneWidths());
+
+  // v0.14.3 FTUE Onboarding Studio, AI Connections/Routing/Health, Native Google OAuth, Writing Tones/Voice & Windows Updater
+  const [ftueState, setFtueState] = useState<FTUEState | null>(null);
+  const [ftueOpen, setFtueOpen] = useState(false);
+  const [ftueReplay, setFtueReplay] = useState(false);
+  const [isDemoPlatformFlag, setIsDemoPlatformFlag] = useState(false);
+  const [platformAppVersion, setPlatformAppVersion] = useState<string | null>(null);
+  const ftueAutoCheckedRef = useRef(false);
+
+  const [aiConnections, setAiConnections] = useState<AIConnection[]>([]);
+  const [aiRouting, setAiRoutingState] = useState<AIRoutingPayload | null>(null);
+  const [aiPresets, setAiPresets] = useState<AIConnectionPreset[]>([]);
+  const [aiSubscriptionPresets, setAiSubscriptionPresets] = useState<AISubscriptionPreset[]>([]);
+  const [aiSubscriptions, setAiSubscriptions] = useState<AISubscriptionInfo[]>([]);
+  const [aiOnDeviceAvailable, setAiOnDeviceAvailable] = useState(true);
+  const [aiGeminiOAuth, setAiGeminiOAuth] = useState(DEFAULT_GEMINI_OAUTH);
+  const [aiHealth, setAiHealth] = useState<AIHealthGetResult | null>(null);
+  const [geminiOAuthProgress, setGeminiOAuthProgress] =
+    useState<GeminiOAuthProgressEvent | null>(null);
+
+  const [gmailOAuthProgress, setGmailOAuthProgress] =
+    useState<GmailOAuthProgressEvent | null>(null);
+  const [nativeGmailAccounts, setNativeGmailAccounts] =
+    useState<GmailListNativeResult | null>(null);
+
+  const [writingTones, setWritingTones] = useState<WritingToneStarter[]>([]);
+  const [activeWriterOverride, setActiveWriterOverride] = useState<WriterOverride | null>(null);
+  const [voiceSamples, setVoiceSamples] = useState<string[]>([]);
+
+  const [updateState, setUpdateState] = useState<UpdateCheckResult>(DEFAULT_UPDATE_STATE);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const notifiedUpdateVersionRef = useRef<string | null>(null);
 
   // Toasts (AppModel.swift:102-127 — max 2 visible, Ctrl+Z triggers newest undoable toast)
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -950,6 +1207,10 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   stickyNoteRef.current = stickyNote;
   const preferencesRef = useRef<Preferences>(preferences);
   preferencesRef.current = preferences;
+  const accountsRef = useRef<MailAccount[]>(accounts);
+  accountsRef.current = accounts;
+  const activeWriterOverrideRef = useRef<WriterOverride | null>(activeWriterOverride);
+  activeWriterOverrideRef.current = activeWriterOverride;
   const activePlaceRef = useRef<AppPlace>(activePlace);
   activePlaceRef.current = activePlace;
   const remoteImagesLoadedRef = useRef<Record<string, boolean>>(remoteImagesLoadedByThread);
@@ -1157,6 +1418,17 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           settingsRes,
           profileRes,
           accountsRes,
+          aiListRes,
+          aiPresetsRes,
+          aiHealthRes,
+          aiSubsRes,
+          ftueRes,
+          tonesRes,
+          nativeGmailRes,
+          bridgeSnippetsRes,
+          bridgeCalSetsRes,
+          updaterStateRes,
+          platInfoRes,
         ] = await Promise.all([
           client.system.status(),
           client.mail.snapshot({ includeArchived: true, includeContacts: true }),
@@ -1169,6 +1441,22 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           client.settings.get(),
           client.profile.get(),
           client.accounts.list(),
+          client.ai.connections.list().catch(() => null),
+          client.ai.connections.presets().catch(() => null),
+          client.ai.health.get().catch(() => null),
+          client.ai.subscriptions.detect().catch(() => null),
+          client.ftue.get().catch(() => null),
+          client.writing.tones().catch(() => null),
+          client.accounts.gmail.listNative().catch(() => null),
+          client.writing.snippets.list().catch(() => null),
+          client.calendar.sets.list().catch(() => null),
+          client.updates.getState().catch(() => null),
+          typeof window !== 'undefined' &&
+          window.woozy?.platform &&
+          typeof window.woozy.platform !== 'string' &&
+          typeof window.woozy.platform.getPlatformInfo === 'function'
+            ? window.woozy.platform.getPlatformInfo().catch(() => null)
+            : Promise.resolve(null),
         ]);
 
         if (!active || runId !== bootstrapRunId) return;
@@ -1187,7 +1475,18 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         setCalendars(calSnap.calendars);
         setCalendarEvents(calSnap.events);
         setHiddenCalendarIds(calSnap.hiddenCalendarIds);
-        if (!hasCustomCalendarSetsRef.current && calSnap.calendars.length > 0) {
+        if (
+          !hasCustomCalendarSetsRef.current &&
+          helloRes.mode === 'live' &&
+          bridgeCalSetsRes &&
+          Array.isArray(bridgeCalSetsRes.sets) &&
+          bridgeCalSetsRes.sets.length > 0 &&
+          bridgeCalSetsRes.sets.some((cs) =>
+            cs.shownIds.some((id) => calSnap.calendars.some((c) => c.id === id))
+          )
+        ) {
+          setCalendarSets(bridgeCalSetsRes.sets);
+        } else if (!hasCustomCalendarSetsRef.current && calSnap.calendars.length > 0) {
           setCalendarSets(deriveDefaultCalendarSets(calSnap.calendars));
         }
 
@@ -1201,7 +1500,65 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
         setVoiceProfile(profileRes.profile);
         setProfileConfigured(profileRes.isConfigured);
+        if (Array.isArray(profileRes.voiceSamples)) {
+          setVoiceSamples(profileRes.voiceSamples);
+        }
         setAccountsMeta(accountsRes);
+
+        if (aiListRes) {
+          setAiConnections(aiListRes.connections);
+          setAiRoutingState(aiListRes.routing);
+          setAiGeminiOAuth(aiListRes.geminiOAuth);
+        }
+        if (aiPresetsRes) {
+          setAiPresets(aiPresetsRes.presets);
+          setAiSubscriptionPresets(aiPresetsRes.subscriptions);
+        }
+        if (aiHealthRes) {
+          setAiHealth(aiHealthRes);
+        }
+        if (aiSubsRes) {
+          setAiSubscriptions(aiSubsRes.subscriptions);
+          setAiOnDeviceAvailable(aiSubsRes.onDevice.available);
+        }
+        const resolvedFtue = ftueRes ?? settingsRes.ftue ?? null;
+        if (resolvedFtue) {
+          setFtueState(resolvedFtue);
+        }
+        if (tonesRes && Array.isArray(tonesRes.tones)) {
+          setWritingTones(tonesRes.tones);
+        }
+        if (nativeGmailRes) {
+          setNativeGmailAccounts(nativeGmailRes);
+        }
+        if (
+          bridgeSnippetsRes &&
+          Array.isArray(bridgeSnippetsRes.snippets) &&
+          bridgeSnippetsRes.snippets.length > 0 &&
+          !readSession(APP_STORAGE_KEYS.replySnippets)
+        ) {
+          if (helloRes.mode === 'live') {
+            setSnippets(bridgeSnippetsRes.snippets);
+          } else {
+            const seen = new Set(DEFAULT_SNIPPETS.map((s) => s.shortcut || s.name.toLowerCase()));
+            const merged = [
+              ...DEFAULT_SNIPPETS,
+              ...bridgeSnippetsRes.snippets.filter(
+                (s) => !seen.has(s.shortcut || s.name.toLowerCase())
+              ),
+            ];
+            setSnippets(merged);
+          }
+        }
+        if (updaterStateRes) {
+          setUpdateState(updaterStateRes);
+        }
+        if (platInfoRes) {
+          setIsDemoPlatformFlag(Boolean(platInfoRes.isDemoFlag));
+          if (platInfoRes.appVersion) {
+            setPlatformAppVersion(platInfoRes.appVersion);
+          }
+        }
       } catch (err) {
         if (!active || runId !== bootstrapRunId) return;
         setLastError(err instanceof Error ? err.message : String(err));
@@ -1362,12 +1719,114 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       setPreferences(ev.bundle.preferences);
       setAppearance(ev.bundle.appearance);
       setUiSettings(ev.bundle.ui);
+      if (ev.bundle.ftue) {
+        setFtueState(ev.bundle.ftue);
+      }
     });
 
     const unsubStatus = client.on('status.changed', (ev) => {
       setStatus(ev.status);
       setEngineStatus(ev.status.engine);
+      if (ev.status.aiHealthAlert !== undefined) {
+        setAiHealth((prev) => ({
+          states: prev?.states ?? {},
+          activeAlert: ev.status.aiHealthAlert ?? null,
+          brokenCount:
+            typeof ev.status.brokenAiCount === 'number'
+              ? ev.status.brokenAiCount
+              : ev.status.aiHealthAlert
+                ? Math.max(1, prev?.brokenCount ?? 0)
+                : 0,
+          engine: ev.status.engine,
+        }));
+      }
     });
+
+    const unsubAiConfig = isTodoBarScope
+      ? () => {}
+      : client.on('ai.configChanged', (ev) => {
+          if (!active) return;
+          setAiRoutingState(ev.routing);
+          void Promise.all([
+            client.ai.connections.list().catch(() => null),
+            client.ai.health.get().catch(() => null),
+            client.ai.subscriptions.detect().catch(() => null),
+          ]).then(([listRes, healthRes, subsRes]) => {
+            if (!active) return;
+            if (listRes) {
+              setAiConnections(listRes.connections);
+              setAiRoutingState(listRes.routing);
+              setAiGeminiOAuth(listRes.geminiOAuth);
+            }
+            if (healthRes) setAiHealth(healthRes);
+            if (subsRes) {
+              setAiSubscriptions(subsRes.subscriptions);
+              setAiOnDeviceAvailable(subsRes.onDevice.available);
+            }
+          });
+        });
+
+    const unsubAiHealth = isTodoBarScope
+      ? () => {}
+      : client.on('ai.healthChanged', (ev) => {
+          if (!active || !ev.health) return;
+          setAiHealth(ev.health);
+          if (ev.health.engine) {
+            setEngineStatus(ev.health.engine);
+          }
+        });
+
+    const unsubGeminiProgress = isTodoBarScope
+      ? () => {}
+      : client.on('ai.geminiOAuthProgress', (ev) => {
+          if (!active) return;
+          setGeminiOAuthProgress(ev);
+          if (ev.stage === 'completed') {
+            void Promise.all([
+              client.ai.connections.list().catch(() => null),
+              client.ai.subscriptions.detect().catch(() => null),
+              client.ai.health.get().catch(() => null),
+            ]).then(([listRes, subsRes, healthRes]) => {
+              if (!active) return;
+              if (listRes) {
+                setAiConnections(listRes.connections);
+                setAiRoutingState(listRes.routing);
+                setAiGeminiOAuth(listRes.geminiOAuth);
+              }
+              if (subsRes) {
+                setAiSubscriptions(subsRes.subscriptions);
+                setAiOnDeviceAvailable(subsRes.onDevice.available);
+              }
+              if (healthRes) setAiHealth(healthRes);
+            });
+          }
+        });
+
+    const unsubGmailProgress = isTodoBarScope
+      ? () => {}
+      : client.on('accounts.gmailOAuthProgress', (ev) => {
+          if (!active) return;
+          setGmailOAuthProgress(ev);
+          if (ev.stage === 'completed') {
+            void Promise.all([
+              client.accounts.list().catch(() => null),
+              client.accounts.gmail.listNative().catch(() => null),
+            ]).then(([accRes, nativeRes]) => {
+              if (!active) return;
+              if (accRes) {
+                setAccountsMeta(accRes);
+                setAccounts(accRes.accounts.filter((a) => !a.hidden).map((a) => a.account));
+              }
+              if (nativeRes) setNativeGmailAccounts(nativeRes);
+            });
+          }
+        });
+
+    const unsubUpdater = isTodoBarScope
+      ? () => {}
+      : client.updates.onStatusChange((next) => {
+          if (active) setUpdateState(next);
+        });
 
     // Cross-window sticky sync channel so daily journal edits sync immediately between Main Window and To-Do Bar even before Swift emits tasks.stickyUpdated (UX-014).
     let stickyChannel: BroadcastChannel | null = null;
@@ -1429,6 +1888,11 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       unsubSticky();
       unsubSettings();
       unsubStatus();
+      unsubAiConfig();
+      unsubAiHealth();
+      unsubGeminiProgress();
+      unsubGmailProgress();
+      unsubUpdater();
       if (stickyChannel) {
         try {
           stickyChannel.close();
@@ -1443,24 +1907,146 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     };
   }, [client, isTodoBarScope, applyMailSnapshot, applyProjectsSnapshot]);
 
-  // Honor preferences.refreshSeconds for read-only background mail polling in Main Window (UX-006 #5).
+  // Auto-open FTUE onboarding studio on first run when no accounts are configured and NOT in --demo mode (v0.14.3).
+  const ftueCompleted = ftueState?.completed ?? preferences.ftueCompleted ?? false;
+  useEffect(() => {
+    if (ftueAutoCheckedRef.current || isBootstrapping || isTodoBarScope) return;
+    ftueAutoCheckedRef.current = true;
+    const isDemoRun =
+      bridgeMode === 'demo' ||
+      hello?.mode === 'demo' ||
+      status.mode === 'demo' ||
+      isDemoPlatformFlag;
+    if (isDemoRun) return;
+    if (!ftueCompleted && accounts.length === 0) {
+      setFtueReplay(false);
+      setFtueOpen(true);
+    }
+  }, [
+    isBootstrapping,
+    isTodoBarScope,
+    bridgeMode,
+    hello?.mode,
+    status.mode,
+    isDemoPlatformFlag,
+    ftueCompleted,
+    accounts.length,
+  ]);
+
+  // Listen for Electron window maximize/restore transitions (`woozy:window:maximized-changed`).
+  useEffect(() => {
+    if (isTodoBarScope || typeof window === 'undefined') return;
+    const controls = window.woozy?.windowControls;
+    if (!controls) return;
+    let alive = true;
+    if (typeof controls.isMaximized === 'function') {
+      void controls
+        .isMaximized()
+        .then((val) => {
+          if (alive) setIsWindowMaximized(Boolean(val));
+        })
+        .catch(() => {});
+    }
+    const unsub = controls.onMaximizedChange?.((val) => {
+      setIsWindowMaximized(Boolean(val));
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [isTodoBarScope]);
+
+  // Listen for legacy custom FTUE open events dispatched from nested triggers.
+  useEffect(() => {
+    if (isTodoBarScope || typeof window === 'undefined') return;
+    const onOpenFtueEvent = (event: Event): void => {
+      const detail = (event as CustomEvent<{ replay?: boolean } | null>).detail;
+      setSettingsOpen(false);
+      setFtueReplay(detail?.replay ?? true);
+      setFtueOpen(true);
+    };
+    window.addEventListener('woozy:open-ftue', onOpenFtueEvent);
+    return () => window.removeEventListener('woozy:open-ftue', onOpenFtueEvent);
+  }, [isTodoBarScope]);
+
+  // Honor preferences.refreshSeconds for read-only background mail polling & AI health refresh in Main Window (UX-006 #5).
   useEffect(() => {
     if (isTodoBarScope || isBootstrapping || isVitestEnv()) return;
     const secs = Math.max(30, Number(preferences.refreshSeconds) || 30);
     const id = setInterval(() => {
       void client.mail.refresh().catch(() => {});
+      void client.ai.health
+        .get()
+        .then((healthRes) => setAiHealth(healthRes))
+        .catch(() => {});
     }, secs * 1000);
     return () => clearInterval(id);
   }, [client, isTodoBarScope, isBootstrapping, preferences.refreshSeconds]);
 
   // MARK: - Derived Selectors
 
+  const promoAutoFoldEnabled = preferences.promoAutoFold ?? true;
+  const smartAutoSortEnabled = preferences.smartAutoSort ?? true;
+  const activeWritingTone: WritingTonePreset = preferences.writingTonePreset ?? 'warm-concise';
+  const sentMailVoiceMatching = preferences.sentMailVoiceMatching ?? true;
+  const voiceSampleCount = preferences.voiceSampleCount ?? 3;
+
+  const aiHealthAlert = useMemo<AIHealthAlert | null>(
+    () => aiHealth?.activeAlert ?? status.aiHealthAlert ?? null,
+    [aiHealth, status.aiHealthAlert]
+  );
+
+  const brokenAiCount = useMemo<number>(() => {
+    if (aiHealth) return aiHealth.brokenCount;
+    if (typeof status.brokenAiCount === 'number') return status.brokenAiCount;
+    return aiHealthAlert ? 1 : 0;
+  }, [aiHealth, status.brokenAiCount, aiHealthAlert]);
+
+  const aiConfig = useMemo<AIConfigSnapshot>(
+    () => ({
+      connections: aiConnections,
+      routing: aiRouting,
+      presets: aiPresets,
+      subscriptionPresets: aiSubscriptionPresets,
+      subscriptions: aiSubscriptions,
+      onDeviceAvailable: aiOnDeviceAvailable,
+      geminiOAuth: aiGeminiOAuth,
+      health: aiHealth,
+      activeAlert: aiHealthAlert,
+      brokenCount: brokenAiCount,
+    }),
+    [
+      aiConnections,
+      aiRouting,
+      aiPresets,
+      aiSubscriptionPresets,
+      aiSubscriptions,
+      aiOnDeviceAvailable,
+      aiGeminiOAuth,
+      aiHealth,
+      aiHealthAlert,
+      brokenAiCount,
+    ]
+  );
+
+  const currentAppVersion = useMemo(() => {
+    if (updateState.currentVersion && updateState.currentVersion !== '0.10.0') {
+      return updateState.currentVersion;
+    }
+    if (platformAppVersion && platformAppVersion !== '0.10.0') {
+      return platformAppVersion;
+    }
+    return hello?.bridgeVersion ?? updateState.currentVersion ?? '0.14.3';
+  }, [updateState.currentVersion, platformAppVersion, hello?.bridgeVersion]);
+
+  const latestAppVersion = updateState.latestVersion ?? updateState.release?.version ?? null;
+  const updateAvailableVersion = updateState.available ? latestAppVersion : null;
+  const updateDownloadUrl =
+    updateState.release?.downloadUrl ?? updateState.release?.releaseUrl ?? null;
+
   const needsYouCount = useMemo(
-    () =>
-      mailRows.filter(
-        (r) => !r.thread.isBulk && !r.thread.isReplied && !r.isHandled && r.brief?.kind === 'needsYou'
-      ).length,
-    [mailRows]
+    () => mailRows.filter((r) => isRowNeedsYouLocal(r, promoAutoFoldEnabled)).length,
+    [mailRows, promoAutoFoldEnabled]
   );
 
   const filteredMailRows = useMemo(() => {
@@ -1480,14 +2066,17 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     } else {
       base = mailRows;
       if (mailFilter === 'needsYou') {
-        base = base.filter(
-          (r) =>
-            !r.thread.isBulk && !r.thread.isReplied && !r.isHandled && r.brief?.kind === 'needsYou'
-        );
+        base = base.filter((r) => isRowNeedsYouLocal(r, promoAutoFoldEnabled));
       } else if (mailFilter === 'unread') {
         base = base.filter((r) => r.thread.isUnread);
       } else if (mailFilter === 'important') {
-        base = base.filter((r) => r.thread.isImportant || r.brief?.kind === 'needsYou');
+        base = base.filter(
+          (r) =>
+            r.thread.isImportant ||
+            r.importance === 'high' ||
+            getFreshBriefLocal(r)?.importance === 'high' ||
+            isRowNeedsYouLocal(r, promoAutoFoldEnabled)
+        );
       } else if (mailFilter === 'starred') {
         base = base.filter((r) => r.thread.isStarred);
       }
@@ -1507,19 +2096,44 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     }
 
     return base;
-  }, [mailRows, snoozedRows, archivedRows, scheduledSends, mailFilter, accountFilter, searchQuery]);
+  }, [
+    mailRows,
+    snoozedRows,
+    archivedRows,
+    scheduledSends,
+    mailFilter,
+    accountFilter,
+    searchQuery,
+    promoAutoFoldEnabled,
+  ]);
 
-  const homeSnapshot = useMemo(
-    () =>
-      buildHomeSnapshot({
-        rows: mailRows,
-        events: calendarEvents,
-        hiddenCalendarIds,
-        projects,
-        todayTasks,
-      }),
-    [mailRows, calendarEvents, hiddenCalendarIds, projects, todayTasks]
-  );
+  const homeSnapshot = useMemo(() => {
+    const activeHomeRows = mailRows.filter(
+      (r) => r.thread.isStarred || (!r.thread.isBulk && !isRowPromoAutoFoldedLocal(r, promoAutoFoldEnabled))
+    );
+    const orderedHomeRows = smartAutoSortEnabled
+      ? [...activeHomeRows].sort((a, b) => {
+          const aHigh = (a.importance ?? getFreshBriefLocal(a)?.importance) === 'high' ? 1 : 0;
+          const bHigh = (b.importance ?? getFreshBriefLocal(b)?.importance) === 'high' ? 1 : 0;
+          return bHigh - aHigh;
+        })
+      : activeHomeRows;
+    return buildHomeSnapshot({
+      rows: orderedHomeRows,
+      events: calendarEvents,
+      hiddenCalendarIds,
+      projects,
+      todayTasks,
+    });
+  }, [
+    mailRows,
+    calendarEvents,
+    hiddenCalendarIds,
+    projects,
+    todayTasks,
+    promoAutoFoldEnabled,
+    smartAutoSortEnabled,
+  ]);
 
   const calendarAccounts = useMemo<CalendarAccount[]>(() => {
     const byEmail = new Map<string, CalendarAccount>();
@@ -1658,12 +2272,14 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     setStatus((prev) => ({ ...prev, syncing: true }));
     try {
       await client.mail.refresh();
-      const [snap, sched] = await Promise.all([
+      const [snap, sched, healthRes] = await Promise.all([
         client.mail.snapshot({ includeArchived: true }),
         client.mail.scheduledList(),
+        client.ai.health.get().catch(() => null),
       ]);
       applyMailSnapshot(snap);
       setScheduledSends(sched.items);
+      if (healthRes) setAiHealth(healthRes);
     } catch (err) {
       pushToast({
         text: err instanceof Error ? err.message : 'Mail refresh failed.',
@@ -1785,11 +2401,16 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const archiveAllBulk = useCallback(async () => {
     const prevInbox = mailRowsRef.current;
     const prevArchived = archivedRowsRef.current;
-    const moved = prevInbox.filter((r) => r.thread.isBulk);
+    const promoFold = preferencesRef.current.promoAutoFold ?? true;
+    const isFoldedBulk = (r: InboxRow): boolean =>
+      (r.thread.isBulk && !r.thread.isStarred && r.senderRule !== 'show') ||
+      isRowPromoAutoFoldedLocal(r, promoFold);
+    const moved = prevInbox.filter(isFoldedBulk);
     const bulkKeys = moved.map((r) => r.id);
     if (bulkKeys.length === 0) return;
-    setMailRows((prev) => prev.filter((r) => !r.thread.isBulk));
-    setArchivedRows((prev) => [...moved, ...prev.filter((r) => !bulkKeys.includes(r.id))]);
+    const bulkSet = new Set(bulkKeys);
+    setMailRows((prev) => prev.filter((r) => !bulkSet.has(r.id)));
+    setArchivedRows((prev) => [...moved, ...prev.filter((r) => !bulkSet.has(r.id))]);
     try {
       await Promise.all(bulkKeys.map((k) => client.mail.archive(k)));
       pushToast({
@@ -2161,7 +2782,12 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   }, []);
 
   const generateReplyDraft = useCallback(
-    async (threadKey: string, direction: string, facts?: string[]) => {
+    async (
+      threadKey: string,
+      direction: string,
+      facts?: string[],
+      opts?: Omit<MailDraftParams, 'threadKey' | 'direction' | 'facts'>
+    ) => {
       setReplyDraft((prev) =>
         prev
           ? { ...prev, direction, generating: true }
@@ -2180,7 +2806,25 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       );
       setActiveReadingPane('draft');
       try {
-        const res = await client.mail.draftReply(threadKey, direction, facts);
+        const draftParams: MailDraftParams = {
+          threadKey,
+          direction,
+          ...(facts ? { facts } : {}),
+          tone: opts?.tone ?? preferencesRef.current.writingTonePreset,
+          writerOverride: opts?.writerOverride ?? activeWriterOverrideRef.current ?? undefined,
+          includeCrossThreadContext:
+            opts?.includeCrossThreadContext ?? preferencesRef.current.includeCrossThreadContext,
+          includeVoiceSamples:
+            opts?.includeVoiceSamples ?? preferencesRef.current.sentMailVoiceMatching,
+          voiceSampleCount: opts?.voiceSampleCount ?? preferencesRef.current.voiceSampleCount,
+        };
+        let res;
+        try {
+          res = await client.mail.draft(draftParams);
+        } catch (err) {
+          if (!isMethodNotFoundRpcError(err)) throw err;
+          res = await client.mail.draftReply(threadKey, direction, facts);
+        }
         setReplyDraft((prev) =>
           prev && prev.threadKey === threadKey
             ? { ...prev, text: res.draft, answering: res.answering, generating: false }
@@ -2198,16 +2842,33 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   );
 
   const adjustReplyDraft = useCallback(
-    async (instruction: string) => {
+    async (
+      instruction: string,
+      opts?: { tone?: string; writerOverride?: WriterOverride }
+    ) => {
       if (!replyDraft || !replyDraft.text.trim()) return;
       setReplyDraft((prev) => (prev ? { ...prev, adjusting: true } : prev));
       try {
-        const res = await client.mail.adjustDraft(
-          replyDraft.threadKey,
-          replyDraft.text,
-          instruction
-        );
-        setReplyDraft((prev) => (prev ? { ...prev, text: res.draft, adjusting: false } : prev));
+        let nextText: string;
+        try {
+          const rewritten = await client.writing.rewrite({
+            text: replyDraft.text,
+            instruction,
+            tone: opts?.tone ?? preferencesRef.current.writingTonePreset,
+            threadKey: replyDraft.threadKey,
+            writerOverride: opts?.writerOverride ?? activeWriterOverrideRef.current ?? undefined,
+          });
+          nextText = rewritten.text || rewritten.draft;
+        } catch (err) {
+          if (!isMethodNotFoundRpcError(err)) throw err;
+          const res = await client.mail.adjustDraft(
+            replyDraft.threadKey,
+            replyDraft.text,
+            instruction
+          );
+          nextText = res.draft;
+        }
+        setReplyDraft((prev) => (prev ? { ...prev, text: nextText, adjusting: false } : prev));
       } catch (err) {
         setReplyDraft((prev) => (prev ? { ...prev, adjusting: false } : prev));
         pushToast({
@@ -2218,6 +2879,60 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     },
     [client, replyDraft, pushToast]
   );
+
+  const rewriteDraft = useCallback(
+    async (params: WritingRewriteParams): Promise<WritingRewriteResult | null> => {
+      try {
+        return await client.writing.rewrite({
+          ...params,
+          tone: params.tone ?? preferencesRef.current.writingTonePreset,
+          writerOverride:
+            params.writerOverride ?? activeWriterOverrideRef.current ?? undefined,
+        });
+      } catch (err) {
+        pushToast({
+          text: err instanceof Error ? err.message : 'Could not rewrite draft.',
+          tone: 'failed',
+        });
+        return null;
+      }
+    },
+    [client, pushToast]
+  );
+
+  const rebriefThread = useCallback(
+    async (threadKey: string, force = true): Promise<MailBriefSingleResult | null> => {
+      try {
+        const res = await client.mail.brief({ threadKey, force });
+        const snap = await client.mail.snapshot({ includeArchived: true });
+        applyMailSnapshot(snap);
+        return res;
+      } catch (err) {
+        pushToast({
+          text: err instanceof Error ? err.message : 'Could not re-sort thread.',
+          tone: 'failed',
+        });
+        return null;
+      }
+    },
+    [client, applyMailSnapshot, pushToast]
+  );
+
+  const rebriefInbox = useCallback(async (): Promise<number> => {
+    try {
+      const res = await client.mail.rebriefInbox();
+      const snap = await client.mail.snapshot({ includeArchived: true });
+      applyMailSnapshot(snap);
+      pushToast({ text: `Re-sorted ${res.count} inbox threads`, tone: 'done' });
+      return res.count;
+    } catch (err) {
+      pushToast({
+        text: err instanceof Error ? err.message : 'Could not re-sort inbox.',
+        tone: 'failed',
+      });
+      return 0;
+    }
+  }, [client, applyMailSnapshot, pushToast]);
 
   const closeReplyPane = useCallback(
     async (discard = false) => {
@@ -2850,9 +3565,10 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         writeSession(APP_STORAGE_KEYS.calendarSets, JSON.stringify(next));
         return next;
       });
+      void client.calendar.sets.save({ id: created.id, name: clean, shownIds }).catch(() => {});
       return created;
     },
-    [calendars, hiddenCalendarIds, writeSession]
+    [calendars, hiddenCalendarIds, writeSession, client]
   );
 
   const deleteCalendarSet = useCallback(
@@ -2863,8 +3579,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         writeSession(APP_STORAGE_KEYS.calendarSets, JSON.stringify(next));
         return next;
       });
+      void client.calendar.sets.delete(setId).catch(() => {});
     },
-    [writeSession]
+    [writeSession, client]
   );
 
   const openNewEventForm = useCallback(
@@ -3486,15 +4203,21 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       if (patch.showsTasks === false && activePlaceRef.current === 'tasks') {
         setActivePlaceState('mail');
       }
+      if (typeof patch.checksForUpdates === 'boolean') {
+        void client.updates.setAutoCheck(patch.checksForUpdates).catch(() => {});
+      }
       try {
         const updated = await client.settings.update({ preferences: patch });
         setPreferences(updated.preferences);
+        if (updated.ftue) {
+          setFtueState(updated.ftue);
+        }
       } catch (err) {
         setPreferences(prev);
         pushToast({ text: err instanceof Error ? err.message : 'Could not save setting.', tone: 'failed' });
       }
     },
-    [client, pushToast]
+    [client, pushToast, writeSession]
   );
 
   const updateAppearance = useCallback(
@@ -3648,21 +4371,27 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       const cleanBody = body.trim();
       if (!cleanName || !cleanBody) return;
       const rawSc = shortcut.trim().toLowerCase().replace(/^;+/, '').replace(/\s+/g, '');
+      const created: ReplySnippet = {
+        id: `snip-${Date.now()}`,
+        name: cleanName,
+        shortcut: rawSc ? `;${rawSc}` : '',
+        body: cleanBody,
+      };
       setSnippets((prev) => {
-        const next = [
-          ...prev,
-          {
-            id: `snip-${Date.now()}`,
-            name: cleanName,
-            shortcut: rawSc ? `;${rawSc}` : '',
-            body: cleanBody,
-          },
-        ];
+        const next = [...prev, created];
         writeSession(APP_STORAGE_KEYS.replySnippets, JSON.stringify(next));
         return next;
       });
+      void client.writing.snippets
+        .save({
+          id: created.id,
+          name: created.name,
+          shortcut: created.shortcut,
+          body: created.body,
+        })
+        .catch(() => {});
     },
-    [writeSession]
+    [writeSession, client]
   );
 
   const removeSnippet = useCallback(
@@ -3672,8 +4401,387 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         writeSession(APP_STORAGE_KEYS.replySnippets, JSON.stringify(next));
         return next;
       });
+      void client.writing.snippets.delete(id).catch(() => {});
     },
-    [writeSession]
+    [writeSession, client]
+  );
+
+  // MARK: - v0.14.3 AI Connections, Routing, Health, Subscriptions, Native Google OAuth, FTUE & Updater Actions
+
+  const refreshAiState = useCallback(async () => {
+    const [listRes, presetsRes, healthRes, subsRes] = await Promise.all([
+      client.ai.connections.list().catch(() => null),
+      client.ai.connections.presets().catch(() => null),
+      client.ai.health.get().catch(() => null),
+      client.ai.subscriptions.detect().catch(() => null),
+    ]);
+    if (listRes) {
+      setAiConnections(listRes.connections);
+      setAiRoutingState(listRes.routing);
+      setAiGeminiOAuth(listRes.geminiOAuth);
+    }
+    if (presetsRes) {
+      setAiPresets(presetsRes.presets);
+      setAiSubscriptionPresets(presetsRes.subscriptions);
+    }
+    if (healthRes) {
+      setAiHealth(healthRes);
+      if (healthRes.engine) setEngineStatus(healthRes.engine);
+    }
+    if (subsRes) {
+      setAiSubscriptions(subsRes.subscriptions);
+      setAiOnDeviceAvailable(subsRes.onDevice.available);
+    }
+  }, [client]);
+
+  const refreshAiHealth = useCallback(async (): Promise<AIHealthGetResult | null> => {
+    try {
+      const res = await client.ai.health.get();
+      setAiHealth(res);
+      if (res.engine) setEngineStatus(res.engine);
+      return res;
+    } catch {
+      return null;
+    }
+  }, [client]);
+
+  const dismissAiHealthAlert = useCallback(
+    async (id?: string) => {
+      setAiHealth((prev) =>
+        prev ? { ...prev, activeAlert: null, brokenCount: 0 } : prev
+      );
+      setStatus((prev) =>
+        prev.aiHealthAlert ? { ...prev, aiHealthAlert: null, brokenAiCount: 0 } : prev
+      );
+      try {
+        const res = await client.ai.health.dismiss(id);
+        if (res?.health) {
+          setAiHealth(res.health);
+        }
+      } catch {
+        // Already dismissed optimistically
+      }
+    },
+    [client]
+  );
+
+  const saveAiConnection = useCallback(
+    async (params: AIConnectionSaveParams): Promise<AIConnectionSaveResult | null> => {
+      try {
+        const res = await client.ai.connections.save(params);
+        setAiRoutingState(res.routing);
+        await refreshAiState();
+        pushToast({ text: `Saved ${res.connection.name}`, tone: 'done' });
+        return res;
+      } catch (err) {
+        pushToast({
+          text: err instanceof Error ? err.message : 'Could not save AI connection.',
+          tone: 'failed',
+        });
+        return null;
+      }
+    },
+    [client, refreshAiState, pushToast]
+  );
+
+  const deleteAiConnection = useCallback(
+    async (id: string, clearApiKey = true) => {
+      try {
+        const res = await client.ai.connections.delete(id, clearApiKey);
+        setAiRoutingState(res.routing);
+        await refreshAiState();
+        pushToast({ text: 'Removed AI connection', tone: 'done' });
+      } catch (err) {
+        pushToast({
+          text: err instanceof Error ? err.message : 'Could not remove AI connection.',
+          tone: 'failed',
+        });
+      }
+    },
+    [client, refreshAiState, pushToast]
+  );
+
+  const testAiConnection = useCallback(
+    async (params: AIConnectionTestParams): Promise<AIConnectionTestResult | null> => {
+      try {
+        const res = await client.ai.connections.test(params);
+        await refreshAiState();
+        return res;
+      } catch (err) {
+        pushToast({
+          text: err instanceof Error ? err.message : 'AI connection test failed.',
+          tone: 'failed',
+        });
+        return null;
+      }
+    },
+    [client, refreshAiState, pushToast]
+  );
+
+  const setAiRouting = useCallback(
+    async (params: AIRoutingSetParams): Promise<AIRoutingPayload | null> => {
+      try {
+        const routing = await client.ai.routing.set(params);
+        setAiRoutingState(routing);
+        setPreferences((cur) => ({
+          ...cur,
+          draftWriter: routing.draftWriter,
+          smartAutoSort: routing.smartAutoSort,
+          promoAutoFold: routing.promoAutoFold,
+          includeCrossThreadContext: routing.includeCrossThreadContext,
+          sentMailVoiceMatching: routing.sentMailVoiceMatching,
+          voiceSampleCount: routing.voiceSampleCount,
+          customAutoSortLabels: [...routing.customAutoSortLabels],
+          aiScannerRole:
+            routing.scanner.kind === 'connection' ? routing.scanner.connectionId : 'automatic',
+          aiWriterRole:
+            routing.writer.kind === 'connection' ? routing.writer.connectionId : 'automatic',
+        }));
+        await refreshAiState();
+        return routing;
+      } catch (err) {
+        pushToast({
+          text: err instanceof Error ? err.message : 'Could not update AI routing.',
+          tone: 'failed',
+        });
+        return null;
+      }
+    },
+    [client, refreshAiState, pushToast]
+  );
+
+  const detectAiSubscriptions = useCallback(async (): Promise<AISubscriptionsDetectResult | null> => {
+    try {
+      const res = await client.ai.subscriptions.detect();
+      setAiSubscriptions(res.subscriptions);
+      setAiOnDeviceAvailable(res.onDevice.available);
+      return res;
+    } catch {
+      return null;
+    }
+  }, [client]);
+
+  const loginAiSubscription = useCallback(
+    async (params: {
+      provider: AISubscriptionProvider;
+      selectAsWriter?: boolean;
+      loginHint?: string;
+      enableConnection?: boolean;
+    }): Promise<AISubscriptionLoginResult> => {
+      const res = await client.ai.subscriptions.login(params);
+      await refreshAiState();
+      return res;
+    },
+    [client, refreshAiState]
+  );
+
+  const startGeminiOAuth = useCallback(
+    (params?: { loginHint?: string; enableConnection?: boolean }) =>
+      client.ai.connections.startGoogleGeminiOAuth(params),
+    [client]
+  );
+
+  const pollGeminiOAuth = useCallback(
+    async (params?: { sessionId?: string; cancel?: boolean }) => {
+      const res = await client.ai.connections.googleGeminiOAuthStatus(params);
+      if (res.status === 'completed' || res.signedIn) {
+        await refreshAiState();
+      }
+      return res;
+    },
+    [client, refreshAiState]
+  );
+
+  const signOutGeminiOAuth = useCallback(async () => {
+    const res = await client.ai.connections.signOutGoogleGemini();
+    await refreshAiState();
+    pushToast({ text: 'Signed out of Google Gemini', tone: 'done' });
+    return res;
+  }, [client, refreshAiState, pushToast]);
+
+  const listNativeGmail = useCallback(async () => {
+    const res = await client.accounts.gmail.listNative();
+    setNativeGmailAccounts(res);
+    return res;
+  }, [client]);
+
+  const startGmailOAuth = useCallback(
+    (params?: { loginHint?: string; label?: string; colorIndex?: number }) =>
+      client.accounts.gmail.startOAuth(params),
+    [client]
+  );
+
+  const pollGmailOAuth = useCallback(
+    async (params?: { sessionId?: string; cancel?: boolean }) => {
+      const res = await client.accounts.gmail.oauthStatus(params);
+      if (res.status === 'completed') {
+        await Promise.all([
+          refreshAccountsList(),
+          listNativeGmail().catch(() => null),
+          refreshMail().catch(() => null),
+          refreshCalendar().catch(() => null),
+        ]);
+        if (res.email) {
+          pushToast({ text: `Connected ${res.email}`, tone: 'done' });
+        }
+      }
+      return res;
+    },
+    [client, refreshAccountsList, listNativeGmail, refreshMail, refreshCalendar, pushToast]
+  );
+
+  const signOutGmail = useCallback(
+    async (params: { email?: string; accountId?: string }) => {
+      const res = await client.accounts.gmail.signOut(params);
+      await Promise.all([
+        refreshAccountsList(),
+        listNativeGmail().catch(() => null),
+      ]);
+      pushToast({ text: `Signed out of ${res.email}`, tone: 'done' });
+      return res;
+    },
+    [client, refreshAccountsList, listNativeGmail, pushToast]
+  );
+
+  const importGmailOAuthClient = useCallback(
+    async (params: { path?: string; json?: string }) => {
+      const res = await client.accounts.gmail.importOAuthClient(params);
+      await Promise.all([
+        refreshAccountsList(),
+        listNativeGmail().catch(() => null),
+        refreshAiState(),
+      ]);
+      pushToast({ text: 'Imported Google OAuth client configuration', tone: 'done' });
+      return res;
+    },
+    [client, refreshAccountsList, listNativeGmail, refreshAiState, pushToast]
+  );
+
+  const setWritingTonePreset = useCallback(
+    async (preset: WritingTonePreset) => {
+      await updatePreferences({ writingTonePreset: preset });
+    },
+    [updatePreferences]
+  );
+
+  const openFtue = useCallback((replay = true) => {
+    setFtueReplay(replay);
+    setFtueOpen(true);
+  }, []);
+
+  const closeFtue = useCallback(() => {
+    setFtueOpen(false);
+  }, []);
+
+  const updateFtueState = useCallback(
+    async (params: FTUEUpdateParams): Promise<FTUEState | null> => {
+      try {
+        const next = await client.ftue.update(params);
+        setFtueState(next);
+        setPreferences((cur) => ({
+          ...cur,
+          ftueCompleted: next.completed,
+          ftueStep: next.currentStep,
+        }));
+        return next;
+      } catch {
+        return null;
+      }
+    },
+    [client]
+  );
+
+  const completeFtue = useCallback(async (): Promise<FTUEState | null> => {
+    setFtueOpen(false);
+    try {
+      const next = await client.ftue.complete();
+      setFtueState(next);
+      setPreferences((cur) => ({
+        ...cur,
+        ftueCompleted: true,
+        ftueStep: next.currentStep,
+      }));
+      return next;
+    } catch {
+      setPreferences((cur) => ({ ...cur, ftueCompleted: true }));
+      return null;
+    }
+  }, [client]);
+
+  const resetFtue = useCallback(async (): Promise<FTUEState | null> => {
+    try {
+      const next = await client.ftue.reset();
+      setFtueState(next);
+      setPreferences((cur) => ({
+        ...cur,
+        ftueCompleted: false,
+        ftueStep: 0,
+      }));
+      setFtueReplay(true);
+      setFtueOpen(true);
+      return next;
+    } catch {
+      return null;
+    }
+  }, [client]);
+
+  const openUpdateDownload = useCallback(
+    async (url?: string): Promise<{ ok: boolean; error?: string }> => {
+      const target = url ?? updateDownloadUrl ?? undefined;
+      const res = await client.updates.openDownload(target);
+      if (!res.ok && res.error) {
+        pushToast({ text: res.error, tone: 'failed' });
+      }
+      return res;
+    },
+    [client, updateDownloadUrl, pushToast]
+  );
+
+  const checkForUpdates = useCallback(
+    async (options?: UpdaterCheckOptions): Promise<UpdateCheckResult> => {
+      setIsCheckingUpdates(true);
+      try {
+        const res = await client.updates.check(options);
+        setUpdateState(res);
+        if (options?.userInitiated) {
+          if (res.available && res.latestVersion) {
+            pushToast({
+              text: `Woozy Mail v${res.latestVersion} is available`,
+              tone: 'note',
+              action: 'Download',
+              offer: true,
+              durationMs: 9000,
+              onAction: () => {
+                void openUpdateDownload(res.release?.downloadUrl ?? res.release?.releaseUrl);
+              },
+            });
+          } else if (res.status === 'up-to-date') {
+            pushToast({
+              text: `Woozy Mail v${res.currentVersion} is up to date`,
+              tone: 'done',
+            });
+          } else if (res.status === 'error') {
+            pushToast({
+              text: res.error ?? 'Could not check for updates.',
+              tone: 'failed',
+            });
+          }
+        }
+        return res;
+      } finally {
+        setIsCheckingUpdates(false);
+      }
+    },
+    [client, pushToast, openUpdateDownload]
+  );
+
+  const setAutoUpdateCheck = useCallback(
+    async (enabled: boolean) => {
+      await updatePreferences({ checksForUpdates: enabled });
+      await client.updates.setAutoCheck(enabled).catch(() => {});
+      setUpdateState((prev) => ({ ...prev, autoCheckEnabled: enabled }));
+    },
+    [client, updatePreferences]
   );
 
   const setActivePlace = useCallback(
@@ -3762,7 +4870,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     });
   }, [writeSession]);
 
-  const openSettings = useCallback((tab?: SettingsTab) => {
+  const openSettings = useCallback((tab?: AppSettingsTab) => {
     if (tab) setSettingsTab(tab);
     setSettingsOpen(true);
   }, []);
@@ -3816,7 +4924,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     void window.woozy.windowControls.setBadgeCount(count).catch(() => {});
   }, [isTodoBarScope, preferences.dockBadge, mailRows, needsYouCount]);
 
-  // Listen to native Electron tray / toast notification / power commands in Main Window only (UX-019).
+  // Listen to native Electron tray / toast notification / mailto: / updater / power commands in Main Window only (UX-019).
   useEffect(() => {
     if (isTodoBarScope) return;
     if (typeof window === 'undefined' || !window.woozy?.onAppCommand) return;
@@ -3832,6 +4940,26 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           setActivePlaceState('mail');
           openCompose();
           break;
+        case 'compose-mailto': {
+          setActivePlaceState('mail');
+          const defaultAccountId =
+            preferencesRef.current.newMailFrom !== 'lastUsed' &&
+            accountsRef.current.some((a) => a.id === preferencesRef.current.newMailFrom)
+              ? preferencesRef.current.newMailFrom
+              : accountsRef.current[0]?.id ?? '';
+          setComposeDraft({
+            ...emptyComposeDraft(defaultAccountId),
+            to: cmd.mailto.to.join(', '),
+            cc: cmd.mailto.cc.join(', '),
+            bcc: cmd.mailto.bcc.join(', '),
+            showsCc: cmd.mailto.cc.length > 0,
+            showsBcc: cmd.mailto.bcc.length > 0,
+            subject: cmd.mailto.subject,
+            body: cmd.mailto.body,
+          });
+          setComposeOpen(true);
+          break;
+        }
         case 'new-event':
           setActivePlaceState('calendar');
           openNewEventForm();
@@ -3839,9 +4967,36 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         case 'open-settings':
           openSettings();
           break;
+        case 'check-for-updates':
+          void checkForUpdates({ userInitiated: true });
+          break;
+        case 'update-available':
+          setUpdateState((prev) => ({
+            ...prev,
+            status: 'available',
+            available: true,
+            latestVersion: cmd.release.version,
+            release: cmd.release,
+            checkedAt: new Date().toISOString(),
+          }));
+          if (notifiedUpdateVersionRef.current !== cmd.release.version) {
+            notifiedUpdateVersionRef.current = cmd.release.version;
+            pushToast({
+              text: `Woozy Mail v${cmd.release.version} is available`,
+              tone: 'note',
+              action: 'Download',
+              offer: true,
+              durationMs: 9000,
+              onAction: () => {
+                void openUpdateDownload(cmd.release.downloadUrl || cmd.release.releaseUrl);
+              },
+            });
+          }
+          break;
         case 'refresh':
         case 'power-resume':
           void refreshActivePlace();
+          void refreshAiHealth();
           break;
         case 'power-suspend':
           break;
@@ -3854,7 +5009,11 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     openCompose,
     openNewEventForm,
     openSettings,
+    checkForUpdates,
+    openUpdateDownload,
+    pushToast,
     refreshActivePlace,
+    refreshAiHealth,
   ]);
 
   const value: AppContextValue = {
@@ -3944,8 +5103,20 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     updateReplyDraft,
     generateReplyDraft,
     adjustReplyDraft,
+    rewriteDraft,
     closeReplyPane,
     sendReply,
+
+    rebriefThread,
+    rebriefInbox,
+    writingTones,
+    activeWritingTone,
+    setWritingTonePreset,
+    activeWriterOverride,
+    setActiveWriterOverride,
+    sentMailVoiceMatching,
+    voiceSampleCount,
+    voiceSamples,
 
     composeOpen,
     composeDraft,
@@ -4066,6 +5237,60 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     openSettings,
     closeSettings,
     setSettingsTab,
+
+    ftueState,
+    ftueCompleted,
+    ftueOpen,
+    ftueReplay,
+    openFtue,
+    closeFtue,
+    updateFtueState,
+    completeFtue,
+    resetFtue,
+
+    aiConfig,
+    aiConnections,
+    aiRouting,
+    aiPresets,
+    aiSubscriptionPresets,
+    aiSubscriptions,
+    aiOnDeviceAvailable,
+    aiGeminiOAuth,
+    aiHealth,
+    aiHealthAlert,
+    brokenAiCount,
+    geminiOAuthProgress,
+    refreshAiState,
+    refreshAiHealth,
+    dismissAiHealthAlert,
+    saveAiConnection,
+    deleteAiConnection,
+    testAiConnection,
+    setAiRouting,
+    detectAiSubscriptions,
+    loginAiSubscription,
+    startGeminiOAuth,
+    pollGeminiOAuth,
+    signOutGeminiOAuth,
+
+    gmailOAuthProgress,
+    nativeGmailAccounts,
+    startGmailOAuth,
+    pollGmailOAuth,
+    signOutGmail,
+    listNativeGmail,
+    importGmailOAuthClient,
+
+    updateState,
+    isCheckingUpdates,
+    currentAppVersion,
+    latestAppVersion,
+    updateAvailableVersion,
+    updateDownloadUrl,
+    checkForUpdates,
+    openUpdateDownload,
+    setAutoUpdateCheck,
+    isWindowMaximized,
 
     commandBarOpen,
     setCommandBarOpen,

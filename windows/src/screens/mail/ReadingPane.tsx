@@ -1,4 +1,4 @@
-// Mail Reading Pane sheet: sticky glass toolbar, subject/sender header, Invite RSVP card, AI Brief + Task Strip, Linked Task + post-reply DonePrompt, Waiting Reply + Quick Adjust, sandboxed HTML messages, attachments, Snooze menu, and Idle Empty pane.
+// Mail Reading Pane sheet: sticky glass toolbar with Follow-Up & Print Email, 60s live clock, fresh-brief guard & stale re-scan, Promo Auto-Fold guardrail, Cross-Thread Context strip, Invite RSVP card, canonical WaitingReplyCard & ScheduledReplyLine, post-reply NextLine & DonePrompt, auto-scroll on long threads, hardened LinkSafety IPC interception, sandboxed HTML messages, attachments, and keyboard-navigable Snooze/FollowUp menus.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarPlus,
@@ -6,7 +6,9 @@ import {
   Download,
   ExternalLink,
   Inbox as InboxIcon,
+  Layers,
   PanelRightOpen,
+  Printer,
   Send,
   ShieldAlert,
 } from 'lucide-react';
@@ -49,18 +51,21 @@ import type {
   Invitation,
   InviteAnswer,
   MailAttachment,
-  ParkedDraft,
-  Predraft,
   TaskPriority,
 } from '../../types/models';
 import { formatIsoDate, mentionsAttachment, parseIsoDate } from '../../utils/dateParser';
-import { EmailHtmlFrame } from './EmailHtmlFrame';
+import { buildForwardPrefill } from '../compose/composeHelpers';
+import { getV14Prefs } from '../compose/v14WritingBridge';
+import { ScheduledReplyLine, WaitingReplyCard } from '../compose/WaitingReplyCard';
+import { EmailHtmlFrame, getShownQuotedMessageIds } from './EmailHtmlFrame';
+import { findLinkWarningForClickedUrl } from './linkSafety';
 import {
   briefEventToRange,
   checkCalendarConflict,
   computeFollowUpPresets,
   computeSnoozePresets,
-  extractSafeUnsubscribeUrl,
+  extractUnsubscribeInfo,
+  findCrossThreadRelated,
   firstSentence,
   formatBriefEventWhen,
   formatDeadlineInfo,
@@ -68,11 +73,21 @@ import {
   formatFullTime,
   formatInvitationWhen,
   formatSnoozeUntil,
+  getFreshBrief,
+  getSmartLabelMeta,
   getWoozyPlatformApi,
   is24HourClock,
+  isBriefStale,
+  isPromoAutoFoldedRow,
+  isRowNeedsYou,
   openExternalUrlSafely,
   rowPrimaryAddress,
 } from './mailHelpers';
+import {
+  buildPrintableEmailHtml,
+  printEmailDocument,
+  saveEmailAsPdfDocument,
+} from './printEmail';
 
 export interface ReadingPaneProps {
   /** Compact single-pane mode shows a leading back chevron instead of a trailing close circle. */
@@ -88,6 +103,8 @@ export interface ReadingPaneProps {
   readonly onShowToday?: () => void;
   /** Optional custom slot if a dedicated compose/reply pane is supplied by the shell. */
   readonly renderDraftPane?: (row: InboxRow) => React.ReactNode;
+  /** Optional key of thread currently being predrafted in background (Phase 4 compat). */
+  readonly predraftingKey?: string | null;
   readonly className?: string;
   readonly style?: React.CSSProperties;
 }
@@ -102,21 +119,11 @@ const PRIORITY_OPTIONS: readonly MenuOption[] = [
 
 const QUICK_ADJUSTMENTS = ['Shorter', 'More formal', 'Friendlier'] as const;
 
-// Module-level Undo-send hold timers keyed by threadKey so navigating away never drops an outgoing reply
-// and concurrent sends on different threads never overwrite each other (UX-031).
-const activeWaitingSendTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-interface WaitingReplyViewModel {
-  readonly kind: 'parked' | 'predraft';
-  readonly text: string;
-  readonly saying: string | null;
-  readonly replyAll: boolean;
-  readonly files: ParkedDraft['files'];
-  readonly answering: string | null;
-  readonly maySent: boolean;
-  readonly newerSince: boolean;
-  readonly calendarNote: string | null;
-}
+const RSVP_TOAST_WORDS: Record<InviteAnswer, string> = {
+  accepted: 'Answered Yes',
+  tentative: 'Answered Maybe',
+  declined: 'Answered No',
+};
 
 export function ReadingPane({
   compact = false,
@@ -127,6 +134,7 @@ export function ReadingPane({
   showTodayToggle = false,
   onShowToday,
   renderDraftPane,
+  predraftingKey = null,
   className,
   style,
 }: ReadingPaneProps): React.ReactElement {
@@ -153,15 +161,19 @@ export function ReadingPane({
     toggleHandled,
     snoozeThread,
     setFollowUp,
+    clearFollowUp,
+    setSenderRule,
+    followUps,
+    makeTaskFromThread,
     completeLinkedTask,
     undoLinkedTask,
     setActivePlace,
     setCalendarAnchorDate,
+    refreshCalendar,
     refreshTasksAndProjects,
-    predrafts,
     parkedDrafts,
+    predrafts,
     scheduledSends,
-    cancelScheduledSend,
     activeReadingPane,
     setActiveReadingPane,
     donePromptThreadKey,
@@ -196,8 +208,19 @@ export function ReadingPane({
   } = app;
 
   const is24 = is24HourClock(preferences);
+  const v14Prefs = getV14Prefs(preferences);
+  const promoAutoFold = v14Prefs.promoAutoFold ?? true;
+  const smartAutoSort = v14Prefs.smartAutoSort ?? true;
+
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const newestMessageRef = useRef<HTMLElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const snoozeWrapRef = useRef<HTMLDivElement | null>(null);
+  const followUpWrapRef = useRef<HTMLDivElement | null>(null);
+
   const [paneWidth, setPaneWidth] = useState(760);
+  const [now, setNow] = useState<Date>(() => new Date());
   const [internalSnoozeOpen, setInternalSnoozeOpen] = useState(false);
   const [internalFollowUpOpen, setInternalFollowUpOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -206,18 +229,22 @@ export function ReadingPane({
   const [addedEventByThread, setAddedEventByThread] = useState<Record<string, string>>({});
   const [addingCalendarEvent, setAddingCalendarEvent] = useState(false);
   const [localDonePromptKey, setLocalDonePromptKey] = useState<string | null>(null);
+  const [sentNextThreadKey, setSentNextThreadKey] = useState<string | null>(null);
   const [rsvpStateByThread, setRsvpStateByThread] = useState<
     Record<string, { answer: InviteAnswer | null; sending: InviteAnswer | null }>
   >({});
-  const [waitingOverrides, setWaitingOverrides] = useState<Record<string, ParkedDraft | null>>({});
-  const [unsubscribeConfirming, setUnsubscribeConfirming] = useState(false);
+  const [unsubscribeStage, setUnsubscribeStage] = useState<'idle' | 'confirming' | 'done'>('idle');
+  const [rescanningBrief, setRescanningBrief] = useState(false);
   const [busyAttachmentId, setBusyAttachmentId] = useState<string | null>(null);
   const [downloadedAttachments, setDownloadedAttachments] = useState<
     Record<string, { localPath: string; name: string }>
   >({});
 
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const snoozeWrapRef = useRef<HTMLDivElement | null>(null);
+  // Live 60-second clock interval so timestamps and snooze presets never go stale while reading
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   const snoozeOpen = controlledSnoozeOpen ?? internalSnoozeOpen;
   const setSnoozeOpen = useCallback(
@@ -237,7 +264,7 @@ export function ReadingPane({
     [onFollowUpMenuOpenChange]
   );
 
-  // Track pane width for responsive gutter (20px < 560px, 32px >= 560px) and toolbar compact mode
+  // Track pane width for responsive gutter and toolbar compact mode
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
@@ -258,20 +285,27 @@ export function ReadingPane({
     setMoreMenuOpen(false);
     setHoverUrlLine(null);
     setUnfoldedMessages({});
-    setUnsubscribeConfirming(false);
+    setUnsubscribeStage('idle');
+    setSentNextThreadKey(null);
   }, [openThreadKey, setSnoozeOpen, setFollowUpOpen]);
 
-  // Dismiss popovers on outside click / Esc (capture phase + stopPropagation so Esc never closes the email!)
+  // Dismiss popovers on outside click / Esc
   useEffect(() => {
     if (!moreMenuOpen && !snoozeOpen && !followUpOpen) return;
     const onDown = (e: MouseEvent): void => {
-      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(target)) {
         setMoreMenuOpen(false);
       }
-      if (followUpOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+      if (
+        followUpOpen &&
+        followUpWrapRef.current &&
+        !followUpWrapRef.current.contains(target) &&
+        (!moreMenuRef.current || !moreMenuRef.current.contains(target))
+      ) {
         setFollowUpOpen(false);
       }
-      if (snoozeOpen && snoozeWrapRef.current && !snoozeWrapRef.current.contains(e.target as Node)) {
+      if (snoozeOpen && snoozeWrapRef.current && !snoozeWrapRef.current.contains(target)) {
         setSnoozeOpen(false);
       }
     };
@@ -307,8 +341,8 @@ export function ReadingPane({
   }, [openThreadKey, mailRows, snoozedRows, archivedRows, remoteSearchRows, openThreadDetail]);
 
   const isArchivedRow = useMemo(
-    () => Boolean(row && archivedRows.some((r) => r.id === row.id)),
-    [row, archivedRows]
+    () => Boolean(row && !mailRows.some((r) => r.id === row.id) && archivedRows.some((r) => r.id === row.id)),
+    [row, mailRows, archivedRows]
   );
 
   const invite: Invitation | null = useMemo(() => {
@@ -321,88 +355,78 @@ export function ReadingPane({
     return openThreadDetail.messagesHtml;
   }, [row, openThreadDetail]);
 
-  // Compute waiting reply (parked draft or predraft, respecting local adjustment/discard overrides)
-  const waitingReply: WaitingReplyViewModel | null = useMemo(() => {
-    if (!row) return null;
-    const lastIncoming = [...row.thread.messages].reverse().find((m) => !m.isFromMe);
-    const hasOverride = Object.prototype.hasOwnProperty.call(waitingOverrides, row.id);
-    if (hasOverride) {
-      const ov = waitingOverrides[row.id];
-      if (!ov) return null;
-      return {
-        kind: 'parked',
-        text: ov.text,
-        saying: null,
-        replyAll: ov.replyAll,
-        files: ov.files,
-        answering: ov.answering,
-        maySent: ov.maySent,
-        newerSince: Boolean(ov.answering && lastIncoming && ov.answering !== lastIncoming.id),
-        calendarNote: null,
-      };
-    }
+  // Intercept zero-JS Electron main-process `email-link-click` & `hover-url` commands (P0 LinkSafety)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.woozy?.onAppCommand) return;
+    const htmlFragments = Object.values(messagesHtml)
+      .map((m) => m.sanitizedHtml)
+      .filter(Boolean);
 
-    const parked: ParkedDraft | undefined = parkedDrafts[row.id];
-    if (parked && parked.text.trim()) {
-      return {
-        kind: 'parked',
-        text: parked.text,
-        saying: null,
-        replyAll: parked.replyAll,
-        files: parked.files,
-        answering: parked.answering,
-        maySent: parked.maySent,
-        newerSince: Boolean(
-          parked.answering && lastIncoming && parked.answering !== lastIncoming.id
-        ),
-        calendarNote: null,
-      };
-    }
+    const unsub = window.woozy.onAppCommand((rawCmd) => {
+      const cmd = rawCmd as { type?: string; url?: string | null };
+      if (cmd?.type === 'hover-url') {
+        setHoverUrlLine(cmd.url ? cmd.url : null);
+      } else if (cmd?.type === 'email-link-click' && typeof cmd.url === 'string' && cmd.url.trim()) {
+        const warning = findLinkWarningForClickedUrl(cmd.url, htmlFragments);
+        if (warning) {
+          setLinkWarning(warning);
+        } else {
+          void openExternalUrlSafely(cmd.url);
+        }
+      }
+    });
+    return unsub;
+  }, [messagesHtml, setLinkWarning]);
 
-    const predraft: Predraft | undefined = predrafts[row.id];
-    if (predraft && predraft.text.trim()) {
-      return {
-        kind: 'predraft',
-        text: predraft.text,
-        saying: predraft.line || predraft.chip,
-        replyAll: preferences.replyDefault === 'replyAll',
-        files: [],
-        answering: predraft.messageId,
-        maySent: false,
-        newerSince: Boolean(lastIncoming && predraft.messageId !== lastIncoming.id),
-        calendarNote: predraft.calendar,
-      };
-    }
-    return null;
-  }, [row, waitingOverrides, parkedDrafts, predrafts, preferences.replyDefault]);
+  // Auto-scroll to newest message on long threads (>= 3 messages, matching EmailView.swift:503-541)
+  useEffect(() => {
+    if (!row || row.thread.messages.length < 3) return;
+    const raf = requestAnimationFrame(() => {
+      const scroller = scrollContainerRef.current;
+      const newestEl = newestMessageRef.current;
+      if (!scroller || !newestEl) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const newestRect = newestEl.getBoundingClientRect();
+      const relativeTop = newestRect.top - scrollerRect.top + scroller.scrollTop;
+      if (scroller.clientHeight > 0 && relativeTop > scroller.clientHeight - 160) {
+        scroller.scrollTop = Math.max(0, relativeTop - 24);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [openThreadKey, row?.thread.messages.length]);
 
   const scheduledForThread = useMemo(
     () => (row ? scheduledSends.find((s) => s.threadKey === row.id) ?? null : null),
     [row, scheduledSends]
   );
 
-  // Next email needing you for idle state & DonePrompt
+  // Cross-Thread Context strip: related prior threads with the same primary sender
+  const relatedThreads = useMemo(() => {
+    if (!row) return [];
+    return findCrossThreadRelated(row, [...mailRows, ...archivedRows], 4);
+  }, [row, mailRows, archivedRows]);
+
+  // Next email needing you for idle state, DonePrompt, and NextLine
   const nextNeedingRow = useMemo(() => {
     return (
       mailRows.find(
         (r) =>
           r.id !== openThreadKey &&
-          !r.thread.isBulk &&
           !r.thread.isReplied &&
-          !r.isHandled &&
-          r.brief?.kind === 'needsYou'
+          isRowNeedsYou(r, { promoAutoFold })
       ) ?? null
     );
-  }, [mailRows, openThreadKey]);
+  }, [mailRows, openThreadKey, promoAutoFold]);
 
   const nextNeedingName = nextNeedingRow ? rowPrimaryAddress(nextNeedingRow).displayName : null;
 
   const gutter = paneWidth < 560 ? EDGE.gutterCompact : EDGE.gutter;
-  const now = useMemo(() => new Date(), [openThreadKey, mailRows.length]);
+  const freshBrief = useMemo(() => (row ? getFreshBrief(row) : null), [row]);
+  const staleBrief = useMemo(() => (row ? isBriefStale(row) : false), [row]);
 
-  // Calendar conflict check for brief event (declared before early return to obey Rules of Hooks)
+  // Calendar conflict check for brief event
   const briefEventConflict = useMemo(() => {
-    const ev = row?.brief?.event;
+    const ev = freshBrief?.event;
     if (!ev || invite) return null;
     const range = briefEventToRange(ev);
     if (!range) return null;
@@ -415,9 +439,9 @@ export function ReadingPane({
       null,
       is24
     );
-  }, [row, invite, calendarEvents, hiddenCalendarIds, is24]);
+  }, [freshBrief, invite, calendarEvents, hiddenCalendarIds, is24]);
 
-  // Calendar conflict check for invitation (declared before early return to obey Rules of Hooks)
+  // Calendar conflict check for invitation
   const inviteConflict = useMemo(() => {
     if (!invite?.start || invite.isCancelled) return null;
     const start = new Date(invite.start);
@@ -451,7 +475,74 @@ export function ReadingPane({
     }
   }, [activeReadingPane, closeReplyPane, setActiveReadingPane, closeThread]);
 
-  // Add brief event to calendar in 1 click (or switch to Calendar with prefilled EventFormCard if no range/calendar)
+  // Dedicated clean light-mode email print & PDF export (`PrintEmail.swift` parity)
+  const handlePrintEmail = useCallback(() => {
+    if (!row) return;
+    const plain = plainTextByThread[row.id] ?? preferences.plainTextFirst;
+    const allowWeb =
+      !plain && (preferences.remoteImages === 'load' || Boolean(remoteImagesLoadedByThread[row.id]));
+    const html = buildPrintableEmailHtml(row, messagesHtml, {
+      plainText: plain,
+      showQuotedByMsgId: getShownQuotedMessageIds(),
+      allowWebPictures: allowWeb,
+      is24Hour: is24,
+      now,
+    });
+    void printEmailDocument(html, row.thread.subject);
+  }, [
+    row,
+    plainTextByThread,
+    preferences.plainTextFirst,
+    preferences.remoteImages,
+    remoteImagesLoadedByThread,
+    messagesHtml,
+    is24,
+    now,
+  ]);
+
+  const handleSaveEmailPdf = useCallback(async () => {
+    if (!row) return;
+    const plain = plainTextByThread[row.id] ?? preferences.plainTextFirst;
+    const allowWeb =
+      !plain && (preferences.remoteImages === 'load' || Boolean(remoteImagesLoadedByThread[row.id]));
+    const html = buildPrintableEmailHtml(row, messagesHtml, {
+      plainText: plain,
+      showQuotedByMsgId: getShownQuotedMessageIds(),
+      allowWebPictures: allowWeb,
+      is24Hour: is24,
+      now,
+    });
+    const res = await saveEmailAsPdfDocument(html, row.thread.subject);
+    if (!res.ok && !res.cancelled && res.error) {
+      pushToast({ text: res.error, tone: 'note' });
+    }
+  }, [
+    row,
+    plainTextByThread,
+    preferences.plainTextFirst,
+    preferences.remoteImages,
+    remoteImagesLoadedByThread,
+    messagesHtml,
+    is24,
+    now,
+    pushToast,
+  ]);
+
+  // Re-scan stale brief explicitly
+  const handleRescanBrief = useCallback(async () => {
+    if (!row || rescanningBrief) return;
+    setRescanningBrief(true);
+    try {
+      await bridge.rpc('mail.brief', { threadKey: row.id, force: true });
+      await selectThread(row.id);
+    } catch {
+      pushToast({ text: 'Could not refresh brief right now.', tone: 'note' });
+    } finally {
+      setRescanningBrief(false);
+    }
+  }, [row, rescanningBrief, bridge, selectThread, pushToast]);
+
+  // Add brief event to calendar in 1 click
   const handleAddBriefEvent = useCallback(
     async (briefEvent: BriefEvent, threadKey: string) => {
       const range = briefEventToRange(briefEvent);
@@ -500,21 +591,10 @@ export function ReadingPane({
     [calendars, createEvent, openNewEventForm, setActivePlace, setCalendarAnchorDate]
   );
 
-  // Forward open thread via compose
+  // Forward open thread via canonical buildForwardPrefill (preserves Date/To/From/attachments & prevents draft leak!)
   const handleForward = useCallback(() => {
     if (!row) return;
-    const latest = row.thread.messages[row.thread.messages.length - 1];
-    openCompose({
-      accountId: row.account.id,
-      subject: row.thread.subject.startsWith('Fwd:')
-        ? row.thread.subject
-        : `Fwd: ${row.thread.subject}`,
-      body: `\n\n---------- Forwarded message ---------\nFrom: ${
-        latest?.from.displayName ?? ''
-      } <${latest?.from.email ?? ''}>\nSubject: ${row.thread.subject}\n\n${
-        latest?.bodyText ?? ''
-      }`,
-    });
+    openCompose(buildForwardPrefill(row));
   }, [row, openCompose]);
 
   // Download & open or save attachment safely (quarantined per SECURITY.md)
@@ -581,7 +661,7 @@ export function ReadingPane({
     [row, downloadedAttachments, bridge.mail, pushToast]
   );
 
-  // Batch save all attachments via single native folder picker when available (UX-011)
+  // Batch save all attachments via single native folder picker when available
   const handleSaveAllAttachments = useCallback(
     async (attachments: readonly MailAttachment[]) => {
       if (!row || attachments.length === 0) return;
@@ -634,91 +714,50 @@ export function ReadingPane({
     [row, downloadedAttachments, bridge.mail, pushToast, handleAttachmentAction]
   );
 
-  // Send directly from WaitingReplyCard with Undo-send hold (CONTRACT.md explicit click only).
-  // Timers live in module-level `activeWaitingSendTimers` keyed by threadKey so navigating away
-  // never drops a pending send and concurrent sends never overwrite each other (UX-031).
-  const handleSendWaitingReply = useCallback(
-    async (targetRow: InboxRow, waiting: WaitingReplyViewModel, skipAttachmentCheck: boolean) => {
-      const execute = async (): Promise<void> => {
-        try {
-          await bridge.mail.sendReply({
-            threadKey: targetRow.id,
-            body: waiting.text,
-            replyAll: waiting.replyAll,
-            files: waiting.files,
-            answering: waiting.answering,
-            skipAttachmentCheck,
-          });
-          await bridge.mail.draftsDeleteReply(targetRow.id).catch(() => {});
-          setWaitingOverrides((prev) => ({ ...prev, [targetRow.id]: null }));
-          // CONTRACT.md: Never auto-complete linked task — show explicit "Is it done?" prompt!
-          if (targetRow.link && !targetRow.link.done) {
-            setLocalDonePromptKey(targetRow.id);
-          }
-          pushToast({ text: 'Reply sent', tone: 'done' });
-        } catch (err) {
-          setWaitingOverrides((prev) => {
-            const copy = { ...prev };
-            delete copy[targetRow.id];
-            return copy;
-          });
-          pushToast({
-            text: err instanceof Error ? err.message : 'Reply could not be sent.',
-            tone: 'failed',
-          });
-        }
-      };
-
-      // Hide card immediately on explicit click
-      setWaitingOverrides((prev) => ({ ...prev, [targetRow.id]: null }));
-
-      const holdMs = preferences.undoSendSeconds * 1000;
-      if (holdMs <= 0) {
-        await execute();
-        return;
-      }
-
-      const existingTimer = activeWaitingSendTimers.get(targetRow.id);
-      if (existingTimer) {
-        clearTimeout(existingTimer);
-        activeWaitingSendTimers.delete(targetRow.id);
-      }
-
-      const recipientName = rowPrimaryAddress(targetRow).displayName;
-      const timer = setTimeout(() => {
-        activeWaitingSendTimers.delete(targetRow.id);
-        void execute();
-      }, holdMs);
-      activeWaitingSendTimers.set(targetRow.id, timer);
-
-      pushToast({
-        text: `Sending reply to ${recipientName}…`,
-        tone: 'note',
-        action: 'Undo',
-        durationMs: holdMs,
-        countdown: true,
-        onAction: () => {
-          const pending = activeWaitingSendTimers.get(targetRow.id);
-          if (pending) {
-            clearTimeout(pending);
-            activeWaitingSendTimers.delete(targetRow.id);
-          }
-          setWaitingOverrides((prev) => ({
-            ...prev,
-            [targetRow.id]: {
-              text: waiting.text,
-              replyAll: waiting.replyAll,
-              files: waiting.files,
-              answering: waiting.answering,
-              maySent: waiting.maySent,
-            },
-          }));
-          pushToast({ text: 'Send cancelled — draft kept', tone: 'note' });
-        },
-      });
-    },
-    [bridge.mail, preferences.undoSendSeconds, pushToast]
-  );
+  // Thread load error state with Retry when openThreadKey is set but row failed to load
+  if (!row && openThreadKey && !loadingThread) {
+    return (
+      <div
+        ref={rootRef}
+        data-testid="reading-pane-error"
+        className={className ? `woozy-sheet ${className}` : 'woozy-sheet'}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          height: '100%',
+          minWidth: 0,
+          position: 'relative',
+          padding: `${SPACE.xl}px ${gutter}px`,
+          gap: SPACE.m,
+          ...style,
+        }}
+      >
+        <InfoCard tone="amber">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s, alignItems: 'flex-start' }}>
+            <div
+              style={{
+                fontFamily: bodySemibold.fontFamily,
+                fontSize: bodySemibold.fontSizePx,
+                fontWeight: 600,
+                color: rgbaToCss(ink.primary),
+              }}
+            >
+              Couldn&apos;t load this email
+            </div>
+            <div style={{ display: 'flex', gap: SPACE.m, alignItems: 'center' }}>
+              <MailButton
+                title="Retry"
+                role="primary"
+                size="compact"
+                onClick={() => void selectThread(openThreadKey)}
+              />
+              <TextButton title="Close" tone="quiet" onClick={closeThread} />
+            </div>
+          </div>
+        </InfoCard>
+      </div>
+    );
+  }
 
   // Idle Empty Pane when no thread is open
   if (!row) {
@@ -814,9 +853,7 @@ export function ReadingPane({
                     <MailButton
                       title="Connect account"
                       role="primary"
-                      onClick={() => {
-                        setAccountsModalOpen(true);
-                      }}
+                      onClick={() => setAccountsModalOpen(true)}
                     />
                   </div>
                 </InfoCard>
@@ -867,43 +904,55 @@ export function ReadingPane({
 
   // Open Thread Rendering
   const primaryFrom = rowPrimaryAddress(row);
-  const brief = row.brief;
-  const deadline = brief?.deadline
-    ? formatDeadlineInfo(brief.deadline, now, is24)
+  const deadline = freshBrief?.deadline
+    ? formatDeadlineInfo(freshBrief.deadline, now, is24)
     : null;
+  const smartLabel = smartAutoSort ? getSmartLabelMeta(row) : null;
+  const isPromoFolded = isPromoAutoFoldedRow(row, promoAutoFold);
+  const activeFollowUp = row.followUp ?? followUps[row.id] ?? null;
+
   const showBriefCard =
-    Boolean(brief && !row.thread.isBulk) ||
-    Boolean(brief?.event && !invite) ||
+    Boolean(freshBrief && !row.thread.isBulk) ||
+    Boolean(freshBrief?.event && !invite) ||
     Boolean(row.event && !invite) ||
-    Boolean(row.thread.isBulk && brief?.deadline);
+    Boolean(row.thread.isBulk && freshBrief?.deadline);
+
   const latestMessage = row.thread.messages[row.thread.messages.length - 1];
-  const unsubscribeUrl = extractSafeUnsubscribeUrl(latestMessage?.listUnsubscribe);
+  const unsubInfo = extractUnsubscribeInfo(
+    latestMessage?.listUnsubscribe,
+    latestMessage?.listUnsubscribePost
+  );
   const showDonePrompt =
     Boolean(row.link && !row.link.done) &&
     (donePromptThreadKey === row.id || localDonePromptKey === row.id);
+  const showNextLine =
+    !showDonePrompt && sentNextThreadKey === row.id && nextNeedingRow && nextNeedingName;
   const plainTextPref = plainTextByThread[row.id] ?? preferences.plainTextFirst;
-  // Remote images honor Settings › Mail › Remote images ('load' vs default 'block' until explicit user click)
   const remoteImagesLoaded =
     preferences.remoteImages === 'load' || Boolean(remoteImagesLoadedByThread[row.id]);
 
   const addedEventId = addedEventByThread[row.id] ?? row.event?.created.id ?? null;
-
   const currentRsvp = rsvpStateByThread[row.id]?.answer ?? invite?.myAnswer ?? null;
   const sendingRsvp = rsvpStateByThread[row.id]?.sending ?? null;
 
   const canMarkHandled = !row.isHandled && !row.thread.isBulk && !isArchivedRow;
-  const showToolbarAddCalendar = !addedEventId && !brief?.event && !invite;
+  const showToolbarAddCalendar = !addedEventId && !freshBrief?.event && !invite;
+  const hasWaitingDraft = Boolean(
+    parkedDrafts[row.id]?.text?.trim() ||
+      predrafts[row.id]?.text?.trim() ||
+      predraftingKey === row.id
+  );
 
-  // Dynamically switch ToolGroup to compact icon-only mode before any button clips off the right edge (HIGH-01).
+  // Dynamically switch ToolGroup to compact icon-only mode before buttons clip
   const toolButtonCount =
-    1 +
-    (!isArchivedRow ? 1 : 0) +
+    1 + // Archive / Move to inbox
+    (!isArchivedRow ? 2 : 1) + // Snooze + Follow-up
     (canMarkHandled ? 1 : 0) +
     (!row.link ? 1 : 0) +
     (showToolbarAddCalendar ? 1 : 0);
-  const perToolWordWidth = ink.style.label.uppercase ? 132 : 118;
+  const perToolWordWidth = ink.style.label.uppercase ? 128 : 114;
   const requiredWordToolbarWidth = Math.round(
-    (260 + toolButtonCount * perToolWordWidth + (showTodayToggle ? 44 : 0)) *
+    (270 + toolButtonCount * perToolWordWidth + (showTodayToggle ? 44 : 0)) *
       Math.max(1, ink.face.sizeScale)
   );
   const toolbarShowsWords = paneWidth >= requiredWordToolbarWidth;
@@ -913,6 +962,12 @@ export function ReadingPane({
   const hasAnyFolded =
     foldableCount > 0 &&
     messages.slice(0, foldableCount).some((m) => !unfoldedMessages[m.id]);
+  const providerLabel =
+    row.account.kind === 'gmail'
+      ? 'Gmail'
+      : row.account.kind === 'outlook'
+        ? 'Outlook'
+        : 'your browser';
 
   return (
     <div
@@ -965,16 +1020,16 @@ export function ReadingPane({
 
           {activeReadingPane === 'none' && (
             <>
-              {/* One Primary action: Reply (keeps word at every width) */}
+              {/* One Primary action: Reply */}
               <MailButton
                 title={row.thread.isReplied ? 'Reply again' : 'Reply'}
                 icon="arrowshape.turn.up.left"
                 role="primary"
-                help="Reply, R"
+                help="Reply, R (Reply all, A)"
                 onClick={() => startReply(row.id)}
               />
 
-              {/* Glass / Solid Action ToolGroup: all words OR all icons, never mixed */}
+              {/* Action ToolGroup (never Delete/Trash!) */}
               <ToolGroup>
                 {isArchivedRow ? (
                   <ToolButton
@@ -1000,12 +1055,17 @@ export function ReadingPane({
                       icon="clock"
                       shortcutKey="B"
                       compact={!toolbarShowsWords}
-                      onClick={() => setSnoozeOpen(!snoozeOpen)}
+                      onClick={() => {
+                        setFollowUpOpen(false);
+                        setMoreMenuOpen(false);
+                        setSnoozeOpen(!snoozeOpen);
+                      }}
                     />
                     {snoozeOpen && (
                       <SnoozeFloatingMenu
                         now={now}
                         preferences={preferences}
+                        onClose={() => setSnoozeOpen(false)}
                         onPick={(iso) => {
                           setSnoozeOpen(false);
                           void snoozeThread(row.id, iso);
@@ -1014,6 +1074,41 @@ export function ReadingPane({
                     )}
                   </div>
                 )}
+
+                {/* Follow-Up ToolButton directly in primary ToolGroup (W) */}
+                <div ref={followUpWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                  <ToolButton
+                    title={activeFollowUp ? 'Reminder set' : 'Remind me'}
+                    icon="bell"
+                    shortcutKey="W"
+                    compact={!toolbarShowsWords}
+                    help={
+                      activeFollowUp
+                        ? 'Follow-up reminder active — click to update or clear, W'
+                        : 'Remind me if no reply, W'
+                    }
+                    onClick={() => {
+                      setSnoozeOpen(false);
+                      setMoreMenuOpen(false);
+                      setFollowUpOpen(!followUpOpen);
+                    }}
+                  />
+                  {followUpOpen && (
+                    <FollowUpFloatingMenu
+                      now={now}
+                      hasActive={Boolean(activeFollowUp)}
+                      onClear={() => {
+                        setFollowUpOpen(false);
+                        void clearFollowUp(row.id);
+                      }}
+                      onClose={() => setFollowUpOpen(false)}
+                      onPick={(iso) => {
+                        setFollowUpOpen(false);
+                        void setFollowUp(row.id, iso);
+                      }}
+                    />
+                  )}
+                </div>
 
                 {canMarkHandled && (
                   <ToolButton
@@ -1052,29 +1147,29 @@ export function ReadingPane({
                 )}
               </ToolGroup>
 
-              {/* More Menu & Follow-Up (`W`) Menu */}
+              {/* Direct Print Email button */}
+              <IconButton
+                icon={<Printer size={14} strokeWidth={1.8} />}
+                label="Print email"
+                help="Print email, Ctrl+P"
+                size="regular"
+                onClick={handlePrintEmail}
+              />
+
+              {/* More Menu */}
               <div ref={moreMenuRef} style={{ position: 'relative', display: 'inline-flex' }}>
                 <IconButton
                   icon="ellipsis"
                   label="More actions"
-                  help="Forward, mark unread, open in browser"
+                  help="Forward, mark unread, print, save as PDF, open in browser"
                   size="regular"
                   on={moreMenuOpen}
                   onClick={() => {
                     setFollowUpOpen(false);
+                    setSnoozeOpen(false);
                     setMoreMenuOpen((o) => !o);
                   }}
                 />
-                {followUpOpen && !moreMenuOpen && (
-                  <FollowUpFloatingMenu
-                    now={now}
-                    onClose={() => setFollowUpOpen(false)}
-                    onPick={(iso) => {
-                      setFollowUpOpen(false);
-                      void setFollowUp(row.id, iso);
-                    }}
-                  />
-                )}
                 {moreMenuOpen && (
                   <MoreActionsMenu
                     row={row}
@@ -1087,22 +1182,8 @@ export function ReadingPane({
                     }}
                     onToggleHandled={() => void toggleHandled(row.id)}
                     onSetFollowUp={(iso) => void setFollowUp(row.id, iso)}
-                    onPrint={() => {
-                      const platform = getWoozyPlatformApi();
-                      if (platform?.printPage) {
-                        void platform.printPage();
-                      } else if (typeof window.print === 'function') {
-                        window.print();
-                      }
-                    }}
-                    onSavePdf={() => {
-                      const platform = getWoozyPlatformApi();
-                      if (platform?.saveAsPdf) {
-                        void platform.saveAsPdf(`${row.thread.subject}.pdf`);
-                      } else {
-                        pushToast({ text: 'PDF export is available in the desktop app.', tone: 'note' });
-                      }
-                    }}
+                    onPrint={handlePrintEmail}
+                    onSavePdf={() => void handleSaveEmailPdf()}
                     onOpenBrowser={
                       row.thread.webUrl
                         ? () => void openExternalUrlSafely(row.thread.webUrl!)
@@ -1143,6 +1224,7 @@ export function ReadingPane({
 
       {/* Scrollable Email Reading Column */}
       <div
+        ref={scrollContainerRef}
         style={{
           flex: 1,
           minHeight: 0,
@@ -1163,7 +1245,7 @@ export function ReadingPane({
             gap: 0,
           }}
         >
-          {/* Subject Header (22px bold, wraps) + Star IconButton (amber when set) */}
+          {/* Subject Header + Smart Label Pill + Star IconButton */}
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: SPACE.s }}>
             <h2
               className="woozy-type-title"
@@ -1183,6 +1265,27 @@ export function ReadingPane({
             >
               {row.thread.subject}
             </h2>
+            {smartLabel && (
+              <span
+                data-testid="reading-pane-smart-label"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  height: 22,
+                  padding: '0 8px',
+                  marginTop: 4,
+                  borderRadius: ink.style.squareShapes ? 0 : 9999,
+                  backgroundColor: rgbaToCss(ink.wash),
+                  fontFamily: smallTypo.fontFamily,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: rgbaToCss(ink.secondary),
+                  flexShrink: 0,
+                }}
+              >
+                {smartLabel.displayName}
+              </span>
+            )}
             <IconButton
               icon={row.thread.isStarred ? 'star.fill' : 'star'}
               label={row.thread.isStarred ? 'Remove star' : 'Star'}
@@ -1257,35 +1360,163 @@ export function ReadingPane({
             </div>
           </div>
 
-          {/* Safe RFC 2369 List-Unsubscribe line (never parses body links, confirms explicitly) */}
-          {unsubscribeUrl && (
+          {/* Active Follow-Up Reminder Status Bar */}
+          {activeFollowUp && (
             <div
+              data-testid="active-followup-banner"
+              style={{
+                marginTop: SPACE.m,
+                display: 'flex',
+                alignItems: 'center',
+                gap: SPACE.m,
+                padding: `${SPACE.xs + 2}px ${SPACE.m}px`,
+                borderRadius: ink.radius.compact,
+                backgroundColor: rgbaToCss(ink.wash),
+                fontFamily: noteTypo.fontFamily,
+                fontSize: noteTypo.fontSizePx,
+                color: rgbaToCss(ink.primary),
+              }}
+            >
+              <MailIcon icon="bell" size={ICON_SIZE.inline} color={rgbaToCss(ink.accentText)} />
+              <span style={{ flex: 1 }}>
+                Waiting for reply · due {formatSnoozeUntil(activeFollowUp.due, now, is24)}
+              </span>
+              <TextButton
+                title="Done waiting"
+                tone="accent"
+                size="compact"
+                onClick={() => void clearFollowUp(row.id)}
+              />
+            </div>
+          )}
+
+          {/* Promo Auto-Fold Guardrail Bar (v0.14.2) */}
+          {isPromoFolded && (
+            <div
+              data-testid="reading-pane-promo-guardrail"
+              style={{
+                marginTop: SPACE.m,
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: SPACE.s,
+                padding: `${SPACE.xs + 2}px ${SPACE.m}px`,
+                borderRadius: ink.radius.compact,
+                backgroundColor: rgbaToCss(ink.wash),
+                fontFamily: noteTypo.fontFamily,
+                fontSize: noteTypo.fontSizePx,
+                color: rgbaToCss(ink.secondary),
+              }}
+            >
+              <span style={{ flex: 1 }}>
+                Auto-folded as promo out of Needs you.
+              </span>
+              <TextButton
+                title={`Always show ${primaryFrom.displayName}`}
+                tone="accent"
+                size="compact"
+                onClick={() => void setSenderRule(primaryFrom.email, 'show')}
+              />
+            </div>
+          )}
+
+          {/* Cross-Thread Context Strip (when related threads from the same sender exist) */}
+          {relatedThreads.length > 0 && (
+            <div
+              data-testid="cross-thread-context-strip"
+              style={{
+                marginTop: SPACE.m,
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: SPACE.s,
+                padding: `${SPACE.xs + 2}px ${SPACE.m}px`,
+                borderRadius: ink.radius.compact,
+                backgroundColor: rgbaToCss(ink.wash),
+                fontFamily: noteTypo.fontFamily,
+                fontSize: 12.5,
+                color: rgbaToCss(ink.secondary),
+              }}
+            >
+              <Layers size={13} strokeWidth={1.9} aria-hidden="true" />
+              <span style={{ fontWeight: 600 }}>
+                Related threads ({relatedThreads.length}):
+              </span>
+              {relatedThreads.map((rel) => (
+                <TextButton
+                  key={rel.id}
+                  title={rel.thread.subject}
+                  tone="accent"
+                  size="compact"
+                  help={`Jump to thread: ${rel.thread.subject}`}
+                  onClick={() => void selectThread(rel.id)}
+                  style={{ maxWidth: 220 }}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Safe RFC 2369 / RFC 8058 List-Unsubscribe line (supports https & mailto + post-action Archive offer) */}
+          {unsubInfo && (
+            <div
+              data-testid="unsubscribe-bar"
               style={{
                 marginTop: SPACE.xs,
                 display: 'flex',
                 alignItems: 'center',
+                flexWrap: 'wrap',
                 gap: SPACE.s,
                 fontFamily: noteTypo.fontFamily,
                 fontSize: noteTypo.fontSizePx,
                 color: rgbaToCss(ink.secondary),
               }}
             >
-              {unsubscribeConfirming ? (
+              {unsubscribeStage === 'done' ? (
                 <>
-                  <span>Open unsubscribe page for {primaryFrom.displayName}?</span>
+                  <span>Unsubscribe opened.</span>
+                  {!isArchivedRow && (
+                    <TextButton
+                      title="Archive it too"
+                      tone="accent"
+                      onClick={() => void archiveThread(row.id)}
+                    />
+                  )}
+                </>
+              ) : unsubscribeStage === 'confirming' ? (
+                <>
+                  <span>
+                    {unsubInfo.httpsUrl
+                      ? `Open unsubscribe page for ${primaryFrom.displayName}?`
+                      : `Send unsubscribe email to ${unsubInfo.mailto?.address}?`}
+                  </span>
                   <TextButton
-                    title="Unsubscribe"
+                    title={unsubInfo.supportsOneClick ? 'Unsubscribe (one-click page)' : 'Unsubscribe'}
                     tone="accent"
-                    leaves
+                    leaves={Boolean(unsubInfo.httpsUrl)}
                     onClick={() => {
-                      setUnsubscribeConfirming(false);
-                      void openExternalUrlSafely(unsubscribeUrl);
+                      setUnsubscribeStage('done');
+                      if (unsubInfo.httpsUrl) {
+                        void openExternalUrlSafely(unsubInfo.httpsUrl);
+                      } else if (unsubInfo.mailto) {
+                        openCompose({
+                          accountId: row.account.id,
+                          to: unsubInfo.mailto.address,
+                          cc: '',
+                          bcc: '',
+                          showsCc: false,
+                          showsBcc: false,
+                          subject: unsubInfo.mailto.subject,
+                          body: unsubInfo.mailto.body,
+                          line: '',
+                          files: [],
+                        });
+                      }
                     }}
                   />
                   <TextButton
                     title="Cancel"
                     tone="quiet"
-                    onClick={() => setUnsubscribeConfirming(false)}
+                    onClick={() => setUnsubscribeStage('idle')}
                   />
                 </>
               ) : (
@@ -1293,13 +1524,13 @@ export function ReadingPane({
                   title="Unsubscribe"
                   tone="quiet"
                   help="Uses the sender's List-Unsubscribe header"
-                  onClick={() => setUnsubscribeConfirming(true)}
+                  onClick={() => setUnsubscribeStage('confirming')}
                 />
               )}
             </div>
           )}
 
-          {/* Calendar Invite RSVP Card (Accept / Maybe / Decline with conflict check) */}
+          {/* Calendar Invite RSVP Card (Accept / Maybe / Decline with conflict check & clean copy) */}
           {invite && (
             <div style={{ marginTop: SPACE.l }} data-testid="invite-rsvp-card">
               <InfoCard>
@@ -1415,7 +1646,27 @@ export function ReadingPane({
                                   ...prev,
                                   [row.id]: { answer: ans, sending: null },
                                 }));
-                                pushToast({ text: `Responded: ${ans}`, tone: 'done' });
+                                void refreshCalendar().catch(() => {});
+                                pushToast({
+                                  text: RSVP_TOAST_WORDS[ans],
+                                  tone: 'done',
+                                  ...(prevAnswer
+                                    ? {
+                                        action: 'Undo',
+                                        onAction: () => {
+                                          void bridge.calendar
+                                            .respondInvite({ threadKey: row.id, answer: prevAnswer })
+                                            .then(() => {
+                                              setRsvpStateByThread((p) => ({
+                                                ...p,
+                                                [row.id]: { answer: prevAnswer, sending: null },
+                                              }));
+                                              void refreshCalendar().catch(() => {});
+                                            });
+                                        },
+                                      }
+                                    : {}),
+                                });
                               } catch (err) {
                                 setRsvpStateByThread((prev) => ({
                                   ...prev,
@@ -1440,13 +1691,12 @@ export function ReadingPane({
             </div>
           )}
 
-          {/* AI Brief InfoCard */}
-          {showBriefCard && brief ? (
+          {/* AI Brief InfoCard (strictly freshBrief — never displays stale brief as current!) */}
+          {showBriefCard && freshBrief ? (
             <div style={{ marginTop: SPACE.l }} data-testid="ai-brief-card">
               <InfoCard>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
-                  {/* One-line summary (`want`) */}
-                  {!row.thread.isBulk && brief.want && (
+                  {!row.thread.isBulk && freshBrief.want && (
                     <div
                       style={{
                         fontFamily: bodyTypo.fontFamily,
@@ -1456,12 +1706,11 @@ export function ReadingPane({
                         userSelect: 'text',
                       }}
                     >
-                      {brief.want}
+                      {freshBrief.want}
                     </div>
                   )}
 
-                  {/* Deadline pill (quoted from email only — CONTRACT.md) */}
-                  {brief.deadline && deadline && (
+                  {freshBrief.deadline && deadline && (
                     <div
                       data-testid="brief-deadline-pill"
                       style={{
@@ -1498,13 +1747,12 @@ export function ReadingPane({
                           color: rgbaToCss(ink.secondary),
                         }}
                       >
-                        “{brief.deadline.quote}”
+                        “{freshBrief.deadline.quote}”
                       </span>
                     </div>
                   )}
 
-                  {/* Detected Calendar Event with one-click Add to calendar */}
-                  {brief.event && !invite && (
+                  {freshBrief.event && !invite && (
                     <div
                       data-testid="brief-calendar-event"
                       style={{
@@ -1522,8 +1770,8 @@ export function ReadingPane({
                           color: rgbaToCss(ink.primary),
                         }}
                       >
-                        <strong style={{ fontWeight: 600 }}>{brief.event.title}</strong>{' '}
-                        <span>{formatBriefEventWhen(brief.event, now, is24)}</span>
+                        <strong style={{ fontWeight: 600 }}>{freshBrief.event.title}</strong>{' '}
+                        <span>{formatBriefEventWhen(freshBrief.event, now, is24)}</span>
                       </div>
                       <div
                         style={{
@@ -1532,7 +1780,7 @@ export function ReadingPane({
                           color: rgbaToCss(ink.secondary),
                         }}
                       >
-                        “{brief.event.quote}”
+                        “{freshBrief.event.quote}”
                       </div>
                       {briefEventConflict && (
                         <div
@@ -1582,16 +1830,15 @@ export function ReadingPane({
                             title={addingCalendarEvent ? 'Adding…' : 'Add to calendar'}
                             tone="accent"
                             busy={addingCalendarEvent}
-                            onClick={() => void handleAddBriefEvent(brief.event!, row.id)}
+                            onClick={() => void handleAddBriefEvent(freshBrief.event!, row.id)}
                           />
                         </div>
                       )}
                     </div>
                   )}
 
-                  {/* Reply direction Chip(.choice) row (hidden while ReplyPane is open so directions aren't duplicated) + Make task button */}
                   {!row.thread.isBulk &&
-                    ((activeReadingPane !== 'draft' && brief.directions.length > 0) || !row.link) && (
+                    ((activeReadingPane !== 'draft' && freshBrief.directions.length > 0) || !row.link) && (
                       <div
                         style={{
                           display: 'flex',
@@ -1603,7 +1850,7 @@ export function ReadingPane({
                         }}
                       >
                         {activeReadingPane !== 'draft' &&
-                          brief.directions.map((dir) => (
+                          freshBrief.directions.map((dir) => (
                             <Chip
                               key={dir}
                               kind="choice"
@@ -1626,7 +1873,30 @@ export function ReadingPane({
                 </div>
               </InfoCard>
             </div>
-          ) : !row.thread.isBulk && !brief ? (
+          ) : staleBrief ? (
+            <div
+              data-testid="stale-brief-notice"
+              style={{
+                marginTop: SPACE.l,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: SPACE.s,
+                fontFamily: noteTypo.fontFamily,
+                fontSize: noteTypo.fontSizePx,
+                color: rgbaToCss(ink.secondary),
+              }}
+            >
+              <ProgressDot decorative />
+              <span>Newer message arrived — updating summary…</span>
+              <TextButton
+                title={rescanningBrief ? 'Scanning…' : 'Re-scan'}
+                tone="accent"
+                size="compact"
+                disabled={rescanningBrief}
+                onClick={() => void handleRescanBrief()}
+              />
+            </div>
+          ) : !row.thread.isBulk && !freshBrief ? (
             <div
               style={{
                 marginTop: SPACE.l,
@@ -1636,7 +1906,7 @@ export function ReadingPane({
               }}
             >
               {engineStatus.state === 'signedOut'
-                ? 'Claude is signed out — reading plain mail.'
+                ? 'AI writer is signed out — reading plain mail.'
                 : 'No brief for this email yet.'}
             </div>
           ) : null}
@@ -1686,6 +1956,36 @@ export function ReadingPane({
                   onClick={() => void selectThread(nextNeedingRow.id)}
                 />
               )}
+            </div>
+          )}
+
+          {/* Post-reply NextLine ("Sent. Next: <Name>") when no open linked task exists */}
+          {showNextLine && nextNeedingRow && nextNeedingName && (
+            <div
+              data-testid="post-reply-next-line"
+              style={{
+                marginTop: SPACE.l,
+                display: 'flex',
+                alignItems: 'center',
+                gap: SPACE.l,
+                minHeight: HEIGHT.compact,
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: bodyTypo.fontFamily,
+                  fontSize: bodyTypo.fontSizePx,
+                  color: rgbaToCss(ink.secondary),
+                }}
+              >
+                Sent.
+              </span>
+              <TextButton
+                title={`Next: ${nextNeedingName}`}
+                tone="accent"
+                help={`Next: ${nextNeedingName}, N`}
+                onClick={() => void selectThread(nextNeedingRow.id)}
+              />
             </div>
           )}
 
@@ -1764,69 +2064,33 @@ export function ReadingPane({
             </div>
           )}
 
-          {/* Waiting Reply (Predraft / Kept Draft) Box + 1-line Quick Adjust */}
-          {activeReadingPane === 'none' && waitingReply && (
+          {/* Canonical WaitingReplyCard (unified with compose/WaitingReplyCard.tsx + Quick Rewrite!) */}
+          {activeReadingPane === 'none' && hasWaitingDraft && (
             <div style={{ marginTop: SPACE.xl }}>
-              <WaitingReplyBox
+              <WaitingReplyCard
                 row={row}
-                waiting={waitingReply}
-                onSend={(skipAttachmentCheck) =>
-                  void handleSendWaitingReply(row, waitingReply, skipAttachmentCheck)
-                }
-                onEdit={() => {
-                  startReply(row.id, { replyAll: waitingReply.replyAll });
-                  updateReplyDraft({ text: waitingReply.text, files: waitingReply.files });
-                }}
-                onDiscard={() => {
-                  setWaitingOverrides((prev) => ({ ...prev, [row.id]: null }));
-                  void bridge.mail.draftsDeleteReply(row.id).catch(() => {});
-                  pushToast({ text: 'Draft discarded', tone: 'note' });
-                }}
-                onAdjust={async (instruction) => {
-                  const res = await bridge.mail.adjustDraft(row.id, waitingReply.text, instruction);
-                  const nextDraft: ParkedDraft = {
-                    text: res.draft,
-                    replyAll: waitingReply.replyAll,
-                    files: waitingReply.files,
-                    answering: waitingReply.answering,
-                    maySent: waitingReply.maySent,
-                  };
-                  setWaitingOverrides((prev) => ({ ...prev, [row.id]: nextDraft }));
-                  await bridge.mail.draftsSaveReply(row.id, nextDraft).catch(() => {});
+                testId="waiting-reply-box"
+                predrafting={predraftingKey === row.id}
+                showQuickAdjust
+                onDidSend={() => {
+                  if (row.link && !row.link.done) {
+                    setLocalDonePromptKey(row.id);
+                  } else {
+                    setSentNextThreadKey(row.id);
+                  }
                 }}
               />
             </div>
           )}
 
-          {/* Scheduled Reply Notice */}
+          {/* Canonical ScheduledReplyLine (waiting / sending / failed / retry / Edit / Cancel) */}
           {scheduledForThread && (
             <div style={{ marginTop: SPACE.l }}>
-              <InfoCard>
-                <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m, flexWrap: 'wrap' }}>
-                  <MailIcon icon="clock" size={ICON_SIZE.control} color={rgbaToCss(ink.secondary)} />
-                  <span
-                    style={{
-                      flex: 1,
-                      minWidth: 160,
-                      fontFamily: noteTypo.fontFamily,
-                      fontSize: noteTypo.fontSizePx,
-                      color: rgbaToCss(ink.primary),
-                    }}
-                  >
-                    Reply scheduled for{' '}
-                    <strong>{formatSnoozeUntil(scheduledForThread.sendAt, now, is24)}</strong>
-                  </span>
-                  <TextButton
-                    title="Cancel send"
-                    tone="destructive"
-                    onClick={() => void cancelScheduledSend(scheduledForThread.id, true)}
-                  />
-                </div>
-              </InfoCard>
+              <ScheduledReplyLine item={scheduledForThread} now={now} />
             </div>
           )}
 
-          {/* Inline Editable Task Strip (opened by Make task / Add task) */}
+          {/* Inline Editable Task Strip (strictly read-only quoted deadline per CONTRACT.md) */}
           {activeReadingPane === 'task' && (
             <div style={{ marginTop: SPACE.xl }}>
               <InlineTaskStrip
@@ -1835,36 +2099,21 @@ export function ReadingPane({
                 now={now}
                 is24Hour={is24}
                 onCancel={() => setActiveReadingPane('none')}
-                onSave={async ({ title, project, priority, dueDate }) => {
-                  try {
-                    const res = await bridge.mail.makeTask({
-                      threadKey: row.id,
-                      title,
-                      project,
-                      dueDate,
-                    });
-                    if (
-                      res.link?.taskId &&
-                      priority !== (row.brief?.task.priority ?? 'medium')
-                    ) {
-                      await updateTask({ taskId: res.link.taskId, priority });
+                onSave={async ({ title, project, priority, includeDeadline }) => {
+                  await makeTaskFromThread(row.id, {
+                    title,
+                    project,
+                    priority,
+                    includeDeadline,
+                  });
+                  if (priority !== (freshBrief?.task.priority ?? 'medium')) {
+                    const updatedRow = mailRows.find((r) => r.id === row.id);
+                    if (updatedRow?.link?.taskId) {
+                      await updateTask({ taskId: updatedRow.link.taskId, priority });
                     }
-                    await refreshTasksAndProjects();
-                    setActiveReadingPane('none');
-                    pushToast({
-                      text: `Task added: ${res.link.title}`,
-                      tone: 'done',
-                      action: 'Undo',
-                      onAction: () => {
-                        void bridge.mail.undoTask(row.id);
-                      },
-                    });
-                  } catch (err) {
-                    pushToast({
-                      text: err instanceof Error ? err.message : 'Could not add task.',
-                      tone: 'failed',
-                    });
                   }
+                  await refreshTasksAndProjects();
+                  setActiveReadingPane('none');
                 }}
               />
             </div>
@@ -1882,7 +2131,13 @@ export function ReadingPane({
                   onUpdate={updateReplyDraft}
                   onPickDirection={(dir) => void generateReplyDraft(row.id, dir)}
                   onAdjust={(instruction) => adjustReplyDraft(instruction)}
-                  onSend={(skipAttachmentCheck) => void sendReply({ skipAttachmentCheck })}
+                  onSend={(skipAttachmentCheck) =>
+                    void sendReply({ skipAttachmentCheck }).then(() => {
+                      if (!row.link || row.link.done) {
+                        setSentNextThreadKey(row.id);
+                      }
+                    })
+                  }
                   onKeepAndClose={() => void closeReplyPane(false)}
                   onDiscard={() => void closeReplyPane(true)}
                 />
@@ -1908,8 +2163,7 @@ export function ReadingPane({
               </div>
             )}
 
-            {/* Hairline rule above single message when a reply/task pane sits above it */}
-            {messages.length === 1 && (activeReadingPane !== 'none' || waitingReply !== null) && (
+            {messages.length === 1 && (activeReadingPane !== 'none' || hasWaitingDraft) && (
               <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), marginBottom: -SPACE.m }} />
             )}
 
@@ -1929,6 +2183,7 @@ export function ReadingPane({
 
             {messages.map((msg, index) => {
               const isFolded = index < foldableCount && !unfoldedMessages[msg.id];
+              const isNewest = index === messages.length - 1;
               const showHeader = messages.length >= 2;
               const msgHtml = messagesHtml[msg.id] ?? null;
 
@@ -1999,6 +2254,7 @@ export function ReadingPane({
               return (
                 <article
                   key={msg.id}
+                  ref={isNewest ? newestMessageRef : undefined}
                   style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}
                 >
                   {showHeader && (
@@ -2041,11 +2297,26 @@ export function ReadingPane({
                     remoteImagesLoaded={remoteImagesLoaded}
                     onLoadRemoteImages={() => void loadRemoteImagesForThread(row.id)}
                     blockTrackers={preferences.blockTrackers}
+                    webUrl={row.thread.webUrl}
+                    providerLabel={providerLabel}
                     onInspectLink={(warning) => setLinkWarning(warning)}
                     onHoverLink={setHoverUrlLine}
+                    onClickMailto={(email) =>
+                      openCompose({
+                        accountId: row.account.id,
+                        to: email,
+                        cc: '',
+                        bcc: '',
+                        showsCc: false,
+                        showsBcc: false,
+                        subject: '',
+                        body: '',
+                        line: '',
+                        files: [],
+                      })
+                    }
                   />
 
-                  {/* Attachment Chip(.file) Row with Save/Open actions */}
                   {msg.attachments.length > 0 && (
                     <AttachmentRow
                       attachments={msg.attachments}
@@ -2065,6 +2336,7 @@ export function ReadingPane({
       {/* Bottom-left link hover status line */}
       {hoverUrlLine && (
         <div
+          data-testid="link-hover-status"
           style={{
             position: 'absolute',
             left: SPACE.m,
@@ -2180,216 +2452,7 @@ export function ReadingPane({
   );
 }
 
-// MARK: - WaitingReplyBox + 1-Line Quick Adjust
-
-interface WaitingReplyBoxProps {
-  readonly row: InboxRow;
-  readonly waiting: WaitingReplyViewModel;
-  readonly onSend: (skipAttachmentCheck: boolean) => void;
-  readonly onEdit: () => void;
-  readonly onDiscard: () => void;
-  readonly onAdjust: (instruction: string) => Promise<void>;
-}
-
-function WaitingReplyBox({
-  row,
-  waiting,
-  onSend,
-  onEdit,
-  onDiscard,
-  onAdjust,
-}: WaitingReplyBoxProps): React.ReactElement {
-  const ink = useInk();
-  const [adjustLine, setAdjustLine] = useState('');
-  const [adjusting, setAdjusting] = useState<string | null>(null);
-  const [confirmMissingAtt, setConfirmMissingAtt] = useState(false);
-
-  const bodyTypo = resolveRoleTypography(ink, 'body', 400, 'body');
-  const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
-  const smallTypo = resolveRoleTypography(ink, 'small', 600, 'label');
-
-  const missingAttachment =
-    waiting.files.length === 0 && mentionsAttachment(waiting.text);
-  const canSendFromCard = !waiting.maySent && !waiting.newerSince;
-
-  const isRuled = ink.style.cards === 'ruled';
-  const border = isRuled
-    ? `${STROKE.outline}px solid ${rgbaToCss(ink.rule)}`
-    : ink.increaseContrast
-      ? `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`
-      : undefined;
-
-  const runAdjust = async (instruction: string): Promise<void> => {
-    const clean = instruction.trim();
-    if (!clean || adjusting) return;
-    setAdjusting(clean);
-    try {
-      await onAdjust(clean);
-      if (clean === adjustLine.trim()) setAdjustLine('');
-    } finally {
-      setAdjusting(null);
-    }
-  };
-
-  return (
-    <div
-      data-testid="waiting-reply-box"
-      style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}
-    >
-      <div
-        style={{
-          padding: SPACE.l,
-          borderRadius: ink.radius.box,
-          backgroundColor: isRuled ? 'transparent' : rgbaToCss(ink.wash),
-          border,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: SPACE.s,
-        }}
-      >
-        {/* Header: pencil icon + heading + "Not sent" badge */}
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: SPACE.s }}>
-          <MailIcon icon="pencil.line" size={ICON_SIZE.inline} color={rgbaToCss(ink.secondary)} />
-          <span
-            style={{
-              flex: 1,
-              minWidth: 0,
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              fontWeight: 600,
-              color: rgbaToCss(ink.secondary),
-            }}
-          >
-            {waiting.kind === 'parked' ? (
-              'Your draft'
-            ) : waiting.saying ? (
-              <>
-                Draft reply, saying{' '}
-                <span style={{ color: rgbaToCss(ink.primary) }}>{waiting.saying}</span>
-              </>
-            ) : (
-              'Draft reply'
-            )}
-          </span>
-          <span
-            data-testid="waiting-reply-not-sent"
-            style={{
-              fontFamily: smallTypo.fontFamily,
-              fontSize: smallTypo.fontSizePx,
-              fontWeight: 600,
-              color: rgbaToCss(ink.secondary),
-              flexShrink: 0,
-            }}
-          >
-            Not sent
-          </span>
-        </div>
-
-        {/* Drafted reply text */}
-        <div
-          style={{
-            marginTop: SPACE.xs,
-            fontFamily: bodyTypo.fontFamily,
-            fontSize: bodyTypo.fontSizePx,
-            lineHeight: '1.55',
-            color: rgbaToCss(ink.primary),
-            whiteSpace: 'pre-wrap',
-            userSelect: 'text',
-          }}
-        >
-          {waiting.text}
-        </div>
-
-        {/* Warnings: calendar clash, missing attachment, maySent, newerSince */}
-        {waiting.calendarNote && waiting.calendarNote.startsWith('Clashes') && (
-          <div style={{ fontFamily: noteTypo.fontFamily, fontSize: noteTypo.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.amber) }}>
-            Your calendar: {waiting.calendarNote.charAt(0).toLowerCase() + waiting.calendarNote.slice(1)}
-          </div>
-        )}
-
-        {missingAttachment && (
-          <div
-            data-testid="missing-attachment-warning"
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              fontWeight: 600,
-              color: rgbaToCss(ink.amber),
-            }}
-          >
-            You mentioned an attachment, but no files are attached.
-          </div>
-        )}
-
-        {waiting.maySent && (
-          <div style={{ fontFamily: noteTypo.fontFamily, fontSize: noteTypo.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.amber) }}>
-            This reply may already have been sent. Open it to check before sending again.
-          </div>
-        )}
-
-        {!waiting.maySent && waiting.newerSince && (
-          <div style={{ fontFamily: noteTypo.fontFamily, fontSize: noteTypo.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.amber) }}>
-            A newer message arrived after you wrote this. Open it to check it still fits.
-          </div>
-        )}
-
-        {/* Action row: compact Send primary, Edit accent, Discard destructive */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: SPACE.l,
-            paddingTop: SPACE.s,
-            flexWrap: 'wrap',
-          }}
-        >
-          {canSendFromCard && (
-            <MailButton
-              title={confirmMissingAtt ? 'Send anyway' : 'Send'}
-              role="primary"
-              size="compact"
-              help={`Send reply to ${rowPrimaryAddress(row).displayName}`}
-              onClick={() => {
-                if (missingAttachment && !confirmMissingAtt) {
-                  setConfirmMissingAtt(true);
-                  return;
-                }
-                setConfirmMissingAtt(false);
-                onSend(missingAttachment);
-              }}
-            />
-          )}
-
-          <TextButton
-            title="Edit"
-            tone="accent"
-            help="Edit reply, R"
-            onClick={onEdit}
-          />
-
-          <div style={{ flex: 1 }} />
-
-          <TextButton
-            title="Discard"
-            tone="destructive"
-            help="Discard this unsent reply"
-            onClick={onDiscard}
-          />
-        </div>
-      </div>
-
-      {/* 1-Line Quick Adjust: Shorter, More formal, Friendlier + custom LineField */}
-      <QuickAdjustBar
-        adjustLine={adjustLine}
-        onAdjustLineChange={setAdjustLine}
-        adjusting={adjusting}
-        onRun={(inst) => void runAdjust(inst)}
-      />
-    </div>
-  );
-}
-
-// MARK: - 1-Line Quick Adjust Bar (shared by WaitingReplyBox & InlineReplyDraftPane)
+// MARK: - 1-Line Quick Adjust Bar (fallback InlineReplyDraftPane)
 
 function QuickAdjustBar({
   adjustLine,
@@ -2491,7 +2554,7 @@ function QuickAdjustBar({
   );
 }
 
-// MARK: - Inline Editable Task Strip (Title, Project Dropdown, Priority Dropdown, Quoted Deadline Badge, Save/Cancel)
+// MARK: - Inline Editable Task Strip (strictly read-only quoted deadline per CONTRACT.md)
 
 interface InlineTaskStripProps {
   readonly row: InboxRow;
@@ -2502,7 +2565,7 @@ interface InlineTaskStripProps {
     title: string;
     project: string | null;
     priority: TaskPriority;
-    dueDate: string | null;
+    includeDeadline: boolean;
   }) => Promise<void>;
   readonly onCancel: () => void;
 }
@@ -2516,17 +2579,18 @@ function InlineTaskStrip({
   onCancel,
 }: InlineTaskStripProps): React.ReactElement {
   const ink = useInk();
-  const brief = row.brief;
+  const brief = getFreshBrief(row);
   const [title, setTitle] = useState(brief?.task.title || row.thread.subject);
   const [project, setProject] = useState<string>(brief?.task.project ?? '__none__');
   const [priority, setPriority] = useState<TaskPriority>(brief?.task.priority ?? 'medium');
+  const [includeDeadline, setIncludeDeadline] = useState<boolean>(Boolean(brief?.deadline));
   const [saving, setSaving] = useState(false);
 
   const bodySemibold = resolveRoleTypography(ink, 'body', 600, 'body');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 600, 'label');
 
-  // Quoted deadline ONLY from brief.deadline (CONTRACT.md: never invent dates!)
+  // Quoted deadline ONLY from freshBrief.deadline (CONTRACT.md: never invent dates!)
   const quotedDeadline = brief?.deadline ?? null;
   const deadlineInfo = quotedDeadline
     ? formatDeadlineInfo(quotedDeadline, now, is24Hour)
@@ -2554,7 +2618,7 @@ function InlineTaskStrip({
         title: cleanTitle,
         project: project === '__none__' ? null : project,
         priority,
-        dueDate: quotedDeadline?.date ?? null,
+        includeDeadline: Boolean(quotedDeadline) && includeDeadline,
       });
     } finally {
       setSaving(false);
@@ -2596,7 +2660,6 @@ function InlineTaskStrip({
         </div>
       </div>
 
-      {/* Title row */}
       <FactRow label="Task">
         <BoxField
           label="Task title"
@@ -2616,41 +2679,67 @@ function InlineTaskStrip({
         />
       </FactRow>
 
-      {/* Quoted deadline badge (read-only per CONTRACT.md) */}
+      {/* Strictly read-only quoted deadline with optional clear toggle (CONTRACT.md) */}
       <FactRow label="Due">
         {quotedDeadline && deadlineInfo ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: SPACE.s }}>
-            <span
-              data-testid="task-strip-deadline-badge"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                padding: '2px 8px',
-                borderRadius: ink.radius.compact,
-                backgroundColor: rgbaToCss(
-                  withAlpha(
-                    deadlineToneColor(ink, deadlineInfo.tone),
-                    deadlineInfo.tone === 'plain' ? 0.1 : 0.14
-                  )
-                ),
-                fontFamily: smallTypo.fontFamily,
-                fontSize: smallTypo.fontSizePx,
-                fontWeight: 600,
-                color: rgbaToCss(deadlineToneColor(ink, deadlineInfo.tone)),
-              }}
-            >
-              {deadlineInfo.full}
-            </span>
-            <span
-              style={{
-                fontFamily: noteTypo.fontFamily,
-                fontSize: noteTypo.fontSizePx,
-                color: rgbaToCss(ink.secondary),
-              }}
-            >
-              from the email: “{quotedDeadline.quote}”
-            </span>
-          </div>
+          includeDeadline ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: SPACE.s }}>
+              <span
+                data-testid="task-strip-deadline-badge"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: '2px 8px',
+                  borderRadius: ink.radius.compact,
+                  backgroundColor: rgbaToCss(
+                    withAlpha(
+                      deadlineToneColor(ink, deadlineInfo.tone),
+                      deadlineInfo.tone === 'plain' ? 0.1 : 0.14
+                    )
+                  ),
+                  fontFamily: smallTypo.fontFamily,
+                  fontSize: smallTypo.fontSizePx,
+                  fontWeight: 600,
+                  color: rgbaToCss(deadlineToneColor(ink, deadlineInfo.tone)),
+                }}
+              >
+                {deadlineInfo.full}
+              </span>
+              <span
+                style={{
+                  fontFamily: noteTypo.fontFamily,
+                  fontSize: noteTypo.fontSizePx,
+                  color: rgbaToCss(ink.secondary),
+                }}
+              >
+                from the email: “{quotedDeadline.quote}”
+              </span>
+              <TextButton
+                title="No due date"
+                tone="quiet"
+                size="compact"
+                onClick={() => setIncludeDeadline(false)}
+              />
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: SPACE.s }}>
+              <span
+                style={{
+                  fontFamily: noteTypo.fontFamily,
+                  fontSize: noteTypo.fontSizePx,
+                  color: rgbaToCss(ink.secondary),
+                }}
+              >
+                No due date set.
+              </span>
+              <TextButton
+                title={`Use ${deadlineInfo.short}`}
+                tone="accent"
+                size="compact"
+                onClick={() => setIncludeDeadline(true)}
+              />
+            </div>
+          )
         ) : (
           <span
             style={{
@@ -2659,12 +2748,11 @@ function InlineTaskStrip({
               color: rgbaToCss(ink.secondary),
             }}
           >
-            No date. The email doesn't give one, so none is set.
+            No date. The email doesn&apos;t give one, so none is set.
           </span>
         )}
       </FactRow>
 
-      {/* Project Dropdown */}
       <FactRow label="Project">
         <Dropdown
           label="Project"
@@ -2674,7 +2762,6 @@ function InlineTaskStrip({
         />
       </FactRow>
 
-      {/* Priority Dropdown */}
       <FactRow label="Priority">
         <Dropdown
           label="Priority"
@@ -2684,7 +2771,6 @@ function InlineTaskStrip({
         />
       </FactRow>
 
-      {/* Save / Cancel */}
       <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, paddingTop: SPACE.xs }}>
         <MailButton
           title={saving ? 'Saving…' : 'Save'}
@@ -2733,7 +2819,7 @@ function FactRow({
   );
 }
 
-// MARK: - Inline Reply Draft Pane
+// MARK: - Inline Reply Draft Pane (fallback when shell doesn't pass renderDraftPane)
 
 function InlineReplyDraftPane({
   row,
@@ -2761,6 +2847,7 @@ function InlineReplyDraftPane({
   const bodySemibold = resolveRoleTypography(ink, 'body', 600, 'body');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const senderName = rowPrimaryAddress(row).displayName;
+  const freshBrief = getFreshBrief(row);
   const text = draft?.text ?? '';
   const hasMultipleRecipients =
     (row.thread.messages[row.thread.messages.length - 1]?.cc.length ?? 0) > 0 ||
@@ -2812,9 +2899,9 @@ function InlineReplyDraftPane({
         )}
       </div>
 
-      {row.brief && row.brief.directions.length > 0 && (
+      {freshBrief && freshBrief.directions.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: SPACE.xl, rowGap: SPACE.s }}>
-          {row.brief.directions.map((dir) => (
+          {freshBrief.directions.map((dir) => (
             <Chip
               key={dir}
               kind="choice"
@@ -2952,7 +3039,7 @@ function AttachmentRow({
             icon="doc"
             detail={formatFileSize(att.size)}
             busy={busyId === att.id}
-            help={`Open ${att.name} (${formatFileSize(att.size)})`}
+            help={`Open ${att.name} (${formatFileSize(att.size)}) — quarantined for safety`}
             onClick={() => onOpen(att)}
           />
           <IconButton
@@ -2977,19 +3064,22 @@ function AttachmentRow({
   );
 }
 
-// MARK: - Snooze Floating Menu (290px: Later today, Tomorrow morning, Next week, Pick date/time)
+// MARK: - Keyboard-navigable Snooze Floating Menu (Later today, Tomorrow morning, This weekend, Next week, Pick date/time)
 
-function SnoozeFloatingMenu({
+export function SnoozeFloatingMenu({
   now,
   preferences,
+  onClose,
   onPick,
 }: {
   readonly now: Date;
   readonly preferences: ReturnType<typeof useApp>['preferences'];
+  readonly onClose?: () => void;
   readonly onPick: (untilIso: string) => void;
 }): React.ReactElement {
   const ink = useInk();
   const [pickingCustom, setPickingCustom] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState(0);
   const [customDate, setCustomDate] = useState(() => {
     const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     const y = tomorrow.getFullYear();
@@ -2999,11 +3089,41 @@ function SnoozeFloatingMenu({
   });
   const [customTime, setCustomTime] = useState('09:00');
   const [customError, setCustomError] = useState<string | null>(null);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
 
   const presets = useMemo(() => computeSnoozePresets(now, preferences), [now, preferences]);
+  const totalMenuCount = presets.length + 1; // presets + Pick date/time
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 600, 'label');
+
+  // ArrowUp / ArrowDown / Enter keyboard navigation matching macOS handleSnoozeMenu
+  useEffect(() => {
+    if (pickingCustom) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIndex((prev) => (prev + 1) % totalMenuCount);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIndex((prev) => (prev - 1 + totalMenuCount) % totalMenuCount);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (selectedIndex < presets.length) {
+          onPick(presets[selectedIndex].iso);
+        } else {
+          setPickingCustom(true);
+        }
+      } else if (e.key === 'Escape' && onClose) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [pickingCustom, totalMenuCount, selectedIndex, presets, onPick, onClose]);
 
   const submitCustom = (): void => {
     const day = parseIsoDate(customDate);
@@ -3051,14 +3171,13 @@ function SnoozeFloatingMenu({
             Snooze until
           </div>
 
-          {presets.map((preset) => (
+          {presets.map((preset, idx) => (
             <button
               key={preset.id}
               type="button"
               role="menuitem"
               onClick={() => onPick(preset.iso)}
-              onMouseEnter={() => setHoveredId(preset.id)}
-              onMouseLeave={() => setHoveredId((prev) => (prev === preset.id ? null : prev))}
+              onMouseEnter={() => setSelectedIndex(idx)}
               className="woozy-focusable"
               style={{
                 display: 'flex',
@@ -3071,7 +3190,7 @@ function SnoozeFloatingMenu({
                 paddingRight: SPACE.s,
                 border: 'none',
                 borderRadius: ink.radius.compact,
-                backgroundColor: hoveredId === preset.id ? rgbaToCss(ink.hover) : 'transparent',
+                backgroundColor: !pickingCustom && selectedIndex === idx ? rgbaToCss(ink.hover) : 'transparent',
                 color: rgbaToCss(ink.primary),
                 fontFamily: noteTypo.fontFamily,
                 fontSize: noteTypo.fontSizePx,
@@ -3096,8 +3215,7 @@ function SnoozeFloatingMenu({
               type="button"
               role="menuitem"
               onClick={() => setPickingCustom(true)}
-              onMouseEnter={() => setHoveredId('pick-custom')}
-              onMouseLeave={() => setHoveredId((prev) => (prev === 'pick-custom' ? null : prev))}
+              onMouseEnter={() => setSelectedIndex(presets.length)}
               className="woozy-focusable"
               style={{
                 display: 'flex',
@@ -3109,7 +3227,7 @@ function SnoozeFloatingMenu({
                 paddingRight: SPACE.s,
                 border: 'none',
                 borderRadius: ink.radius.compact,
-                backgroundColor: hoveredId === 'pick-custom' ? rgbaToCss(ink.hover) : 'transparent',
+                backgroundColor: selectedIndex === presets.length ? rgbaToCss(ink.hover) : 'transparent',
                 color: rgbaToCss(ink.accentText),
                 fontFamily: noteTypo.fontFamily,
                 fontSize: noteTypo.fontSizePx,
@@ -3171,17 +3289,8 @@ function SnoozeFloatingMenu({
                 </span>
               )}
               <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m }}>
-                <MailButton
-                  title="Snooze"
-                  role="primary"
-                  size="compact"
-                  onClick={submitCustom}
-                />
-                <TextButton
-                  title="Back"
-                  tone="quiet"
-                  onClick={() => setPickingCustom(false)}
-                />
+                <MailButton title="Snooze" role="primary" size="compact" onClick={submitCustom} />
+                <TextButton title="Back" tone="quiet" onClick={() => setPickingCustom(false)} />
               </div>
             </div>
           )}
@@ -3191,22 +3300,56 @@ function SnoozeFloatingMenu({
   );
 }
 
-// MARK: - Follow-Up Floating Menu (opened by `W` shortcut — Remind me if no reply)
+// MARK: - Keyboard-navigable Follow-Up Floating Menu (opened by `W` shortcut or Remind me button)
 
-function FollowUpFloatingMenu({
+export function FollowUpFloatingMenu({
   now,
+  hasActive = false,
+  onClear,
   onClose,
   onPick,
 }: {
   readonly now: Date;
+  readonly hasActive?: boolean;
+  readonly onClear?: () => void;
   readonly onClose: () => void;
   readonly onPick: (dueIso: string) => void;
 }): React.ReactElement {
   const ink = useInk();
-  const [hovered, setHovered] = useState<string | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState(0);
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 600, 'label');
   const presets = useMemo(() => computeFollowUpPresets(now), [now]);
+  const totalCount = presets.length + (hasActive && onClear ? 1 : 0);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIndex((prev) => (prev + 1) % totalCount);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIndex((prev) => (prev - 1 + totalCount) % totalCount);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (selectedIndex < presets.length) {
+          onClose();
+          onPick(presets[selectedIndex].iso);
+        } else if (hasActive && onClear) {
+          onClear();
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [totalCount, selectedIndex, presets, hasActive, onClear, onClose, onPick]);
 
   return (
     <div
@@ -3214,12 +3357,12 @@ function FollowUpFloatingMenu({
       style={{
         position: 'absolute',
         top: '100%',
-        right: 0,
+        left: 0,
         marginTop: SPACE.xs,
         zIndex: 80,
       }}
     >
-      <FloatingCard width={240} role="menu" aria-label="Remind me if no reply">
+      <FloatingCard width={244} role="menu" aria-label="Remind me if no reply">
         <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
           <div
             style={{
@@ -3233,7 +3376,7 @@ function FollowUpFloatingMenu({
           >
             Remind me if no reply
           </div>
-          {presets.map((p) => (
+          {presets.map((p, idx) => (
             <button
               key={p.id}
               type="button"
@@ -3242,8 +3385,7 @@ function FollowUpFloatingMenu({
                 onClose();
                 onPick(p.iso);
               }}
-              onMouseEnter={() => setHovered(p.id)}
-              onMouseLeave={() => setHovered((prev) => (prev === p.id ? null : prev))}
+              onMouseEnter={() => setSelectedIndex(idx)}
               className="woozy-focusable"
               style={{
                 display: 'flex',
@@ -3255,7 +3397,7 @@ function FollowUpFloatingMenu({
                 paddingRight: SPACE.s,
                 border: 'none',
                 borderRadius: ink.radius.compact,
-                backgroundColor: hovered === p.id ? rgbaToCss(ink.hover) : 'transparent',
+                backgroundColor: selectedIndex === idx ? rgbaToCss(ink.hover) : 'transparent',
                 color: rgbaToCss(ink.primary),
                 fontFamily: noteTypo.fontFamily,
                 fontSize: noteTypo.fontSizePx,
@@ -3264,15 +3406,48 @@ function FollowUpFloatingMenu({
               }}
             >
               <span>{p.label}</span>
+              <span style={{ color: rgbaToCss(ink.secondary), fontSize: 12 }}>{p.hint}</span>
             </button>
           ))}
+          {hasActive && onClear && (
+            <>
+              <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 0' }} />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={onClear}
+                onMouseEnter={() => setSelectedIndex(presets.length)}
+                className="woozy-focusable"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  width: '100%',
+                  minHeight: HEIGHT.compact,
+                  paddingLeft: SPACE.s,
+                  paddingRight: SPACE.s,
+                  border: 'none',
+                  borderRadius: ink.radius.compact,
+                  backgroundColor:
+                    selectedIndex === presets.length ? rgbaToCss(ink.hover) : 'transparent',
+                  color: rgbaToCss(ink.accentText),
+                  fontFamily: noteTypo.fontFamily,
+                  fontSize: noteTypo.fontSizePx,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                Done waiting
+              </button>
+            </>
+          )}
         </div>
       </FloatingCard>
     </div>
   );
 }
 
-// MARK: - More Actions Popover Menu
+// MARK: - More Actions Popover Menu (NEVER Delete/Trash!)
 
 function MoreActionsMenu({
   row,
@@ -3355,7 +3530,7 @@ function MoreActionsMenu({
         top: '100%',
         right: 0,
         marginTop: SPACE.xs,
-        minWidth: 210,
+        minWidth: 215,
         padding: SPACE.xs,
         backgroundColor: rgbaToCss(ink.raised),
         borderRadius: ink.radius.box,
@@ -3384,7 +3559,7 @@ function MoreActionsMenu({
 
       <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 6px' }} />
 
-      {item('print', 'Print…', onPrint)}
+      {item('print', 'Print…', onPrint, <span style={{ color: rgbaToCss(ink.secondary), fontSize: 11.5 }}>Ctrl+P</span>)}
       {item('pdf', 'Save as PDF…', onSavePdf)}
 
       {onOpenBrowser && (

@@ -42,48 +42,120 @@ export function isPrimaryMod(
 }
 
 /**
- * Formats a canonical shortcut chord (using `Mod` for Ctrl/⌘, `Alt` for Alt/⌥, `Shift`, `Enter`, `Del`, `Esc`)
- * into platform-native display keycaps.
+ * Formats a single canonical keycap token into a clean platform-native label.
+ * On Windows/Linux, NEVER emits macOS `⌘`, `⌥`, `⇧`, `⌃`, `↵`, or `⌫` glyphs —
+ * always uses `Ctrl`, `Alt`, `Shift`, `Enter`, `Backspace`, `Delete`, `Space`, `Esc`.
+ */
+export function formatKeycap(
+  rawCap: string,
+  platform: ShortcutPlatform = detectShortcutPlatform()
+): string {
+  const mac = platform === 'macos';
+  const trimmed = rawCap.trim();
+  switch (trimmed.toLowerCase()) {
+    case 'mod':
+    case 'ctrl':
+    case 'control':
+    case 'cmd':
+    case 'command':
+    case '⌘':
+    case '⌃':
+      return mac ? '⌘' : 'Ctrl';
+    case 'alt':
+    case 'opt':
+    case 'option':
+    case '⌥':
+      return mac ? '⌥' : 'Alt';
+    case 'shift':
+    case '⇧':
+      return mac ? '⇧' : 'Shift';
+    case 'enter':
+    case 'return':
+    case '↵':
+      return mac ? '↵' : 'Enter';
+    case 'backspace':
+    case '⌫':
+      return mac ? '⌫' : 'Backspace';
+    case 'delete':
+      return mac ? '⌫' : 'Delete';
+    case 'del':
+      return mac ? '⌫' : 'Del';
+    case 'esc':
+    case 'escape':
+      return 'Esc';
+    case 'space':
+    case 'spacebar':
+      return 'Space';
+    case 'tab':
+      return 'Tab';
+    case 'up':
+    case 'arrowup':
+      return '↑';
+    case 'down':
+    case 'arrowdown':
+      return '↓';
+    case 'left':
+    case 'arrowleft':
+      return '←';
+    case 'right':
+    case 'arrowright':
+      return '→';
+    default:
+      return trimmed.length === 1 ? trimmed.toUpperCase() : trimmed;
+  }
+}
+
+/**
+ * Formats an array of keycaps cleanly for the target platform (guaranteed zero `⌘`/`⌥` on Windows).
+ */
+export function formatKeycaps(
+  caps: readonly string[],
+  platform: ShortcutPlatform = detectShortcutPlatform()
+): string[] {
+  return caps.map((cap) => formatKeycap(cap, platform));
+}
+
+/**
+ * Formats a canonical shortcut chord (using `Mod` for Ctrl/⌘, `Alt` for Alt/⌥, `Shift`, `Enter`, `Backspace`, `Delete`, `Esc`)
+ * into platform-native display text. Handles slash-separated alternatives such as `"J / K"` or `"Mod+[ / Mod+]"`.
  */
 export function formatShortcut(
   chord: string,
   platform: ShortcutPlatform = detectShortcutPlatform()
 ): string {
   const mac = platform === 'macos';
-  const parts = chord.split('+').map((p) => p.trim()).filter(Boolean);
-  const mapped = parts.map((part) => {
-    switch (part.toLowerCase()) {
-      case 'mod':
-      case 'ctrl':
-        return mac ? '⌘' : 'Ctrl';
-      case 'alt':
-      case 'option':
-        return mac ? '⌥' : 'Alt';
-      case 'shift':
-        return mac ? '⇧' : 'Shift';
-      case 'enter':
-      case 'return':
-        return mac ? '↵' : 'Enter';
-      case 'del':
-      case 'delete':
-      case 'backspace':
-        return mac ? '⌫' : 'Del';
-      case 'esc':
-      case 'escape':
-        return 'Esc';
-      case 'up':
-        return '↑';
-      case 'down':
-        return '↓';
-      case 'left':
-        return '←';
-      case 'right':
-        return '→';
-      default:
-        return part.length === 1 ? part.toUpperCase() : part;
-    }
-  });
+  const trimmed = chord.trim();
+  if (!trimmed) return '';
+  if (trimmed === '/') return '/';
+
+  // Handle slash-separated alternatives (e.g. "J / K", "Mod+[ / Mod+]") while preserving literal "/" key
+  if (trimmed.includes(' / ')) {
+    return trimmed
+      .split(' / ')
+      .map((alt) => formatShortcut(alt, platform))
+      .join(' / ');
+  }
+
+  const parts = trimmed.split('+').map((p) => p.trim()).filter(Boolean);
+  const mapped = parts.map((part) => formatKeycap(part, platform));
   return mac ? mapped.join('') : mapped.join('+');
+}
+
+/**
+ * Splits a shortcut chord or alternative list into discrete display badges
+ * (e.g. `"J / K"` -> `["J", "K"]`, `"Mod+Shift+Enter"` -> `["Ctrl+Shift+Enter"]` on Windows).
+ */
+export function formatShortcutBadges(
+  chords: string | readonly string[],
+  platform: ShortcutPlatform = detectShortcutPlatform()
+): string[] {
+  const list: readonly string[] =
+    typeof chords === 'string'
+      ? chords.includes(' / ')
+        ? chords.split(' / ')
+        : [chords]
+      : chords;
+  return list.map((c: string) => formatShortcut(c, platform)).filter(Boolean);
 }
 
 export type ShortcutContextGroup =
@@ -96,6 +168,14 @@ export type ShortcutContextGroup =
   | 'calendar'
   | 'tasks';
 
+export type ShortcutCategory =
+  | 'all'
+  | 'everywhere'
+  | 'home'
+  | 'mail'
+  | 'calendar'
+  | 'tasks';
+
 export interface ShortcutCatalogEntry {
   id: string;
   group: ShortcutContextGroup;
@@ -103,65 +183,359 @@ export interface ShortcutCatalogEntry {
   description: string;
 }
 
-/** Authoritative shortcut catalog matching audit-ui-screens.md §3.2 for Key Sheet (`?`) & Settings › Shortcuts. */
+export interface SettingsShortcutRow {
+  id: string;
+  /** Canonical chords (using `Mod`, `Alt`, `Shift`, `Enter`, `Backspace`). Alternatives are separate array items. */
+  chords: readonly string[];
+  /** Platform-formatted keycap labels (e.g. `['Ctrl+K']` or `['J', 'K', '↓', '↑']`). */
+  caps: readonly string[];
+  description: string;
+}
+
+export interface SettingsShortcutGroup {
+  id: string;
+  title: string;
+  category: Exclude<ShortcutCategory, 'all'>;
+  icon: string;
+  subtitle: string;
+  rows: readonly SettingsShortcutRow[];
+}
+
+/** Authoritative shortcut catalog matching macOS SettingsShortcuts.swift & KeyHelp.swift 1:1. */
 export const SHORTCUT_CATALOG: readonly ShortcutCatalogEntry[] = [
-  // Global
-  { id: 'command-bar', group: 'global', chord: 'Mod+K', description: 'Open Command Bar' },
-  { id: 'find', group: 'global', chord: 'Mod+F', description: 'Find in current view' },
-  { id: 'refresh', group: 'global', chord: 'Mod+R', description: 'Refresh active view' },
-  { id: 'undo', group: 'global', chord: 'Mod+Z', description: 'Undo latest action' },
-  { id: 'settings', group: 'global', chord: 'Mod+,', description: 'Open Settings' },
-  { id: 'place-home', group: 'global', chord: 'Mod+0', description: 'Switch to Home' },
-  { id: 'place-mail', group: 'global', chord: 'Mod+1', description: 'Switch to Mail' },
-  { id: 'place-calendar', group: 'global', chord: 'Mod+2', description: 'Switch to Calendar' },
-  { id: 'place-tasks', group: 'global', chord: 'Mod+3', description: 'Switch to Tasks' },
-  { id: 'new-primary', group: 'global', chord: 'Mod+N', description: 'New email (or event in Calendar)' },
-  { id: 'new-secondary', group: 'global', chord: 'Mod+Shift+N', description: 'New event (or email in Calendar)' },
-  { id: 'print', group: 'global', chord: 'Mod+P', description: 'Print open email' },
-  { id: 'shortcuts', group: 'global', chord: '?', description: 'Toggle keyboard shortcuts' },
+  // Global / Everywhere
+  { id: 'settings', group: 'global', chord: 'Mod+,', description: 'Settings' },
+  { id: 'new-primary', group: 'global', chord: 'Mod+N', description: 'New email, or a new event while the calendar is on show' },
+  { id: 'new-secondary', group: 'global', chord: 'Mod+Shift+N', description: 'New event, or a new email while the calendar is on show' },
+  { id: 'command-bar', group: 'global', chord: 'Mod+K', description: 'Command bar' },
+  { id: 'find', group: 'global', chord: 'Mod+F', description: 'Find: mail, an event or a project, by what is on show' },
+  { id: 'refresh', group: 'global', chord: 'Mod+R', description: 'Refresh what is on show' },
+  { id: 'undo', group: 'global', chord: 'Mod+Z', description: 'Undo, while a note offers it' },
+  { id: 'place-home', group: 'global', chord: 'Mod+0', description: 'Show home, when Home is on' },
+  { id: 'place-mail', group: 'global', chord: 'Mod+1', description: 'Show mail' },
+  { id: 'place-calendar', group: 'global', chord: 'Mod+2', description: 'Show the calendar' },
+  { id: 'place-tasks', group: 'global', chord: 'Mod+3', description: 'Show tasks' },
+  { id: 'cal-prev-global', group: 'global', chord: 'Mod+[', description: 'Previous day, week or month in the calendar' },
+  { id: 'cal-next-global', group: 'global', chord: 'Mod+]', description: 'Next day, week or month in the calendar' },
+  { id: 'print', group: 'global', chord: 'Mod+P', description: 'Print open email (Save as PDF is in the menu)' },
+  { id: 'shortcuts', group: 'global', chord: '?', description: 'The keys for what is on show' },
+  { id: 'todobar-global', group: 'global', chord: 'Alt+Space', description: 'Show or hide the To-Do Bar, from any app' },
 
   // Home
-  { id: 'home-nav', group: 'home', chord: 'J / K', description: 'Move through Needs you cards' },
-  { id: 'home-open', group: 'home', chord: 'Enter', description: 'Open focused card in Mail' },
-  { id: 'home-esc', group: 'home', chord: 'Esc', description: 'Clear focus or switch to Mail' },
+  { id: 'home-nav', group: 'home', chord: 'J / K / Down / Up', description: 'Next and previous email that needs you' },
+  { id: 'home-open', group: 'home', chord: 'Enter', description: 'Open it in Mail' },
+  { id: 'home-tab', group: 'home', chord: 'Tab', description: 'Move through every item' },
+  { id: 'home-esc', group: 'home', chord: 'Esc', description: 'Let go of the picked email, then go to Mail' },
 
   // Mail List
-  { id: 'mail-nav', group: 'mailList', chord: 'J / K', description: 'Select next / previous thread' },
+  { id: 'mail-nav', group: 'mailList', chord: 'J / K / Down / Up', description: 'Next and previous email' },
   { id: 'mail-open', group: 'mailList', chord: 'Enter', description: 'Open selected thread' },
-  { id: 'mail-search', group: 'mailList', chord: '/', description: 'Focus inbox search' },
-  { id: 'mail-next', group: 'mailList', chord: 'N', description: 'Open next email needing you' },
-  { id: 'mail-archive', group: 'mailList', chord: 'E', description: 'Archive thread (never deletes)' },
-  { id: 'mail-star', group: 'mailList', chord: 'S', description: 'Star / unstar thread' },
-  { id: 'mail-unread', group: 'mailList', chord: 'U', description: 'Mark unread' },
-  { id: 'mail-snooze', group: 'mailList', chord: 'B', description: 'Snooze thread' },
-  { id: 'mail-handled', group: 'mailList', chord: 'H', description: 'Mark handled' },
+  { id: 'mail-search', group: 'mailList', chord: '/', description: 'Search the list' },
+  { id: 'mail-next', group: 'mailList', chord: 'N', description: 'Open the next one that needs you' },
+  { id: 'mail-archive', group: 'mailList', chord: 'E', description: 'Archive the picked email (never deletes)' },
+  { id: 'mail-star', group: 'mailList', chord: 'S', description: 'Star or unstar it' },
+  { id: 'mail-unread', group: 'mailList', chord: 'U', description: 'Mark it read or unread' },
+  { id: 'mail-forward', group: 'mailList', chord: 'F', description: 'Forward it' },
+  { id: 'mail-snooze', group: 'mailList', chord: 'B', description: 'Snooze it' },
   { id: 'mail-followup', group: 'mailList', chord: 'W', description: 'Remind me if no reply' },
+  { id: 'mail-handled', group: 'mailList', chord: 'H', description: 'Mark it as handled, or not handled' },
+  { id: 'mail-esc', group: 'mailList', chord: 'Esc', description: 'Clear the search' },
 
   // Open Email
-  { id: 'email-reply', group: 'openEmail', chord: 'R', description: 'Reply to thread' },
-  { id: 'email-forward', group: 'openEmail', chord: 'F', description: 'Forward thread' },
-  { id: 'email-task', group: 'openEmail', chord: 'T', description: 'Add task from email' },
-  { id: 'email-close', group: 'openEmail', chord: 'Esc', description: 'Close reply pane or thread' },
+  { id: 'email-reply', group: 'openEmail', chord: 'R', description: 'Reply' },
+  { id: 'email-forward', group: 'openEmail', chord: 'F', description: 'Forward' },
+  { id: 'email-task', group: 'openEmail', chord: 'T', description: 'Add a task from it' },
+  { id: 'email-task-confirm', group: 'openEmail', chord: 'Enter', description: 'Add the task, in the task strip' },
+  { id: 'email-print', group: 'openEmail', chord: 'Mod+P', description: 'Print it (Save as PDF is in the menu)' },
+  { id: 'email-close', group: 'openEmail', chord: 'Esc', description: 'Back to the list' },
 
   // Reply / Compose
-  { id: 'send-now', group: 'replyPane', chord: 'Mod+Enter', description: 'Send reply or new email' },
-  { id: 'send-later', group: 'replyPane', chord: 'Mod+Shift+Enter', description: 'Open Send later menu' },
-  { id: 'compose-close', group: 'compose', chord: 'Esc', description: 'Close and keep draft' },
+  { id: 'send-now', group: 'replyPane', chord: 'Mod+Enter', description: 'Send' },
+  { id: 'send-later', group: 'replyPane', chord: 'Mod+Shift+Enter', description: 'Send later' },
+  { id: 'reply-close', group: 'replyPane', chord: 'Esc', description: 'Close it. The reply is kept' },
+  { id: 'compose-send', group: 'compose', chord: 'Mod+Enter', description: 'Send' },
+  { id: 'compose-send-later', group: 'compose', chord: 'Mod+Shift+Enter', description: 'Send later' },
+  { id: 'compose-close', group: 'compose', chord: 'Esc', description: 'Close it. What you wrote is kept' },
 
   // Calendar
-  { id: 'cal-step', group: 'calendar', chord: 'J / K', description: 'Next / previous period' },
-  { id: 'cal-today', group: 'calendar', chord: 'T', description: 'Jump to Today' },
-  { id: 'cal-day', group: 'calendar', chord: 'D', description: 'Day view' },
-  { id: 'cal-week', group: 'calendar', chord: 'W', description: 'Week view' },
-  { id: 'cal-month', group: 'calendar', chord: 'M', description: 'Month view' },
-  { id: 'cal-new', group: 'calendar', chord: 'N', description: 'New event' },
-  { id: 'cal-save', group: 'calendar', chord: 'Mod+Enter', description: 'Save open event form' },
-  { id: 'cal-dup', group: 'calendar', chord: 'Mod+D', description: 'Duplicate selected event' },
-  { id: 'cal-delete', group: 'calendar', chord: 'Del', description: 'Delete selected editable event' },
+  { id: 'cal-step', group: 'calendar', chord: 'J / K / Mod+] / Mod+[', description: 'Next and previous period' },
+  { id: 'cal-day-move', group: 'calendar', chord: 'Left / Right', description: 'Previous and next day' },
+  { id: 'cal-event-move', group: 'calendar', chord: 'Up / Down', description: 'Previous and next event, or week in Month' },
+  { id: 'cal-today', group: 'calendar', chord: 'T', description: 'Today' },
+  { id: 'cal-views', group: 'calendar', chord: 'D / W / M', description: 'Day, week or month' },
+  { id: 'cal-new', group: 'calendar', chord: 'N', description: 'New event, filled in from an email beside it that states one' },
+  { id: 'cal-edit', group: 'calendar', chord: 'Enter', description: 'Change the open event' },
+  { id: 'cal-delete', group: 'calendar', chord: 'Delete / Backspace', description: 'Delete the open event, with Undo' },
+  { id: 'cal-dup', group: 'calendar', chord: 'Mod+D', description: 'Duplicate the open event' },
+  { id: 'cal-save', group: 'calendar', chord: 'Mod+Enter', description: 'Save the event form' },
+  { id: 'cal-esc', group: 'calendar', chord: 'Esc', description: 'Call off a drag, close the form or the event' },
 
   // Tasks
-  { id: 'tasks-esc', group: 'tasks', chord: 'Esc', description: 'Close step inspector or preview' },
+  { id: 'tasks-add-step', group: 'tasks', chord: 'Enter', description: 'Add the step typed in a line' },
+  { id: 'tasks-esc', group: 'tasks', chord: 'Esc', description: 'Close the step card, then the Sort with AI preview' },
 ];
+
+interface RawShortcutGroupDef {
+  id: string;
+  title: string;
+  category: Exclude<ShortcutCategory, 'all'>;
+  icon: string;
+  subtitle: string;
+  rows: ReadonlyArray<{ id: string; chords: readonly string[]; description: string }>;
+}
+
+const RAW_SETTINGS_SHORTCUT_GROUPS: readonly RawShortcutGroupDef[] = [
+  {
+    id: 'everywhere',
+    title: 'Everywhere',
+    category: 'everywhere',
+    icon: 'command',
+    subtitle: 'Menus and global shortcuts that work anywhere in the app.',
+    rows: [
+      { id: 'ev-settings', chords: ['Mod+,'], description: 'Settings' },
+      { id: 'ev-new-primary', chords: ['Mod+N'], description: 'New email, or a new event while the calendar is on show' },
+      { id: 'ev-new-secondary', chords: ['Mod+Shift+N'], description: 'New event, or a new email while the calendar is on show' },
+      { id: 'ev-cmd', chords: ['Mod+K'], description: 'Command bar' },
+      { id: 'ev-find', chords: ['Mod+F'], description: 'Find: mail, an event or a project, by what is on show' },
+      { id: 'ev-refresh', chords: ['Mod+R'], description: 'Refresh what is on show' },
+      { id: 'ev-undo', chords: ['Mod+Z'], description: 'Undo, while a note offers it' },
+      { id: 'ev-home', chords: ['Mod+0'], description: 'Show home, when Home is on' },
+      { id: 'ev-mail', chords: ['Mod+1'], description: 'Show mail' },
+      { id: 'ev-cal', chords: ['Mod+2'], description: 'Show the calendar' },
+      { id: 'ev-tasks', chords: ['Mod+3'], description: 'Show tasks' },
+      { id: 'ev-cal-prev', chords: ['Mod+['], description: 'Previous day, week or month in the calendar' },
+      { id: 'ev-cal-next', chords: ['Mod+]'], description: 'Next day, week or month in the calendar' },
+      { id: 'ev-keys', chords: ['?'], description: 'The keys for what is on show' },
+      { id: 'ev-todobar', chords: ['Alt+Space'], description: 'Show or hide the To-Do Bar, from any app' },
+    ],
+  },
+  {
+    id: 'home',
+    title: 'Home',
+    category: 'home',
+    icon: 'house',
+    subtitle: 'Navigate items that need you on the Home overview.',
+    rows: [
+      { id: 'home-nav', chords: ['J', 'K', 'Down', 'Up'], description: 'Next and previous email that needs you' },
+      { id: 'home-open', chords: ['Enter'], description: 'Open it in Mail' },
+      { id: 'home-tab', chords: ['Tab'], description: 'Move through every item' },
+      { id: 'home-esc', chords: ['Esc'], description: 'Let go of the picked email, then go to Mail' },
+    ],
+  },
+  {
+    id: 'mail-list',
+    title: 'The list',
+    category: 'mail',
+    icon: 'tray.full',
+    subtitle: 'Move through and triage emails in your inbox list.',
+    rows: [
+      { id: 'ml-nav', chords: ['J', 'K', 'Down', 'Up'], description: 'Next and previous email' },
+      { id: 'ml-open', chords: ['Enter'], description: 'Open it' },
+      { id: 'ml-archive', chords: ['E'], description: 'Archive the picked email' },
+      { id: 'ml-star', chords: ['S'], description: 'Star or unstar it' },
+      { id: 'ml-unread', chords: ['U'], description: 'Mark it read or unread' },
+      { id: 'ml-fwd', chords: ['F'], description: 'Forward it' },
+      { id: 'ml-snooze', chords: ['B'], description: 'Snooze it' },
+      { id: 'ml-followup', chords: ['W'], description: 'Remind me if no reply' },
+      { id: 'ml-handled', chords: ['H'], description: 'Mark it as handled, or not handled' },
+      { id: 'ml-next', chords: ['N'], description: 'Open the next one that needs you' },
+      { id: 'ml-esc', chords: ['Esc'], description: 'Clear the search' },
+    ],
+  },
+  {
+    id: 'anywhere-mail',
+    title: 'Anywhere in mail',
+    category: 'mail',
+    icon: 'envelope',
+    subtitle: 'Quick search from anywhere inside Mail.',
+    rows: [
+      { id: 'am-search', chords: ['/', 'Mod+F'], description: 'Search the list' },
+    ],
+  },
+  {
+    id: 'open-email',
+    title: 'An open email',
+    category: 'mail',
+    icon: 'envelope.open',
+    subtitle: 'Reply, triage, or create a task from an open message.',
+    rows: [
+      { id: 'oe-reply', chords: ['R'], description: 'Reply' },
+      { id: 'oe-fwd', chords: ['F'], description: 'Forward' },
+      { id: 'oe-task', chords: ['T'], description: 'Add a task from it' },
+      { id: 'oe-archive', chords: ['E'], description: 'Archive' },
+      { id: 'oe-snooze', chords: ['B'], description: 'Snooze' },
+      { id: 'oe-followup', chords: ['W'], description: 'Remind me if no reply' },
+      { id: 'oe-star', chords: ['S'], description: 'Star or unstar' },
+      { id: 'oe-unread', chords: ['U'], description: 'Mark as unread and go back' },
+      { id: 'oe-handled', chords: ['H'], description: 'Mark as handled, or not handled' },
+      { id: 'oe-nav', chords: ['J', 'K', 'Down', 'Up'], description: 'Next and previous email' },
+      { id: 'oe-next', chords: ['N'], description: 'Open the next one that needs you' },
+      { id: 'oe-print', chords: ['Mod+P'], description: 'Print it. Save as PDF is in the menu' },
+      { id: 'oe-add-task', chords: ['Enter'], description: 'Add the task, in the task strip' },
+      { id: 'oe-esc', chords: ['Esc'], description: 'Back to the list' },
+    ],
+  },
+  {
+    id: 'reply-pane',
+    title: 'The reply',
+    category: 'mail',
+    icon: 'arrowshape.turn.up.left',
+    subtitle: 'Send, schedule, or tuck away an inline reply.',
+    rows: [
+      { id: 'rp-send', chords: ['Mod+Enter'], description: 'Send' },
+      { id: 'rp-later', chords: ['Mod+Shift+Enter'], description: 'Send later' },
+      { id: 'rp-esc', chords: ['Esc'], description: 'Close it. The reply is kept' },
+    ],
+  },
+  {
+    id: 'compose',
+    title: 'A new email',
+    category: 'mail',
+    icon: 'square.and.pencil',
+    subtitle: 'Send or close while composing a new email.',
+    rows: [
+      { id: 'co-send', chords: ['Mod+Enter'], description: 'Send' },
+      { id: 'co-later', chords: ['Mod+Shift+Enter'], description: 'Send later' },
+      { id: 'co-esc', chords: ['Esc'], description: 'Close it. What you wrote is kept' },
+    ],
+  },
+  {
+    id: 'calendar-nav',
+    title: 'Moving around the calendar',
+    category: 'calendar',
+    icon: 'calendar',
+    subtitle: 'Jump across days, weeks, months, and calendar views.',
+    rows: [
+      { id: 'cn-period', chords: ['J', 'K', 'Mod+]', 'Mod+['], description: 'Next and previous period' },
+      { id: 'cn-day', chords: ['Left', 'Right'], description: 'Previous and next day' },
+      { id: 'cn-event', chords: ['Up', 'Down'], description: 'Previous and next event, or week in Month' },
+      { id: 'cn-today', chords: ['T'], description: 'Today' },
+      { id: 'cn-views', chords: ['D', 'W', 'M'], description: 'Day, week or month' },
+    ],
+  },
+  {
+    id: 'calendar-events',
+    title: 'Calendar events',
+    category: 'calendar',
+    icon: 'calendar.badge.clock',
+    subtitle: 'Create, edit, duplicate, or remove events.',
+    rows: [
+      { id: 'ce-new', chords: ['N'], description: 'New event, filled in from an email beside it that states one' },
+      { id: 'ce-edit', chords: ['Enter'], description: 'Change the open event' },
+      { id: 'ce-del', chords: ['Delete', 'Backspace'], description: 'Delete the open event, with Undo' },
+      { id: 'ce-dup', chords: ['Mod+D'], description: 'Duplicate the open event' },
+      { id: 'ce-save', chords: ['Mod+Enter'], description: 'Save the event form' },
+      { id: 'ce-esc', chords: ['Esc'], description: 'Call off a drag, close the form or the event' },
+    ],
+  },
+  {
+    id: 'email-beside-week',
+    title: 'An email beside the week',
+    category: 'calendar',
+    icon: 'rectangle.split.2x1',
+    subtitle: 'Act on an email open alongside your calendar.',
+    rows: [
+      { id: 'eb-reply', chords: ['R'], description: 'Reply, beside the week' },
+      { id: 'eb-archive', chords: ['E'], description: 'Archive it' },
+      { id: 'eb-star', chords: ['S'], description: 'Star it' },
+      { id: 'eb-unread', chords: ['U'], description: 'Mark it as unread' },
+      { id: 'eb-fwd', chords: ['F'], description: 'Forward it' },
+      { id: 'eb-snooze', chords: ['B'], description: 'Snooze it' },
+    ],
+  },
+  {
+    id: 'tasks',
+    title: 'Tasks',
+    category: 'tasks',
+    icon: 'checklist',
+    subtitle: 'Add steps and review AI sorting in your projects.',
+    rows: [
+      { id: 'tk-esc', chords: ['Esc'], description: 'Close the step card, then the Sort with AI preview' },
+      { id: 'tk-add', chords: ['Enter'], description: 'Add the step typed in a line' },
+    ],
+  },
+];
+
+/**
+ * Returns every Settings › Shortcuts group formatted cleanly for the active platform
+ * (on Windows: strictly `Ctrl`, `Alt`, `Shift`, `Enter`, `Backspace`, `Delete` — zero `⌘`/`⌥`).
+ */
+export function getSettingsShortcutGroups(
+  platform: ShortcutPlatform = detectShortcutPlatform()
+): SettingsShortcutGroup[] {
+  return RAW_SETTINGS_SHORTCUT_GROUPS.map((group) => ({
+    id: group.id,
+    title: group.title,
+    category: group.category,
+    icon: group.icon,
+    subtitle: group.subtitle,
+    rows: group.rows.map((row) => ({
+      id: row.id,
+      chords: row.chords,
+      caps: formatShortcutBadges(row.chords, platform),
+      description: row.description,
+    })),
+  }));
+}
+
+/** Pre-computed Windows-native shortcut groups matching macOS SettingsShortcuts.swift 1:1. */
+export const SETTINGS_SHORTCUT_GROUPS: readonly SettingsShortcutGroup[] =
+  getSettingsShortcutGroups('windows');
+
+function shortcutKeyAliases(cap: string): string {
+  const parts = [cap];
+  const lower = cap.toLowerCase();
+  if (lower.includes('ctrl') || cap.includes('⌘')) parts.push('ctrl control command cmd');
+  if (lower.includes('alt') || cap.includes('⌥')) parts.push('alt option opt');
+  if (lower.includes('shift') || cap.includes('⇧')) parts.push('shift');
+  if (lower.includes('enter') || cap.includes('↵')) parts.push('enter return');
+  if (lower.includes('backspace') || lower.includes('delete') || lower.includes('del') || cap.includes('⌫')) {
+    parts.push('backspace delete del');
+  }
+  if (lower === 'esc') parts.push('escape esc');
+  if (lower.includes('space')) parts.push('space spacebar');
+  if (cap === '↑') parts.push('up arrow');
+  if (cap === '↓') parts.push('down arrow');
+  if (cap === '←') parts.push('left arrow');
+  if (cap === '→') parts.push('right arrow');
+  if (cap === '/') parts.push('slash search');
+  if (cap === '?') parts.push('question help keys');
+  return parts.join(' ');
+}
+
+/**
+ * Filters Settings › Shortcuts groups by category and live search query (with modifier alias expansion).
+ */
+export function filterShortcutGroups(
+  groups: readonly SettingsShortcutGroup[],
+  query: string,
+  category: ShortcutCategory = 'all'
+): SettingsShortcutGroup[] {
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const out: SettingsShortcutGroup[] = [];
+  for (const group of groups) {
+    if (category !== 'all' && group.category !== category) continue;
+    if (tokens.length === 0) {
+      out.push(group);
+      continue;
+    }
+    const matchingRows = group.rows.filter((row) => {
+      const joined = row.caps.join(' ');
+      const expanded = row.caps.map(shortcutKeyAliases).join(' ');
+      const haystack = `${row.description} ${group.title} ${group.category} ${joined} ${expanded}`.toLowerCase();
+      return tokens.every((t) => haystack.includes(t));
+    });
+    if (matchingRows.length > 0) {
+      out.push({ ...group, rows: matchingRows });
+    }
+  }
+  return out;
+}
 
 export interface KeyboardEventLike {
   key: string;
@@ -377,7 +751,13 @@ export function resolveShortcutAction(
       }
       return event.shiftKey ? { type: 'newEvent' } : { type: 'newEmail' };
     }
-    if (lower === 'p' && !event.shiftKey && ctx.activePlace === 'mail' && ctx.openThreadKey) {
+    if (
+      lower === 'p' &&
+      !event.shiftKey &&
+      !ctx.composeOpen &&
+      ctx.activePlace === 'mail' &&
+      ctx.openThreadKey
+    ) {
       return { type: 'printEmail' };
     }
     // Mod+Z ONLY triggers app undo when NOT inside a text input and an undoable toast exists!

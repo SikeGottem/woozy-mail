@@ -16,7 +16,10 @@ import {
   type ThemeAppearanceMode,
   type TodoBarAnchor,
   type TodoBarState,
+  type UpdateCheckResult,
+  type UpdaterCheckOptions,
   type WindowMaterial,
+  type WindowPrintOptions,
   type WoozyAppCommand,
   type WoozyBridgeEvent,
   type WoozyElectronAPI,
@@ -172,6 +175,10 @@ const woozyApi: WoozyElectronAPI = {
     setBadgeCount: (count: number) =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_BADGE, count),
     focusMain: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_FOCUS_MAIN),
+    print: (options?: WindowPrintOptions) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WINDOW_PRINT, options),
+    hideToTray: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_HIDE_TO_TRAY),
+    quit: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_QUIT),
   },
 
   todoBar: {
@@ -244,6 +251,33 @@ const woozyApi: WoozyElectronAPI = {
     getBridgeLogs: () => ipcRenderer.invoke(IPC_CHANNELS.BRIDGE_LOGS),
     getBridgeStatus: () => ipcRenderer.invoke(IPC_CHANNELS.BRIDGE_STATUS),
     restartBridge: () => ipcRenderer.invoke(IPC_CHANNELS.BRIDGE_RESTART),
+    isDefaultMailtoClient: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.PLATFORM_IS_DEFAULT_MAILTO),
+    registerMailtoProtocol: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.PLATFORM_REGISTER_MAILTO),
+    checkForUpdates: (options?: UpdaterCheckOptions) =>
+      ipcRenderer.invoke(IPC_CHANNELS.UPDATER_CHECK, options),
+    openUpdateDownload: (url?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.UPDATER_OPEN_DOWNLOAD, url),
+  },
+
+  updater: {
+    check: (options?: UpdaterCheckOptions) =>
+      ipcRenderer.invoke(IPC_CHANNELS.UPDATER_CHECK, options),
+    openDownload: (url?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.UPDATER_OPEN_DOWNLOAD, url),
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATER_GET_STATE),
+    setAutoCheck: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC_CHANNELS.UPDATER_SET_AUTO_CHECK, enabled),
+    onStatusChange(listener: (state: UpdateCheckResult) => void): () => void {
+      const handler = (_event: IpcRendererEvent, state: UpdateCheckResult) => {
+        listener(state);
+      };
+      ipcRenderer.on(IPC_CHANNELS.UPDATER_STATUS_CHANGED, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.UPDATER_STATUS_CHANGED, handler);
+      };
+    },
   },
 };
 

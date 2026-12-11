@@ -1,4 +1,4 @@
-// Barrel export for the Compose, Reply, Send Later, Scheduled Sends, and Waiting Reply module.
+// Barrel export for the Compose, Reply, Send Later, Scheduled Sends, Waiting Reply, AI Writer Picker, Writing Tone Chips & AI Health Banner module.
 export { ReplyPane } from './ReplyPane';
 export type { ReplyPaneProps } from './ReplyPane';
 
@@ -13,6 +13,57 @@ export type { ScheduledListViewProps } from './ScheduledListView';
 
 export { ScheduledReplyLine, WaitingReplyCard } from './WaitingReplyCard';
 export type { ScheduledReplyLineProps, WaitingReplyCardProps } from './WaitingReplyCard';
+
+export { AIWriterPicker } from './AIWriterPicker';
+export type { AIWriterPickerProps } from './AIWriterPicker';
+
+export { WritingToneChips } from './WritingToneChips';
+export type { WritingToneChipsProps } from './WritingToneChips';
+
+export { AIHealthAlertBanner } from './AIHealthAlertBanner';
+export type { AIHealthAlertBannerProps } from './AIHealthAlertBanner';
+
+export {
+  DEFAULT_TONE_STARTERS,
+  QUICK_REWRITE_CHIPS,
+  callV14ComposeDraft,
+  callV14MailDraft,
+  callV14WritingRewrite,
+  defaultWriterLabelForPreferences,
+  dismissAiHealthAlertRpc,
+  fetchAiHealth,
+  getV14Prefs,
+  resolveActiveWriterDisplay,
+  serializeWriterOverride,
+  useAiHealthAlert,
+  useAiWriterCatalog,
+  useWritingTones,
+} from './v14WritingBridge';
+export type {
+  AIConnection,
+  AIHealthAlert,
+  AIHealthGetResult,
+  AIProviderHealthState,
+  AIProviderKind,
+  AIRoleTarget,
+  AIRoutingPayload,
+  AISubscriptionItem,
+  AIWriterCatalog,
+  AutoSortGroup,
+  BriefImportance,
+  BriefLabel,
+  DraftWriterV14,
+  MailDraftV14Params,
+  MailDraftV14Response,
+  QuickToneChip,
+  V14Brief,
+  V14InboxRow,
+  V14Preferences,
+  WriterOverride,
+  WritingRewriteParams,
+  WritingRewriteResponse,
+  WritingToneStarter,
+} from './v14WritingBridge';
 
 export {
   AttachmentsBar,

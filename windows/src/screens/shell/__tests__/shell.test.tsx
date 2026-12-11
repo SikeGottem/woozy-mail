@@ -4,9 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BridgeClient } from '../../../bridge/client';
 import { AppProvider, useApp } from '../../../state/AppContext';
+import { Contrast } from '../../../theme/contrast';
+import { resolveInk } from '../../../theme/themes';
 import { ThemeProvider } from '../../../theme/ThemeProvider';
-import { NAV_RAIL } from '../../../theme/types';
-import { deriveStatusPill, NavRail, TITLE_BAR_HEIGHT, TitleBar } from '../index';
+import { NAV_RAIL, STANDARD_LOOK } from '../../../theme/types';
+import { computeRowSurface, deriveStatusPill, NavRail, TITLE_BAR_HEIGHT, TitleBar } from '../index';
 
 function makeDemoClient(): BridgeClient {
   return new BridgeClient({ preferredMode: 'demo' });
@@ -228,5 +230,78 @@ describe('NavRail', () => {
     const updateBtn = screen.getByTestId('rail-utility-update');
     fireEvent.click(updateBtn);
     expect(onInstallUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves readable contrast in Neubrutal dark computeRowSurface (ThemeStyle.swift parity) and supports provider-agnostic AI health, FTUE status, and Accounts triggers', async () => {
+    // 1. Neubrutal dark active row must keep cream ink.primary on #6A0E46 magenta (never unreadable black override)
+    const neubrutalDark = resolveInk('neubrutal', STANDARD_LOOK, { osDark: true });
+    const nbRow = computeRowSurface(neubrutalDark, { open: true, hovering: false, radius: 0 });
+    expect(nbRow.foregroundOverride).toBeUndefined();
+    expect(
+      Contrast.ratio(neubrutalDark.primary, neubrutalDark.style.loud!.openRow, neubrutalDark.paper)
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // 2. Broadsheet/Editorial bar selection uses theme choiceMark with 2px inset bar
+    const editorial = resolveInk('editorial', STANDARD_LOOK, { osDark: false });
+    const edRow = computeRowSurface(editorial, { open: true, hovering: false, radius: 0 });
+    expect(edRow.style.boxShadow).toContain('inset 2px 0 0 0');
+
+    // 3. Provider-agnostic AI health status pill (zero hardcoded "Claude" text)
+    const nowMs = Date.UTC(2026, 11, 11, 12, 0, 0);
+    const aiPill = deriveStatusPill({
+      isOffline: false,
+      mode: 'live',
+      lastMailSync: new Date(nowMs - 30_000).toISOString(),
+      hasAccountErrors: false,
+      engineState: 'ready',
+      aiHealthAlert: {
+        providerName: 'OpenAI',
+        fellBackToOnDevice: true,
+        summary: 'Rate limited — using local rules.',
+      },
+      nowMs,
+    });
+    expect(aiPill?.label).toBe('OpenAI paused');
+    expect(aiPill?.tone).toBe('amber');
+    expect(aiPill?.help).toContain('Rate limited');
+    expect(aiPill?.actionKind).toBe('ai');
+
+    const enginePausedPill = deriveStatusPill({
+      isOffline: false,
+      mode: 'live',
+      lastMailSync: new Date(nowMs - 30_000).toISOString(),
+      hasAccountErrors: false,
+      engineState: 'signedOut',
+      nowMs,
+    });
+    expect(enginePausedPill?.label).toBe('AI paused');
+    expect(enginePausedPill?.help).not.toMatch(/claude/i);
+
+    // 4. NavRail quick Accounts trigger + Settings AI/FTUE status dot + compact TitleBar Accounts trigger
+    const onOpenAccounts = vi.fn();
+    const client = makeDemoClient();
+    render(
+      <ThemeProvider initialThemeId="classic" persist={false}>
+        <AppProvider client={client}>
+          <TitleBar compact />
+          <NavRail aiHealthState="warning" ftueNeedsAttention onOpenAccounts={onOpenAccounts} />
+        </AppProvider>
+      </ThemeProvider>
+    );
+
+    const closeBtn = screen.getByRole('button', { name: 'Close' });
+    fireEvent.mouseEnter(closeBtn);
+    expect(closeBtn.style.backgroundColor).toBe('rgb(196, 43, 28)');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('rail-mail-badge')).toBeTruthy();
+    });
+
+    const accountsRailBtn = screen.getByTestId('rail-utility-accounts');
+    fireEvent.click(accountsRailBtn);
+    expect(onOpenAccounts).toHaveBeenCalledTimes(1);
+
+    expect(screen.getByTestId('rail-utility-settings-status-dot')).toBeTruthy();
+    expect(screen.getByTestId('titlebar-compact-accounts')).toBeTruthy();
   });
 });

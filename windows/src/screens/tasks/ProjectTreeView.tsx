@@ -106,10 +106,16 @@ export interface ProjectTreeViewProps {
     addAfter?: number[];
     removeAfter?: number[];
   }) => void;
-  readonly onMoveStep: (stepId: number, afterStepId: number | null) => Promise<boolean> | void;
+  readonly onMoveStep: (
+    stepId: number,
+    afterStepId: number | null
+  ) => Promise<boolean | string> | boolean | void;
   readonly onSetStepLabel: (stepId: number, label: string | null) => void;
-  readonly onSetStepDue: (stepId: number, isoDate: string | null) => void;
-  readonly onDeleteStep: (stepId: number) => void;
+  readonly onSetStepDue: (stepId: number, isoDate: string | null, dueTime?: string | null) => void;
+  readonly onSetStepDueText?: (stepId: number, rawText: string) => void;
+  readonly onDeleteStep?: (stepId: number) => void;
+  readonly canReopenStep?: (stepId: number) => boolean;
+  readonly onJumpToProject?: (projectName: string) => void;
   readonly onApplyProposal: () => void;
   readonly onCancelProposal: () => void;
   readonly onNewProject?: () => void;
@@ -346,7 +352,9 @@ export function ProjectTreeView({
   onMoveStep,
   onSetStepLabel,
   onSetStepDue,
-  onDeleteStep,
+  onSetStepDueText,
+  canReopenStep,
+  onJumpToProject,
   onApplyProposal,
   onCancelProposal,
   onNewProject,
@@ -374,9 +382,38 @@ export function ProjectTreeView({
   const [firstStepTitle, setFirstStepTitle] = useState('');
 
   const [activeDrag, setActiveDrag] = useState<ActiveDragPayload | null>(null);
+  const [externalTaskDrag, setExternalTaskDrag] = useState(false);
   const [dropTarget, setDropTarget] = useState<'top' | number | null>(null);
+  const [moveRefusal, setMoveRefusal] = useState<{ target: 'top' | number; reason: string } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
+
+  // P-4: Track external task drags (e.g. from ProjectsColumn loose tasks) so start-drop-zone activates cleanly
+  useEffect(() => {
+    const onWinDragEnter = (e: DragEvent): void => {
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      if (types.includes(DRAG_TASK_MIME) || types.includes('text/plain')) {
+        setExternalTaskDrag(true);
+      }
+    };
+    const clearExternal = (): void => {
+      setExternalTaskDrag(false);
+    };
+    window.addEventListener('dragenter', onWinDragEnter);
+    window.addEventListener('dragend', clearExternal);
+    window.addEventListener('drop', clearExternal);
+    return () => {
+      window.removeEventListener('dragenter', onWinDragEnter);
+      window.removeEventListener('dragend', clearExternal);
+      window.removeEventListener('drop', clearExternal);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!moveRefusal) return;
+    const id = setTimeout(() => setMoveRefusal(null), 4000);
+    return () => clearTimeout(id);
+  }, [moveRefusal]);
 
   const lastScrolledProjectRef = useRef<number | null>(null);
   const todayIso = useMemo(() => formatIsoDate(new Date()), []);
@@ -556,6 +593,7 @@ export function ProjectTreeView({
     project,
     detail,
     axis,
+    stepLabels,
     viewportWidth,
     openStageIds,
     previewing,
@@ -669,6 +707,23 @@ export function ProjectTreeView({
     );
   };
 
+  const executeMoveStep = (
+    movingId: number,
+    target: 'top' | number
+  ): void => {
+    const afterId = target === 'top' ? null : target;
+    Promise.resolve(onMoveStep(movingId, afterId))
+      .then((res) => {
+        if (typeof res === 'string' && res.trim()) {
+          setMoveRefusal({ target, reason: res.trim() });
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : 'That move would create a loop';
+        setMoveRefusal({ target, reason: msg });
+      });
+  };
+
   const handleStepDrop = (targetStepId: number, e: React.DragEvent): void => {
     e.preventDefault();
     e.stopPropagation();
@@ -678,6 +733,7 @@ export function ProjectTreeView({
     const fallbackDrag = activeDrag;
     setDropTarget(null);
     setActiveDrag(null);
+    setExternalTaskDrag(false);
 
     if (ideaRaw || fallbackDrag?.kind === 'idea') {
       const ideaId = ideaRaw ? Number(ideaRaw) : fallbackDrag?.stepId ?? 0;
@@ -688,10 +744,22 @@ export function ProjectTreeView({
     }
 
     const movingId = stepRaw ? Number(stepRaw) : fallbackDrag?.stepId ?? 0;
-    if (!Number.isInteger(movingId) || movingId <= 0 || !detail) return;
+    if (!Number.isInteger(movingId) || movingId <= 0 || !detail || !project) return;
+    // P-4: External loose task dragged from sidebar onto a step attaches it to this project after targetStepId
+    const inProject = detail.steps.some((s) => s.id === movingId);
+    if (!inProject) {
+      onUpdateStep({ stepId: movingId, projectId: project.id, addAfter: [targetStepId] });
+      return;
+    }
     const verdict = planStepMove(movingId, targetStepId, detail.steps);
-    if (!verdict.allowed) return;
-    void onMoveStep(movingId, targetStepId);
+    if (!verdict.allowed) {
+      setMoveRefusal({
+        target: targetStepId,
+        reason: verdict.reason ?? 'Cannot place step there',
+      });
+      return;
+    }
+    executeMoveStep(movingId, targetStepId);
   };
 
   const handleTopDrop = (e: React.DragEvent): void => {
@@ -702,6 +770,7 @@ export function ProjectTreeView({
     const fallbackDrag = activeDrag;
     setDropTarget(null);
     setActiveDrag(null);
+    setExternalTaskDrag(false);
 
     if (ideaRaw || fallbackDrag?.kind === 'idea') {
       const ideaId = ideaRaw ? Number(ideaRaw) : fallbackDrag?.stepId ?? 0;
@@ -712,10 +781,22 @@ export function ProjectTreeView({
     }
 
     const movingId = stepRaw ? Number(stepRaw) : fallbackDrag?.stepId ?? 0;
-    if (!Number.isInteger(movingId) || movingId <= 0 || !detail) return;
+    if (!Number.isInteger(movingId) || movingId <= 0 || !detail || !project) return;
+    // P-4: External loose task dragged onto start-drop-zone attaches to project at the root
+    const inProject = detail.steps.some((s) => s.id === movingId);
+    if (!inProject) {
+      onUpdateStep({ stepId: movingId, projectId: project.id });
+      return;
+    }
     const verdict = planStepMove(movingId, null, detail.steps);
-    if (!verdict.allowed) return;
-    void onMoveStep(movingId, null);
+    if (!verdict.allowed) {
+      setMoveRefusal({
+        target: 'top',
+        reason: verdict.reason ?? 'Already starts on its own',
+      });
+      return;
+    }
+    executeMoveStep(movingId, 'top');
   };
 
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
@@ -998,7 +1079,7 @@ export function ProjectTreeView({
               position: 'relative',
             }}
           >
-            {/* Graph Layer */}
+            {/* Graph Layer (P-3: overflow visible so StepPopover, StepDateCard, PlusLine & DropVerdictPill are never clipped) */}
             <div
               onClick={(e) => {
                 if (e.target === e.currentTarget) {
@@ -1011,7 +1092,6 @@ export function ProjectTreeView({
                 position: 'relative',
                 width: canvasWidth,
                 height: isEmpty ? HEIGHT.regular * 4 : canvasHeight,
-                overflow: 'hidden',
               }}
             >
             {isEmpty ? (
@@ -1045,14 +1125,24 @@ export function ProjectTreeView({
               </div>
             ) : (
               <>
-                {/* First Column / Row "Drop to wait on nothing" Zone */}
+                {/* First Column / Row "Drop to wait on nothing" Zone (P-4: accepts sidebar loose task drags too) */}
                 {!previewing && (
                   <div
                     data-testid="start-drop-zone"
                     onDragOver={(e) => {
-                      if (!activeDrag) return;
-                      const v = getDropVerdict('top');
-                      if (!v?.allowed) return;
+                      if (activeDrag) {
+                        const v = getDropVerdict('top');
+                        if (!v?.allowed) return;
+                      } else {
+                        const types = Array.from(e.dataTransfer?.types ?? []);
+                        if (
+                          !externalTaskDrag &&
+                          !types.includes(DRAG_TASK_MIME) &&
+                          !types.includes('text/plain')
+                        ) {
+                          return;
+                        }
+                      }
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'move';
                       setDropTarget('top');
@@ -1074,7 +1164,7 @@ export function ProjectTreeView({
                       border: startDropActive
                         ? `${STROKE.focus}px dashed ${rgbaToCss(ink.accent)}`
                         : 'none',
-                      pointerEvents: activeDrag ? 'auto' : 'none',
+                      pointerEvents: activeDrag || externalTaskDrag ? 'auto' : 'none',
                       zIndex: 0,
                       display: 'flex',
                       justifyContent: 'center',
@@ -1083,8 +1173,9 @@ export function ProjectTreeView({
                       transition: 'background-color 120ms ease-out',
                     }}
                   >
-                    {startDropActive && (
+                    {(startDropActive || moveRefusal?.target === 'top') && (
                       <span
+                        data-testid={moveRefusal?.target === 'top' ? 'drop-verdict-pill' : undefined}
                         style={{
                           padding: `2px ${SPACE.s}px`,
                           borderRadius: ink.radius.compact,
@@ -1094,10 +1185,16 @@ export function ProjectTreeView({
                           fontFamily: noteTypo.fontFamily,
                           fontSize: noteTypo.fontSizePx,
                           fontWeight: 600,
-                          color: rgbaToCss(ink.accentText),
+                          color: rgbaToCss(
+                            moveRefusal?.target === 'top' ? ink.secondary : ink.accentText
+                          ),
                         }}
                       >
-                        Drop to wait on nothing
+                        {moveRefusal?.target === 'top'
+                          ? moveRefusal.reason
+                          : activeDrag
+                            ? 'Drop to wait on nothing'
+                            : 'Drop to add at start'}
                       </span>
                     )}
                   </div>
@@ -1200,7 +1297,15 @@ export function ProjectTreeView({
                       }}
                     >
                       {card.kind === 'outside' && card.outside ? (
-                        <OutsideDependencyCard outside={card.outside} height={frame.height} />
+                        <OutsideDependencyCard
+                          outside={card.outside}
+                          height={frame.height}
+                          onJumpToProject={
+                            card.outside.projectName && onJumpToProject
+                              ? () => onJumpToProject(card.outside!.projectName!)
+                              : undefined
+                          }
+                        />
                       ) : card.kind === 'stage' ? (
                         <StageFlowCard
                           card={card}
@@ -1219,8 +1324,10 @@ export function ProjectTreeView({
                           onToggleOpen={() => onToggleStageOpen(card.id)}
                           onStartEditLabel={() => setEditingLabelCardId(card.id)}
                           onCommitLabel={(val) => {
-                            const rep = card.stepIds[0];
-                            if (rep !== undefined) onSetStepLabel(rep, val);
+                            // P-4: Commit label across every step in the stage so grouping never splits
+                            for (const sid of card.stepIds) {
+                              onSetStepLabel(sid, val);
+                            }
                             setEditingLabelCardId(null);
                           }}
                           onCancelEditLabel={() => setEditingLabelCardId(null)}
@@ -1232,7 +1339,10 @@ export function ProjectTreeView({
                               onUpdateStep({ stepId: step.id, status: 'in_progress' });
                             } else if (standing === 'doingNow') {
                               onUpdateStep({ stepId: step.id, status: 'done' });
-                            } else if (standing === 'done') {
+                            } else if (
+                              standing === 'done' &&
+                              (!canReopenStep || canReopenStep(step.id))
+                            ) {
                               onUpdateStep({ stepId: step.id, status: 'todo' });
                             }
                           }}
@@ -1278,8 +1388,14 @@ export function ProjectTreeView({
                               previewing={previewing}
                               editingLabel={editingLabelCardId === card.id}
                               addingAfter={addingAfterId === step.id}
-                              isDropTargeted={dropTarget === step.id}
-                              dropVerdict={dropTarget === step.id ? getDropVerdict(step.id) : null}
+                              isDropTargeted={dropTarget === step.id || moveRefusal?.target === step.id}
+                              dropVerdict={
+                                moveRefusal?.target === step.id
+                                  ? { allowed: false, reason: 'loop', words: moveRefusal.reason }
+                                  : dropTarget === step.id
+                                    ? getDropVerdict(step.id)
+                                    : null
+                              }
                               todayIso={todayIso}
                               onSelect={() =>
                                 onSelectStep(selectedStepId === step.id ? null : step.id)
@@ -1295,7 +1411,10 @@ export function ProjectTreeView({
                                   onUpdateStep({ stepId: step.id, status: 'in_progress' });
                                 } else if (node.standing === 'doingNow') {
                                   onUpdateStep({ stepId: step.id, status: 'done' });
-                                } else if (node.standing === 'done') {
+                                } else if (
+                                  node.standing === 'done' &&
+                                  (!canReopenStep || canReopenStep(step.id))
+                                ) {
                                   onUpdateStep({ stepId: step.id, status: 'todo' });
                                 }
                               }}
@@ -1475,6 +1594,7 @@ export function ProjectTreeView({
                       detail={detail}
                       layout={layout}
                       datePickerOpen={datePickerStepId === openStep.id}
+                      canReopen={canReopenStep ? canReopenStep(openStep.id) : true}
                       onToggleDatePicker={() =>
                         setDatePickerStepId((cur) => (cur === openStep.id ? null : openStep.id))
                       }
@@ -1494,10 +1614,6 @@ export function ProjectTreeView({
                       onRemoveFromProject={() =>
                         onUpdateStep({ stepId: openStep.id, projectId: null })
                       }
-                      onDeleteStep={() => {
-                        onDeleteStep(openStep.id);
-                        onSelectStep(null);
-                      }}
                       onClose={() => {
                         setDatePickerStepId(null);
                         onSelectStep(null);
@@ -1519,7 +1635,14 @@ export function ProjectTreeView({
                     <StepDateCard
                       step={openStep}
                       weekStart={weekStart}
-                      onSelectDate={(isoDate) => onSetStepDue(openStep.id, isoDate)}
+                      onSelectDate={(isoDate, dueTime) =>
+                        onSetStepDue(openStep.id, isoDate, dueTime)
+                      }
+                      onSelectDueText={
+                        onSetStepDueText
+                          ? (raw) => onSetStepDueText(openStep.id, raw)
+                          : undefined
+                      }
                       onClose={() => setDatePickerStepId(null)}
                     />
                   </div>
@@ -1742,7 +1865,13 @@ export function ProjectTreeView({
           onClose={() => setContextMenu(null)}
           onStart={() => onUpdateStep({ stepId: contextMenu.stepId, status: 'in_progress' })}
           onDone={() => onUpdateStep({ stepId: contextMenu.stepId, status: 'done' })}
-          onNotStarted={() => onUpdateStep({ stepId: contextMenu.stepId, status: 'todo' })}
+          onNotStarted={() => {
+            const standing = nodeById.get(contextMenu.stepId)?.standing;
+            if (standing === 'done' && canReopenStep && !canReopenStep(contextMenu.stepId)) {
+              return;
+            }
+            onUpdateStep({ stepId: contextMenu.stepId, status: 'todo' });
+          }}
           onAddAfter={() => {
             setAddingAfterId(contextMenu.stepId);
             setPlusText('');
@@ -2249,6 +2378,14 @@ function StageFlowCard({
   const edgeW = boxEdgeWidth(ink, STROKE.edge(ink));
   const isRuled = ink.style.cards === 'ruled';
 
+  // P-14: Collapsed done stage cards remain valid drop targets (attach after last step in the stage)
+  const foldedDropStepId =
+    card.isDone && !open && card.stepIds.length > 0
+      ? card.stepIds[card.stepIds.length - 1]
+      : null;
+  const isFoldedTargeted = foldedDropStepId !== null && dropTarget === foldedDropStepId;
+  const foldedVerdict = isFoldedTargeted && foldedDropStepId !== null ? getDropVerdict(foldedDropStepId) : null;
+
   return (
     <div
       data-testid={`stage-card-${card.id}`}
@@ -2257,11 +2394,31 @@ function StageFlowCard({
           ? `${card.label}, stage of ${nodes.length} steps`
           : `Stage of ${nodes.length} steps`
       }
+      onDragOver={(e) => {
+        if (previewing || foldedDropStepId === null) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        onDragOverStep(foldedDropStepId);
+      }}
+      onDragLeave={() => {
+        if (foldedDropStepId !== null) onDragLeaveStep(foldedDropStepId);
+      }}
+      onDrop={(e) => {
+        if (previewing || foldedDropStepId === null) return;
+        onDropOnStep(foldedDropStepId, e);
+      }}
       style={{
+        position: 'relative',
         minHeight: frameHeight,
         borderRadius: ink.radius.card,
-        backgroundColor: isRuled ? 'transparent' : rgbaToCss(ink.raised),
-        border: `${edgeW}px solid ${rgbaToCss(edgeColor)}`,
+        backgroundColor: isFoldedTargeted
+          ? rgbaToCss(withAlpha(ink.accent, 0.08))
+          : isRuled
+            ? 'transparent'
+            : rgbaToCss(ink.raised),
+        border: isFoldedTargeted
+          ? `${STROKE.focus}px solid ${rgbaToCss(ink.accent)}`
+          : `${edgeW}px solid ${rgbaToCss(edgeColor)}`,
         boxShadow: isRuled
           ? undefined
           : hasDoing
@@ -2276,6 +2433,16 @@ function StageFlowCard({
         flexDirection: 'column',
       }}
     >
+      {isFoldedTargeted && foldedVerdict && (
+        <DropVerdictPill
+          allowed={foldedVerdict.allowed}
+          text={
+            foldedVerdict.allowed
+              ? `After ${card.label ?? 'stage'}`
+              : foldedVerdict.reason ?? 'Cannot drop here'
+          }
+        />
+      )}
       {/* Stage Header */}
       <div
         onMouseEnter={() => setHeaderHover(true)}
@@ -2692,28 +2859,46 @@ function StageStepRow({
 function OutsideDependencyCard({
   outside,
   height,
+  onJumpToProject,
 }: {
   readonly outside: NonNullable<FlowCard['outside']>;
   readonly height: number;
+  readonly onJumpToProject?: () => void;
 }): React.ReactElement {
   const ink = useInk();
+  const [hover, setHover] = useState(false);
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
 
   return (
-    <div
+    <button
+      type="button"
       data-testid={`outside-card-${outside.id}`}
-      title={outside.projectName ? `${outside.title} · ${outside.projectName}` : outside.title}
+      disabled={!onJumpToProject}
+      onClick={onJumpToProject}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      title={
+        outside.projectName
+          ? `${outside.title} · Open ${outside.projectName}`
+          : outside.title
+      }
+      className="woozy-focusable"
       style={{
+        width: '100%',
         minHeight: height,
         padding: `${SPACE.s}px ${SPACE.m}px`,
         borderRadius: ink.radius.card,
-        backgroundColor: rgbaToCss(ink.wash),
+        backgroundColor:
+          onJumpToProject && hover ? rgbaToCss(ink.hover) : rgbaToCss(ink.wash),
         border: ink.increaseContrast
           ? `${STROKE.outline}px solid ${rgbaToCss(ink.rule)}`
           : 'none',
         display: 'flex',
         alignItems: 'flex-start',
         gap: SPACE.s,
+        textAlign: 'left',
+        cursor: onJumpToProject ? 'pointer' : 'default',
+        transition: 'background-color 120ms ease-out',
       }}
     >
       <span style={{ paddingTop: 2 }}>
@@ -2738,7 +2923,7 @@ function OutsideDependencyCard({
             fontFamily: noteTypo.fontFamily,
             fontSize: noteTypo.fontSizePx,
             lineHeight: '18px',
-            color: rgbaToCss(ink.secondary),
+            color: rgbaToCss(onJumpToProject ? ink.accentText : ink.secondary),
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -2747,7 +2932,7 @@ function OutsideDependencyCard({
           {outside.projectName ?? 'Not in a project'}
         </div>
       </div>
-    </div>
+    </button>
   );
 }
 

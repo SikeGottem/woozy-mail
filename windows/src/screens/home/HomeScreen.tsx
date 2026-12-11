@@ -36,17 +36,33 @@ import {
   type MailInk,
   type RGBA,
 } from '../../theme/types';
-import type { InboxRow, Project, ProjectDetail, TodoTask } from '../../types/models';
-import { diffCivilDays, formatClock24ToLabel, formatIsoDate } from '../../utils/dateParser';
+import type {
+  CalendarEvent,
+  FollowUp,
+  HomeSnapshot,
+  InboxRow,
+  Project,
+  ProjectDetail,
+  TodoTask,
+} from '../../types/models';
+import { diffCivilDays, formatClock24ToLabel, formatIsoDate, startOfLocalDay } from '../../utils/dateParser';
 import {
-  buildHomeSnapshot,
-  computeHomeCardPill,
+  buildHomeSentence,
   computeHomeNextEvent,
   HOME_CAPS,
   shortEventClock,
   type HomePill,
 } from '../../utils/homeContent';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
+import { AIHealthAlertBanner } from '../compose/AIHealthAlertBanner';
+import { getV14Prefs, type AIHealthAlert } from '../compose/v14WritingBridge';
+import {
+  formatSnoozeUntil,
+  getFreshBrief,
+  getRowImportance,
+  getSmartLabelMeta,
+  isPromoAutoFoldedRow,
+} from '../mail/mailHelpers';
 
 export interface HomeBackdropPicture {
   readonly dataUrl: string;
@@ -64,12 +80,180 @@ export interface HomeScreenProps {
   readonly customPicture?: HomeBackdropPicture | null;
   /** Optional clock override for deterministic rendering & tests. */
   readonly now?: Date;
+  /** Optional v0.14.3 AI health alert override (defaults to live bridge `ai.health.get`). */
+  readonly aiHealthAlert?: AIHealthAlert | null;
+  /** Optional callback when user dismisses the AI health alert. */
+  readonly onDismissAiHealthAlert?: (id?: string) => void;
+  /** Optional Smart Auto-Sort override (defaults to `preferences.smartAutoSort ?? true`). */
+  readonly smartAutoSort?: boolean;
+  /** Optional Promo Auto-Fold override (defaults to `preferences.promoAutoFold ?? true`). */
+  readonly promoAutoFold?: boolean;
   readonly className?: string;
   readonly style?: CSSProperties;
 }
 
 const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const WEEKDAY_LONG = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+] as const;
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const MONTH_LONG = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+export interface V14HomeSnapshot extends HomeSnapshot {
+  readonly waitingReplies: InboxRow[];
+}
+
+/**
+ * Computes the Home card deadline/draft pill matching macOS `HomeContent.swift` v0.14.3:
+ * - Only trusts `getFreshBrief(row)` (never shows stale deadlines after newer messages arrive).
+ * - Uses short weekday (`Due Mon`) strictly for 2..6 days ahead, and day+month (`Due 25 Dec`) beyond 6 days.
+ */
+export function computeV14HomeCardPill(
+  row: InboxRow,
+  hasDraft: boolean,
+  now: Date = new Date()
+): HomePill | null {
+  const deadline = getFreshBrief(row)?.deadline;
+  if (deadline) {
+    const days = diffCivilDays(formatIsoDate(now), deadline.date);
+    if (days !== null) {
+      if (days < 0) return { words: 'Late', filled: true, tone: 'late' };
+      if (days === 0) return { words: 'Due today', filled: true, tone: 'soon' };
+      if (days === 1) return { words: 'Due tomorrow', filled: false, tone: 'normal' };
+      const parsed = new Date(`${deadline.date}T12:00:00`);
+      if (Number.isFinite(parsed.getTime())) {
+        if (days <= 6) {
+          return { words: `Due ${WEEKDAY_SHORT[parsed.getDay()]}`, filled: false, tone: 'normal' };
+        }
+        return {
+          words: `Due ${parsed.getDate()} ${MONTH_SHORT[parsed.getMonth()]}`,
+          filled: false,
+          tone: 'normal',
+        };
+      }
+      return { words: `Due ${deadline.date}`, filled: false, tone: 'normal' };
+    }
+  }
+  if (hasDraft) {
+    return { words: 'Reply drafted', filled: false, tone: 'draft' };
+  }
+  return null;
+}
+
+/**
+ * Pure v0.14.3 Home snapshot derivation matching macOS `HomeContent.swift` + `AppModel+Home.swift`:
+ * - Uses `getFreshBrief` so stale AI briefs never surface in Needs You.
+ * - Preserves starred bulk mail (`!isBulk || isStarred`) and excludes `promoAutoFolded` rows.
+ * - Floats `importance === 'high'` Needs You cards first when `smartAutoSort` is enabled.
+ * - Includes loose Today tasks only (`t.projectId == null`, avoiding double-counting project steps).
+ * - Collects active Waiting Reply follow-up threads (capped at 3).
+ */
+export function buildV14HomeSnapshot(args: {
+  now?: Date;
+  rows: InboxRow[];
+  events: CalendarEvent[];
+  hiddenCalendarIds: string[];
+  projects: Project[];
+  todayTasks: TodoTask[];
+  followUps?: Record<string, FollowUp>;
+  smartAutoSort?: boolean;
+  promoAutoFold?: boolean;
+}): V14HomeSnapshot {
+  const now = args.now ?? new Date();
+  const todayStart = startOfLocalDay(now).getTime();
+  const tomorrowStart = todayStart + 86_400_000;
+  const hiddenSet = new Set(args.hiddenCalendarIds);
+  const followUps = args.followUps ?? {};
+  const smartAutoSort = args.smartAutoSort ?? true;
+  const promoAutoFold = args.promoAutoFold ?? true;
+
+  // Starred mail is NEVER folded out of Home; promoAutoFolded non-starred promos stay out of Needs You.
+  const activeRows = args.rows.filter(
+    (r) => r.thread.isStarred || (!r.thread.isBulk && !isPromoAutoFoldedRow(r, promoAutoFold))
+  );
+
+  const rawNeedRows = activeRows.filter(
+    (r) => !r.thread.isReplied && !r.isHandled && getFreshBrief(r)?.kind === 'needsYou'
+  );
+  const needRows = smartAutoSort
+    ? [...rawNeedRows].sort((a, b) => {
+        const aHigh = getRowImportance(a) === 'high' ? 1 : 0;
+        const bHigh = getRowImportance(b) === 'high' ? 1 : 0;
+        return bHigh - aHigh;
+      })
+    : rawNeedRows;
+
+  const needSet = new Set(needRows.map((r) => r.id));
+
+  const waitingReplies = args.rows
+    .filter((r) => Boolean(followUps[r.id] || r.followUp) && !needSet.has(r.id))
+    .sort((a, b) => {
+      const dueA = Date.parse((followUps[a.id] ?? a.followUp)?.due ?? '') || Number.MAX_SAFE_INTEGER;
+      const dueB = Date.parse((followUps[b.id] ?? b.followUp)?.due ?? '') || Number.MAX_SAFE_INTEGER;
+      return dueA - dueB;
+    });
+
+  const waitingSet = new Set(waitingReplies.map((r) => r.id));
+  const readingRows = activeRows.filter((r) => !needSet.has(r.id) && !waitingSet.has(r.id));
+
+  const todayEvents = args.events
+    .filter((e) => {
+      if (hiddenSet.has(e.calendarId)) return false;
+      const s = Date.parse(e.start);
+      const end = Date.parse(e.end);
+      return Number.isFinite(s) && Number.isFinite(end) && s < tomorrowStart && end > todayStart;
+    })
+    .sort((a, b) => {
+      if (a.isAllDay !== b.isAllDay) return a.isAllDay ? -1 : 1;
+      return Date.parse(a.start) - Date.parse(b.start);
+    });
+
+  const comingTimedCount = todayEvents.filter(
+    (e) => !e.isAllDay && Date.parse(e.end) > now.getTime()
+  ).length;
+
+  const activeProjects = args.projects.filter((p) => p.status === 'active');
+  const canStartTotal = activeProjects.reduce((sum, p) => sum + p.canStartCount, 0);
+
+  // AppModel+Home.swift:25 — loose tasks only (`projectId == null`) so project steps aren't duplicated under To do today.
+  const looseTodos = args.todayTasks
+    .filter((t) => t.status !== 'done' && t.status !== 'skipped' && t.projectId == null)
+    .slice(0, HOME_CAPS.todos);
+
+  return {
+    month: MONTH_LONG[now.getMonth()],
+    day: String(now.getDate()),
+    dateLine: `${WEEKDAY_LONG[now.getDay()]}, ${now.getFullYear()}`,
+    sentence: buildHomeSentence(needRows.length, comingTimedCount, canStartTotal),
+    needCount: needRows.length,
+    cards: needRows.slice(0, HOME_CAPS.cards),
+    more: Math.max(0, needRows.length - HOME_CAPS.cards),
+    reading: needRows.length === 0 ? readingRows.slice(0, HOME_CAPS.reading) : [],
+    waitingReplies: waitingReplies.slice(0, HOME_CAPS.reading),
+    events: todayEvents.slice(0, HOME_CAPS.events),
+    projects: activeProjects.slice(0, HOME_CAPS.projects),
+    todos: looseTodos,
+  };
+}
 
 function senderDisplayName(row: InboxRow): string {
   const msgs = row.thread.messages;
@@ -323,6 +507,7 @@ interface HomeCardViewProps {
   readonly now: Date;
   readonly is24Hour: boolean;
   readonly hasDraft: boolean;
+  readonly smartAutoSort: boolean;
   readonly picked: boolean;
   readonly onOpen: () => void;
   readonly onMouseEnter?: () => void;
@@ -334,17 +519,23 @@ function HomeCardView({
   now,
   is24Hour,
   hasDraft,
+  smartAutoSort,
   picked,
   onOpen,
 }: HomeCardViewProps): React.ReactElement {
   const ink = useInk();
   const [hovering, setHovering] = useState(false);
 
-  const title = row.brief?.ask?.trim() || row.thread.subject;
+  const freshBrief = getFreshBrief(row);
+  const title = freshBrief?.ask?.trim() || row.thread.subject;
   const sender = senderDisplayName(row);
   const time = formatRowTime(row.thread.lastDate, now, is24Hour);
-  const meta = `${sender} · ${row.account.label} · ${time}`;
-  const pill = computeHomeCardPill(row, hasDraft, now);
+  const smartLabel = smartAutoSort ? getSmartLabelMeta(row) : null;
+  const showLabelTag = smartLabel && smartLabel.id !== 'action' ? smartLabel.displayName : null;
+  const isHighImportance = smartAutoSort && getRowImportance(row) === 'high';
+  const metaParts = [sender, row.account.label, time, showLabelTag].filter(Boolean);
+  const meta = metaParts.join(' · ');
+  const pill = computeV14HomeCardPill(row, hasDraft, now);
 
   const titleTypo = resolveRoleTypography(ink, 'body', 500, 'body');
   const metaTypo = resolveRoleTypography(ink, 'note', 400, 'body');
@@ -435,17 +626,41 @@ function HomeCardView({
       >
         <span
           style={{
-            fontFamily: titleTypo.fontFamily,
-            fontSize: titleTypo.fontSizePx,
-            fontWeight: titleTypo.fontWeight,
-            lineHeight: titleTypo.lineHeightCss,
-            color: rgbaToCss(isRuled ? ruledTitleColor : ink.primary),
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            minWidth: 0,
           }}
         >
-          {title}
+          {isHighImportance && (
+            <span
+              data-testid={`home-card-important-${row.id}`}
+              title="High importance"
+              aria-label="High importance"
+              style={{
+                display: 'inline-block',
+                width: 6,
+                height: 6,
+                borderRadius: ink.style.squareShapes ? 0 : '9999px',
+                backgroundColor: rgbaToCss(isRuled ? look.words : ink.accent),
+                flexShrink: 0,
+              }}
+            />
+          )}
+          <span
+            style={{
+              fontFamily: titleTypo.fontFamily,
+              fontSize: titleTypo.fontSizePx,
+              fontWeight: titleTypo.fontWeight,
+              lineHeight: titleTypo.lineHeightCss,
+              color: rgbaToCss(isRuled ? ruledTitleColor : ink.primary),
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {title}
+          </span>
         </span>
         <span
           style={{
@@ -660,12 +875,19 @@ export function HomeScreen({
   railed = true,
   customPicture = null,
   now: controlledNow,
+  aiHealthAlert,
+  onDismissAiHealthAlert,
+  smartAutoSort: smartAutoSortProp,
+  promoAutoFold: promoAutoFoldProp,
   className,
   style,
 }: HomeScreenProps): React.ReactElement {
   const ink = useInk();
   const { reduceTransparency } = useTheme();
   const app = useApp();
+  const v14Prefs = getV14Prefs(app.preferences);
+  const smartAutoSort = smartAutoSortProp ?? (v14Prefs.smartAutoSort ?? true);
+  const promoAutoFold = promoAutoFoldProp ?? (v14Prefs.promoAutoFold ?? true);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [measuredWidth, setMeasuredWidth] = useState<number>(() =>
@@ -784,15 +1006,28 @@ export function HomeScreen({
 
   const content = useMemo(
     () =>
-      buildHomeSnapshot({
+      buildV14HomeSnapshot({
         now,
         rows: app.mailRows,
         events: app.calendarEvents,
         hiddenCalendarIds: app.hiddenCalendarIds,
         projects: app.projects,
         todayTasks: app.todayTasks,
+        followUps: app.followUps,
+        smartAutoSort,
+        promoAutoFold,
       }),
-    [now, app.mailRows, app.calendarEvents, app.hiddenCalendarIds, app.projects, app.todayTasks]
+    [
+      now,
+      app.mailRows,
+      app.calendarEvents,
+      app.hiddenCalendarIds,
+      app.projects,
+      app.todayTasks,
+      app.followUps,
+      smartAutoSort,
+      promoAutoFold,
+    ]
   );
 
   const nextEvent = useMemo(() => {
@@ -824,6 +1059,7 @@ export function HomeScreen({
         app.settingsOpen ||
         app.accountsModalOpen ||
         app.composeOpen ||
+        app.ftueOpen ||
         app.linkWarning !== null
       ) {
         return;
@@ -870,6 +1106,23 @@ export function HomeScreen({
         if (picked) {
           event.preventDefault();
           void app.openThreadInMail(picked.id);
+        }
+        return;
+      }
+
+      if (lower === 'c') {
+        event.preventDefault();
+        app.openCompose();
+        return;
+      }
+
+      if (lower === 'r' && hasKeyboardPick && content.cards.length > 0) {
+        const picked = content.cards[app.homeSelectedIndex];
+        if (picked) {
+          event.preventDefault();
+          void app.openThreadInMail(picked.id).then(() => {
+            app.startReply(picked.id);
+          });
         }
         return;
       }
@@ -998,6 +1251,33 @@ export function HomeScreen({
     }));
   }, [content.reading, ink, now, is24Hour, app]);
 
+  const waitingReplyRows = useMemo<HomeListRowData[]>(() => {
+    return content.waitingReplies.map((row) => {
+      const followUp = app.followUps[row.id] ?? row.followUp;
+      const dueWords = followUp ? formatSnoozeUntil(followUp.due, now, is24Hour) : null;
+      const recipient =
+        row.thread.messages[row.thread.messages.length - 1]?.to[0]?.displayName ||
+        row.thread.messages[row.thread.messages.length - 1]?.to[0]?.name ||
+        senderDisplayName(row);
+      return {
+        id: `waiting-${row.id}`,
+        testId: `home-waiting-reply-${row.id}`,
+        mark: { kind: 'square', color: accountDot(ink, row.account.colorIndex) },
+        title: row.thread.subject || recipient,
+        meta: dueWords ? `${recipient} · Follow up ${dueWords}` : `${recipient} · Waiting on reply`,
+        help: 'Open in Mail',
+        onOpen: () => {
+          void app.openThreadInMail(row.id);
+        },
+      };
+    });
+  }, [content.waitingReplies, app, ink, now, is24Hour]);
+
+  const accountErrorEntries = useMemo(
+    () => Object.entries(app.accountErrors),
+    [app.accountErrors]
+  );
+
   const handleOpenNextEvent = useCallback(() => {
     if (nextEvent.eventId) {
       app.openEventInCalendar(nextEvent.eventId);
@@ -1110,6 +1390,33 @@ export function HomeScreen({
         {content.sentence}
       </p>
 
+      {(app.status.isOffline || accountErrorEntries.length > 0) && (
+        <button
+          type="button"
+          data-testid="home-sync-cue"
+          onClick={() => app.setAccountsModalOpen(true)}
+          className="home-focus-ring"
+          style={{
+            marginTop: SPACE.m,
+            padding: 0,
+            border: 'none',
+            background: 'transparent',
+            textAlign: 'left',
+            cursor: 'pointer',
+            fontFamily: noteTypo.fontFamily,
+            fontSize: noteTypo.fontSizePx,
+            lineHeight: noteTypo.lineHeightCss,
+            color: quietCss,
+            textDecoration: accountErrorEntries.length > 0 ? 'underline' : 'none',
+            textUnderlineOffset: 3,
+          }}
+        >
+          {app.status.isOffline
+            ? 'Offline — showing saved mail.'
+            : `${accountErrorEntries.length === 1 ? '1 account needs attention.' : `${accountErrorEntries.length} accounts need attention.`}`}
+        </button>
+      )}
+
       <div style={{ flex: compact ? undefined : 1, minHeight: SPACE.xl }} />
 
       {/* Anchored bottom Next / On now / Clear event block clickable to Calendar */}
@@ -1187,7 +1494,79 @@ export function HomeScreen({
       {/* No count pill here: count is stated once in the left summary sentence (DESIGN.md:183). */}
       <HomeLabel text="Needs you" quietCss={quietCss} style={{ paddingBottom: SPACE.s }} />
 
-      {content.cards.length === 0 ? (
+      <AIHealthAlertBanner
+        variant="home"
+        homeLook={look}
+        alert={aiHealthAlert}
+        onDismiss={onDismissAiHealthAlert}
+        style={{ width: '100%', boxSizing: 'border-box' }}
+      />
+
+      {app.accounts.length === 0 && !app.isBootstrapping && content.cards.length === 0 ? (
+        <div
+          data-testid="home-onboarding-cue"
+          style={{
+            width: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-start',
+            gap: SPACE.m,
+            padding: `${SPACE.l}px`,
+            borderRadius: ink.style.squareShapes ? 0 : ink.radius.card,
+            backgroundColor:
+              ink.style.cards === 'ruled'
+                ? 'transparent'
+                : rgbaToCss(look.card),
+            border:
+              ink.style.cards === 'ruled'
+                ? `var(--ink-hairline) solid ${hairlineCss}`
+                : undefined,
+          }}
+        >
+          <p
+            style={{
+              margin: 0,
+              fontFamily: bodyTypo.fontFamily,
+              fontSize: bodyTypo.fontSizePx,
+              fontWeight: 600,
+              lineHeight: bodyTypo.lineHeightCss,
+              color: ink.style.cards === 'ruled' ? loudCss : rgbaToCss(ink.primary),
+            }}
+          >
+            Welcome to Woozy Mail.
+          </p>
+          <p
+            style={{
+              margin: 0,
+              fontFamily: noteTypo.fontFamily,
+              fontSize: noteTypo.fontSizePx,
+              lineHeight: noteTypo.lineHeightCss,
+              color: ink.style.cards === 'ruled' ? quietCss : rgbaToCss(ink.secondary),
+            }}
+          >
+            Connect an email account to see who needs you today.
+          </p>
+          <button
+            type="button"
+            data-testid="home-connect-account-btn"
+            onClick={() => app.setAccountsModalOpen(true)}
+            className="home-focus-ring"
+            style={{
+              padding: `${SPACE.s}px ${SPACE.m}px`,
+              border: 'none',
+              borderRadius: ink.style.squareShapes ? 0 : ink.radius.control,
+              backgroundColor: rgbaToCss(ink.accent),
+              color: rgbaToCss(ink.onAccent),
+              fontFamily: noteSemiboldTypo.fontFamily,
+              fontSize: noteSemiboldTypo.fontSizePx,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Connect account
+          </button>
+        </div>
+      ) : content.cards.length === 0 ? (
         <div style={{ width: '100%' }}>
           <p
             style={{
@@ -1214,6 +1593,19 @@ export function HomeScreen({
               />
             </div>
           )}
+
+          {waitingReplyRows.length > 0 && (
+            <div data-testid="home-waiting-reply-section" style={{ marginTop: SPACE.xl }}>
+              <HomeLabel text="Waiting reply" quietCss={quietCss} />
+              <HomeList
+                rows={waitingReplyRows}
+                look={look}
+                loudCss={loudCss}
+                quietCss={quietCss}
+                hairlineCss={hairlineCss}
+              />
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -1225,6 +1617,7 @@ export function HomeScreen({
               now={now}
               is24Hour={is24Hour}
               hasDraft={Boolean(app.parkedDrafts[row.id] || app.predrafts[row.id])}
+              smartAutoSort={smartAutoSort}
               picked={hasKeyboardPick && app.homeSelectedIndex === idx}
               onOpen={() => {
                 void app.openThreadInMail(row.id);
@@ -1255,6 +1648,22 @@ export function HomeScreen({
             >
               {`${content.more} more`}
             </button>
+          )}
+
+          {waitingReplyRows.length > 0 && (
+            <div
+              data-testid="home-waiting-reply-section"
+              style={{ width: '100%', marginTop: SPACE.l }}
+            >
+              <HomeLabel text="Waiting reply" quietCss={quietCss} />
+              <HomeList
+                rows={waitingReplyRows}
+                look={look}
+                loudCss={loudCss}
+                quietCss={quietCss}
+                hairlineCss={hairlineCss}
+              />
+            </div>
           )}
         </>
       )}

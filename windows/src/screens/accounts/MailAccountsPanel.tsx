@@ -1,4 +1,4 @@
-// Mail Accounts panel & standalone modal: connected account rows (dots, rename, signature, kind-specific removal) and Gmail/Outlook/IMAP add flows.
+// Mail Accounts panel & standalone modal: connected account rows (authMode badges, dots, rename, signature, kind/auth-aware removal) and Native Google OAuth ("Continue with Google"), collapsible legacy gog.exe, Outlook Entra OAuth, and TLS-only IMAP/SMTP flows.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BoxField,
@@ -32,6 +32,19 @@ import {
   type MailAccount,
   type OutlookDeviceStartResult,
 } from '../../types/models';
+import {
+  SettingsBadgePill,
+  VisualDisclosureCard,
+} from '../settings/SettingsVisualKit';
+import {
+  rpcGmailImportOAuthClient,
+  rpcGmailListNative,
+  rpcGmailOAuthStatus,
+  rpcGmailSignOut,
+  rpcGmailStartOAuth,
+  safeGoogleOAuthUrl,
+  subscribeDemoV14Store,
+} from '../settings/v14Bridge';
 
 // ---------------------------------------------------------------------------
 // Constants & Provider Auto-Detection (docs/IMAP.md & docs/OUTLOOK-SETUP.md)
@@ -238,6 +251,35 @@ function describeOutlookError(raw: string): string {
   return raw;
 }
 
+type AccountAuthMode = 'oauth' | 'gog' | 'outlook' | 'imap';
+
+function resolveAccountAuthMode(
+  entry: ListedAccount,
+  nativeEmails: ReadonlySet<string>
+): AccountAuthMode {
+  const wireMode = (entry as ListedAccount & { authMode?: string }).authMode;
+  if (
+    wireMode === 'oauth' ||
+    wireMode === 'gog' ||
+    wireMode === 'outlook' ||
+    wireMode === 'imap'
+  ) {
+    return wireMode;
+  }
+  if (entry.account.kind === 'gmail') {
+    return nativeEmails.has(entry.account.id.toLowerCase()) ? 'oauth' : 'gog';
+  }
+  return entry.account.kind;
+}
+
+function authBadgeLabel(kind: MailAccount['kind'], authMode: AccountAuthMode): string {
+  if (kind === 'gmail') {
+    return authMode === 'oauth' ? 'Google Sign-In' : 'gog CLI';
+  }
+  if (kind === 'outlook') return 'Outlook OAuth';
+  return 'IMAP · TLS';
+}
+
 function accountKindWords(kind: MailAccount['kind']): string {
   switch (kind) {
     case 'gmail':
@@ -420,6 +462,7 @@ function PasswordLineField({
 
 interface AccountRowProps {
   readonly entry: ListedAccount;
+  readonly authMode: AccountAuthMode;
   readonly health: { readonly kind: 'working' | 'notReadYet' | 'hidden' | 'error'; readonly text: string };
   readonly confirmingRemoval: boolean;
   readonly busy: boolean;
@@ -427,13 +470,15 @@ interface AccountRowProps {
   readonly onRecolor: (account: MailAccount, colorIndex: number) => Promise<void>;
   readonly onUpdateSignature: (account: MailAccount, signature: string) => Promise<void>;
   readonly onShowAgain: (account: MailAccount) => Promise<void>;
+  readonly onReconnectGoogle?: (account: MailAccount) => Promise<void>;
   readonly onAskRemove: (accountId: string) => void;
-  readonly onConfirmRemove: (account: MailAccount) => Promise<void>;
+  readonly onConfirmRemove: (account: MailAccount, authMode: AccountAuthMode) => Promise<void>;
   readonly onCancelRemove: () => void;
 }
 
 function AccountRow({
   entry,
+  authMode,
   health,
   confirmingRemoval,
   busy,
@@ -441,6 +486,7 @@ function AccountRow({
   onRecolor,
   onUpdateSignature,
   onShowAgain,
+  onReconnectGoogle,
   onAskRemove,
   onConfirmRemove,
   onCancelRemove,
@@ -479,19 +525,30 @@ function AccountRow({
     }
   };
 
-  const confirmWords =
-    account.kind === 'gmail'
+  const isNativeGoogle = account.kind === 'gmail' && authMode === 'oauth';
+  const isLegacyGog = account.kind === 'gmail' && authMode === 'gog';
+
+  const confirmWords = isNativeGoogle
+    ? `Sign out and remove ${account.label}? Its cached mail leaves this PC and its Google OAuth refresh token is removed from Windows Credential Manager. Nothing in your Gmail mailbox is deleted.`
+    : isLegacyGog
       ? `Hide ${account.label} from Woozy Mail? Its mail leaves this PC's inbox. gog.exe keeps its sign-in, so Show again brings it back without signing in.`
       : account.kind === 'outlook'
         ? `Remove ${account.label}? Its mail leaves this PC's inbox and its sign-in is forgotten from Windows Credential Manager. Adding it back means signing in again.`
         : `Remove ${account.label}? Its mail leaves this PC's inbox and its app password is removed from Windows Credential Manager.`;
 
-  const removeHelp =
-    account.kind === 'gmail'
+  const removeHelp = isNativeGoogle
+    ? 'Signs out and removes its Google OAuth refresh token from Windows Credential Manager'
+    : isLegacyGog
       ? 'Hides it from Woozy Mail. gog.exe keeps its sign-in'
       : account.kind === 'outlook'
         ? 'Forgets its sign-in on this PC'
         : 'Removes it and its saved password from Windows Credential Manager';
+
+  const removeActionTitle = isNativeGoogle
+    ? 'Sign out & remove'
+    : isLegacyGog
+      ? 'Hide it'
+      : 'Remove';
 
   const indent = 9 + SPACE.s; // Aligns cleanly with label text past the 9px dot
 
@@ -564,6 +621,11 @@ function AccountRow({
           {accountKindWords(account.kind)}
         </span>
 
+        <SettingsBadgePill
+          label={authBadgeLabel(account.kind, authMode)}
+          tone={isNativeGoogle ? 'accent' : account.kind === 'imap' ? 'green' : 'neutral'}
+        />
+
         <div style={{ flex: 1, minWidth: SPACE.s }} />
 
         <span
@@ -623,11 +685,11 @@ function AccountRow({
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l }}>
             <TextButton
-              title={account.kind === 'gmail' ? 'Hide it' : 'Remove'}
+              title={removeActionTitle}
               tone="destructive"
               busy={busy}
               help={removeHelp}
-              onClick={() => void onConfirmRemove(account)}
+              onClick={() => void onConfirmRemove(account, authMode)}
             />
             <TextButton
               title="Keep"
@@ -709,6 +771,15 @@ function AccountRow({
                   })}
                 </div>
 
+                {isNativeGoogle && health.kind === 'error' && onReconnectGoogle && (
+                  <TextButton
+                    title="Sign in again"
+                    tone="accent"
+                    busy={busy}
+                    help="Reconnect Google OAuth for this account"
+                    onClick={() => void onReconnectGoogle(account)}
+                  />
+                )}
                 <TextButton
                   title="Rename"
                   tone="accent"
@@ -781,7 +852,7 @@ function AccountRow({
 }
 
 // ---------------------------------------------------------------------------
-// Add Gmail Flow (`gog.exe auth add` + Windows install/credential guide)
+// Add Gmail Flow — Primary Native Google OAuth ("Continue with Google") + Collapsible Legacy gog.exe Fallback
 // ---------------------------------------------------------------------------
 
 function AddGmailForm({
@@ -793,6 +864,21 @@ function AddGmailForm({
   const { accountsMeta, bridge, addGmailAccount, updateAccountMeta, refreshAccountsList } =
     useApp();
 
+  // Primary Native Google OAuth state
+  const [oauthPhase, setOauthPhase] = useState<
+    'idle' | 'waiting' | 'exchanging' | 'added' | 'needsClientConfig' | 'error'
+  >('idle');
+  const [oauthLabel, setOauthLabel] = useState('');
+  const [oauthUrl, setOauthUrl] = useState<string | null>(null);
+  const [oauthMessage, setOauthMessage] = useState<string | null>(null);
+  const [pasteJsonOpen, setPasteJsonOpen] = useState(false);
+  const [pasteJsonText, setPasteJsonText] = useState('');
+  const activeOAuthSessionRef = useRef<string | null>(null);
+  const oauthPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const unmountedRef = useRef(false);
+
+  // Legacy gog.exe CLI state (preserved inside collapsible fallback disclosure)
   const [email, setEmail] = useState('');
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -812,6 +898,70 @@ function AddGmailForm({
   const emailValid = EMAIL_RE.test(trimmedEmail);
   const emailLooksWrong = trimmedEmail.length > 0 && !emailValid;
 
+  const stopOAuthPoll = useCallback(() => {
+    if (oauthPollTimerRef.current !== null) {
+      clearTimeout(oauthPollTimerRef.current);
+      oauthPollTimerRef.current = null;
+    }
+  }, []);
+
+  // BUG-6 FIX: Always notify bridge to cancel active loopback OAuth listener on unmount!
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      stopOAuthPoll();
+      const sid = activeOAuthSessionRef.current;
+      if (sid) {
+        activeOAuthSessionRef.current = null;
+        void rpcGmailOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
+      }
+    };
+  }, [bridge, stopOAuthPoll]);
+
+  // Listen to native Google OAuth push progress events
+  useEffect(() => {
+    const unsubAny = bridge.onAny((ev) => {
+      if ((ev.method as string) !== 'accounts.gmailOAuthProgress' || !ev.params) return;
+      const p = ev.params as {
+        sessionId?: string;
+        stage?: string;
+        authUrl?: string | null;
+        email?: string | null;
+        error?: string | null;
+      };
+      if (activeOAuthSessionRef.current && p.sessionId && p.sessionId !== activeOAuthSessionRef.current) {
+        return;
+      }
+      if (p.authUrl) {
+        const verified = safeGoogleOAuthUrl(p.authUrl);
+        if (verified) setOauthUrl(verified);
+      }
+      if (p.stage === 'exchangingToken') {
+        setOauthPhase('exchanging');
+        setOauthMessage('Finishing sign-in and saving refresh token to Windows Credential Manager…');
+      } else if (p.stage === 'completed') {
+        stopOAuthPoll();
+        activeOAuthSessionRef.current = null;
+        setOauthPhase('added');
+        setOauthUrl(null);
+        setOauthMessage(
+          `Connected ${p.email ?? 'Gmail'}. Your Gmail and Google Calendar are syncing now.`
+        );
+        void refreshAccountsList().catch(() => {});
+        onAdded?.();
+      } else if (p.stage === 'failed' || p.stage === 'declined' || p.stage === 'timedOut') {
+        stopOAuthPoll();
+        activeOAuthSessionRef.current = null;
+        setOauthPhase('error');
+        setOauthUrl(null);
+        setOauthMessage(p.error ?? 'Google sign-in did not complete.');
+      }
+    });
+    return unsubAny;
+  }, [bridge, onAdded, refreshAccountsList, stopOAuthPoll]);
+
+  // Legacy gog.exe progress events
   useEffect(() => {
     const unsub = bridge.on('accounts.gmailProgress', (ev) => {
       if (!busy) return;
@@ -823,6 +973,155 @@ function AddGmailForm({
     return unsub;
   }, [bridge, busy]);
 
+  const pollNativeOAuth = useCallback(
+    (sessionId: string) => {
+      stopOAuthPoll();
+      oauthPollTimerRef.current = setTimeout(() => {
+        void (async () => {
+          if (unmountedRef.current || activeOAuthSessionRef.current !== sessionId) return;
+          try {
+            const st = await rpcGmailOAuthStatus(bridge, { sessionId });
+            if (unmountedRef.current || activeOAuthSessionRef.current !== sessionId) return;
+
+            if (st.status === 'completed') {
+              activeOAuthSessionRef.current = null;
+              setOauthPhase('added');
+              setOauthUrl(null);
+              setOauthLabel('');
+              setOauthMessage(
+                `Connected ${st.email ?? st.account?.email ?? 'Gmail'}. Your Gmail and Google Calendar are syncing now.`
+              );
+              await refreshAccountsList().catch(() => {});
+              onAdded?.();
+              return;
+            }
+            if (
+              st.status === 'pending' ||
+              st.status === 'waitingBrowser' ||
+              st.status === 'exchangingToken'
+            ) {
+              if (st.status === 'exchangingToken') {
+                setOauthPhase('exchanging');
+                setOauthMessage(
+                  'Finishing sign-in and saving refresh token to Windows Credential Manager…'
+                );
+              }
+              pollNativeOAuth(sessionId);
+              return;
+            }
+            activeOAuthSessionRef.current = null;
+            setOauthUrl(null);
+            if (st.status === 'needsClientConfig') {
+              setOauthPhase('needsClientConfig');
+              setOauthMessage(st.error ?? 'Import a Google Cloud Desktop OAuth JSON file once.');
+            } else if (st.status === 'cancelled') {
+              setOauthPhase('idle');
+              setOauthMessage('Stopped. Nothing was added.');
+            } else {
+              setOauthPhase('error');
+              setOauthMessage(st.error ?? 'Google sign-in did not complete.');
+            }
+          } catch (err) {
+            if (unmountedRef.current || activeOAuthSessionRef.current !== sessionId) return;
+            activeOAuthSessionRef.current = null;
+            setOauthUrl(null);
+            setOauthPhase('error');
+            setOauthMessage(
+              err instanceof Error ? err.message : 'Could not complete Google sign-in.'
+            );
+          }
+        })();
+      }, 650);
+    },
+    [bridge, onAdded, refreshAccountsList, stopOAuthPoll]
+  );
+
+  const handleContinueWithGoogle = async (): Promise<void> => {
+    if (oauthPhase === 'waiting' || oauthPhase === 'exchanging') return;
+    setOauthPhase('waiting');
+    setOauthUrl(null);
+    setOauthMessage("Opening Google's sign-in page in your browser…");
+    try {
+      const res = await rpcGmailStartOAuth(bridge, {
+        label: oauthLabel.trim() || undefined,
+      });
+      if (unmountedRef.current) return;
+
+      if (res.status === 'needsClientConfig') {
+        setOauthPhase('needsClientConfig');
+        setOauthMessage(
+          res.error ??
+            'This local build has no bundled Google OAuth client yet. Import a Desktop OAuth client_secret_*.json from Google Cloud Console once.'
+        );
+        return;
+      }
+
+      if (res.status === 'failed' || !res.sessionId) {
+        setOauthPhase('error');
+        setOauthMessage(res.error ?? 'Could not start Google sign-in.');
+        return;
+      }
+
+      // SECURITY INVARIANT: strictly verify https://accounts.google.com origin before opening browser
+      const verified = safeGoogleOAuthUrl(res.authUrl);
+      if (verified) {
+        setOauthUrl(verified);
+        openExternalUrl(verified);
+      } else if (res.authUrl) {
+        await rpcGmailOAuthStatus(bridge, { sessionId: res.sessionId, cancel: true }).catch(() => {});
+        setOauthPhase('error');
+        setOauthMessage('Refused untrusted OAuth URL (only https://accounts.google.com is allowed).');
+        return;
+      }
+
+      activeOAuthSessionRef.current = res.sessionId;
+      setOauthMessage('Finish signing in to Google in your browser, then come back here.');
+      pollNativeOAuth(res.sessionId);
+    } catch (err) {
+      if (unmountedRef.current) return;
+      setOauthPhase('error');
+      setOauthMessage(err instanceof Error ? err.message : 'Could not start Google sign-in.');
+    }
+  };
+
+  const handleCancelNativeOAuth = async (): Promise<void> => {
+    stopOAuthPoll();
+    const sid = activeOAuthSessionRef.current;
+    activeOAuthSessionRef.current = null;
+    setOauthPhase('idle');
+    setOauthUrl(null);
+    setOauthMessage('Stopped. Nothing was added.');
+    if (sid) {
+      await rpcGmailOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
+    }
+  };
+
+  const handleImportClientJsonString = async (rawJson: string): Promise<void> => {
+    try {
+      await rpcGmailImportOAuthClient(bridge, rawJson);
+      setOauthPhase('idle');
+      setPasteJsonOpen(false);
+      setPasteJsonText('');
+      setOauthMessage('Google OAuth client imported. Click Continue with Google to sign in.');
+      await refreshAccountsList().catch(() => {});
+    } catch (err) {
+      setOauthPhase('error');
+      setOauthMessage(
+        err instanceof Error ? err.message : 'Could not import Google OAuth client JSON.'
+      );
+    }
+  };
+
+  const handleClientJsonFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ): Promise<void> => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    await handleImportClientJsonString(text);
+  };
+
   const handleCheckAgain = async (): Promise<void> => {
     setChecking(true);
     try {
@@ -832,7 +1131,7 @@ function AddGmailForm({
     }
   };
 
-  const handleAdd = async (): Promise<void> => {
+  const handleAddLegacyGog = async (): Promise<void> => {
     if (!emailValid || busy) return;
     const lowered = trimmedEmail.toLowerCase();
     const existing = accountsMeta?.accounts.find(
@@ -896,7 +1195,7 @@ function AddGmailForm({
     }
   };
 
-  const handleCancel = (): void => {
+  const handleCancelLegacy = (): void => {
     cancelledRef.current = true;
     setBusy(false);
     setSignInUrl(null);
@@ -905,10 +1204,23 @@ function AddGmailForm({
   };
 
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
+  const oauthBusy = oauthPhase === 'waiting' || oauthPhase === 'exchanging';
 
-  if (needsSetup || showSetupHelp) {
-    return (
-      <div data-testid="gmail-setup-guide" style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}>
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}>
+      {/* Primary Native Google OAuth Card (Gmail + Google Calendar, zero gog.exe required) */}
+      <div
+        data-testid="gmail-native-oauth-card"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: SPACE.m,
+          padding: SPACE.m,
+          borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.card, 10),
+          backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.55 : 0.45)),
+          border: `1px solid ${rgbaToCss(ink.rule)}`,
+        }}
+      >
         <span
           style={{
             fontFamily: noteTypo.fontFamily,
@@ -917,182 +1229,241 @@ function AddGmailForm({
             color: rgbaToCss(ink.secondary),
           }}
         >
-          {gogMissing
-            ? "Gmail is read through gog.exe, a free command-line tool, and it isn't installed on this PC yet. Two steps in PowerShell, once:"
-            : 'gog.exe is installed, but it has no Google OAuth client key yet. Two steps, once:'}
+          Connect Gmail and Google Calendar in one click — no gog.exe required. Your browser opens on
+          Google&apos;s sign-in page, and refresh tokens stay in Windows Credential Manager.
         </span>
 
-        <div style={{ display: 'flex', gap: SPACE.s, alignItems: 'flex-start' }}>
-          <span
-            className="woozy-tabular-nums"
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              fontWeight: 600,
-              color: rgbaToCss(ink.secondary),
-            }}
-          >
-            1.
-          </span>
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
-            <span
-              style={{
-                fontFamily: noteTypo.fontFamily,
-                fontSize: noteTypo.fontSizePx,
-                lineHeight: noteTypo.lineHeightCss,
-                color: rgbaToCss(ink.primary),
-              }}
-            >
-              {gogMissing
-                ? 'Install gog.exe for Windows and place it on your PATH (or in %LOCALAPPDATA%\\Programs\\gog\\):'
-                : 'gog.exe is installed and ready on PATH.'}
-            </span>
-            {gogMissing && (
-              <CommandSnippet command="winget install openclaw.gogcli" />
+        <FormFieldGroup label="Name in the inbox (optional)">
+          <LineField
+            label="Gmail inbox label"
+            value={oauthLabel}
+            onChange={setOauthLabel}
+            placeholder="Personal, Work, Studio…"
+            disabled={oauthBusy}
+          />
+        </FormFieldGroup>
+
+        {oauthPhase === 'needsClientConfig' ? (
+          <div data-testid="gmail-oauth-client-import" style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m, flexWrap: 'wrap' }}>
+              <MailButton
+                title="Choose Google OAuth JSON…"
+                onClick={() => fileInputRef.current?.click()}
+              />
+              <TextButton
+                title={pasteJsonOpen ? 'Hide JSON box' : 'Paste JSON instead'}
+                tone="quiet"
+                onClick={() => setPasteJsonOpen((v) => !v)}
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                aria-label="Choose Google OAuth JSON"
+                onChange={(e) => void handleClientJsonFileChange(e)}
+                style={{ display: 'none' }}
+              />
+            </div>
+            {pasteJsonOpen && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
+                <BoxField
+                  label="Google OAuth client JSON"
+                  value={pasteJsonText}
+                  onChange={setPasteJsonText}
+                  multiline
+                  rows={3}
+                  placeholder='{"installed":{"client_id":"...apps.googleusercontent.com",...}}'
+                />
+                <div>
+                  <MailButton
+                    title="Import JSON"
+                    size="compact"
+                    disabled={!pasteJsonText.trim()}
+                    onClick={() => void handleImportClientJsonString(pasteJsonText)}
+                  />
+                </div>
+              </div>
             )}
           </div>
-        </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, flexWrap: 'wrap' }}>
+            <MailButton
+              data-testid="gmail-native-oauth-btn"
+              title={
+                oauthPhase === 'waiting'
+                  ? 'Waiting for Google…'
+                  : oauthPhase === 'exchanging'
+                    ? 'Connecting account…'
+                    : 'Continue with Google'
+              }
+              busy={oauthBusy}
+              disabled={oauthBusy}
+              help="Opens accounts.google.com in your browser to connect Gmail and Google Calendar"
+              onClick={() => void handleContinueWithGoogle()}
+            />
+            {oauthBusy && (
+              <TextButton
+                title="Cancel"
+                tone="quiet"
+                size="regular"
+                help="Stops waiting and closes the local Google OAuth callback listener"
+                onClick={() => void handleCancelNativeOAuth()}
+              />
+            )}
+          </div>
+        )}
 
-        <div style={{ display: 'flex', gap: SPACE.s, alignItems: 'flex-start' }}>
-          <span
-            className="woozy-tabular-nums"
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              fontWeight: 600,
-              color: rgbaToCss(ink.secondary),
-            }}
-          >
-            2.
-          </span>
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
+        {oauthMessage && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
             <span
+              data-testid="gmail-oauth-status"
               style={{
                 fontFamily: noteTypo.fontFamily,
                 fontSize: noteTypo.fontSizePx,
                 lineHeight: noteTypo.lineHeightCss,
-                color: rgbaToCss(ink.primary),
+                color: rgbaToCss(oauthPhase === 'error' ? ink.red : ink.secondary),
               }}
             >
-              In Google Cloud Console, create a Desktop app OAuth client, turn on the Gmail API and
-              Google Calendar API, download the JSON file, then hand it to gog.exe:
+              {oauthMessage}
             </span>
-            <CommandSnippet command='gog.exe auth credentials set "$env:USERPROFILE\Downloads\client_secret.json"' />
+            {oauthUrl && oauthPhase === 'waiting' && (
+              <div>
+                <TextButton
+                  title="Browser didn't open? Open Google sign-in"
+                  tone="accent"
+                  leaves
+                  help="Opens accounts.google.com in your browser"
+                  onClick={() => openExternalUrl(oauthUrl)}
+                />
+              </div>
+            )}
           </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l }}>
-          <TextButton
-            title={checking ? 'Checking…' : 'Check again'}
-            tone="accent"
-            size="regular"
-            busy={checking}
-            help="Checks whether gog.exe and its Google key are ready"
-            onClick={() => void handleCheckAgain()}
-          />
-          {!needsSetup && (
-            <TextButton
-              title="Back to Gmail sign-in"
-              tone="quiet"
-              size="regular"
-              onClick={() => setShowSetupHelp(false)}
-            />
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}>
-      <span
-        style={{
-          fontFamily: noteTypo.fontFamily,
-          fontSize: noteTypo.fontSizePx,
-          lineHeight: noteTypo.lineHeightCss,
-          color: rgbaToCss(ink.secondary),
-        }}
-      >
-        Woozy Mail signs in to Gmail through gog.exe (run directly without a shell). Your browser
-        opens on Google&apos;s own page; Woozy Mail never sees your password.
-      </span>
-
-      <FormFieldGroup label="Gmail address">
-        <LineField
-          label="Gmail address"
-          value={email}
-          onChange={setEmail}
-          placeholder="you@gmail.com"
-          bad={emailLooksWrong}
-          disabled={busy}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void handleAdd();
-            }
-          }}
-        />
-      </FormFieldGroup>
-
-      <FormFieldGroup label="Name in the inbox">
-        <LineField
-          label="Name in the inbox"
-          value={label}
-          onChange={setLabel}
-          placeholder="Personal"
-          disabled={busy}
-        />
-      </FormFieldGroup>
-
-      <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l }}>
-        <MailButton
-          title={busy ? 'Waiting for Google…' : 'Add Gmail account'}
-          busy={busy}
-          disabled={!emailValid && !busy}
-          help="Runs gog.exe auth add. Your browser opens for Google"
-          onClick={() => void handleAdd()}
-        />
-        {busy ? (
-          <TextButton
-            title="Cancel"
-            tone="quiet"
-            size="regular"
-            help="Stops waiting. Nothing is added"
-            onClick={handleCancel}
-          />
-        ) : (
-          <TextButton
-            title="gog.exe setup instructions"
-            tone="quiet"
-            help="How to install gog.exe and configure Google OAuth on Windows"
-            onClick={() => setShowSetupHelp(true)}
-          />
         )}
       </div>
 
-      {statusText && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
-          <span
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              lineHeight: noteTypo.lineHeightCss,
-              color: rgbaToCss(statusIsError ? ink.red : ink.secondary),
-            }}
-          >
-            {statusText}
-          </span>
-          {signInUrl && (
-            <TextButton
-              title="No browser opened? Open Google's sign-in page"
-              tone="accent"
-              leaves
-              help="Opens accounts.google.com in your browser"
-              onClick={() => openExternalUrl(signInUrl)}
-            />
-          )}
-        </div>
-      )}
+      {/* Collapsible Legacy gog.exe CLI Fallback */}
+      <VisualDisclosureCard
+        icon="terminal"
+        title="Advanced: Connect with legacy gog.exe CLI"
+        summary={
+          gogMissing
+            ? 'Optional legacy CLI — gog.exe not installed (not needed for Continue with Google)'
+            : 'Legacy gog.exe CLI detected on PATH'
+        }
+        testId="gmail-legacy-gog-disclosure"
+      >
+        {needsSetup || showSetupHelp ? (
+          <div data-testid="gmail-setup-guide" style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}>
+            <span
+              style={{
+                fontFamily: noteTypo.fontFamily,
+                fontSize: noteTypo.fontSizePx,
+                lineHeight: noteTypo.lineHeightCss,
+                color: rgbaToCss(ink.secondary),
+              }}
+            >
+              {gogMissing
+                ? "Legacy gog.exe isn't installed on this PC. Most people should use Continue with Google above instead; if you prefer gog.exe, run two steps in PowerShell:"
+                : 'gog.exe is installed, but it has no Google OAuth client key yet:'}
+            </span>
+            {gogMissing && <CommandSnippet command="winget install openclaw.gogcli" />}
+            <CommandSnippet command='gog.exe auth credentials set "$env:USERPROFILE\Downloads\client_secret.json"' />
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l }}>
+              <TextButton
+                title={checking ? 'Checking…' : 'Check again'}
+                tone="accent"
+                size="regular"
+                busy={checking}
+                onClick={() => void handleCheckAgain()}
+              />
+              {!needsSetup && (
+                <TextButton
+                  title="Back to gog.exe sign-in"
+                  tone="quiet"
+                  size="regular"
+                  onClick={() => setShowSetupHelp(false)}
+                />
+              )}
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}>
+            <FormFieldGroup label="Gmail address">
+              <LineField
+                label="Gmail address"
+                value={email}
+                onChange={setEmail}
+                placeholder="you@gmail.com"
+                bad={emailLooksWrong}
+                disabled={busy}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleAddLegacyGog();
+                  }
+                }}
+              />
+            </FormFieldGroup>
+
+            <FormFieldGroup label="Name in the inbox">
+              <LineField
+                label="Name in the inbox"
+                value={label}
+                onChange={setLabel}
+                placeholder="Personal"
+                disabled={busy}
+              />
+            </FormFieldGroup>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l }}>
+              <MailButton
+                title={busy ? 'Waiting for Google…' : 'Add Gmail via gog.exe'}
+                size="compact"
+                busy={busy}
+                disabled={!emailValid && !busy}
+                onClick={() => void handleAddLegacyGog()}
+              />
+              {busy ? (
+                <TextButton
+                  title="Cancel"
+                  tone="quiet"
+                  size="regular"
+                  onClick={handleCancelLegacy}
+                />
+              ) : (
+                <TextButton
+                  title="gog.exe setup instructions"
+                  tone="quiet"
+                  onClick={() => setShowSetupHelp(true)}
+                />
+              )}
+            </div>
+
+            {statusText && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
+                <span
+                  style={{
+                    fontFamily: noteTypo.fontFamily,
+                    fontSize: noteTypo.fontSizePx,
+                    lineHeight: noteTypo.lineHeightCss,
+                    color: rgbaToCss(statusIsError ? ink.red : ink.secondary),
+                  }}
+                >
+                  {statusText}
+                </span>
+                {signInUrl && (
+                  <TextButton
+                    title="No browser opened? Open Google's sign-in page"
+                    tone="accent"
+                    leaves
+                    onClick={() => openExternalUrl(signInUrl)}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </VisualDisclosureCard>
     </div>
   );
 }
@@ -2089,15 +2460,25 @@ function AddImapForm({
 export interface MailAccountsPanelProps {
   /** Compact spacing when embedded inside Settings › Accounts. */
   readonly embedded?: boolean;
+  /** Ultra-compact layout for embedding inside FTUE Step 2 (Connect Mail). */
+  readonly compact?: boolean;
+  /** Optional initial Add tab selection (defaults to 'gmail'). */
+  readonly initialAddTab?: AddAccountTab;
+  /** Optional callback fired whenever an account is connected. */
+  readonly onAccountAdded?: () => void;
   readonly className?: string;
 }
 
 export function MailAccountsPanel({
   embedded = false,
+  compact = false,
+  initialAddTab = 'gmail',
+  onAccountAdded,
   className,
 }: MailAccountsPanelProps): React.ReactElement {
   const ink = useInk();
   const {
+    bridge,
     accounts,
     listedAccounts,
     accountsMeta,
@@ -2111,19 +2492,53 @@ export function MailAccountsPanel({
     removeAccount,
   } = useApp();
 
-  const [addTab, setAddTab] = useState<AddAccountTab>('gmail');
+  const [addTab, setAddTab] = useState<AddAccountTab>(initialAddTab);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
+  const [nativeGoogleEmails, setNativeGoogleEmails] = useState<Set<string>>(new Set());
   const [removalNote, setRemovalNote] = useState<{ text: string; command: string | null } | null>(
     null
   );
+
+  useEffect(() => {
+    setAddTab(initialAddTab);
+  }, [initialAddTab]);
 
   useEffect(() => {
     if (!accountsMeta) {
       void refreshAccountsList().catch(() => {});
     }
   }, [accountsMeta, refreshAccountsList]);
+
+  // Query native Google OAuth signed-in emails so AccountRow distinguishes Google Sign-In vs legacy gog CLI
+  const refreshNativeEmails = useCallback(async () => {
+    try {
+      const res = await rpcGmailListNative(bridge);
+      setNativeGoogleEmails(new Set(res.signedInEmails.map((e) => e.toLowerCase())));
+    } catch {
+      // Ignore if unavailable
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    void refreshNativeEmails();
+    const unsubDemo = subscribeDemoV14Store(bridge, () => {
+      void refreshNativeEmails();
+    });
+    return unsubDemo;
+  }, [bridge, refreshNativeEmails, accountsMeta]);
+
+  const effectiveNativeEmails = useMemo(() => {
+    const set = new Set(nativeGoogleEmails);
+    const readinessNative = (
+      accountsMeta?.gmailReadiness as { nativeEmails?: readonly string[] } | undefined
+    )?.nativeEmails;
+    if (Array.isArray(readinessNative)) {
+      for (const e of readinessNative) set.add(e.toLowerCase());
+    }
+    return set;
+  }, [nativeGoogleEmails, accountsMeta]);
 
   const effectiveEntries: ListedAccount[] = useMemo(() => {
     if (listedAccounts.length > 0) return listedAccounts;
@@ -2198,7 +2613,31 @@ export function MailAccountsPanel({
     }
   };
 
-  const handleConfirmRemove = async (account: MailAccount): Promise<void> => {
+  const handleReconnectGoogle = async (account: MailAccount): Promise<void> => {
+    setPanelError(null);
+    setBusyAccountId(account.id);
+    try {
+      const start = await rpcGmailStartOAuth(bridge, { loginHint: account.email });
+      const verified = safeGoogleOAuthUrl(start.authUrl);
+      if (verified) openExternalUrl(verified);
+      if (start.sessionId) {
+        const done = await rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId });
+        if (done.status === 'completed') {
+          await refreshAccountsList();
+          await refreshNativeEmails();
+        }
+      }
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Could not reconnect Google account.');
+    } finally {
+      setBusyAccountId(null);
+    }
+  };
+
+  const handleConfirmRemove = async (
+    account: MailAccount,
+    authMode: AccountAuthMode
+  ): Promise<void> => {
     setPanelError(null);
     if (pendingSends.length > 0) {
       setPanelError(
@@ -2210,23 +2649,37 @@ export function MailAccountsPanel({
 
     setBusyAccountId(account.id);
     try {
-      await removeAccount(account.id);
-      setConfirmingId(null);
-      if (account.kind === 'gmail') {
-        setRemovalNote({
-          text: `${account.email} is hidden from Woozy Mail and its mail has left this PC. gog.exe still keeps its Google sign-in. To sign it out of gog.exe as well, run this in PowerShell:`,
-          command: `gog.exe auth remove '${account.email}'`,
+      if (account.kind === 'gmail' && authMode === 'oauth') {
+        const res = await rpcGmailSignOut(bridge, {
+          email: account.email,
+          accountId: account.id,
         });
-      } else if (account.kind === 'outlook') {
+        await refreshAccountsList();
+        await refreshNativeEmails();
+        setConfirmingId(null);
         setRemovalNote({
-          text: `Removed ${account.email}. Its refresh token was deleted from Windows Credential Manager and its cached mail was cleared.`,
-          command: null,
+          text: `Signed out and removed ${account.email}. Its Google OAuth refresh token was deleted from Windows Credential Manager and cached mail was cleared.`,
+          command: res.stillInGog ? res.manualRevokeCommand : null,
         });
       } else {
-        setRemovalNote({
-          text: `Removed ${account.email} and its saved app password from Windows Credential Manager. Nothing in the mailbox itself was changed.`,
-          command: null,
-        });
+        await removeAccount(account.id);
+        setConfirmingId(null);
+        if (account.kind === 'gmail') {
+          setRemovalNote({
+            text: `${account.email} is hidden from Woozy Mail and its mail has left this PC. gog.exe still keeps its Google sign-in. To sign it out of gog.exe as well, run this in PowerShell:`,
+            command: `gog.exe auth remove '${account.email}'`,
+          });
+        } else if (account.kind === 'outlook') {
+          setRemovalNote({
+            text: `Removed ${account.email}. Its refresh token was deleted from Windows Credential Manager and its cached mail was cleared.`,
+            command: null,
+          });
+        } else {
+          setRemovalNote({
+            text: `Removed ${account.email} and its saved app password from Windows Credential Manager. Nothing in the mailbox itself was changed.`,
+            command: null,
+          });
+        }
       }
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Could not remove account.');
@@ -2250,50 +2703,57 @@ export function MailAccountsPanel({
         width: '100%',
       }}
     >
-      <span
-        style={{
-          fontFamily: noteTypo.fontFamily,
-          fontSize: noteTypo.fontSizePx,
-          lineHeight: noteTypo.lineHeightCss,
-          color: rgbaToCss(ink.secondary),
-        }}
-      >
-        Every account here feeds the one inbox. Each row&apos;s dot is the dot its mail carries in
-        the list.
-      </span>
+      {!compact && (
+        <span
+          style={{
+            fontFamily: noteTypo.fontFamily,
+            fontSize: noteTypo.fontSizePx,
+            lineHeight: noteTypo.lineHeightCss,
+            color: rgbaToCss(ink.secondary),
+          }}
+        >
+          Every account here feeds the one inbox. Each row&apos;s dot is the dot its mail carries in
+          the list.
+        </span>
+      )}
 
       {/* Connected accounts list */}
-      {effectiveEntries.length > 0 && (
+      {!compact && effectiveEntries.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column' }}>
-          {effectiveEntries.map((entry, idx) => (
-            <React.Fragment key={entry.account.id}>
-              {idx > 0 && (
-                <div
-                  aria-hidden="true"
-                  style={{
-                    height: 'var(--ink-hairline)',
-                    backgroundColor: rgbaToCss(ink.rule),
+          {effectiveEntries.map((entry, idx) => {
+            const authMode = resolveAccountAuthMode(entry, effectiveNativeEmails);
+            return (
+              <React.Fragment key={entry.account.id}>
+                {idx > 0 && (
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      height: 'var(--ink-hairline)',
+                      backgroundColor: rgbaToCss(ink.rule),
+                    }}
+                  />
+                )}
+                <AccountRow
+                  entry={entry}
+                  authMode={authMode}
+                  health={resolveHealth(entry)}
+                  confirmingRemoval={confirmingId === entry.account.id}
+                  busy={busyAccountId === entry.account.id}
+                  onRename={handleRename}
+                  onRecolor={handleRecolor}
+                  onUpdateSignature={handleUpdateSignature}
+                  onShowAgain={handleShowAgain}
+                  onReconnectGoogle={handleReconnectGoogle}
+                  onAskRemove={(id) => {
+                    setRemovalNote(null);
+                    setConfirmingId(id);
                   }}
+                  onConfirmRemove={handleConfirmRemove}
+                  onCancelRemove={() => setConfirmingId(null)}
                 />
-              )}
-              <AccountRow
-                entry={entry}
-                health={resolveHealth(entry)}
-                confirmingRemoval={confirmingId === entry.account.id}
-                busy={busyAccountId === entry.account.id}
-                onRename={handleRename}
-                onRecolor={handleRecolor}
-                onUpdateSignature={handleUpdateSignature}
-                onShowAgain={handleShowAgain}
-                onAskRemove={(id) => {
-                  setRemovalNote(null);
-                  setConfirmingId(id);
-                }}
-                onConfirmRemove={handleConfirmRemove}
-                onCancelRemove={() => setConfirmingId(null)}
-              />
-            </React.Fragment>
-          ))}
+              </React.Fragment>
+            );
+          })}
         </div>
       )}
 
@@ -2328,7 +2788,7 @@ export function MailAccountsPanel({
       )}
 
       {/* Divider before Add an account */}
-      {effectiveEntries.length > 0 && (
+      {!compact && effectiveEntries.length > 0 && (
         <div
           aria-hidden="true"
           style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule) }}
@@ -2356,7 +2816,7 @@ export function MailAccountsPanel({
             label="Kind of account"
             value={addTab}
             options={[
-              { value: 'gmail', title: 'Gmail', help: 'Add a Gmail account through gog.exe' },
+              { value: 'gmail', title: 'Gmail', help: 'Connect Gmail & Google Calendar with Continue with Google' },
               {
                 value: 'outlook',
                 title: 'Outlook',
@@ -2372,9 +2832,9 @@ export function MailAccountsPanel({
           />
         </div>
 
-        {addTab === 'gmail' && <AddGmailForm />}
-        {addTab === 'outlook' && <AddOutlookForm />}
-        {addTab === 'imap' && <AddImapForm />}
+        {addTab === 'gmail' && <AddGmailForm onAdded={() => { void refreshNativeEmails(); onAccountAdded?.(); }} />}
+        {addTab === 'outlook' && <AddOutlookForm onAdded={onAccountAdded} />}
+        {addTab === 'imap' && <AddImapForm onAdded={onAccountAdded} />}
       </div>
     </div>
   );

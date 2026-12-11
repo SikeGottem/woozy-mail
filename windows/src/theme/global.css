@@ -30,6 +30,12 @@
   --ink-tick-done: #148C46;
   --ink-box-edge: rgba(0, 0, 0, 0.1);
   --ink-box-edge-width: 0.75px;
+  --ink-focus-ring: #0058D0;
+  --ink-focus-width: 2px;
+  --ink-accent-soft: rgba(0, 88, 208, 0.12);
+  --ink-green-soft: rgba(20, 140, 70, 0.12);
+  --ink-amber-soft: rgba(156, 84, 0, 0.12);
+  --ink-red-soft: rgba(190, 30, 30, 0.12);
 
   --ink-ground-bg: #F0F0F4;
   --ink-ground-image: none;
@@ -52,6 +58,8 @@
   --radius-box: 14px;
   --radius-sheet: 16px;
   --radius-modal: 24px;
+  --radius-tile: 10px;
+  --radius-tile-inner: 8px;
   --radius-pill: 9999px;
 
   --shadow-object: none;
@@ -161,6 +169,11 @@ textarea,
 select {
   font: inherit;
   color: inherit;
+}
+
+::selection {
+  background-color: var(--ink-accent);
+  color: var(--ink-on-accent);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -434,13 +447,52 @@ select {
 }
 
 .woozy-focusable:focus-visible {
-  outline: var(--stroke-ring) solid var(--ink-accent);
+  outline: var(--ink-focus-width, var(--stroke-ring)) solid var(--ink-focus-ring, var(--ink-accent));
   outline-offset: 2px;
 }
 
 [data-style-focus="outline"] .woozy-focusable:focus-visible {
   outline: var(--stroke-outline) solid var(--ink-primary);
   outline-offset: 2px;
+}
+
+/* Tactile visual tile hover lift (SettingsVisualKit.swift:373) */
+.woozy-tile-hover {
+  transition:
+    transform var(--move-hover),
+    background-color var(--move-hover),
+    border-color var(--move-hover),
+    box-shadow var(--move-hover);
+}
+
+.woozy-tile-hover:hover:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(1.015);
+}
+
+/* Tactile keycap badge (SettingsShortcuts.swift:515-544) */
+.woozy-keycap-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 2.5px 6px;
+  border-radius: min(var(--radius-compact), 5px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-style-square="true"] .woozy-keycap-badge {
+  border-radius: 0px;
+}
+
+/* Hidden scrollbar helper (e.g. NavRail pinned projects) */
+.woozy-scroll-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.woozy-scroll-hidden::-webkit-scrollbar {
+  display: none;
 }
 
 /* Shared press scale (0.96) for buttons <= 36px tall; rows, cards, fields & switches never scale */
@@ -545,7 +597,8 @@ select {
     animation: none;
     opacity: 0.9;
   }
-  .woozy-pressable:active:not(:disabled) {
+  .woozy-pressable:active:not(:disabled),
+  .woozy-tile-hover:hover:not(:disabled) {
     transform: none;
   }
   .woozy-animate-view,
@@ -563,7 +616,8 @@ select {
   opacity: 0.9;
 }
 
-[data-reduce-motion="true"] .woozy-pressable:active:not(:disabled) {
+[data-reduce-motion="true"] .woozy-pressable:active:not(:disabled),
+[data-reduce-motion="true"] .woozy-tile-hover:hover:not(:disabled) {
   transform: none;
 }
 
@@ -594,6 +648,21 @@ select {
 @media (prefers-contrast: more) {
   :root {
     --stroke-edge: 1px;
+  }
+}
+
+/* Windows High Contrast (Forced Colors) crisp system focus & borders */
+@media (forced-colors: active) {
+  .woozy-focusable:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  .woozy-sheet,
+  .woozy-elevation-object,
+  .woozy-elevation-floating,
+  .woozy-elevation-modal {
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
   }
 }
 

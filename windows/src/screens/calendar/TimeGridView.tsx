@@ -27,7 +27,6 @@ import {
   computeDayEventLayout,
   formatSecondTimeZoneHour,
   getLocalTimeZone,
-  isValidTimeZone,
   secondTimeZoneShortLabel,
   type PositionedDayEvent,
 } from '../../utils/calendarLayout';
@@ -48,8 +47,10 @@ import {
   getVisibleSpanDays,
   HOUR_HEIGHT,
   isSameLocalDay,
+  isSecondTimeZoneActive,
   LONG_WEEKDAYS,
   PRIMARY_GUTTER_WIDTH,
+  resolveEventDurationMinutes,
   resolveEventFaceStyle,
   SECOND_GUTTER_WIDTH,
   setActiveTaskDrag,
@@ -69,12 +70,16 @@ export interface TimeGridViewProps {
   readonly selectedEventId: string | null;
   readonly eventForm: EventFormState | null;
   readonly sheetRef: React.RefObject<HTMLDivElement | null>;
+  readonly hasHiddenEventsInSpan?: boolean;
+  readonly onShowAllCalendars?: () => void;
+  readonly onStepDays?: (delta: 1 | -1) => void;
   readonly onHeaderBottomChange: (bottomPx: number) => void;
   readonly onDayHeaderClick: (day: Date) => void;
   readonly onEmptySlotClick: (day: Date, start: Date, end: Date, anchor: RectBox) => void;
   readonly onAllDayClick: (day: Date, anchor: RectBox) => void;
   readonly onEventClick: (event: CalendarEvent, anchor: RectBox) => void;
   readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
+  readonly onMoveEvent?: (event: CalendarEvent, nextStart: Date, nextEnd: Date) => void;
   readonly onResizeEventEnd: (event: CalendarEvent, nextEnd: Date) => void;
   readonly onTaskDrop: (payload: TaskDragPayload, day: Date, start: Date, anchor: RectBox) => void;
   readonly onOpenNewDefault: () => void;
@@ -93,12 +98,16 @@ export function TimeGridView({
   selectedEventId,
   eventForm,
   sheetRef,
+  hasHiddenEventsInSpan = false,
+  onShowAllCalendars,
+  onStepDays,
   onHeaderBottomChange,
   onDayHeaderClick,
   onEmptySlotClick,
   onAllDayClick,
   onEventClick,
   onEventContextMenu,
+  onMoveEvent,
   onResizeEventEnd,
   onTaskDrop,
   onOpenNewDefault,
@@ -108,8 +117,11 @@ export function TimeGridView({
   const headerRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const wheelAccumRef = useRef(0);
+  const wheelCooldownRef = useRef(0);
 
   const [stripWidth, setStripWidth] = useState<number>(680);
+  const [allDayExpanded, setAllDayExpanded] = useState<boolean>(false);
   const [sketch, setSketch] = useState<{
     dayIso: string;
     day: Date;
@@ -121,12 +133,38 @@ export function TimeGridView({
     dayStartMs: number;
     endMin: number;
   } | null>(null);
+  const [moving, setMoving] = useState<{
+    event: CalendarEvent;
+    targetDayIso: string;
+    targetDay: Date;
+    startMin: number;
+    durationMin: number;
+  } | null>(null);
   const [taskDropPreview, setTaskDropPreview] = useState<{
     dayIso: string;
     minutes: number;
     title: string;
     durationMinutes: number;
   } | null>(null);
+
+  // C-8: Escape cancels any active drag-to-move, resize, or empty-slot sketch immediately
+  const gestureActive = sketch !== null || resizing !== null || moving !== null;
+  const cancelledGestureRef = useRef(false);
+  useEffect(() => {
+    if (!gestureActive) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelledGestureRef.current = true;
+        setSketch(null);
+        setResizing(null);
+        setMoving(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [gestureActive]);
 
   const today = useMemo(() => startOfLocalDay(now), [now]);
   const days = useMemo(
@@ -142,10 +180,16 @@ export function TimeGridView({
   const localZone = useMemo(() => getLocalTimeZone(), []);
   const activeSecondZone = useMemo(() => {
     const tz = preferences.secondTimeZone;
-    if (!tz || tz === 'off' || !isValidTimeZone(tz)) return null;
-    if (tz === localZone) return null;
-    return tz;
+    return isSecondTimeZoneActive(tz, localZone) ? tz.trim() : null;
   }, [preferences.secondTimeZone, localZone]);
+
+  const showsTodayInSpan = useMemo(
+    () => days.some((d) => isSameLocalDay(d, today)),
+    [days, today]
+  );
+  const nowIndicatorY = showsTodayInSpan
+    ? (now.getHours() + now.getMinutes() / 60) * HOUR_HEIGHT
+    : null;
 
   const totalGutter =
     activeSecondZone !== null
@@ -252,8 +296,42 @@ export function TimeGridView({
     return getAllDaySpanDays({ start: eventForm.draft.start, end: eventForm.draft.end });
   }, [eventForm]);
 
-  const defaultLenMinutes =
-    preferences.eventLength === 'lastUsed' ? 60 : Number(preferences.eventLength) || 60;
+  const defaultLenMinutes = resolveEventDurationMinutes(preferences.eventLength);
+
+  // C-16: Horizontal wheel / trackpad swipe steps calendar days cleanly
+  const handleGridWheel = (e: React.WheelEvent<HTMLDivElement>): void => {
+    if (!onStepDays) return;
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.4 || Math.abs(e.deltaX) < 8) return;
+    const nowTs = Date.now();
+    if (nowTs - wheelCooldownRef.current < 280) return;
+    wheelAccumRef.current += e.deltaX;
+    if (Math.abs(wheelAccumRef.current) >= 64) {
+      const dir: 1 | -1 = wheelAccumRef.current > 0 ? 1 : -1;
+      wheelAccumRef.current = 0;
+      wheelCooldownRef.current = nowTs;
+      onStepDays(dir);
+    }
+  };
+
+  // Resolve target day column + snapped 15m start from pointer coordinates during timed-event drag-to-move (C-8)
+  const resolvePointerTarget = (
+    clientX: number,
+    clientY: number,
+    grabOffsetMin: number,
+    durationMin: number
+  ): { day: Date; dayIso: string; startMin: number } | null => {
+    const stripEl = stripRef.current;
+    if (!stripEl || days.length === 0) return null;
+    const rect = stripEl.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(rect.width - 1, clientX - rect.left));
+    const colIdx = Math.max(0, Math.min(days.length - 1, Math.floor((relX / Math.max(1, rect.width)) * days.length)));
+    const targetDay = days[colIdx];
+    const relY = clientY - rect.top;
+    const rawMin = Math.round((((relY / HOUR_HEIGHT) * 60) - grabOffsetMin) / 15) * 15;
+    const maxStart = Math.max(0, 24 * 60 - Math.max(15, durationMin));
+    const startMin = Math.max(0, Math.min(maxStart, rawMin));
+    return { day: targetDay, dayIso: formatIsoDate(targetDay), startMin };
+  };
 
   return (
     <div
@@ -394,7 +472,7 @@ export function TimeGridView({
                     onClick={() => onDayHeaderClick(day)}
                   />
 
-                  {/* All-day Event Chips sitting neatly above the All-day Add row */}
+                  {/* All-day Event Chips sitting neatly above the All-day Add row (C-19: fold >3 behind +N more) */}
                   {(dayAllDayEvents.length > 0 || showFormAllDayGhost) && (
                     <div
                       style={{
@@ -405,7 +483,7 @@ export function TimeGridView({
                         paddingRight: 2,
                       }}
                     >
-                      {dayAllDayEvents.map((ev) => {
+                      {(allDayExpanded ? dayAllDayEvents : dayAllDayEvents.slice(0, 3)).map((ev) => {
                         const { firstDay, exclusiveEndDay } = getAllDaySpanDays(ev);
                         const ends = getAllDayRunEnds(firstDay, exclusiveEndDay, day, days[0]);
                         const editing = eventForm?.eventId === ev.id;
@@ -426,6 +504,33 @@ export function TimeGridView({
                           />
                         );
                       })}
+                      {dayAllDayEvents.length > 3 && (
+                        <button
+                          type="button"
+                          data-testid={`all-day-overflow-${iso}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAllDayExpanded((v) => !v);
+                          }}
+                          className="woozy-focusable"
+                          style={{
+                            alignSelf: 'flex-start',
+                            border: 'none',
+                            background: 'transparent',
+                            padding: '1px 6px',
+                            borderRadius: ink.radius.compact,
+                            fontFamily: smallTypo.fontFamily,
+                            fontSize: smallTypo.fontSizePx,
+                            fontWeight: 500,
+                            color: rgbaToCss(ink.secondary),
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {allDayExpanded
+                            ? 'Show fewer'
+                            : `+${dayAllDayEvents.length - 3} more`}
+                        </button>
+                      )}
                       {showFormAllDayGhost && eventForm && formAllDayRange && (
                         <FormAllDayGhostChip
                           eventForm={eventForm}
@@ -453,9 +558,10 @@ export function TimeGridView({
         </div>
       </div>
 
-      {/* Quiet Empty Note when period has zero visible events */}
+      {/* Quiet Empty Note when period has zero visible events (C-17: distinguish hidden calendars with events) */}
       {!hasAnyEventInSpan && (
         <div
+          data-testid={hasHiddenEventsInSpan ? 'calendar-hidden-events-empty' : 'calendar-empty-state'}
           style={{
             paddingLeft: totalGutter + SPACE.s,
             paddingTop: SPACE.s,
@@ -463,11 +569,20 @@ export function TimeGridView({
             flexShrink: 0,
           }}
         >
-          <EmptyState
-            title={span === 'day' ? 'Nothing on today.' : 'Nothing scheduled here.'}
-            actionTitle="New event"
-            onAction={onOpenNewDefault}
-          />
+          {hasHiddenEventsInSpan && onShowAllCalendars ? (
+            <EmptyState
+              title="Events are hidden."
+              detail="Some calendars with events here are turned off."
+              actionTitle="Show all calendars"
+              onAction={onShowAllCalendars}
+            />
+          ) : (
+            <EmptyState
+              title={span === 'day' ? 'Nothing on today.' : 'Nothing scheduled here.'}
+              actionTitle="New event"
+              onAction={onOpenNewDefault}
+            />
+          )}
         </div>
       )}
 
@@ -475,6 +590,7 @@ export function TimeGridView({
       <div
         ref={scrollRef}
         data-testid="time-grid-scroll"
+        onWheel={handleGridWheel}
         style={{
           flex: 1,
           minHeight: 0,
@@ -554,6 +670,22 @@ export function TimeGridView({
                     : formatSecondTimeZoneHour(hour, refDay, activeSecondZone, preferences.clock)}
                 </div>
               ))}
+              {/* C-20: Current-time red indicator tick in Second Time Zone ruler when viewing today */}
+              {nowIndicatorY !== null && (
+                <div
+                  data-testid="second-tz-now-tick"
+                  style={{
+                    position: 'absolute',
+                    top: nowIndicatorY - 1,
+                    right: 4,
+                    width: 10,
+                    height: 2,
+                    borderRadius: 1,
+                    backgroundColor: rgbaToCss(ink.red),
+                    pointerEvents: 'none',
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -621,16 +753,24 @@ export function TimeGridView({
                   eventForm={eventForm}
                   sketch={sketch?.dayIso === iso ? sketch : null}
                   resizing={resizing}
+                  moving={moving}
+                  moveGhostOnThisDay={moving?.targetDayIso === iso ? moving : null}
                   taskDropPreview={taskDropPreview?.dayIso === iso ? taskDropPreview : null}
                   squareMarks={squareMarks}
-                  onStartSketch={(startMin, endMin) =>
-                    setSketch({ dayIso: iso, day, startMin, endMin })
-                  }
+                  onStartSketch={(startMin, endMin) => {
+                    cancelledGestureRef.current = false;
+                    setSketch({ dayIso: iso, day, startMin, endMin });
+                  }}
                   onUpdateSketch={(endMin) =>
                     setSketch((prev) => (prev ? { ...prev, endMin } : null))
                   }
                   onCancelSketch={() => setSketch(null)}
                   onFinishSketch={(startMin, endMin, rect) => {
+                    if (cancelledGestureRef.current) {
+                      cancelledGestureRef.current = false;
+                      setSketch(null);
+                      return;
+                    }
                     setSketch(null);
                     const minA = Math.min(startMin, endMin);
                     const minB = Math.max(startMin, endMin);
@@ -658,14 +798,75 @@ export function TimeGridView({
                   }}
                   onEventClick={(ev, rect) => onEventClick(ev, toSheetRect(rect))}
                   onEventContextMenu={onEventContextMenu}
-                  onStartResize={(ev, dayStartMs, initialEndMin) =>
-                    setResizing({ event: ev, dayStartMs, endMin: initialEndMin })
-                  }
+                  onStartMove={(ev, clientX, clientY, grabOffsetMin, durationMin) => {
+                    cancelledGestureRef.current = false;
+                    const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
+                    if (target) {
+                      setMoving({
+                        event: ev,
+                        targetDayIso: target.dayIso,
+                        targetDay: target.day,
+                        startMin: target.startMin,
+                        durationMin,
+                      });
+                    }
+                  }}
+                  onUpdateMove={(clientX, clientY, grabOffsetMin, durationMin) => {
+                    const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
+                    if (target) {
+                      setMoving((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              targetDayIso: target.dayIso,
+                              targetDay: target.day,
+                              startMin: target.startMin,
+                            }
+                          : null
+                      );
+                    }
+                  }}
+                  onCancelMove={() => setMoving(null)}
+                  onFinishMove={(ev, clientX, clientY, grabOffsetMin, durationMin) => {
+                    if (cancelledGestureRef.current) {
+                      cancelledGestureRef.current = false;
+                      setMoving(null);
+                      return;
+                    }
+                    const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
+                    setMoving(null);
+                    if (!target || !onMoveEvent) return;
+                    const nextStart = new Date(
+                      target.day.getFullYear(),
+                      target.day.getMonth(),
+                      target.day.getDate(),
+                      Math.floor(target.startMin / 60),
+                      target.startMin % 60,
+                      0,
+                      0
+                    );
+                    const nextEnd = new Date(nextStart.getTime() + durationMin * 60_000);
+                    if (
+                      nextStart.getTime() !== Date.parse(ev.start) ||
+                      nextEnd.getTime() !== Date.parse(ev.end)
+                    ) {
+                      onMoveEvent(ev, nextStart, nextEnd);
+                    }
+                  }}
+                  onStartResize={(ev, dayStartMs, initialEndMin) => {
+                    cancelledGestureRef.current = false;
+                    setResizing({ event: ev, dayStartMs, endMin: initialEndMin });
+                  }}
                   onUpdateResize={(nextEndMin) =>
                     setResizing((prev) => (prev ? { ...prev, endMin: nextEndMin } : null))
                   }
                   onCancelResize={() => setResizing(null)}
                   onFinishResize={(ev, nextEnd) => {
+                    if (cancelledGestureRef.current) {
+                      cancelledGestureRef.current = false;
+                      setResizing(null);
+                      return;
+                    }
                     setResizing(null);
                     onResizeEventEnd(ev, nextEnd);
                   }}
@@ -1059,6 +1260,18 @@ interface TimeGridDayColumnProps {
   readonly eventForm: EventFormState | null;
   readonly sketch: { startMin: number; endMin: number } | null;
   readonly resizing: { event: CalendarEvent; dayStartMs: number; endMin: number } | null;
+  readonly moving: {
+    event: CalendarEvent;
+    targetDayIso: string;
+    targetDay: Date;
+    startMin: number;
+    durationMin: number;
+  } | null;
+  readonly moveGhostOnThisDay: {
+    event: CalendarEvent;
+    startMin: number;
+    durationMin: number;
+  } | null;
   readonly taskDropPreview: {
     minutes: number;
     title: string;
@@ -1072,6 +1285,27 @@ interface TimeGridDayColumnProps {
   readonly onClickSlot: (snappedMin: number, rect: DOMRect) => void;
   readonly onEventClick: (event: CalendarEvent, rect: DOMRect) => void;
   readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
+  readonly onStartMove: (
+    event: CalendarEvent,
+    clientX: number,
+    clientY: number,
+    grabOffsetMin: number,
+    durationMin: number
+  ) => void;
+  readonly onUpdateMove: (
+    clientX: number,
+    clientY: number,
+    grabOffsetMin: number,
+    durationMin: number
+  ) => void;
+  readonly onCancelMove: () => void;
+  readonly onFinishMove: (
+    event: CalendarEvent,
+    clientX: number,
+    clientY: number,
+    grabOffsetMin: number,
+    durationMin: number
+  ) => void;
   readonly onStartResize: (event: CalendarEvent, dayStartMs: number, initialEndMin: number) => void;
   readonly onUpdateResize: (nextEndMin: number) => void;
   readonly onCancelResize: () => void;
@@ -1096,6 +1330,8 @@ function TimeGridDayColumn({
   eventForm,
   sketch,
   resizing,
+  moving,
+  moveGhostOnThisDay,
   taskDropPreview,
   squareMarks,
   onStartSketch,
@@ -1105,6 +1341,10 @@ function TimeGridDayColumn({
   onClickSlot,
   onEventClick,
   onEventContextMenu,
+  onStartMove,
+  onUpdateMove,
+  onCancelMove,
+  onFinishMove,
   onStartResize,
   onUpdateResize,
   onCancelResize,
@@ -1126,31 +1366,92 @@ function TimeGridDayColumn({
 
   const dayStart = useMemo(() => startOfLocalDay(day), [day]);
 
-  // Exact cascading overlap layout from windows/src/utils/calendarLayout.ts!
-  const positioned = useMemo(
-    () => computeDayEventLayout([...events], day, columnWidth, { hourHeight: HOUR_HEIGHT, inset: 2 }),
-    [events, day, columnWidth]
-  );
+  const FORM_GHOST_ID = '__woozy_form_ghost__';
 
-  // Live FormGhost when creating/editing a timed event on this day
-  const formGhost = useMemo(() => {
-    if (!eventForm || !eventForm.open || eventForm.draft.isAllDay) return null;
-    const s = new Date(eventForm.draft.start);
-    const e = new Date(eventForm.draft.end);
-    if (!Number.isFinite(s.getTime()) || !Number.isFinite(e.getTime())) return null;
-    if (!isSameLocalDay(s, day)) return null;
-    const startH = s.getHours() + s.getMinutes() / 60;
-    const endMs = Math.max(e.getTime(), s.getTime() + 15 * 60_000);
-    const endH = Math.min(24, (endMs - dayStart.getTime()) / 3_600_000);
+  // C-18: Include active FormGhost inside computeDayEventLayout so it takes an overlap lane cleanly
+  const { positioned, formGhost } = useMemo(() => {
+    const baseEvents = [...events];
+    let ghostMeta: {
+      title: string | null;
+      range: string;
+      color: ReturnType<typeof getCalendarColorRgba>;
+      isEdit: boolean;
+    } | null = null;
+
+    if (eventForm && eventForm.open && !eventForm.draft.isAllDay) {
+      const s = new Date(eventForm.draft.start);
+      const e = new Date(eventForm.draft.end);
+      if (Number.isFinite(s.getTime()) && Number.isFinite(e.getTime()) && isSameLocalDay(s, day)) {
+        const endMs = Math.max(e.getTime(), s.getTime() + 15 * 60_000);
+        ghostMeta = {
+          title: eventForm.draft.title.trim() || null,
+          range: formatShortTimeRange(s, new Date(endMs), clock),
+          color: getCalendarColorRgba(eventForm.calendarId, calendars),
+          isEdit: eventForm.mode === 'edit',
+        };
+        const filtered =
+          eventForm.mode === 'edit' && eventForm.eventId
+            ? baseEvents.filter((ev) => ev.id !== eventForm.eventId)
+            : baseEvents;
+        filtered.push({
+          id: FORM_GHOST_ID,
+          eventId: FORM_GHOST_ID,
+          calendarId: eventForm.calendarId,
+          accountEmail: eventForm.accountEmail,
+          title: eventForm.draft.title.trim() || 'New event',
+          start: s.toISOString(),
+          end: new Date(endMs).toISOString(),
+          isAllDay: false,
+          location: null,
+          notes: null,
+          webUrl: null,
+          isRecurring: false,
+          originalStart: null,
+          isFree: eventForm.draft.showAsFree,
+          guestCount: 0,
+          myResponse: null,
+          meetingUrl: null,
+          alertMinutes: null,
+          iCalUid: null,
+          recurringEventId: null,
+          canChange: true,
+        });
+        const allPlaced = computeDayEventLayout(filtered, day, columnWidth, {
+          hourHeight: HOUR_HEIGHT,
+          inset: 2,
+        });
+        const ghostPlaced = allPlaced.find((p) => p.id === FORM_GHOST_ID) ?? null;
+        // Keep the original editing event in positioned (faded) if editing
+        const realPositioned =
+          eventForm.mode === 'edit' && eventForm.eventId
+            ? computeDayEventLayout(baseEvents, day, columnWidth, {
+                hourHeight: HOUR_HEIGHT,
+                inset: 2,
+              })
+            : allPlaced.filter((p) => p.id !== FORM_GHOST_ID);
+        return {
+          positioned: realPositioned,
+          formGhost: ghostPlaced
+            ? {
+                ...ghostMeta,
+                top: ghostPlaced.top,
+                height: ghostPlaced.height,
+                x: ghostPlaced.x,
+                width: ghostPlaced.width,
+              }
+            : null,
+        };
+      }
+    }
+
     return {
-      title: eventForm.draft.title.trim() || null,
-      range: formatShortTimeRange(s, new Date(endMs), clock),
-      top: startH * HOUR_HEIGHT,
-      height: Math.max((endH - startH) * HOUR_HEIGHT - 2, 18),
-      color: getCalendarColorRgba(eventForm.calendarId, calendars),
-      isEdit: eventForm.mode === 'edit',
+      positioned: computeDayEventLayout(baseEvents, day, columnWidth, {
+        hourHeight: HOUR_HEIGHT,
+        inset: 2,
+      }),
+      formGhost: null,
     };
-  }, [eventForm, day, dayStart, clock, calendars]);
+  }, [events, eventForm, day, columnWidth, clock, calendars]);
 
   const yToQuarterMinutes = (clientY: number): number => {
     const el = colRef.current;
@@ -1368,6 +1669,7 @@ function TimeGridDayColumn({
       {/* Timed Events with Exact Cascading Overlap Layout */}
       {positioned.map((item) => {
         const isEditing = eventForm?.eventId === item.event.id;
+        const isMovingThis = moving?.event.id === item.event.id;
         const isResizingThis = resizing?.event.id === item.event.id;
         const effectiveHeight = isResizingThis
           ? Math.max((resizing.endMin / 60) * HOUR_HEIGHT - item.top - 2, 18)
@@ -1383,11 +1685,15 @@ function TimeGridDayColumn({
             clock={clock}
             calendars={calendars}
             open={selectedEventId === item.event.id}
-            faded={isEditing}
+            faded={isEditing || isMovingThis}
             colRef={colRef}
             dayStartMs={dayStart.getTime()}
             onClick={onEventClick}
             onContextMenu={onEventContextMenu}
+            onStartMove={onStartMove}
+            onUpdateMove={onUpdateMove}
+            onCancelMove={onCancelMove}
+            onFinishMove={onFinishMove}
             onStartResize={onStartResize}
             onUpdateResize={onUpdateResize}
             onCancelResize={onCancelResize}
@@ -1395,6 +1701,26 @@ function TimeGridDayColumn({
           />
         );
       })}
+
+      {/* C-8: Translucent MoveGhost while dragging a timed event across times or days */}
+      {moveGhostOnThisDay && (
+        <GhostEventBlock
+          testId="calendar-move-ghost"
+          title={moveGhostOnThisDay.event.title}
+          range={formatShortTimeRange(
+            new Date(dayStart.getTime() + moveGhostOnThisDay.startMin * 60_000),
+            new Date(
+              dayStart.getTime() +
+                (moveGhostOnThisDay.startMin + moveGhostOnThisDay.durationMin) * 60_000
+            ),
+            clock
+          )}
+          color={getCalendarColorRgba(moveGhostOnThisDay.event.calendarId, calendars)}
+          top={(moveGhostOnThisDay.startMin / 60) * HOUR_HEIGHT}
+          height={Math.max((moveGhostOnThisDay.durationMin / 60) * HOUR_HEIGHT - 2, 20)}
+          solidBackdrop
+        />
+      )}
 
       {/* Drag-Sketch Ghost */}
       {sketch && (
@@ -1438,12 +1764,14 @@ function TimeGridDayColumn({
         />
       )}
 
-      {/* Live FormGhost while creating/editing a timed event */}
+      {/* Live FormGhost while creating/editing a timed event (participates in overlap lanes per C-18) */}
       {formGhost && (
         <GhostEventBlock
           title={formGhost.title}
           range={formGhost.range}
           color={formGhost.color}
+          left={formGhost.x}
+          width={formGhost.width}
           top={formGhost.top}
           height={formGhost.height}
           solidBackdrop={formGhost.isEdit}
@@ -1503,6 +1831,27 @@ interface TimedEventBlockProps {
   readonly dayStartMs: number;
   readonly onClick: (event: CalendarEvent, rect: DOMRect) => void;
   readonly onContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
+  readonly onStartMove: (
+    event: CalendarEvent,
+    clientX: number,
+    clientY: number,
+    grabOffsetMin: number,
+    durationMin: number
+  ) => void;
+  readonly onUpdateMove: (
+    clientX: number,
+    clientY: number,
+    grabOffsetMin: number,
+    durationMin: number
+  ) => void;
+  readonly onCancelMove: () => void;
+  readonly onFinishMove: (
+    event: CalendarEvent,
+    clientX: number,
+    clientY: number,
+    grabOffsetMin: number,
+    durationMin: number
+  ) => void;
   readonly onStartResize: (event: CalendarEvent, dayStartMs: number, initialEndMin: number) => void;
   readonly onUpdateResize: (nextEndMin: number) => void;
   readonly onCancelResize: () => void;
@@ -1522,6 +1871,10 @@ function TimedEventBlock({
   dayStartMs,
   onClick,
   onContextMenu,
+  onStartMove,
+  onUpdateMove,
+  onCancelMove,
+  onFinishMove,
   onStartResize,
   onUpdateResize,
   onCancelResize,
@@ -1552,6 +1905,74 @@ function TimedEventBlock({
   const titleLines = height >= 56 ? 3 : height >= 34 ? 2 : 1;
 
   const resizeRef = useRef<{ startMin: number; lastEndMin: number } | null>(null);
+  const moveDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    grabOffsetMin: number;
+    durationMin: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickAfterDragRef = useRef(false);
+
+  const handleBodyPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!changeable || e.button !== 0) return;
+    const rawDuration = Math.max(
+      15,
+      Math.round((Date.parse(event.end) - Date.parse(event.start)) / 60_000)
+    );
+    const blockRect = e.currentTarget.getBoundingClientRect();
+    const grabOffsetMin = Math.max(
+      0,
+      Math.min(rawDuration, Math.round(((e.clientY - blockRect.top) / HOUR_HEIGHT) * 60))
+    );
+    moveDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      grabOffsetMin,
+      durationMin: rawDuration,
+      moved: false,
+    };
+  };
+
+  const handleBodyPointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const drag = moveDragRef.current;
+    if (!drag) return;
+    const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+    if (!drag.moved && dist >= 6) {
+      drag.moved = true;
+      e.currentTarget.setPointerCapture?.(drag.pointerId);
+      onStartMove(event, e.clientX, e.clientY, drag.grabOffsetMin, drag.durationMin);
+    } else if (drag.moved) {
+      onUpdateMove(e.clientX, e.clientY, drag.grabOffsetMin, drag.durationMin);
+    }
+  };
+
+  const handleBodyPointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const drag = moveDragRef.current;
+    if (!drag) return;
+    moveDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (drag.moved) {
+      suppressClickAfterDragRef.current = true;
+      onFinishMove(event, e.clientX, e.clientY, drag.grabOffsetMin, drag.durationMin);
+    }
+  };
+
+  const handleBodyPointerCancel = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const drag = moveDragRef.current;
+    if (!drag) return;
+    moveDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (drag.moved) {
+      onCancelMove();
+    }
+  };
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (!changeable || e.button !== 0) return;
@@ -1608,8 +2029,16 @@ function TimedEventBlock({
       data-event-dashed={face.look.dashed ? 'true' : 'false'}
       aria-label={`${event.title}, ${range}${event.location ? `, ${event.location}` : ''}${event.meetingUrl ? ', video call' : ''}${face.look.spoken ? `, ${face.look.spoken}` : ''}`}
       title={`${event.title}, ${formatEventTimeWords(event, now, clock)}${event.location ? `, ${event.location}` : ''}`}
+      onPointerDown={handleBodyPointerDown}
+      onPointerMove={handleBodyPointerMove}
+      onPointerUp={handleBodyPointerUp}
+      onPointerCancel={handleBodyPointerCancel}
       onClick={(e) => {
         e.stopPropagation();
+        if (suppressClickAfterDragRef.current) {
+          suppressClickAfterDragRef.current = false;
+          return;
+        }
         onClick(event, e.currentTarget.getBoundingClientRect());
       }}
       onKeyDown={(e) => {
@@ -1751,18 +2180,24 @@ function TimedEventBlock({
 // MARK: - Ghost Block (Sketch / Form / Task Drop)
 
 interface GhostEventBlockProps {
+  readonly testId?: string;
   readonly title: string | null;
   readonly range: string;
   readonly color: { readonly r: number; readonly g: number; readonly b: number; readonly a: number };
+  readonly left?: number;
+  readonly width?: number;
   readonly top: number;
   readonly height: number;
   readonly solidBackdrop: boolean;
 }
 
 function GhostEventBlock({
+  testId,
   title,
   range,
   color,
+  left,
+  width,
   top,
   height,
   solidBackdrop,
@@ -1804,11 +2239,13 @@ function GhostEventBlock({
 
   return (
     <div
+      data-testid={testId}
       aria-hidden="true"
       style={{
         position: 'absolute',
-        left: 2,
-        right: 2,
+        left: left !== undefined ? left : 2,
+        right: width !== undefined ? undefined : 2,
+        width: width !== undefined ? width : undefined,
         top,
         height,
         zIndex: 25,

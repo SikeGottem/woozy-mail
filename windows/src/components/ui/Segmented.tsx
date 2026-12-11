@@ -35,6 +35,8 @@ export interface SegmentedProps<Value extends string | number> {
   /** Accessible group name. */
   readonly label: string;
   readonly onChange: (value: Value) => void;
+  /** Stretches segments evenly across container width (useful in Settings/modals). */
+  readonly fullWidth?: boolean;
   readonly disabled?: boolean;
   readonly className?: string;
   readonly style?: CSSProperties;
@@ -46,6 +48,7 @@ export function Segmented<Value extends string | number>({
   size = 'compact',
   label,
   onChange,
+  fullWidth = false,
   disabled = false,
   className,
   style,
@@ -102,7 +105,8 @@ export function Segmented<Value extends string | number>({
       onKeyDown={handleKeyDown}
       className={className}
       style={{
-        display: 'inline-flex',
+        display: fullWidth ? 'flex' : 'inline-flex',
+        width: fullWidth ? '100%' : undefined,
         alignItems: 'center',
         padding: SPACE.hair,
         borderRadius: pillRadius,
@@ -138,6 +142,13 @@ export function Segmented<Value extends string | number>({
               )}`
             : '1px solid transparent';
 
+        const thumbShadow =
+          on && !isLined && !invertPicked && !outline && !ink.increaseContrast
+            ? ink.isDark
+              ? '0 1px 3px rgba(0, 0, 0, 0.36)'
+              : '0 1px 2px rgba(0, 0, 0, 0.08)'
+            : undefined;
+
         return (
           <button
             key={String(option.value)}
@@ -156,6 +167,7 @@ export function Segmented<Value extends string | number>({
             style={{
               position: 'relative',
               display: 'inline-flex',
+              flex: fullWidth ? 1 : undefined,
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
@@ -165,11 +177,12 @@ export function Segmented<Value extends string | number>({
               borderRadius: pillRadius,
               backgroundColor: thumbBg,
               border: thumbBorder,
+              boxShadow: thumbShadow,
               color: fg,
               cursor: disabled ? 'default' : 'pointer',
               whiteSpace: 'nowrap',
               transition:
-                'background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 120ms ease-out, border-color 120ms ease-out',
+                'background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 120ms ease-out, border-color 120ms ease-out, box-shadow 180ms ease-out',
             }}
           >
             {option.icon !== undefined ? (

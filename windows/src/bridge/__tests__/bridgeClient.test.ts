@@ -3,18 +3,34 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BridgeClient,
   normalizeBridgeError,
+  scrubErrorMessage,
   type BridgeConnectionSnapshot,
 } from '../client';
 import { DemoBridgeAdapter } from '../demoFallback';
 import {
   BridgeRpcError,
+  DEFAULT_PREFERENCES,
   RPC_ERROR_CODE,
+  type AIConfigChangedEvent,
+  type AIHealthChangedEvent,
   type BridgeStatusInfo,
+  type GmailOAuthProgressEvent,
   type StickyUpdatedEvent,
   type SystemHelloResult,
   type TasksUpdatedEvent,
   type WoozyPreloadApi,
 } from '../../types/models';
+import {
+  filterShortcutGroups,
+  formatKeycap,
+  formatKeycaps,
+  formatShortcut,
+  getSettingsShortcutGroups,
+  resolveShortcutAction,
+  SETTINGS_SHORTCUT_GROUPS,
+  type KeyboardEventLike,
+  type ShortcutDispatchContext,
+} from '../../utils/shortcuts';
 
 const MOCK_LIVE_HELLO: SystemHelloResult = {
   bridgeVersion: '0.1.0',
@@ -565,13 +581,17 @@ describe('BridgeClient & Swift RPC Contract Reconciliation', () => {
     });
     expect(taskWithBriefDeadline.link.dueDate).toBe(rowWithDeadline!.brief!.deadline!.date);
 
-    // Issue #20: settings.get({ tab: 'mail' }) returns only the 16 Mail preferences
+    // Issue #20 (v0.14.3): settings.get({ tab: 'mail' }) returns all 19 Mail preferences (16 + smartAutoSort/promoAutoFold/customAutoSortLabels)
     const mailSettings = await winA.rpc<{ preferences: Record<string, unknown> }>('settings.get', {
       tab: 'mail',
     });
-    expect(Object.keys(mailSettings.preferences)).toHaveLength(16);
+    expect(Object.keys(mailSettings.preferences)).toHaveLength(19);
     expect('undoSendSeconds' in mailSettings.preferences).toBe(true);
+    expect('smartAutoSort' in mailSettings.preferences).toBe(true);
+    expect('promoAutoFold' in mailSettings.preferences).toBe(true);
+    expect('customAutoSortLabels' in mailSettings.preferences).toBe(true);
     expect('weekStart' in mailSettings.preferences).toBe(false);
+    expect(Object.keys(DEFAULT_PREFERENCES)).toHaveLength(66);
 
     // Issue #26: projects.addStep accepts projectId: null for loose step, projects.update edits project
     const loose = await winA.rpc<{ step: { projectId: number | null; title: string } }>(
@@ -590,5 +610,289 @@ describe('BridgeClient & Swift RPC Contract Reconciliation', () => {
 
     winA.dispose();
     winB.dispose();
+  });
+
+  it('wires ALL v0.14.3 Bridge RPCs (Native Google OAuth, Multi-AI, Routing, Health, Subscriptions, Smart Auto-Sort, Promo Auto-Fold, Tone Chips, Snippets, Calendar Sets, Dissolve, FTUE, Updates) across BridgeClient & DemoBridgeAdapter', async () => {
+    const client = new BridgeClient({ preferredMode: 'demo' });
+    const hello = await client.connect();
+    expect(hello.bridgeVersion).toBe('0.14.3');
+    expect(hello.capabilities.nativeGoogleOAuth).toBe(true);
+    expect(hello.capabilities.multiProviderAi).toBe(true);
+    expect(hello.capabilities.smartAutoSort).toBe(true);
+    expect(hello.capabilities.ftueStudio).toBe(true);
+
+    // 1. Unified service.state
+    const state = await client.service.state();
+    expect(state.appVersion).toBe('0.14.3');
+    expect(state.ai.enabledConnectionCount).toBe(2);
+    expect(state.googleOAuth.nativeEmails).toContain('studio@woozy.example');
+    expect(state.voice.detectedSampleCount).toBeGreaterThanOrEqual(3);
+    expect(state.ftue.completed).toBe(true);
+
+    // 2. Smart Auto-Sort & Promo Auto-Fold guardrail
+    const mailSnap = await client.mail.snapshot();
+    expect(mailSnap.smartAutoSort).toBe(true);
+    expect(mailSnap.promoAutoFold).toBe(true);
+    expect(mailSnap.groups?.need.length).toBeGreaterThan(0);
+    const promoRow = mailSnap.rows.find((r) => r.id === 'studio@woozy.example/promo-saas');
+    expect(promoRow).toBeDefined();
+    expect(promoRow?.brief?.kind).toBe('fyi'); // Clamped from needsYou by promo+low guardrail!
+    expect(promoRow?.autoSortGroup).toBe('bulk');
+    expect(promoRow?.promoAutoFolded).toBe(true);
+
+    // Turning promoAutoFold off unfolds promo-saas from bulk -> fyi
+    await client.ai.routing.set({ promoAutoFold: false });
+    const unfolded = await client.mail.brief({ threadKey: 'studio@woozy.example/promo-saas' });
+    expect(unfolded.promoAutoFolded).toBe(false);
+    expect(unfolded.autoSortGroup).toBe('fyi');
+    const rebriefRes = await client.mail.rebriefInbox();
+    expect(rebriefRes.ok).toBe(true);
+    expect(rebriefRes.count).toBeGreaterThan(0);
+
+    // 3. Unified mail.draft + Writing Tone Chips + Rewrite + Snippets
+    const tones = await client.writing.tones();
+    expect(tones.tones.map((t) => t.id)).toEqual([
+      'warm-concise',
+      'direct-crisp',
+      'friendly-detailed',
+      'formal-polished',
+    ]);
+    const drafted = await client.mail.draft({
+      threadKey: 'studio@woozy.example/nadia',
+      direction: 'Send drafts tomorrow morning',
+      tone: 'formal-polished',
+      includeVoiceSamples: true,
+      voiceSampleCount: 3,
+    });
+    expect(drafted.draft).toContain('Kind Regards');
+    expect(drafted.toneApplied).toBe('formal-polished');
+    expect(drafted.voiceSamplesUsed).toBe(3);
+
+    const rewritten = await client.writing.rewrite({
+      text: 'Hey Nadia,\n\nI will send the files tomorrow morning. Also let us check color swatches.\n\nCheers,\nAlex',
+      tone: 'direct-crisp',
+    });
+    expect(rewritten.text).toBe(rewritten.draft);
+    expect(rewritten.toneApplied).toBe('direct-crisp');
+
+    const initialSnippets = await client.writing.snippets.list();
+    expect(initialSnippets.snippets.some((s) => s.shortcut === ';cal')).toBe(true);
+    const savedSnip = await client.writing.snippets.save({
+      name: 'Intro',
+      shortcut: 'intro',
+      body: 'Nice to meet you!',
+    });
+    expect(savedSnip.snippet.shortcut).toBe(';intro');
+    await client.writing.snippets.delete(savedSnip.snippet.id);
+
+    // 4. Native Google OAuth Accounts
+    const oauthProgress: GmailOAuthProgressEvent[] = [];
+    const unsubOAuth = client.on('accounts.gmailOAuthProgress', (ev) => oauthProgress.push(ev));
+    const started = await client.accounts.gmail.startOAuth({
+      loginHint: 'newuser@woozy.example',
+      label: 'Side Project',
+    });
+    expect(started.status).toBe('waitingBrowser');
+    expect(started.authUrl).toMatch(/^https:\/\/accounts\.google\.com\//);
+    const doneOAuth = await client.accounts.gmail.oauthStatus({ sessionId: started.sessionId! });
+    expect(doneOAuth.status).toBe('completed');
+    expect(doneOAuth.email).toBe('newuser@woozy.example');
+    expect(oauthProgress.length).toBeGreaterThanOrEqual(2);
+    unsubOAuth();
+
+    const nativeList = await client.accounts.gmail.listNative();
+    expect(nativeList.signedInEmails).toContain('newuser@woozy.example');
+    const signedOut = await client.accounts.gmail.signOut({ email: 'newuser@woozy.example' });
+    expect(signedOut.signedOut).toBe(true);
+
+    const imported = await client.accounts.gmail.importOAuthClient({
+      json: JSON.stringify({
+        installed: { client_id: '1234567890.apps.googleusercontent.com' },
+      }),
+    });
+    expect(imported.imported).toBe(true);
+
+    // 5. Multi-Provider AI Connections, Two-Role Routing, Health & Subscriptions
+    const aiConfigEvents: AIConfigChangedEvent[] = [];
+    const aiHealthEvents: AIHealthChangedEvent[] = [];
+    const unsubCfg = client.on('ai.configChanged', (ev) => aiConfigEvents.push(ev));
+    const unsubHealth = client.on('ai.healthChanged', (ev) => aiHealthEvents.push(ev));
+
+    const presets = await client.ai.connections.presets();
+    expect(presets.presets.some((p) => p.id === 'lm-studio')).toBe(true);
+    expect(presets.subscriptions.map((s) => s.provider)).toEqual(['claude', 'codex', 'gemini']);
+
+    // Plaintext remote HTTP AI endpoint MUST be refused with -32022 SAFETY_VIOLATION
+    await expect(
+      client.ai.connections.save({
+        id: 'customOpenAI',
+        kind: 'customOpenAI',
+        baseUrl: 'http://remote-ai.example/v1',
+        enabled: true,
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.SAFETY_VIOLATION });
+
+    // Local loopback LM Studio succeeds and never returns apiKey plaintext
+    const savedLm = await client.ai.connections.save({
+      kind: 'lmStudio',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      apiKey: 'sk-test-secret-999999999999',
+      enabled: true,
+    });
+    expect(savedLm.connection.id).toBe('lm-studio');
+    expect(savedLm.connection.hasApiKey).toBe(true);
+    expect('apiKey' in savedLm.connection).toBe(false);
+
+    // Scanner-only Jev cannot be assigned as Writer (-32602)
+    await client.ai.connections.save({ id: 'jev', kind: 'jev', enabled: true });
+    await expect(client.ai.routing.set({ writer: 'jev' })).rejects.toMatchObject({
+      code: RPC_ERROR_CODE.INVALID_PARAMS,
+    });
+
+    // Test connection failure triggers AIHealthAlert & dismiss clears it
+    const badTest = await client.ai.connections.test({ id: 'groq', apiKey: 'invalid' });
+    expect(badTest.ok).toBe(false);
+    expect((await client.ai.health.get()).activeAlert).not.toBeNull();
+    const dismissed = await client.ai.health.dismiss();
+    expect(dismissed.dismissed).toBe(true);
+    expect(dismissed.health.activeAlert).toBeNull();
+    expect(aiConfigEvents.length).toBeGreaterThan(0);
+    expect(aiHealthEvents.length).toBeGreaterThan(0);
+
+    // Gemini OAuth & CLI subscriptions
+    const gemStart = await client.ai.connections.startGoogleGeminiOAuth();
+    expect(gemStart.authUrl).toMatch(/^https:\/\/accounts\.google\.com\//);
+    const gemDone = await client.ai.connections.googleGeminiOAuthStatus({
+      sessionId: gemStart.sessionId!,
+    });
+    expect(gemDone.signedIn).toBe(true);
+    const subs = await client.ai.subscriptions.detect();
+    expect(subs.subscriptions).toHaveLength(3);
+    const cliLogin = await client.ai.subscriptions.login({ provider: 'claude' });
+    expect(cliLogin.mode).toBe('cliCommand');
+    expect(cliLogin.argv).toEqual(['auth', 'login']);
+    expect(cliLogin.scriptPath).toBeNull();
+    await client.ai.connections.delete('lm-studio');
+    unsubCfg();
+    unsubHealth();
+
+    // 6. Calendar Sets & Projects Dissolve
+    const setsBefore = await client.calendar.sets.list();
+    expect(setsBefore.sets.length).toBeGreaterThanOrEqual(2);
+    const savedSet = await client.calendar.sets.save({
+      name: 'Deep Focus',
+      shownIds: ['primary'],
+    });
+    expect(savedSet.set.name).toBe('Deep Focus');
+    await client.calendar.sets.delete(savedSet.set.id);
+
+    const createdProj = await client.projects.create({
+      name: 'Temp Sprint',
+      steps: ['Step A', 'Step B'],
+    });
+    const dissolved = await client.projects.dissolve(createdProj.project.id);
+    expect(dissolved.ok).toBe(true);
+
+    // 7. FTUE Studio lifecycle & atomic unknown-preference validation
+    const resetFtue = await client.ftue.reset();
+    expect(resetFtue.completed).toBe(false);
+    expect(resetFtue.currentStepId).toBe('welcome');
+    const stepVoice = await client.ftue.update({ step: 'voice' });
+    expect(stepVoice.currentStep).toBe(2);
+    const completedFtue = await client.ftue.complete();
+    expect(completedFtue.completed).toBe(true);
+    expect(completedFtue.currentStepId).toBe('ready');
+
+    await expect(
+      client.settings.update({
+        preferences: { bogusUnknownPref: true } as unknown as Record<string, unknown>,
+      })
+    ).rejects.toMatchObject({ code: RPC_ERROR_CODE.INVALID_PARAMS });
+
+    // 8. Secret scrubbing for new AI provider key patterns
+    expect(
+      scrubErrorMessage('Auth failed for sk-ant-api03-verysecret12345 and gsk_secret99999999999')
+    ).not.toContain('verysecret');
+
+    // 9. Demo scenarios: ftue & aiAlert
+    const ftueClient = new BridgeClient({ preferredMode: 'demo', demoScenario: 'ftue' });
+    expect((await ftueClient.ftue.get()).completed).toBe(false);
+    ftueClient.dispose();
+
+    const alertClient = new BridgeClient({ preferredMode: 'demo', demoScenario: 'aiAlert' });
+    const alertStatus = await alertClient.system.status();
+    expect(alertStatus.brokenAiCount).toBeGreaterThanOrEqual(1);
+    expect(alertStatus.aiHealthAlert?.fellBackToOnDevice).toBe(true);
+    alertClient.dispose();
+
+    client.dispose();
+  });
+
+  it('formats Windows-native keycaps (Ctrl, Alt, Shift, Enter, Backspace — zero ⌘/⌥ on Windows) and exports full SettingsShortcuts catalog', () => {
+    expect(formatKeycap('Mod', 'windows')).toBe('Ctrl');
+    expect(formatKeycap('Alt', 'windows')).toBe('Alt');
+    expect(formatKeycap('Shift', 'windows')).toBe('Shift');
+    expect(formatKeycap('Enter', 'windows')).toBe('Enter');
+    expect(formatKeycap('Backspace', 'windows')).toBe('Backspace');
+    // Stray macOS glyphs passed on Windows are always translated to Windows labels
+    expect(formatKeycaps(['⌘', '⌥', '⇧', '⌫', '↵'], 'windows')).toEqual([
+      'Ctrl',
+      'Alt',
+      'Shift',
+      'Backspace',
+      'Enter',
+    ]);
+    expect(formatShortcut('Alt+Space', 'windows')).toBe('Alt+Space');
+    expect(formatShortcut('Delete / Backspace', 'windows')).toBe('Delete / Backspace');
+
+    // Every Settings › Shortcuts group on Windows must have ZERO ⌘ or ⌥ glyphs
+    expect(SETTINGS_SHORTCUT_GROUPS.length).toBe(11);
+    for (const group of getSettingsShortcutGroups('windows')) {
+      for (const row of group.rows) {
+        for (const cap of row.caps) {
+          expect(cap).not.toContain('⌘');
+          expect(cap).not.toContain('⌥');
+          expect(cap).not.toContain('⇧');
+          expect(cap).not.toContain('⌫');
+        }
+      }
+    }
+
+    // Live alias search finds Alt+Space via "option" or "todobar" and Ctrl+K via "command"
+    const cmdMatches = filterShortcutGroups(SETTINGS_SHORTCUT_GROUPS, 'command bar');
+    expect(cmdMatches.some((g) => g.rows.some((r) => r.caps.includes('Ctrl+K')))).toBe(true);
+    const delMatches = filterShortcutGroups(SETTINGS_SHORTCUT_GROUPS, 'backspace', 'calendar');
+    expect(delMatches.some((g) => g.rows.some((r) => r.caps.includes('Backspace')))).toBe(true);
+
+    // Ctrl+P MUST NOT fire while Compose modal is open
+    const ctx: ShortcutDispatchContext = {
+      platform: 'windows',
+      activePlace: 'mail',
+      setupOpen: false,
+      linkWarningOpen: false,
+      settingsOpen: false,
+      accountsModalOpen: false,
+      shortcutsOpen: false,
+      commandBarOpen: false,
+      composeOpen: true,
+      openThreadKey: 'studio@woozy.example/nadia',
+      hasMailCursor: true,
+      activeReadingPane: 'none',
+      calendarFormOpen: false,
+      calendarEventSelected: false,
+      hasUndoableToast: false,
+    };
+    const ctrlP: KeyboardEventLike = {
+      key: 'p',
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      preventDefault: () => {},
+    };
+    expect(resolveShortcutAction(ctrlP, ctx)).toBeNull();
+    expect(resolveShortcutAction(ctrlP, { ...ctx, composeOpen: false })).toEqual({
+      type: 'printEmail',
+    });
   });
 });

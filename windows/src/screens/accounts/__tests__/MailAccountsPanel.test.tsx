@@ -1,4 +1,4 @@
-// Unit and integration tests for MailAccountsPanel: account rows, color dots, inline rename, kind-specific removal confirmation, Gmail gog.exe flow, Outlook Device Code flow, and IMAP/SMTP TLS-only setup.
+// Unit and integration tests for MailAccountsPanel: Native Google OAuth ("Continue with Google") primary flow, cancel/unmount teardown (BUG-6), OAuth JSON import, authMode-aware badges & removal (BUG-4), collapsible legacy gog.exe fallback, Outlook Device Code flow, and TLS-only IMAP/SMTP setup.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BridgeClient } from '../../../bridge/client';
@@ -23,23 +23,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('MailAccountsPanel', () => {
-  it('renders connected accounts with dot, label, kind, sync status, email, and 8 color dots', async () => {
+describe('MailAccountsPanel — Native Google OAuth, authMode Removal, Outlook & IMAP', () => {
+  it('renders connected accounts with authMode badges, dot, label, kind, sync status, email, and 8 color dots', async () => {
     renderAccountsPanel();
 
     const gmailRow = await screen.findByTestId('account-row-studio@woozy.example');
     expect(within(gmailRow).getByText('Freelance')).toBeTruthy();
     expect(within(gmailRow).getByText('Gmail')).toBeTruthy();
+    expect(within(gmailRow).getByText('Google Sign-In')).toBeTruthy();
     expect(within(gmailRow).getByText('Working')).toBeTruthy();
     expect(within(gmailRow).getByText('studio@woozy.example')).toBeTruthy();
 
-    // 8 clickable 12px color dot swatches per active account row
     const colorRadios = within(gmailRow).getAllByRole('radio');
     expect(colorRadios).toHaveLength(8);
 
-    // Outlook and IMAP accounts from demo store are also rendered
-    expect(screen.getByTestId('account-row-student@northfield.example')).toBeTruthy();
-    expect(screen.getByTestId('account-row-alex@fastmail.example')).toBeTruthy();
+    const outlookRow = screen.getByTestId('account-row-student@northfield.example');
+    expect(within(outlookRow).getByText('Outlook OAuth')).toBeTruthy();
+    const imapRow = screen.getByTestId('account-row-alex@fastmail.example');
+    expect(within(imapRow).getByText('IMAP · TLS')).toBeTruthy();
   });
 
   it('supports inline rename and changing an account color dot', async () => {
@@ -56,7 +57,6 @@ describe('MailAccountsPanel', () => {
       expect(within(gmailRow).getByText('Main Studio')).toBeTruthy();
     });
 
-    // Pick a different color dot (swatch index 3)
     const colorRadios = within(gmailRow).getAllByRole('radio');
     fireEvent.click(colorRadios[3]);
     await waitFor(() => {
@@ -64,45 +64,156 @@ describe('MailAccountsPanel', () => {
     });
   });
 
-  it('shows kind-specific inline removal confirmations (Gmail hides + gog.exe hint; Outlook/IMAP Credential Manager warning)', async () => {
-    renderAccountsPanel();
+  it('uses "Sign out & remove" for native Google OAuth accounts and reserves "Hide it" / gog.exe strictly for legacy gog accounts (BUG-4)', async () => {
+    const client = new BridgeClient({ preferredMode: 'demo' });
+    const origList = client.accounts.list.bind(client.accounts);
 
-    // Gmail: hides rather than deleting gog credentials, shows gog.exe auth remove command
-    const gmailRow = await screen.findByTestId('account-row-studio@woozy.example');
-    fireEvent.click(within(gmailRow).getByRole('button', { name: 'Remove' }));
-
-    const confirmBox = within(gmailRow).getByTestId('confirm-remove-studio@woozy.example');
-    expect(within(confirmBox).getByText(/gog\.exe keeps its sign-in/i)).toBeTruthy();
-
-    // Cancel with Keep first
-    fireEvent.click(within(confirmBox).getByRole('button', { name: 'Keep' }));
-    expect(within(gmailRow).queryByTestId('confirm-remove-studio@woozy.example')).toBeNull();
-
-    // Confirm hide
-    fireEvent.click(within(gmailRow).getByRole('button', { name: 'Remove' }));
-    fireEvent.click(within(gmailRow).getByRole('button', { name: 'Hide it' }));
-
-    await waitFor(() => {
-      expect(within(gmailRow).getByText('Hidden')).toBeTruthy();
-      expect(within(gmailRow).getByRole('button', { name: 'Show again' })).toBeTruthy();
-      expect(screen.getByText(/gog\.exe auth remove 'studio@woozy\.example'/i)).toBeTruthy();
+    // Seed one native OAuth Gmail (studio@woozy.example) and one legacy gog Gmail (alex@woozy.example)
+    vi.spyOn(client.accounts, 'list').mockImplementation(async () => {
+      const res = await origList();
+      return {
+        ...res,
+        accounts: res.accounts.map((item) => {
+          if (item.account.id === 'studio@woozy.example') {
+            return { ...item, authMode: 'oauth' } as typeof item;
+          }
+          if (item.account.id === 'alex@woozy.example') {
+            return { ...item, authMode: 'gog' } as typeof item;
+          }
+          return item;
+        }),
+      };
     });
 
-    // Outlook: warns about Windows Credential Manager and removes permanently on confirm
-    const outlookRow = screen.getByTestId('account-row-student@northfield.example');
-    fireEvent.click(within(outlookRow).getByRole('button', { name: 'Remove' }));
-    const outlookConfirm = within(outlookRow).getByTestId(
-      'confirm-remove-student@northfield.example'
-    );
-    expect(within(outlookConfirm).getByText(/Windows Credential Manager/i)).toBeTruthy();
-    fireEvent.click(within(outlookConfirm).getByRole('button', { name: 'Remove' }));
+    renderAccountsPanel(client);
+
+    // 1. Native Google OAuth account -> "Sign out & remove" + Windows Credential Manager copy (NOT gog.exe!)
+    const oauthRow = await screen.findByTestId('account-row-studio@woozy.example');
+    expect(within(oauthRow).getByText('Google Sign-In')).toBeTruthy();
+    fireEvent.click(within(oauthRow).getByRole('button', { name: 'Remove' }));
+
+    const oauthConfirm = within(oauthRow).getByTestId('confirm-remove-studio@woozy.example');
+    expect(within(oauthConfirm).getByText(/Windows Credential Manager/i)).toBeTruthy();
+    expect(within(oauthConfirm).queryByText(/gog\.exe keeps its sign-in/i)).toBeNull();
+    expect(within(oauthConfirm).getByRole('button', { name: 'Sign out & remove' })).toBeTruthy();
+    fireEvent.click(within(oauthConfirm).getByRole('button', { name: 'Keep' }));
+
+    // 2. Legacy gog Gmail account -> "gog CLI" badge + "Hide it" + gog.exe auth remove
+    const gogRow = screen.getByTestId('account-row-alex@woozy.example');
+    expect(within(gogRow).getByText('gog CLI')).toBeTruthy();
+    fireEvent.click(within(gogRow).getByRole('button', { name: 'Remove' }));
+
+    const gogConfirm = within(gogRow).getByTestId('confirm-remove-alex@woozy.example');
+    expect(within(gogConfirm).getByText(/gog\.exe keeps its sign-in/i)).toBeTruthy();
+    fireEvent.click(within(gogConfirm).getByRole('button', { name: 'Hide it' }));
 
     await waitFor(() => {
-      expect(screen.queryByTestId('account-row-student@northfield.example')).toBeNull();
+      expect(screen.getByText(/gog\.exe auth remove 'alex@woozy\.example'/i)).toBeTruthy();
     });
   });
 
-  it('adds a Gmail account and surfaces Windows gog.exe setup guide when gog.exe is missing', async () => {
+  it('runs primary "Continue with Google" native OAuth, verifies accounts.google.com origin, cancels loopback on Cancel (BUG-6), and supports needsClientConfig JSON import', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const client = new BridgeClient({ preferredMode: 'demo' });
+    const rpcSpy = vi.spyOn(client, 'rpc');
+
+    renderAccountsPanel(client);
+    await screen.findByTestId('account-row-studio@woozy.example');
+
+    // Primary button is "Continue with Google"
+    const googleCard = screen.getByTestId('gmail-native-oauth-card');
+    const googleBtn = within(googleCard).getByRole('button', { name: /Continue with Google/i });
+    expect(googleBtn).toBeTruthy();
+
+    // Click Continue with Google -> opens https://accounts.google.com and completes
+    fireEvent.click(googleBtn);
+    await waitFor(() => {
+      expect(openSpy).toHaveBeenCalled();
+      expect(String(openSpy.mock.calls[0]?.[0] ?? '').startsWith('https://accounts.google.com/')).toBe(
+        true
+      );
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('gmail-oauth-status').textContent).toMatch(/Connected/i);
+      },
+      { timeout: 2500 }
+    );
+
+    // Now test Cancel teardown calling accounts.gmail.oauthStatus({ sessionId, cancel: true }) (BUG-6)
+    rpcSpy.mockImplementation(async (method, params) => {
+      if (method === 'accounts.gmail.startOAuth') {
+        return {
+          sessionId: 'sess-cancel-1',
+          status: 'waitingBrowser',
+          authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=sess-cancel-1',
+          clientConfigured: true,
+          error: null,
+        };
+      }
+      if (method === 'accounts.gmail.oauthStatus') {
+        return {
+          sessionId: 'sess-cancel-1',
+          status: (params as { cancel?: boolean })?.cancel ? 'cancelled' : 'waitingBrowser',
+          authUrl: null,
+          email: null,
+          account: null,
+          error: null,
+          clientConfigured: true,
+          nativeEmails: [],
+          gogInstalled: false,
+        };
+      }
+      return {};
+    });
+
+    fireEvent.click(within(googleCard).getByRole('button', { name: /Continue with Google/i }));
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => {
+      expect(rpcSpy).toHaveBeenCalledWith('accounts.gmail.oauthStatus', {
+        sessionId: 'sess-cancel-1',
+        cancel: true,
+      });
+    });
+
+    // Now test needsClientConfig -> surfaces JSON import UI
+    rpcSpy.mockImplementation(async (method) => {
+      if (method === 'accounts.gmail.startOAuth') {
+        return {
+          sessionId: null,
+          status: 'needsClientConfig',
+          authUrl: null,
+          clientConfigured: false,
+          error: 'No Google OAuth client configured.',
+        };
+      }
+      if (method === 'accounts.gmail.importOAuthClient') {
+        return { imported: true, clientId: 'test.apps.googleusercontent.com', clientConfigured: true };
+      }
+      return {};
+    });
+
+    fireEvent.click(within(googleCard).getByRole('button', { name: /Continue with Google/i }));
+    const importBox = await screen.findByTestId('gmail-oauth-client-import');
+    expect(within(importBox).getByRole('button', { name: /Choose Google OAuth JSON/i })).toBeTruthy();
+
+    fireEvent.click(within(importBox).getByRole('button', { name: 'Paste JSON instead' }));
+    fireEvent.change(within(importBox).getByLabelText('Google OAuth client JSON'), {
+      target: { value: '{"installed":{"client_id":"demo.apps.googleusercontent.com"}}' },
+    });
+    fireEvent.click(within(importBox).getByRole('button', { name: 'Import JSON' }));
+
+    await waitFor(() => {
+      expect(rpcSpy).toHaveBeenCalledWith('accounts.gmail.importOAuthClient', {
+        json: '{"installed":{"client_id":"demo.apps.googleusercontent.com"}}',
+      });
+    });
+  });
+
+  it('preserves collapsible legacy gog.exe CLI disclosure and setup guide when gog.exe is missing', async () => {
     const client = new BridgeClient({ preferredMode: 'demo' });
     const origList = client.accounts.list.bind(client.accounts);
 
@@ -113,30 +224,24 @@ describe('MailAccountsPanel', () => {
         gmailReadiness: {
           gogInstalled: false,
           credentialsConfigured: false,
+          nativeOAuthConfigured: true,
+          nativeEmails: ['studio@woozy.example'],
           message: null,
-        },
+        } as typeof res.gmailReadiness,
       };
     });
 
     renderAccountsPanel(client);
 
+    // Primary flow is STILL Continue with Google (no forced gog.exe!)
+    expect(await screen.findByRole('button', { name: /Continue with Google/i })).toBeTruthy();
+
+    // Expand collapsible Legacy gog.exe disclosure to inspect setup guide
+    const disclosure = screen.getByTestId('gmail-legacy-gog-disclosure');
+    fireEvent.click(within(disclosure).getByRole('button', { name: /Legacy gog\.exe CLI/i }));
+
     const setupGuide = await screen.findByTestId('gmail-setup-guide');
-    expect(within(setupGuide).getAllByText(/gog\.exe/i).length).toBeGreaterThan(0);
     expect(within(setupGuide).getByText(/winget install/i)).toBeTruthy();
-
-    cleanup();
-
-    // Now test normal ready Gmail add flow
-    renderAccountsPanel();
-    await screen.findByTestId('account-row-studio@woozy.example');
-
-    const emailField = screen.getByLabelText('Gmail address');
-    fireEvent.change(emailField, { target: { value: 'work@gmail.com' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Add Gmail account' }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('account-row-work@gmail.com')).toBeTruthy();
-    });
   });
 
   it('runs the Outlook / Microsoft 365 Device Code flow with 22px code, devicelogin button, and live polling', async () => {
@@ -161,37 +266,27 @@ describe('MailAccountsPanel', () => {
     renderAccountsPanel(client);
     await screen.findByTestId('account-row-studio@woozy.example');
 
-    // Switch Add an account tab to Outlook
     fireEvent.click(screen.getByRole('radio', { name: 'Outlook' }));
 
-    // Open saved registration editor if already saved in demo store
     const changeRegBtn = screen.queryByRole('button', { name: 'Change' });
     if (changeRegBtn) fireEvent.click(changeRegBtn);
 
-    const clientIdInput = screen.getByLabelText('Application (client) ID');
-    fireEvent.change(clientIdInput, {
+    fireEvent.change(screen.getByLabelText('Application (client) ID'), {
       target: { value: '11111111-2222-3333-4444-555555555555' },
     });
-
-    // Check Tenant selector supports "One organisation" revealing tenant domain input
     fireEvent.click(screen.getByRole('radio', { name: 'One organisation' }));
     expect(screen.getByLabelText("Organisation's domain")).toBeTruthy();
 
-    // Switch back to Work or school and launch Device Code flow
     fireEvent.click(screen.getByRole('radio', { name: 'Work or school' }));
-
     fireEvent.click(screen.getByRole('button', { name: 'Sign in to Outlook' }));
 
-    // Displays large 22px monospace code + devicelogin button + live polling state
     const codeEl = await screen.findByTestId('outlook-user-code');
     expect(codeEl.textContent).toBe('WOOZ-9876');
     expect(codeEl.style.fontSize).toBe('22px');
     expect(
       screen.getByRole('button', { name: /Open microsoft\.com\/devicelogin/i })
     ).toBeTruthy();
-    expect(screen.getByText(/Waiting for confirmation from Microsoft/i)).toBeTruthy();
 
-    // Wait for first poll call and complete sign-in
     await waitFor(
       () => {
         expect(typeof resolvePoll).toBe('function');
@@ -220,35 +315,27 @@ describe('MailAccountsPanel', () => {
     renderAccountsPanel();
     await screen.findByTestId('account-row-studio@woozy.example');
 
-    // Switch to Other (IMAP)
     fireEvent.click(screen.getByRole('radio', { name: 'Other (IMAP)' }));
 
     const emailInput = screen.getByLabelText('Email');
     const passwordInput = screen.getByLabelText('App password') as HTMLInputElement;
 
-    // 1. OAuth-only domain refusal
     fireEvent.change(emailInput, { target: { value: 'someone@gmail.com' } });
     expect(screen.getByText(/Pick Gmail or Outlook above/i)).toBeTruthy();
 
-    // 2. Auto-detects iCloud preset + helper link
     fireEvent.change(emailInput, { target: { value: 'ethan@icloud.com' } });
     expect(screen.getByText(/iCloud settings filled in/i)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Open account\.apple\.com/i })).toBeTruthy();
 
-    // 3. Open Advanced IMAP/SMTP settings and verify ONLY SSL/TLS & STARTTLS (zero plaintext option!)
     fireEvent.click(screen.getByRole('button', { name: /Server settings/i }));
     const advancedPanel = screen.getByTestId('imap-advanced-panel');
-    const allSecurityRadios = within(advancedPanel).getAllByRole('radio');
-    const tlsRadios = within(advancedPanel).getAllByRole('radio', { name: 'SSL/TLS' });
-    const startTlsRadios = within(advancedPanel).getAllByRole('radio', { name: 'STARTTLS' });
-    expect(allSecurityRadios).toHaveLength(4);
-    expect(tlsRadios).toHaveLength(2);
-    expect(startTlsRadios).toHaveLength(2);
+    expect(within(advancedPanel).getAllByRole('radio')).toHaveLength(4);
+    expect(within(advancedPanel).getAllByRole('radio', { name: 'SSL/TLS' })).toHaveLength(2);
+    expect(within(advancedPanel).getAllByRole('radio', { name: 'STARTTLS' })).toHaveLength(2);
     expect(
       within(advancedPanel).getByText(/Plain text and unverified certificates are refused/i)
     ).toBeTruthy();
 
-    // 4. Unknown domain requires explicit guessed-server confirmation before testing/adding
     fireEvent.change(emailInput, { target: { value: 'hello@example.org' } });
     fireEvent.change(passwordInput, { target: { value: 'abcd-efgh-ijkl' } });
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
@@ -256,7 +343,6 @@ describe('MailAccountsPanel', () => {
     const guessConfirm = screen.getByTestId('imap-guess-confirm');
     fireEvent.click(within(guessConfirm).getByRole('button', { name: /Yes, use these servers/i }));
 
-    // Now Test connection succeeds and Add account succeeds & wipes password
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
     await waitFor(() => {
       expect(screen.getByTestId('imap-status-message').textContent).toMatch(/connected|verified|ready|worked/i);

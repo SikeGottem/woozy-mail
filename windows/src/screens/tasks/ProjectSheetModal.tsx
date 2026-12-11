@@ -41,6 +41,10 @@ export interface ProjectSheetModalProps {
   readonly project?: Project | null;
   readonly initialGoal?: string;
   readonly allProjects: readonly Project[];
+  /** P-7: Gate AI step planning button when Bridge reports AI unavailable. */
+  readonly canPlan?: boolean;
+  /** P-7: Optional async Bridge `projects.planNew` call (falls back to local heuristic when absent). */
+  readonly onRequestAiPlan?: (name: string, goal: string) => Promise<ProposedNewStep[]>;
   readonly onClose: () => void;
   readonly onCreate: (payload: {
     name: string;
@@ -67,6 +71,8 @@ export function ProjectSheetModal({
   project,
   initialGoal = '',
   allProjects,
+  canPlan = true,
+  onRequestAiPlan,
   onClose,
   onCreate,
   onUpdate,
@@ -165,13 +171,18 @@ export function ProjectSheetModal({
   const edgeColor = boxEdge(ink, ink.isDark || ink.increaseContrast ? ink.rule : ink.rim);
   const edgeW = boxEdgeWidth(ink, STROKE.edge(ink));
 
-  const handlePlanSteps = (): void => {
-    if (!trimmedName) return;
+  const handlePlanSteps = async (): Promise<void> => {
+    if (!trimmedName || !canPlan) return;
     setAiBusy(true);
-    // Review-only local plan proposal — zero automatic writes until user clicks Create (CONTRACT.md).
-    const generated = proposeProjectSteps(trimmedName, goal);
-    setProposedSteps(generated);
-    setAiBusy(false);
+    try {
+      // Review-only plan proposal — zero automatic writes until user clicks Create (CONTRACT.md).
+      const generated = onRequestAiPlan
+        ? await onRequestAiPlan(trimmedName, goal)
+        : proposeProjectSteps(trimmedName, goal);
+      setProposedSteps(generated);
+    } finally {
+      setAiBusy(false);
+    }
   };
 
   const handleSubmit = async (): Promise<void> => {
@@ -337,9 +348,9 @@ export function ProjectSheetModal({
             placeholder="What is it for? One sentence"
             typeStyle="body"
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && isNew && trimmedName) {
+              if (e.key === 'Enter' && isNew && trimmedName && canPlan) {
                 e.preventDefault();
-                handlePlanSteps();
+                void handlePlanSteps();
               }
             }}
           />
@@ -362,8 +373,8 @@ export function ProjectSheetModal({
           </FormFactRow>
         )}
 
-        {/* AI Step Generator Preview (Create mode) */}
-        {isNew && (
+        {/* AI Step Generator Preview (Create mode — P-7 gated on canPlan) */}
+        {isNew && canPlan && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, flexWrap: 'wrap' }}>
               <TextButton
@@ -373,7 +384,7 @@ export function ProjectSheetModal({
                 busy={aiBusy}
                 disabled={!trimmedName}
                 help="Suggest steps to review. Nothing is created until Create"
-                onClick={handlePlanSteps}
+                onClick={() => void handlePlanSteps()}
               />
               {proposedSteps.length === 0 && !aiBusy && (
                 <span

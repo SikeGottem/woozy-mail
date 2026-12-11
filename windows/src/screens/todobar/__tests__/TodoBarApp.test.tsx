@@ -2,7 +2,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BridgeClient } from '../../../bridge/client';
-import { TodoBarApp } from '../index';
+import {
+  appendingStickyLine,
+  looksLikeTask,
+  parseSmartCaptureExtended,
+  removingStickyLine,
+  resolvePillContent,
+  routeKey,
+  routeStickyKey,
+  titlesAreNearDuplicates,
+  TodoBarApp,
+} from '../index';
+import {
+  applyBoundsWithDpiVerification,
+  CursorSidestepController,
+  resolveTargetDisplay,
+  snapPositionToNearestAnchor,
+} from '../../../../electron/todoBarWindow';
 
 function makeDataTransfer() {
   const store: Record<string, string> = {};
@@ -148,18 +164,24 @@ describe('TodoBarApp', () => {
       expect(screen.getByTestId(idB).getAttribute('data-subtask')).toBe('true');
     });
 
-    // Attempt 2nd-level nesting: drag task C onto subtask B -> blocked by 1-level rule
+    // T-2 (Subtasks.swift:43): dropping task C onto subtask B redirects C to B's parent A (still 1 level deep!)
     const dt2 = makeDataTransfer();
     const nestedRowB = screen.getByTestId(idB);
     fireEvent.dragStart(screen.getByTestId(idC), { dataTransfer: dt2 });
     fireEvent.dragOver(nestedRowB, { dataTransfer: dt2 });
     fireEvent.drop(nestedRowB, { dataTransfer: dt2 });
 
-    expect(screen.getByTestId(idC).getAttribute('data-subtask')).toBe('false');
+    await waitFor(() => {
+      expect(screen.getByTestId(idC).getAttribute('data-subtask')).toBe('true');
+    });
+
+    // Parent A now shows subtask count badge (0/2) and cannot itself be nested under another task
+    const numIdA = idA.replace('todobar-task-', '');
+    expect(screen.getByTestId(`todobar-subtask-badge-${numIdA}`).textContent).toContain('0/2');
 
     // Un-nest task B via hover Un-nest button
-    fireEvent.mouseEnter(nestedRowB);
-    fireEvent.click(within(nestedRowB).getByRole('button', { name: 'Un-nest' }));
+    fireEvent.mouseEnter(screen.getByTestId(idB));
+    fireEvent.click(within(screen.getByTestId(idB)).getByRole('button', { name: 'Un-nest' }));
     await waitFor(() => {
       expect(screen.getByTestId(idB).getAttribute('data-subtask')).toBe('false');
     });
@@ -234,5 +256,208 @@ describe('TodoBarApp', () => {
     } finally {
       (window as unknown as { woozy?: unknown }).woozy = prevWoozy;
     }
+  });
+
+  it('CONTRACT.md T-1: moving a task between Today and Later NEVER mutates dueDate', async () => {
+    const { client } = renderTodoBar(true);
+    const rpcSpy = vi.spyOn(client, 'rpc');
+    const row = await screen.findByTestId('todobar-task-4');
+
+    fireEvent.mouseEnter(row);
+    fireEvent.click(within(row).getByRole('button', { name: 'Later' }));
+
+    await waitFor(() => {
+      expect(rpcSpy).toHaveBeenCalled();
+    });
+
+    for (const [, params] of rpcSpy.mock.calls) {
+      if (params && typeof params === 'object') {
+        expect('dueDate' in (params as Record<string, unknown>)).toBe(false);
+      }
+    }
+  });
+
+  it('verifies KeyRouting, StickyHelpers, SmartCapture (#project, !priority, Levenshtein), and 8-tier Pill Content engine (T-5, T-6, T-8, T-9)', () => {
+    // T-5: KeyRouting ArrowDown -> focusRow, ArrowUp at index 0 -> focusCapture, Ctrl+Z with empty capture -> undo
+    const baseState = {
+      expanded: true,
+      pinned: false,
+      activeTab: 'tasks' as const,
+      captureFocused: true,
+      captureText: '',
+      inOtherInput: false,
+      focusedTaskId: null as number | null,
+      focusedTaskLane: null as 'today' | 'later' | null,
+      visibleTaskIds: [10, 20],
+      hasUndo: true,
+      configuredShortcut: 'Alt+Space',
+    };
+    expect(routeKey({ key: 'ArrowDown' }, baseState)).toEqual({ kind: 'focusRow', taskId: 10 });
+    expect(
+      routeKey({ key: 'ArrowUp' }, { ...baseState, captureFocused: false, focusedTaskId: 10 })
+    ).toEqual({ kind: 'focusCapture' });
+    expect(
+      routeKey({ key: 'Enter' }, { ...baseState, captureFocused: false, focusedTaskId: 10, focusedTaskLane: 'today' })
+    ).toEqual({ kind: 'completeFocusedRow', taskId: 10 });
+    expect(
+      routeKey({ key: 'Enter' }, { ...baseState, captureFocused: false, focusedTaskId: 20, focusedTaskLane: 'later' })
+    ).toEqual({ kind: 'moveFocusedRowToToday', taskId: 20 });
+    expect(routeKey({ key: 'z', ctrlKey: true }, baseState)).toEqual({ kind: 'undo' });
+    // Disabled shortcut ignores Alt+Space
+    expect(
+      routeKey({ key: ' ', code: 'Space', altKey: true }, { ...baseState, configuredShortcut: '' })
+    ).toEqual({ kind: 'none' });
+    expect(routeStickyKey({ key: 'Escape' }, { isToday: true, canPromote: true })).toEqual({
+      kind: 'returnToCapture',
+    });
+
+    // T-6: StickyHelpers verbatim append (no "- ") & looksLikeTask + removingStickyLine
+    expect(appendingStickyLine('First line', 'Buy milk')).toBe('First line\nBuy milk');
+    expect(looksLikeTask('# Meeting Notes')).toBe(false);
+    expect(looksLikeTask('[x] Already done')).toBe(false);
+    expect(looksLikeTask('Call Alex about invoice')).toBe(true);
+    expect(
+      removingStickyLine('Line one\nCall Alex\nLine three', { lineIndex: 1 })
+    ).toBe('Line one\nLine three');
+
+    // T-9: SmartCapture #project, !priority & Levenshtein near-duplicate
+    const parsed = parseSmartCaptureExtended(
+      'Ship demo !high #robot',
+      [
+        {
+          id: 7,
+          name: 'Robot arm',
+          icon: null,
+          color: '#0070E0',
+          status: 'active',
+          openCount: 3,
+          doneCount: 1,
+          nowTitle: null,
+          canStartCount: 1,
+        },
+      ],
+      new Date(2026, 11, 9, 10, 0, 0),
+      false
+    );
+    expect(parsed.projectId).toBe(7);
+    expect(parsed.priority).toBe('high');
+    expect(titlesAreNearDuplicates('Submit lab report', 'Submit lab repor')).toBe(true);
+    expect(titlesAreNearDuplicates('Buy apples', 'Deploy server')).toBe(false);
+
+    // T-8: 8-tier Pill Content Engine priority order
+    const now = new Date(2026, 11, 9, 10, 0, 0);
+    const liveEv = {
+      id: 'ev1',
+      eventId: 'ev1',
+      calendarId: 'primary',
+      accountEmail: 'a@b.com',
+      title: 'Design sync',
+      start: new Date(2026, 11, 9, 9, 45, 0).toISOString(),
+      end: new Date(2026, 11, 9, 10, 30, 0).toISOString(),
+      isAllDay: false,
+      location: null,
+      notes: null,
+      webUrl: null,
+      isRecurring: false,
+      originalStart: null,
+      isFree: false,
+      guestCount: 2,
+      myResponse: 'accepted' as const,
+      meetingUrl: null,
+      alertMinutes: 10,
+      iCalUid: null,
+      recurringEventId: null,
+      canChange: true,
+    };
+    const pillLive = resolvePillContent({
+      now,
+      todayTasks: [],
+      doneTodayCount: 0,
+      calendarEvents: [liveEv],
+    });
+    expect(pillLive.tier).toBe('liveEvent');
+    expect(pillLive.needsAttention).toBe(true);
+    expect(pillLive.headline).toContain('Design sync');
+
+    const pillQuiet = resolvePillContent({
+      now: new Date(2026, 11, 9, 22, 30, 0),
+      todayTasks: [],
+      doneTodayCount: 0,
+      calendarEvents: [],
+    });
+    expect(pillQuiet.tier).toBe('lateNight');
+  });
+
+  it('verifies multi-monitor display targeting, DPI bounds verification, snap anchor, and CursorSidestepController (W-1, W-3)', () => {
+    const primary = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
+    const secondary = { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
+
+    // W-1: Persisted displayId selects secondary monitor, falls back to primary if disconnected
+    expect(resolveTargetDisplay([primary, secondary], primary, 2).id).toBe(2);
+    expect(resolveTargetDisplay([primary], primary, 2).id).toBe(1);
+
+    // W-1: Snap dropped window position to nearest corner/top-center anchor
+    expect(
+      snapPositionToNearestAnchor({ x: 1580, y: 18, width: 320, height: 48 }, primary.workArea)
+    ).toBe('top-right');
+    expect(
+      snapPositionToNearestAnchor({ x: 24, y: 970, width: 320, height: 48 }, primary.workArea)
+    ).toBe('bottom-left');
+
+    // W-1: Mixed-DPI bounds drift triggers second setBounds correction
+    let current = { x: 0, y: 0, width: 320, height: 48 };
+    let callCount = 0;
+    const mockWin = {
+      setResizable: vi.fn(),
+      setBounds: vi.fn((r: { x: number; y: number; width: number; height: number }) => {
+        callCount += 1;
+        // First call simulates Windows mixed-DPI scaling drift; second settles accurately
+        current = callCount === 1 ? { ...r, width: Math.round(r.width * 1.25) } : { ...r };
+      }),
+      getBounds: vi.fn(() => current),
+    };
+    const finalRect = applyBoundsWithDpiVerification(mockWin, {
+      x: 2000,
+      y: 12,
+      width: 320,
+      height: 48,
+    });
+    expect(mockWin.setBounds).toHaveBeenCalledTimes(2);
+    expect(finalRect.width).toBe(320);
+
+    // W-3: CursorSidestepController dodges fast passing cursor and returns home once clear
+    const ctrl = new CursorSidestepController();
+    const homeRect = { x: 800, y: 12, width: 320, height: 48 };
+    ctrl.step({
+      cursor: { x: 750, y: 80 },
+      homeRect,
+      workArea: primary.workArea,
+      anchor: 'top-center',
+      nowMs: 1000,
+      enabled: true,
+    });
+    const dodge = ctrl.step({
+      cursor: { x: 860, y: 20 },
+      homeRect,
+      workArea: primary.workArea,
+      anchor: 'top-center',
+      nowMs: 1050,
+      enabled: true,
+    });
+    expect(dodge?.sidestepped).toBe(true);
+    expect(dodge?.target.x).not.toBe(homeRect.x);
+
+    // Pausing via needsAttention immediately returns home
+    const returned = ctrl.step({
+      cursor: { x: 860, y: 20 },
+      homeRect,
+      workArea: primary.workArea,
+      anchor: 'top-center',
+      nowMs: 1100,
+      enabled: true,
+      needsAttention: true,
+    });
+    expect(returned?.sidestepped).toBe(false);
+    expect(returned?.target).toEqual({ x: homeRect.x, y: homeRect.y });
   });
 });

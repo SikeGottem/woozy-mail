@@ -25,6 +25,7 @@ import type {
 } from '../../types/models';
 import { formatIsoDate, parseTaskQuickAdd } from '../../utils/dateParser';
 import { ProjectIconTile, StepMarkerFace } from './ProjectIcon';
+import { DRAG_TASK_MIME } from './ProjectsColumn';
 import { LabelInlineEditor, StepDateCard, StepPopover } from './StepPopover';
 import {
   displayStepTitle,
@@ -68,6 +69,7 @@ export interface ProjectTableViewProps {
   readonly weekStart?: Preferences['weekStart'];
   readonly layout: FlowLayoutResult | null;
   readonly stepLabels: Record<number, string>;
+  readonly canReopenStep?: (stepId: number) => boolean;
   readonly onChangeScope: (scope: TableScope) => void;
   readonly onChangeStatusFilter: (status: StepStanding | 'all') => void;
   readonly onToggleHideDone: () => void;
@@ -86,8 +88,9 @@ export interface ProjectTableViewProps {
     removeAfter?: number[];
   }) => void;
   readonly onSetStepLabel: (stepId: number, label: string | null, projectId?: number) => void;
-  readonly onSetStepDue: (stepId: number, isoDate: string | null) => void;
-  readonly onDeleteStep: (stepId: number) => void;
+  readonly onSetStepDue: (stepId: number, isoDate: string | null, dueTime?: string | null) => void;
+  readonly onSetStepDueText?: (stepId: number, rawText: string) => void;
+  readonly onDeleteStep?: (stepId: number) => void;
 }
 
 export function ProjectTableView({
@@ -102,6 +105,7 @@ export function ProjectTableView({
   weekStart = 'monday',
   layout,
   stepLabels,
+  canReopenStep,
   onChangeScope,
   onChangeStatusFilter,
   onToggleHideDone,
@@ -109,13 +113,15 @@ export function ProjectTableView({
   onUpdateStep,
   onSetStepLabel,
   onSetStepDue,
-  onDeleteStep,
+  onSetStepDueText,
 }: ProjectTableViewProps): React.ReactElement {
   const ink = useInk();
   const [sortCol, setSortCol] = useState<TableColumnSort>(defaultSort ?? 'treeOrder');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [labelFilter, setLabelFilter] = useState<string>('all');
-  const [groupBy, setGroupBy] = useState<TableGroupBy>('none');
+  // P-9: Default Group By to 'project' (matching macOS ProjectTableView)
+  const [groupBy, setGroupBy] = useState<TableGroupBy>('project');
+  const [dropSectionKey, setDropSectionKey] = useState<string | null>(null);
   const [editingLabelStepId, setEditingLabelStepId] = useState<number | null>(null);
   const [duePickerStepId, setDuePickerStepId] = useState<number | null>(null);
   const [detailStepId, setDetailStepId] = useState<number | null>(null);
@@ -187,7 +193,8 @@ export function ProjectTableView({
       list = list.filter((r) => r.standing !== 'done');
     }
     if (statusFilter !== 'all') {
-      list = list.filter((r) => r.standing === statusFilter);
+      // P-9: Exclude ideas when filtering by a concrete standing
+      list = list.filter((r) => !r.step.isIdea && r.standing === statusFilter);
     }
     if (labelFilter === '__none__') {
       list = list.filter((r) => !r.label);
@@ -491,7 +498,57 @@ export function ProjectTableView({
               {sections.map((section) => (
                 <React.Fragment key={section.key}>
                   {section.title && (
-                    <tr>
+                    <tr
+                      data-testid={`table-group-${section.key}`}
+                      onDragOver={(e) => {
+                        if (
+                          e.dataTransfer.types.includes(DRAG_TASK_MIME) ||
+                          e.dataTransfer.types.includes('text/plain')
+                        ) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dropSectionKey !== section.key) setDropSectionKey(section.key);
+                        }
+                      }}
+                      onDragLeave={() =>
+                        setDropSectionKey((cur) => (cur === section.key ? null : cur))
+                      }
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDropSectionKey(null);
+                        const raw =
+                          e.dataTransfer.getData(DRAG_TASK_MIME) ||
+                          e.dataTransfer.getData('text/plain');
+                        const stepId = Number(raw);
+                        if (!Number.isInteger(stepId) || stepId <= 0) return;
+                        if (groupBy === 'project') {
+                          onUpdateStep({ stepId, projectId: section.project?.id ?? null });
+                        } else if (groupBy === 'status' && section.standing) {
+                          const existing = rows.find((r) => r.id === stepId);
+                          const nextStatus: StepStatus =
+                            section.standing === 'doingNow'
+                              ? 'in_progress'
+                              : section.standing === 'done'
+                                ? 'done'
+                                : 'todo';
+                          if (
+                            existing?.standing === 'done' &&
+                            nextStatus !== 'done' &&
+                            canReopenStep &&
+                            !canReopenStep(stepId)
+                          ) {
+                            return;
+                          }
+                          onUpdateStep({ stepId, status: nextStatus });
+                        }
+                      }}
+                      style={{
+                        backgroundColor:
+                          dropSectionKey === section.key
+                            ? rgbaToCss(withAlpha(ink.accent, 0.1))
+                            : 'transparent',
+                      }}
+                    >
                       <td colSpan={6} style={{ paddingTop: SPACE.l, paddingBottom: SPACE.xs }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
                           {section.project ? (
@@ -539,6 +596,9 @@ export function ProjectTableView({
                       }}
                       onCancelEditLabel={() => setEditingLabelStepId(null)}
                       onToggleComplete={() => {
+                        if (row.standing === 'done' && canReopenStep && !canReopenStep(row.id)) {
+                          return;
+                        }
                         const nextStatus: StepStatus =
                           row.standing === 'done'
                             ? 'todo'
@@ -547,7 +607,17 @@ export function ProjectTableView({
                               : 'done';
                         onUpdateStep({ stepId: row.id, status: nextStatus });
                       }}
-                      onSetStatus={(status) => onUpdateStep({ stepId: row.id, status })}
+                      onSetStatus={(status) => {
+                        if (
+                          row.standing === 'done' &&
+                          status !== 'done' &&
+                          canReopenStep &&
+                          !canReopenStep(row.id)
+                        ) {
+                          return;
+                        }
+                        onUpdateStep({ stepId: row.id, status });
+                      }}
                       onSetPriority={(priority) => onUpdateStep({ stepId: row.id, priority })}
                       onMoveProject={(projectId) => onUpdateStep({ stepId: row.id, projectId })}
                       onOpenDuePicker={() => setDuePickerStepId(row.id)}
@@ -630,7 +700,10 @@ export function ProjectTableView({
           <StepDateCard
             step={duePickerRow.step}
             weekStart={weekStart}
-            onSelectDate={(iso) => onSetStepDue(duePickerRow.id, iso)}
+            onSelectDate={(iso, dueTime) => onSetStepDue(duePickerRow.id, iso, dueTime)}
+            onSelectDueText={
+              onSetStepDueText ? (raw) => onSetStepDueText(duePickerRow.id, raw) : undefined
+            }
             onClose={() => setDuePickerStepId(null)}
           />
         </div>
@@ -672,6 +745,7 @@ export function ProjectTableView({
             }
             layout={layout}
             datePickerOpen={detailDateOpen}
+            canReopen={canReopenStep ? canReopenStep(detailRow.id) : true}
             onToggleDatePicker={() => setDetailDateOpen((o) => !o)}
             onSelectStep={(id) => {
               setDetailStepId(id);
@@ -698,10 +772,6 @@ export function ProjectTableView({
             onRemoveFromProject={() =>
               onUpdateStep({ stepId: detailRow.id, projectId: null })
             }
-            onDeleteStep={() => {
-              onDeleteStep(detailRow.id);
-              setDetailStepId(null);
-            }}
             onClose={() => {
               setDetailStepId(null);
               setDetailDateOpen(false);
@@ -712,7 +782,10 @@ export function ProjectTableView({
             <StepDateCard
               step={detailRow.step}
               weekStart={weekStart}
-              onSelectDate={(iso) => onSetStepDue(detailRow.id, iso)}
+              onSelectDate={(iso, dueTime) => onSetStepDue(detailRow.id, iso, dueTime)}
+              onSelectDueText={
+                onSetStepDueText ? (raw) => onSetStepDueText(detailRow.id, raw) : undefined
+              }
               onClose={() => setDetailDateOpen(false)}
             />
           )}
@@ -832,6 +905,12 @@ function TableTaskRow({
   return (
     <tr
       data-testid={`table-row-${row.id}`}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(DRAG_TASK_MIME, String(row.id));
+        e.dataTransfer.setData('text/plain', String(row.id));
+        e.dataTransfer.effectAllowed = 'move';
+      }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{

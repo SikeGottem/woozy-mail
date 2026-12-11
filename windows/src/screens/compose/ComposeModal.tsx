@@ -1,4 +1,4 @@
-// New Email & Forward composer modal/sheet with From MenuWord (account dot), expandable To/Cc/Bcc with contact autocomplete, Subject, optional explicit AI assist, BoxField body, Voice Profile sign-off preview, Snippets, Attachments + Missing Attachment guardrail, Undo Send, Send Later, Save Draft, and Discard.
+// New Email & Forward composer modal/sheet with header Close button, AI Health Banner, AI Writer Picker, Writing Tone Chips & Inline Rewrite, debounced Draft Autosave, From MenuWord, expandable To/Cc/Bcc autocomplete, Subject/Body validation, Stop button, Snippets, Attachments, Undo Send, and Send Later.
 import React, {
   useCallback,
   useEffect,
@@ -12,6 +12,7 @@ import {
   BoxField,
   GlassIconButton,
   IconButton,
+  InfoCard,
   KeyCap,
   LineField,
   MailButton,
@@ -43,6 +44,8 @@ import type {
 } from '../../types/models';
 import { mentionsAttachment } from '../../utils/dateParser';
 import { formatShortcut, isMacPlatform } from '../../utils/shortcuts';
+import { AIHealthAlertBanner } from './AIHealthAlertBanner';
+import { AIWriterPicker } from './AIWriterPicker';
 import {
   ATTACHMENT_LIMIT_BYTES,
   applyContactPick,
@@ -71,6 +74,16 @@ import {
   VoiceSignOffPreview,
 } from './ComposeTools';
 import { SendLaterPopover } from './SendLaterPopover';
+import {
+  callV14ComposeDraft,
+  callV14WritingRewrite,
+  nextAiRequestId,
+  useWritingTones,
+  type AIHealthAlert,
+  type WriterOverride,
+  type WritingToneStarter,
+} from './v14WritingBridge';
+import { WritingToneChips } from './WritingToneChips';
 
 type AddressFieldKind = 'to' | 'cc' | 'bcc';
 
@@ -83,6 +96,8 @@ export interface ComposeModalProps {
   readonly presentation?: 'modal' | 'sheet';
   /** Compact narrow window mode (uses back chevron in sheet mode). */
   readonly compact?: boolean;
+  /** Optional v0.14 AI health alert override (Phase 4 forward compatibility). */
+  readonly aiHealthAlert?: AIHealthAlert | null;
   readonly className?: string;
   readonly style?: CSSProperties;
 }
@@ -94,6 +109,7 @@ export function ComposeModal({
   isForward: isForwardProp,
   presentation = 'modal',
   compact = false,
+  aiHealthAlert,
   className,
   style,
 }: ComposeModalProps): React.ReactElement | null {
@@ -112,7 +128,6 @@ export function ComposeModal({
     composeOpen,
     composeDraft,
     updateComposeDraft,
-    generateComposeDraft,
     closeCompose,
     sendNewEmail,
     scheduleSend,
@@ -122,11 +137,19 @@ export function ComposeModal({
   } = useApp();
 
   const isOpen = openProp ?? composeOpen;
+  const { tones, activePreset: defaultTonePreset } = useWritingTones(isOpen);
 
   const [focusedAddress, setFocusedAddress] = useState<AddressFieldKind | null>(null);
   const [hoveredSuggestion, setHoveredSuggestion] = useState<string | null>(null);
   const [aiLine, setAiLine] = useState(composeDraft.line ?? '');
+  const [writerOverride, setWriterOverride] = useState<WriterOverride | null>(null);
+  const [activeToneId, setActiveToneId] = useState<string>(defaultTonePreset);
   const [generating, setGenerating] = useState(false);
+  const [rewritingLabel, setRewritingLabel] = useState<string | null>(null);
+  const [undoRewriteText, setUndoRewriteText] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [lastWriterUsed, setLastWriterUsed] = useState<string | null>(null);
+  const [autoSavedHint, setAutoSavedHint] = useState<string | null>(null);
   const [scheduling, setScheduling] = useState(false);
   const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [missingAttachmentPrompt, setMissingAttachmentPrompt] = useState(false);
@@ -134,9 +157,18 @@ export function ComposeModal({
   const [dragOver, setDragOver] = useState(false);
   const [slashTrigger, setSlashTrigger] = useState<SlashSnippetTrigger | null>(null);
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+
   const sendLaterAnchorRef = useRef<HTMLDivElement | null>(null);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const activeAiReqRef = useRef<{ id: string; seq: number } | null>(null);
+  const aiSeqRef = useRef(0);
+  const autoSaveReadyRef = useRef(false);
+  const lastRewriteAttemptRef = useRef<(() => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    setActiveToneId(defaultTonePreset);
+  }, [defaultTonePreset]);
 
   // Sync local AI prompt line when compose opens fresh or restores a draft, and restore focus on close.
   useEffect(() => {
@@ -146,9 +178,18 @@ export function ComposeModal({
       }
       setAiLine(composeDraft.line ?? '');
       setValidationError(null);
+      setAiError(null);
+      setUndoRewriteText(null);
+      setLastWriterUsed(null);
+      setAutoSavedHint(null);
       setMissingAttachmentPrompt(false);
       setSendLaterOpen(false);
       setSlashTrigger(null);
+      autoSaveReadyRef.current = false;
+      const readyTimer = setTimeout(() => {
+        autoSaveReadyRef.current = true;
+      }, 250);
+      return () => clearTimeout(readyTimer);
     } else if (previousFocusRef.current) {
       const prev = previousFocusRef.current;
       previousFocusRef.current = null;
@@ -158,7 +199,37 @@ export function ComposeModal({
         });
       }
     }
+    return undefined;
   }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 800ms debounced draft autosave while typing inside ComposeModal
+  useEffect(() => {
+    if (!isOpen || !autoSaveReadyRef.current || scheduling) return;
+    const hasContent =
+      Boolean(composeDraft.to.trim()) ||
+      Boolean(composeDraft.cc.trim()) ||
+      Boolean(composeDraft.bcc.trim()) ||
+      Boolean(composeDraft.subject.trim()) ||
+      Boolean(composeDraft.body.trim()) ||
+      Boolean(composeDraft.line.trim()) ||
+      composeDraft.files.length > 0;
+    if (!hasContent) return;
+
+    const timer = setTimeout(() => {
+      void bridge.mail
+        .draftsSaveNewEmail({
+          ...composeDraft,
+          to: tidyAddressList(composeDraft.to),
+          cc: tidyAddressList(composeDraft.cc),
+          bcc: tidyAddressList(composeDraft.bcc),
+        })
+        .then(() => {
+          setAutoSavedHint('Draft saved');
+        })
+        .catch(() => {});
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [isOpen, scheduling, bridge.mail, composeDraft]);
 
   // Ensure a valid default account is selected if accounts loaded after initial mount
   useEffect(() => {
@@ -208,7 +279,8 @@ export function ComposeModal({
     [composeDraft.files]
   );
   const overAttachmentLimit = totalBytes > ATTACHMENT_LIMIT_BYTES;
-  const engineReady = engineStatus.state === 'ready';
+  const engineReady = engineStatus.state === 'ready' || writerOverride !== null;
+  const isAiBusy = generating || rewritingLabel !== null;
 
   // Recipient sentence preview for AI assist ("Email Nadia, saying ...")
   const recipientPreviewName = useMemo(() => {
@@ -251,6 +323,18 @@ export function ComposeModal({
     setSlashSelectedIndex(0);
   }, [slashTrigger?.query]);
 
+  // Cancel any in-flight AI draft or rewrite cleanly (macOS WritingBox Stop parity)
+  const stopAiWork = useCallback(() => {
+    const active = activeAiReqRef.current;
+    aiSeqRef.current += 1;
+    activeAiReqRef.current = null;
+    if (active) {
+      void bridge.cancelRequest(active.id).catch(() => {});
+    }
+    setGenerating(false);
+    setRewritingLabel(null);
+  }, [bridge]);
+
   // File picker (Electron native dialog or web <input type="file"> fallback)
   const handleAddFiles = useCallback(
     (added: ComposeFile[]) => {
@@ -274,13 +358,17 @@ export function ComposeModal({
 
   const { openFilePicker, fileInputElement } = useFilePicker(
     handleAddFiles,
-    generating || scheduling
+    isAiBusy || scheduling
   );
 
-  // Body editor updates (`;shortcut ` expansion & `/` slash snippet trigger)
+  // Body editor updates (`;shortcut ` expansion, actual textarea caret slash detection, and auto-stop AI)
   const handleBodyChange = useCallback(
     (nextText: string) => {
+      if (generating) {
+        stopAiWork();
+      }
       setValidationError(null);
+      setAutoSavedHint(null);
       const expanded = expandShortcutInText(nextText, snippets);
       if (expanded) {
         updateComposeDraft({ body: expanded.expanded });
@@ -291,9 +379,14 @@ export function ComposeModal({
       if (missingAttachmentPrompt && !mentionsAttachment(nextText)) {
         setMissingAttachmentPrompt(false);
       }
-      setSlashTrigger(detectSlashSnippetQuery(nextText, nextText.length));
+      const textarea = bodyWrapRef.current?.querySelector('textarea');
+      const caret =
+        textarea && typeof textarea.selectionStart === 'number'
+          ? textarea.selectionStart
+          : nextText.length;
+      setSlashTrigger(detectSlashSnippetQuery(nextText, caret));
     },
-    [snippets, updateComposeDraft, missingAttachmentPrompt]
+    [generating, stopAiWork, snippets, updateComposeDraft, missingAttachmentPrompt]
   );
 
   const handleInsertSnippet = useCallback(
@@ -348,17 +441,133 @@ export function ComposeModal({
   // Explicit AI compose assist (NEVER automatic — click/Enter only!)
   const handleWriteAiDraft = useCallback(async () => {
     const clean = aiLine.trim();
-    if (!clean || generating || scheduling || !engineReady) return;
+    if (!clean || isAiBusy || scheduling || !engineReady) return;
+    const seq = ++aiSeqRef.current;
+    const reqId = nextAiRequestId('compose');
+    activeAiReqRef.current = { id: reqId, seq };
     setGenerating(true);
     setValidationError(null);
-    try {
-      await generateComposeDraft(clean);
-    } finally {
-      setGenerating(false);
-    }
-  }, [aiLine, generating, scheduling, engineReady, generateComposeDraft]);
+    setAiError(null);
+    lastRewriteAttemptRef.current = handleWriteAiDraft;
 
-  // Validation before Send or Send Later
+    try {
+      const res = await callV14ComposeDraft(
+        bridge,
+        {
+          to: parseRecipients(composeDraft.to).valid,
+          subject: composeDraft.subject || undefined,
+          direction: clean,
+          tone: activeToneId,
+          writerOverride,
+        },
+        reqId
+      );
+      if (aiSeqRef.current !== seq) return;
+      updateComposeDraft({
+        line: clean,
+        body: res.body || res.draft,
+        subject: composeDraft.subject.trim() ? composeDraft.subject : res.subject,
+      });
+      setLastWriterUsed(res.modelUsed ? `${res.writerUsed} (${res.modelUsed})` : res.writerUsed);
+      setUndoRewriteText(null);
+    } catch (err) {
+      if (aiSeqRef.current !== seq) return;
+      const msg = err instanceof Error ? err.message : 'Could not write draft.';
+      setAiError(msg);
+      pushToast({ text: msg, tone: 'failed' });
+    } finally {
+      if (aiSeqRef.current === seq) {
+        activeAiReqRef.current = null;
+        setGenerating(false);
+      }
+    }
+  }, [
+    aiLine,
+    isAiBusy,
+    scheduling,
+    engineReady,
+    bridge,
+    composeDraft.to,
+    composeDraft.subject,
+    activeToneId,
+    writerOverride,
+    updateComposeDraft,
+    pushToast,
+  ]);
+
+  // Inline tone/instruction rewrite via v0.14 `writing.rewrite`
+  const handleRewriteBody = useCallback(
+    async (params: { instruction: string; toneId?: string; label: string }) => {
+      const currentBody = composeDraft.body;
+      if (!currentBody.trim() || isAiBusy || scheduling) return;
+      const seq = ++aiSeqRef.current;
+      const reqId = nextAiRequestId('rewrite');
+      activeAiReqRef.current = { id: reqId, seq };
+      setRewritingLabel(params.label);
+      setAiError(null);
+      if (params.toneId) setActiveToneId(params.toneId);
+      lastRewriteAttemptRef.current = () => handleRewriteBody(params);
+
+      try {
+        const res = await callV14WritingRewrite(
+          bridge,
+          {
+            text: currentBody,
+            instruction: params.instruction,
+            tone: params.toneId ?? activeToneId,
+            writerOverride,
+          },
+          reqId
+        );
+        if (aiSeqRef.current !== seq) return;
+        setUndoRewriteText(res.originalText || currentBody);
+        updateComposeDraft({ body: res.text });
+        setLastWriterUsed(res.modelUsed ? `${res.writerUsed} (${res.modelUsed})` : res.writerUsed);
+      } catch (err) {
+        if (aiSeqRef.current !== seq) return;
+        const msg = err instanceof Error ? err.message : 'Could not rewrite draft.';
+        setAiError(msg);
+        pushToast({ text: msg, tone: 'failed' });
+      } finally {
+        if (aiSeqRef.current === seq) {
+          activeAiReqRef.current = null;
+          setRewritingLabel(null);
+        }
+      }
+    },
+    [
+      composeDraft.body,
+      isAiBusy,
+      scheduling,
+      bridge,
+      activeToneId,
+      writerOverride,
+      updateComposeDraft,
+      pushToast,
+    ]
+  );
+
+  const handleSelectToneStarter = useCallback(
+    (starter: WritingToneStarter) => {
+      setActiveToneId(starter.id);
+      if (composeDraft.body.trim()) {
+        void handleRewriteBody({
+          instruction: starter.title,
+          toneId: starter.id,
+          label: starter.title,
+        });
+      }
+    },
+    [composeDraft.body, handleRewriteBody]
+  );
+
+  const handleUndoRewrite = useCallback(() => {
+    if (undoRewriteText === null) return;
+    updateComposeDraft({ body: undoRewriteText });
+    setUndoRewriteText(null);
+  }, [undoRewriteText, updateComposeDraft]);
+
+  // Validation before Send or Send Later (macOS Compose.swift:304 parity)
   const getBlocker = useCallback((): string | null => {
     const toRead = parseRecipients(composeDraft.to);
     const ccRead = parseRecipients(composeDraft.cc);
@@ -368,8 +577,11 @@ export function ComposeModal({
     if (toRead.valid.length === 0 && ccRead.valid.length === 0 && bccRead.valid.length === 0) {
       return 'Add at least one recipient.';
     }
-    if (!composeDraft.subject.trim() && !composeDraft.body.trim()) {
-      return 'Add a subject or write a message first.';
+    if (!composeDraft.subject.trim()) {
+      return 'Give it a subject.';
+    }
+    if (!composeDraft.body.trim() && composeDraft.files.length === 0) {
+      return 'Write a message or attach a file first.';
     }
     if (accounts.length > 0 && !currentAccount) {
       return 'Choose an account to send from.';
@@ -384,6 +596,7 @@ export function ComposeModal({
     composeDraft.bcc,
     composeDraft.subject,
     composeDraft.body,
+    composeDraft.files.length,
     accounts.length,
     currentAccount,
     overAttachmentLimit,
@@ -392,7 +605,7 @@ export function ComposeModal({
   // Send (explicit user action -> starts Undo Send countdown toast in AppContext)
   const handleSendClick = useCallback(
     async (opts?: { skipAttachmentCheck?: boolean }) => {
-      if (generating || scheduling) return;
+      if (isAiBusy || scheduling) return;
       const blocker = getBlocker();
       if (blocker) {
         setValidationError(blocker);
@@ -412,7 +625,7 @@ export function ComposeModal({
       await sendNewEmail({ skipAttachmentCheck: opts?.skipAttachmentCheck ?? false });
     },
     [
-      generating,
+      isAiBusy,
       scheduling,
       getBlocker,
       composeDraft.files.length,
@@ -424,7 +637,7 @@ export function ComposeModal({
   // Send Later (skips Undo Send hold per CONTRACT.md)
   const handleScheduleSend = useCallback(
     async (sendAtIso: string, opts?: { skipAttachmentCheck?: boolean }) => {
-      if (generating || scheduling) return;
+      if (isAiBusy || scheduling) return;
       const blocker = getBlocker();
       if (blocker) {
         setSendLaterOpen(false);
@@ -444,7 +657,7 @@ export function ComposeModal({
         setScheduling(false);
       }
     },
-    [generating, scheduling, getBlocker, scheduleSend]
+    [isAiBusy, scheduling, getBlocker, scheduleSend]
   );
 
   // Save draft explicitly
@@ -479,7 +692,7 @@ export function ComposeModal({
         event.preventDefault();
         event.stopPropagation();
         if (event.shiftKey) {
-          if (!generating && !scheduling && !overAttachmentLimit) {
+          if (!isAiBusy && !scheduling && !overAttachmentLimit) {
             setSendLaterOpen((prev) => !prev);
           }
         } else if (missingAttachmentPrompt) {
@@ -503,7 +716,7 @@ export function ComposeModal({
       }
     },
     [
-      generating,
+      isAiBusy,
       scheduling,
       overAttachmentLimit,
       missingAttachmentPrompt,
@@ -514,14 +727,13 @@ export function ComposeModal({
     ]
   );
 
-  // Also listen for global `woozy:compose-shortcut` events from App.tsx so Ctrl/Cmd+Enter & Shift+Enter
-  // still work when focus moves outside the inner composer surface (UX-021).
+  // Also listen for global `woozy:compose-shortcut` events from App.tsx when ComposeModal is open
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
     const onGlobalComposeShortcut = (event: Event): void => {
       const action = (event as CustomEvent<{ action?: string } | null>).detail?.action;
       if (action === 'toggleSendLater') {
-        if (!generating && !scheduling && !overAttachmentLimit) {
+        if (!isAiBusy && !scheduling && !overAttachmentLimit) {
           setSendLaterOpen((prev) => !prev);
         }
       } else if (action === 'sendActiveDraft') {
@@ -536,7 +748,7 @@ export function ComposeModal({
     return () => window.removeEventListener('woozy:compose-shortcut', onGlobalComposeShortcut);
   }, [
     isOpen,
-    generating,
+    isAiBusy,
     scheduling,
     overAttachmentLimit,
     missingAttachmentPrompt,
@@ -601,8 +813,9 @@ export function ComposeModal({
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
 
-  const sendShortcut = formatShortcut('Mod+Enter');
-  const sendLaterShortcut = formatShortcut('Mod+Shift+Enter');
+  // Strictly Windows keycap strings (zero Mac Command glyphs)
+  const sendShortcut = formatShortcut('Mod+Enter', 'windows');
+  const sendLaterShortcut = formatShortcut('Mod+Shift+Enter', 'windows');
 
   const edgeColor = boxEdge(ink, ink.isDark || ink.increaseContrast ? ink.rule : ink.rim);
   const edgeWidth = boxEdgeWidth(ink, STROKE.edge(ink));
@@ -744,7 +957,7 @@ export function ComposeModal({
     >
       {fileInputElement}
 
-      {/* Header toolbar: single close/back button */}
+      {/* Header toolbar: title + AI Writer Picker + visible Close (X) button in modal mode */}
       <div
         style={{
           display: 'flex',
@@ -779,6 +992,22 @@ export function ComposeModal({
         >
           {isForwardMode ? 'Forward' : 'New email'}
         </h2>
+
+        <AIWriterPicker
+          value={writerOverride}
+          onChange={setWriterOverride}
+          disabled={isAiBusy || scheduling}
+          compact={compact}
+        />
+
+        {presentation === 'modal' && (
+          <IconButton
+            icon="xmark"
+            label="Close and keep draft"
+            help="Close and keep draft, Esc"
+            onClick={() => void closeCompose(false)}
+          />
+        )}
       </div>
 
       {/* Scrollable form fields & editor */}
@@ -792,6 +1021,9 @@ export function ComposeModal({
           gap: SPACE.m,
         }}
       >
+        {/* v0.14.3 AI Health Alert Banner */}
+        <AIHealthAlertBanner alert={aiHealthAlert} />
+
         {/* From account MenuWord with account dot */}
         {accounts.length > 0 &&
           renderFormRow(
@@ -956,7 +1188,7 @@ export function ComposeModal({
           />
         )}
 
-        {/* Optional explicit AI assist sentence (NEVER runs automatically) */}
+        {/* Optional explicit AI assist sentence (NEVER runs automatically; provider-agnostic copy) */}
         <div
           style={{
             display: 'flex',
@@ -986,12 +1218,15 @@ export function ComposeModal({
           </span>
           <div style={{ flex: '1 1 220px', minWidth: 180 }}>
             <LineField
-              label="Tell Claude what this email should say"
+              label="Say what this email should say"
               value={aiLine}
-              onChange={setAiLine}
+              onChange={(val) => {
+                setAiLine(val);
+                updateComposeDraft({ line: val });
+              }}
               placeholder="what you want to say…"
               typeStyle="note"
-              disabled={!engineReady || generating || scheduling}
+              disabled={!engineReady || isAiBusy || scheduling}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
@@ -1003,14 +1238,22 @@ export function ComposeModal({
               }}
             />
           </div>
-          <TextButton
-            title={generating ? 'Writing…' : 'Write draft'}
-            tone="accent"
-            busy={generating}
-            disabled={!engineReady || !aiLine.trim() || generating || scheduling}
-            help="Ask Claude to write an editable draft from your prompt"
-            onClick={() => void handleWriteAiDraft()}
-          />
+          {generating ? (
+            <TextButton
+              title="Stop"
+              tone="accent"
+              help="Stop drafting. Your own words stay."
+              onClick={stopAiWork}
+            />
+          ) : (
+            <TextButton
+              title="Write draft"
+              tone="accent"
+              disabled={!engineReady || !aiLine.trim() || isAiBusy || scheduling}
+              help="Ask AI to write an editable draft from your prompt"
+              onClick={() => void handleWriteAiDraft()}
+            />
+          )}
         </div>
 
         {/* Body BoxField + Portalled Slash Snippets Picker + Voice Profile sign-off preview */}
@@ -1032,6 +1275,12 @@ export function ComposeModal({
             >
               <ProgressDot decorative />
               <span>Writing draft…</span>
+              <TextButton
+                title="Stop"
+                tone="accent"
+                size="compact"
+                onClick={stopAiWork}
+              />
             </div>
           )}
 
@@ -1041,7 +1290,7 @@ export function ComposeModal({
             onChange={handleBodyChange}
             placeholder="Write your email, or type / for snippets…"
             multiline
-            minHeight={210}
+            minHeight={200}
             rows={8}
             disabled={scheduling}
             onKeyDown={handleEditorKeyDown}
@@ -1087,9 +1336,77 @@ export function ComposeModal({
             accountSignature={accountSignature}
             bodyText={composeDraft.body}
             onInsertSignOff={handleInsertSignOff}
-            disabled={generating || scheduling}
+            disabled={isAiBusy || scheduling}
           />
         </div>
+
+        {/* v0.14.3 Writing Tone Chips + Quick Rewrite (`Shorter`, `Warmer`, `Direct`, `Polish`, custom + Undo rewrite) */}
+        <WritingToneChips
+          tones={tones}
+          activeToneId={activeToneId}
+          onSelectTone={handleSelectToneStarter}
+          hasText={composeDraft.body.trim().length > 0}
+          onRewrite={handleRewriteBody}
+          busyLabel={rewritingLabel}
+          onStopRewrite={stopAiWork}
+          canUndoRewrite={undoRewriteText !== null}
+          onUndoRewrite={handleUndoRewrite}
+          disabled={!engineReady || generating || scheduling}
+        />
+
+        {lastWriterUsed && (
+          <div
+            data-testid="compose-writer-attribution"
+            style={{
+              fontFamily: smallTypo.fontFamily,
+              fontSize: smallTypo.fontSizePx,
+              color: rgbaToCss(ink.secondary),
+            }}
+          >
+            Drafted by {lastWriterUsed}
+          </div>
+        )}
+
+        {/* Inline AI error recovery card with Try again + AI Settings (Panes.swift:367-375) */}
+        {aiError && (
+          <InfoCard tone="red" style={{ marginLeft: 0, marginRight: 0, width: '100%' }}>
+            <div
+              role="alert"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: SPACE.s,
+              }}
+            >
+              <span
+                style={{
+                  flex: 1,
+                  minWidth: 160,
+                  fontFamily: noteTypo.fontFamily,
+                  fontSize: noteTypo.fontSizePx,
+                  color: rgbaToCss(ink.primary),
+                }}
+              >
+                {aiError}
+              </span>
+              {lastRewriteAttemptRef.current && (
+                <TextButton
+                  title="Try again"
+                  tone="accent"
+                  size="compact"
+                  onClick={() => void lastRewriteAttemptRef.current?.()}
+                />
+              )}
+              <TextButton
+                title="AI Settings"
+                tone="quiet"
+                size="compact"
+                onClick={() => openSettings('writing')}
+              />
+            </div>
+          </InfoCard>
+        )}
 
         {/* Attachments bar */}
         <AttachmentsBar
@@ -1139,7 +1456,7 @@ export function ComposeModal({
           icon="arrowshape.turn.up.right"
           size="regular"
           help={`Send, ${sendShortcut}`}
-          disabled={generating || scheduling || overAttachmentLimit}
+          disabled={isAiBusy || scheduling || overAttachmentLimit}
           onClick={() => void handleSendClick()}
         />
 
@@ -1150,7 +1467,7 @@ export function ComposeModal({
             tone="quiet"
             size="regular"
             icon="clock"
-            disabled={generating || scheduling || overAttachmentLimit}
+            disabled={isAiBusy || scheduling || overAttachmentLimit}
             help={`Send later, ${sendLaterShortcut}`}
             onClick={() => setSendLaterOpen((prev) => !prev)}
           />
@@ -1215,6 +1532,19 @@ export function ComposeModal({
         )}
 
         <div style={{ flex: 1, minWidth: SPACE.s }} />
+
+        {autoSavedHint && (
+          <span
+            data-testid="compose-autosave-hint"
+            style={{
+              fontFamily: smallTypo.fontFamily,
+              fontSize: smallTypo.fontSizePx,
+              color: rgbaToCss(ink.secondary),
+            }}
+          >
+            {autoSavedHint}
+          </span>
+        )}
 
         <TextButton
           title="Save draft"

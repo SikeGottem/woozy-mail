@@ -9,6 +9,7 @@ import { HEIGHT, ROOT_LAYOUT, SPACE, STROKE, type RGBA } from '../../theme/types
 import type { AppPlace } from '../../types/models';
 import { formatShortcut, type ShortcutPlatform } from '../../utils/shortcuts';
 import {
+  AccountsGlyph,
   SearchGlyph,
   SettingsGlyph,
   TodoBarGlyph,
@@ -23,6 +24,15 @@ export const TITLE_BAR_HEIGHT = 36;
 export const CAPTION_BUTTON_WIDTH = 46;
 const STALE_SYNC_THRESHOLD_MS = 10 * 60 * 1000;
 
+export interface TitleBarAiHealthAlert {
+  readonly severity?: string;
+  readonly title?: string;
+  readonly detail?: string;
+  readonly providerName?: string;
+  readonly summary?: string;
+  readonly fellBackToOnDevice?: boolean;
+}
+
 export interface TitleBarProps {
   /** True when window width is under 760px (hides NavRail and shows compact Segmented place switch). */
   readonly compact?: boolean;
@@ -33,6 +43,8 @@ export interface TitleBarProps {
   readonly onInstallUpdate?: () => void;
   /** Optional custom handler when the narrow "N tasks" trigger is clicked; defaults to switching to Tasks. */
   readonly onOpenTasks?: () => void;
+  /** Optional provider-agnostic AI health alert override for the conditional status pill. */
+  readonly aiHealthAlert?: TitleBarAiHealthAlert | null;
   /** Optional shortcut platform override (defaults to Windows `Ctrl`/`Alt` keycaps). */
   readonly platform?: ShortcutPlatform;
   readonly className?: string;
@@ -43,6 +55,7 @@ export interface StatusPillInfo {
   readonly label: string;
   readonly tone: 'amber' | 'red' | 'note';
   readonly help: string;
+  readonly actionKind?: 'accounts' | 'ai' | 'settings';
 }
 
 export function deriveStatusPill(args: {
@@ -51,6 +64,7 @@ export function deriveStatusPill(args: {
   readonly lastMailSync: string | null;
   readonly hasAccountErrors: boolean;
   readonly engineState: 'ready' | 'signedOut' | 'missing' | 'failing';
+  readonly aiHealthAlert?: TitleBarAiHealthAlert | null;
   readonly nowMs: number;
 }): StatusPillInfo | null {
   if (args.isOffline) {
@@ -64,7 +78,8 @@ export function deriveStatusPill(args: {
     return {
       label: 'Sync issue',
       tone: 'red',
-      help: 'One or more accounts failed to refresh.',
+      help: 'One or more accounts failed to refresh. Click to review Mail Accounts.',
+      actionKind: 'accounts',
     };
   }
   if (args.mode === 'demo' || args.mode === 'fallback') {
@@ -77,11 +92,32 @@ export function deriveStatusPill(args: {
           : 'Showing sample mail, calendar, and tasks.',
     };
   }
+  if (args.aiHealthAlert) {
+    const isError =
+      args.aiHealthAlert.severity === 'error' ||
+      args.aiHealthAlert.severity === 'critical' ||
+      args.aiHealthAlert.fellBackToOnDevice === false;
+    const providerLabel = args.aiHealthAlert.providerName?.trim();
+    const label =
+      args.aiHealthAlert.title?.trim() ||
+      (providerLabel ? `${providerLabel} paused` : 'AI attention');
+    const help =
+      args.aiHealthAlert.summary?.trim() ||
+      args.aiHealthAlert.detail?.trim() ||
+      'AI provider needs attention. Plain mail still works normally.';
+    return {
+      label,
+      tone: isError ? 'red' : 'amber',
+      help,
+      actionKind: 'ai',
+    };
+  }
   if (args.engineState === 'signedOut' || args.engineState === 'failing') {
     return {
       label: 'AI paused',
       tone: 'amber',
-      help: 'Claude is unavailable. Plain mail still works normally.',
+      help: 'AI provider is unavailable. Plain mail still works normally.',
+      actionKind: 'ai',
     };
   }
   if (args.lastMailSync) {
@@ -168,10 +204,85 @@ function CaptionButton({ label, kind, onClick, children }: CaptionButtonProps): 
   );
 }
 
+interface CompactUtilityButtonProps {
+  readonly testId: string;
+  readonly label: string;
+  readonly title: string;
+  readonly active?: boolean;
+  readonly statusDotColor?: RGBA | null;
+  readonly onClick: () => void;
+  readonly children: React.ReactNode;
+}
+
+function CompactUtilityButton({
+  testId,
+  label,
+  title,
+  active = false,
+  statusDotColor = null,
+  onClick,
+  children,
+}: CompactUtilityButtonProps): React.ReactElement {
+  const ink = useInk();
+  const [hovering, setHovering] = useState(false);
+
+  const btnStyle: DragCss = {
+    WebkitAppRegion: 'no-drag',
+    position: 'relative',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 28,
+    height: 28,
+    padding: 0,
+    border: 'none',
+    borderRadius: ink.style.squareShapes ? 0 : ink.radius.compact,
+    backgroundColor: active
+      ? rgbaToCss(ink.selection)
+      : hovering
+        ? rgbaToCss(ink.hover)
+        : 'transparent',
+    color: rgbaToCss(active || hovering ? ink.primary : ink.secondary),
+    cursor: 'pointer',
+    flexShrink: 0,
+    transition: 'background-color 110ms ease-out, color 110ms ease-out',
+  };
+
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-label={label}
+      title={title}
+      onClick={onClick}
+      onMouseEnter={() => setHovering(true)}
+      onMouseLeave={() => setHovering(false)}
+      className="woozy-focusable"
+      style={btnStyle}
+    >
+      {children}
+      {statusDotColor && (
+        <span
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: 4,
+            right: 4,
+            display: 'inline-flex',
+            pointerEvents: 'none',
+          }}
+        >
+          <Dot color={statusDotColor} size={6} />
+        </span>
+      )}
+    </button>
+  );
+}
+
 /**
  * Frameless 36px Windows titlebar:
  * - Left: subtle brand mark (or compact `<760px` Segmented place switch + narrow `"N tasks"` trigger)
- * - Middle: draggable region (`-webkit-app-region: drag`, double-click toggles maximize) + conditional status pill ONLY when offline/stale/demo
+ * - Middle: draggable region (`-webkit-app-region: drag`, double-click toggles maximize) + conditional status pill ONLY when offline/stale/demo/AI-issue
  * - Right: Windows 11 Minimize / Maximize-Restore / Close caption buttons (`-webkit-app-region: no-drag`)
  */
 export function TitleBar({
@@ -180,6 +291,7 @@ export function TitleBar({
   updateVersion = null,
   onInstallUpdate,
   onOpenTasks,
+  aiHealthAlert: propAiHealthAlert,
   platform = 'windows',
   className,
   style,
@@ -313,14 +425,26 @@ export function TitleBar({
         ? '1 task'
         : `${openTodayTasksCount} tasks`;
 
+  const appAiHealthAlert: TitleBarAiHealthAlert | null =
+    propAiHealthAlert !== undefined
+      ? propAiHealthAlert
+      : app.aiHealthAlert ?? app.status?.aiHealthAlert ?? null;
+
+  const hasAccountErrors = Object.keys(app.accountErrors ?? {}).length > 0;
+  const hasAiAttention =
+    Boolean(appAiHealthAlert) ||
+    app.engineStatus?.state === 'signedOut' ||
+    app.engineStatus?.state === 'failing';
+
   const statusPill = useMemo(
     () =>
       deriveStatusPill({
         isOffline: Boolean(app.status?.isOffline),
         mode: app.status?.mode ?? 'demo',
         lastMailSync: app.lastMailSync ?? app.status?.lastMailSync ?? null,
-        hasAccountErrors: Object.keys(app.accountErrors ?? {}).length > 0,
+        hasAccountErrors,
         engineState: app.engineStatus?.state ?? 'ready',
+        aiHealthAlert: appAiHealthAlert,
         nowMs,
       }),
     [
@@ -328,11 +452,23 @@ export function TitleBar({
       app.status?.mode,
       app.status?.lastMailSync,
       app.lastMailSync,
-      app.accountErrors,
+      hasAccountErrors,
       app.engineStatus?.state,
+      appAiHealthAlert,
       nowMs,
     ]
   );
+
+  const handleStatusPillClick = useCallback(() => {
+    if (!statusPill?.actionKind) return;
+    if (statusPill.actionKind === 'accounts') {
+      app.setAccountsModalOpen(true);
+    } else if (statusPill.actionKind === 'ai') {
+      app.openSettings('ai');
+    } else {
+      app.openSettings();
+    }
+  }, [app, statusPill?.actionKind]);
 
   const labelTypo = resolveRoleTypography(ink, 'small', 600, 'label');
   const pillDotColor: RGBA | null =
@@ -385,21 +521,42 @@ export function TitleBar({
     }
   }, [app]);
 
-  const compactUtilityButtonStyle: DragCss = {
-    WebkitAppRegion: 'no-drag',
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: 28,
-    height: 28,
-    padding: 0,
-    border: 'none',
-    borderRadius: ink.style.squareShapes ? 0 : ink.radius.compact,
-    backgroundColor: 'transparent',
-    color: rgbaToCss(ink.secondary),
-    cursor: 'pointer',
-    flexShrink: 0,
-  };
+  const pillStyle: DragCss = statusPill
+    ? {
+        ...noDragStyle,
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        height: HEIGHT.compact - 6,
+        paddingLeft: SPACE.s,
+        paddingRight: SPACE.s,
+        marginLeft: SPACE.xs,
+        borderRadius: ink.radius.compact === 0 ? 0 : 9999,
+        backgroundColor:
+          statusPill.tone === 'red'
+            ? rgbaToCss(withAlpha(ink.red, ink.isDark ? 0.22 : 0.12))
+            : statusPill.tone === 'amber'
+              ? rgbaToCss(withAlpha(ink.amber, ink.isDark ? 0.22 : 0.12))
+              : rgbaToCss(ink.wash),
+        border: ink.increaseContrast
+          ? `${STROKE.outline}px solid ${rgbaToCss(ink.rule)}`
+          : `0.5px solid ${rgbaToCss(ink.rule)}`,
+        color:
+          statusPill.tone === 'red'
+            ? rgbaToCss(ink.red)
+            : statusPill.tone === 'amber'
+              ? rgbaToCss(ink.amber)
+              : rgbaToCss(ink.secondary),
+        fontFamily: labelTypo.fontFamily,
+        fontSize: labelTypo.fontSizePx,
+        fontWeight: 500,
+        letterSpacing: labelTypo.letterSpacingPx,
+        lineHeight: 1,
+        whiteSpace: 'nowrap',
+        flexShrink: 0,
+        cursor: statusPill.actionKind ? 'pointer' : 'default',
+      }
+    : {};
 
   return (
     <header
@@ -495,51 +652,33 @@ export function TitleBar({
           </>
         )}
 
-        {/* Status pill: per DESIGN.md principle 7 ("Status is shown only when it is not fine"), shown ONLY for offline / stale / demo / error */}
-        {statusPill && (
-          <div
-            role="status"
-            title={statusPill.help}
-            data-testid="titlebar-status-pill"
-            className="woozy-role-label"
-            style={{
-              ...noDragStyle,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              height: HEIGHT.compact - 6,
-              paddingLeft: SPACE.s,
-              paddingRight: SPACE.s,
-              marginLeft: SPACE.xs,
-              borderRadius: ink.radius.compact === 0 ? 0 : 9999,
-              backgroundColor:
-                statusPill.tone === 'red'
-                  ? rgbaToCss(withAlpha(ink.red, ink.isDark ? 0.22 : 0.12))
-                  : statusPill.tone === 'amber'
-                    ? rgbaToCss(withAlpha(ink.amber, ink.isDark ? 0.22 : 0.12))
-                    : rgbaToCss(ink.wash),
-              border: ink.increaseContrast
-                ? `${STROKE.outline}px solid ${rgbaToCss(ink.rule)}`
-                : `0.5px solid ${rgbaToCss(ink.rule)}`,
-              color:
-                statusPill.tone === 'red'
-                  ? rgbaToCss(ink.red)
-                  : statusPill.tone === 'amber'
-                    ? rgbaToCss(ink.amber)
-                    : rgbaToCss(ink.secondary),
-              fontFamily: labelTypo.fontFamily,
-              fontSize: labelTypo.fontSizePx,
-              fontWeight: 500,
-              letterSpacing: labelTypo.letterSpacingPx,
-              lineHeight: 1,
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            {pillDotColor && <Dot color={pillDotColor} size={6} />}
-            <span>{statusPill.label}</span>
-          </div>
-        )}
+        {/* Status pill: per DESIGN.md principle 7 ("Status is shown only when it is not fine"), shown ONLY for offline / stale / demo / error / AI pause */}
+        {statusPill &&
+          (statusPill.actionKind ? (
+            <button
+              type="button"
+              role="status"
+              title={statusPill.help}
+              data-testid="titlebar-status-pill"
+              onClick={handleStatusPillClick}
+              className="woozy-role-label woozy-focusable"
+              style={pillStyle}
+            >
+              {pillDotColor && <Dot color={pillDotColor} size={6} />}
+              <span>{statusPill.label}</span>
+            </button>
+          ) : (
+            <div
+              role="status"
+              title={statusPill.help}
+              data-testid="titlebar-status-pill"
+              className="woozy-role-label"
+              style={pillStyle}
+            >
+              {pillDotColor && <Dot color={pillDotColor} size={6} />}
+              <span>{statusPill.label}</span>
+            </div>
+          ))}
       </div>
 
       {/* Trailing compact utility actions (<760px where NavRail is hidden) + Windows 11 caption controls */}
@@ -564,47 +703,47 @@ export function TitleBar({
               marginRight: SPACE.xs,
             }}
           >
-            <button
-              type="button"
-              data-testid="titlebar-compact-search"
-              aria-label="Search and commands"
+            <CompactUtilityButton
+              testId="titlebar-compact-search"
+              label="Search and commands"
               title={`Search and commands, ${formatShortcut('Mod+K', platform)}`}
+              active={app.commandBarOpen}
               onClick={() => app.toggleCommandBar()}
-              className="woozy-focusable"
-              style={{
-                ...compactUtilityButtonStyle,
-                backgroundColor: app.commandBarOpen ? rgbaToCss(ink.selection) : 'transparent',
-                color: rgbaToCss(app.commandBarOpen ? ink.primary : ink.secondary),
-              }}
             >
               <SearchGlyph ink={ink} size={15} />
-            </button>
-            <button
-              type="button"
-              data-testid="titlebar-compact-todobar"
-              aria-label="Toggle To-Do Bar"
+            </CompactUtilityButton>
+            <CompactUtilityButton
+              testId="titlebar-compact-todobar"
+              label="Toggle To-Do Bar"
               title={`Toggle To-Do Bar, ${formatShortcut('Alt+Space', platform)}`}
               onClick={handleToggleTodoBarCompact}
-              className="woozy-focusable"
-              style={compactUtilityButtonStyle}
             >
               <TodoBarGlyph ink={ink} size={15} />
-            </button>
-            <button
-              type="button"
-              data-testid="titlebar-compact-settings"
-              aria-label="Settings"
-              title={`Settings, ${formatShortcut('Mod+,', platform)}`}
+            </CompactUtilityButton>
+            <CompactUtilityButton
+              testId="titlebar-compact-accounts"
+              label="Mail Accounts"
+              title={hasAccountErrors ? 'Mail Accounts — sync issue' : 'Mail Accounts'}
+              active={app.accountsModalOpen}
+              statusDotColor={hasAccountErrors ? ink.red : null}
+              onClick={() => app.setAccountsModalOpen(true)}
+            >
+              <AccountsGlyph ink={ink} size={15} />
+            </CompactUtilityButton>
+            <CompactUtilityButton
+              testId="titlebar-compact-settings"
+              label="Settings"
+              title={
+                hasAiAttention
+                  ? `Settings — AI needs attention, ${formatShortcut('Mod+,', platform)}`
+                  : `Settings, ${formatShortcut('Mod+,', platform)}`
+              }
+              active={app.settingsOpen}
+              statusDotColor={hasAiAttention ? ink.amber : null}
               onClick={() => app.openSettings()}
-              className="woozy-focusable"
-              style={{
-                ...compactUtilityButtonStyle,
-                backgroundColor: app.settingsOpen ? rgbaToCss(ink.selection) : 'transparent',
-                color: rgbaToCss(app.settingsOpen ? ink.primary : ink.secondary),
-              }}
             >
               <SettingsGlyph ink={ink} size={15} />
-            </button>
+            </CompactUtilityButton>
           </div>
         )}
 

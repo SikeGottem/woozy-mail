@@ -5,7 +5,12 @@
  * graceful missing-binary fallback, and clean EOF shutdown.
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import {
+  execFile,
+  spawn,
+  spawnSync,
+  type ChildProcessWithoutNullStreams,
+} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -20,16 +25,30 @@ export const MAX_JSONRPC_FRAME_BYTES = 16 * 1024 * 1024; // 16 MiB (matches Tran
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export const LONG_RPC_TIMEOUT_MS = 120_000;
 export const MAX_STDERR_LOG_LINES = 500;
+export const DEFAULT_MAX_RESTARTS = 5;
+export const DEFAULT_HEALTHY_RESET_MS = 30_000;
+export const DEFAULT_BACKOFF_MAX_MS = 30_000;
 
 const LONG_RUNNING_METHODS = new Set([
   'mail.refresh',
+  'mail.brief',
+  'mail.rebriefInbox',
   'mail.search',
+  'mail.draft',
   'mail.draftReply',
   'mail.adjustDraft',
   'mail.composeDraft',
+  'writing.rewrite',
   'accounts.addGmail',
+  'accounts.gmail.startOAuth',
+  'accounts.gmail.signIn',
+  'accounts.outlookDeviceStart',
   'accounts.testImap',
   'accounts.addImap',
+  'ai.connections.test',
+  'ai.connections.startGoogleGeminiOAuth',
+  'ai.subscriptions.detect',
+  'ai.subscriptions.login',
   'calendar.refresh',
 ]);
 
@@ -58,8 +77,14 @@ export interface BridgeHostOptions {
   clientVersion?: string;
   /** Auto-restart bridge on unexpected crash (bounded by maxRestarts). Default: true. */
   autoRestart?: boolean;
-  /** Max automatic restart attempts after unexpected crash. Default: 3. */
+  /** Max automatic restart attempts after unexpected crash. Default: 5. */
   maxRestarts?: number;
+  /** Base delay in ms for exponential crash backoff (default 500 when healthy run, 1500 on fast crash). */
+  backoffBaseMs?: number;
+  /** Cap in ms for exponential crash backoff. Default: 30000. */
+  backoffMaxMs?: number;
+  /** Uptime in ms after which restartCount resets back to 0. Default: 30000. */
+  healthyResetMs?: number;
   /** Default timeout in ms for RPC calls. */
   defaultTimeoutMs?: number;
   /** Handshake timeout in ms for initial `system.hello` call. Default: 10000. */
@@ -101,7 +126,7 @@ export function scrubLogLine(line: string): string {
   let scrubbed = line;
   // JSON string fields containing secrets
   scrubbed = scrubbed.replace(
-    /("(?:password|passwd|pass|secret|token|access_token|refresh_token|client_secret|authorization|api_key|apiKey|device_code|deviceCode)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi,
+    /("(?:password|passwd|pass|secret|token|access_token|refresh_token|client_secret|authorization|api_key|apiKey|x-api-key|x-goog-api-key|device_code|deviceCode)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi,
     '$1"[REDACTED]"'
   );
   // HTTP Authorization headers / Bearer / Basic tokens
@@ -109,12 +134,81 @@ export function scrubLogLine(line: string): string {
     /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
     '$1 [REDACTED]'
   );
-  // Key-value secrets in plain logs (password=..., token=..., secret=...)
+  // Key-value secrets in plain logs (password=..., token=..., x-api-key: ...)
   scrubbed = scrubbed.replace(
-    /\b(password|passwd|secret|token|access_token|refresh_token|client_secret|api_key)\s*[:=]\s*[^\s,;'"&]+/gi,
+    /\b(password|passwd|secret|token|access_token|refresh_token|client_secret|api_key|x-api-key|x-goog-api-key)\s*[:=]\s*[^\s,;'"&]+/gi,
     '$1=[REDACTED]'
   );
+  // Provider API key & OAuth token prefixes (OpenAI/Anthropic sk-*, Groq gsk_*, Google AIza* / ya29.*)
+  scrubbed = scrubbed.replace(
+    /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,})\b/g,
+    '[REDACTED]'
+  );
   return scrubbed;
+}
+
+/**
+ * Computes bounded exponential backoff delay (ms) before automatically restarting a crashed bridge.
+ */
+export function computeRestartBackoffMs(
+  attempt: number,
+  ranLongEnough: boolean,
+  baseOverrideMs?: number,
+  maxMs: number = DEFAULT_BACKOFF_MAX_MS
+): number {
+  const safeAttempt = Math.max(1, Math.floor(attempt));
+  const base =
+    typeof baseOverrideMs === 'number' && baseOverrideMs > 0
+      ? baseOverrideMs
+      : ranLongEnough
+        ? 500
+        : 1_500;
+  const raw = base * 2 ** (safeAttempt - 1);
+  return Math.min(maxMs, Math.round(raw));
+}
+
+/**
+ * Terminates a child process tree on Windows using `taskkill.exe /PID <pid> /T /F`
+ * (strictly argv array, `windowsHide: true`, never a shell string) so no orphaned
+ * grandchild helpers survive. No-op on invalid PID or non-Windows platforms.
+ */
+export function terminateWindowsProcessTreeAsync(
+  pid: number | undefined | null,
+  platform: NodeJS.Platform = process.platform
+): Promise<void> {
+  if (platform !== 'win32' || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    execFile(
+      'taskkill.exe',
+      ['/PID', String(pid), '/T', '/F'],
+      { windowsHide: true, timeout: 2_500 },
+      () => resolve()
+    );
+  });
+}
+
+/**
+ * Synchronous last-resort process-tree cleanup invoked during `process.on('exit')`
+ * so `WoozyMailBridge.exe` can never survive as a zombie on unexpected Electron exit.
+ */
+export function terminateWindowsProcessTreeSync(
+  pid: number | undefined | null,
+  platform: NodeJS.Platform = process.platform
+): void {
+  if (platform !== 'win32' || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
+  try {
+    spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      timeout: 2_000,
+      stdio: 'ignore',
+    });
+  } catch {
+    // Process likely already exited
+  }
 }
 
 /**
@@ -288,6 +382,7 @@ export class BridgeHost {
   private stderrCarry = '';
   private shuttingDown = false;
   private restartTimer: NodeJS.Timeout | null = null;
+  private healthyResetTimer: NodeJS.Timeout | null = null;
   private restartCount = 0;
   private lastSpawnAt = 0;
   private status: BridgeStatusInfo;
@@ -462,7 +557,7 @@ export class BridgeHost {
         'system.hello',
         {
           clientName: 'WoozyMailWindows',
-          clientVersion: this.options.clientVersion ?? '0.10.0',
+          clientVersion: this.options.clientVersion ?? '0.14.3',
           protocolVersion: '1.0',
         },
         { timeoutMs: this.options.helloTimeoutMs ?? 10_000 }
@@ -475,12 +570,15 @@ export class BridgeHost {
           pid: spawned.pid ?? null,
           reason: undefined,
           restartCount: this.restartCount,
+          nextRestartMs: null,
         });
+        this.armHealthyResetTimer(spawned);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const reason = `Bridge handshake failed: ${scrubLogLine(msg)}`;
       this.pushLog(`[BridgeHost] system.hello failed: ${scrubLogLine(msg)}`);
+      this.clearHealthyResetTimer();
       if (this.child === spawned) {
         this.child = null;
       }
@@ -489,11 +587,14 @@ export class BridgeHost {
       } catch {
         // Ignore already-closed stdin
       }
-      if (!spawned.killed) {
+      if (!spawned.killed && spawned.exitCode === null) {
         try {
           spawned.kill();
         } catch {
           // Ignore if process already exited
+        }
+        if (process.platform === 'win32' && spawned.pid) {
+          void terminateWindowsProcessTreeAsync(spawned.pid);
         }
       }
       this.rejectAllPending(
@@ -720,7 +821,7 @@ export class BridgeHost {
 
   /**
    * Gracefully shuts down the child bridge process (closes stdin for clean EOF
-   * drain in WoozyMailBridge, then escalates to SIGTERM / kill if unresponsive).
+   * drain in WoozyMailBridge, then escalates to SIGTERM / Windows process-tree kill if unresponsive).
    */
   async shutdown(graceTimeoutMs = 6_000): Promise<void> {
     this.shuttingDown = true;
@@ -728,6 +829,7 @@ export class BridgeHost {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+    this.clearHealthyResetTimer();
 
     this.rejectAllPending(
       new BridgeRpcError(-32800, 'WoozyMailBridge is shutting down.', {
@@ -736,11 +838,13 @@ export class BridgeHost {
     );
 
     const proc = this.child;
-    if (!proc) {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+      this.child = null;
       this.updateStatus({
         ...this.status,
         state: 'stopped',
         pid: null,
+        nextRestartMs: null,
       });
       return;
     }
@@ -764,6 +868,12 @@ export class BridgeHost {
         // Ignore if already closed
       }
 
+      // Guard if child already exited synchronously upon stdin close
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        done();
+        return;
+      }
+
       // Step 2: Escalate to SIGTERM if still alive after grace period
       const termTimer = setTimeout(() => {
         if (!settled && proc.exitCode === null) {
@@ -775,20 +885,30 @@ export class BridgeHost {
         }
       }, graceTimeoutMs);
 
-      // Step 3: Force kill fallback
+      // Step 3: Force kill fallback (including full Windows process tree via taskkill /T /F)
       const killTimer = setTimeout(() => {
         if (!settled && proc.exitCode === null) {
-          try {
-            proc.kill('SIGKILL');
-          } catch {
-            try {
-              proc.kill();
-            } catch {
-              // Ignore
+          const forceKill = async () => {
+            if (process.platform === 'win32' && proc.pid) {
+              await terminateWindowsProcessTreeAsync(proc.pid);
             }
-          }
+            if (proc.exitCode === null) {
+              try {
+                proc.kill('SIGKILL');
+              } catch {
+                try {
+                  proc.kill();
+                } catch {
+                  // Ignore
+                }
+              }
+            }
+            done();
+          };
+          void forceKill();
+        } else {
+          done();
         }
-        done();
       }, graceTimeoutMs + 1_500);
     });
 
@@ -797,7 +917,43 @@ export class BridgeHost {
       ...this.status,
       state: 'stopped',
       pid: null,
+      nextRestartMs: null,
     });
+  }
+
+  /**
+   * Synchronous last-resort cleanup hooked into `process.on('exit')` so no zombie
+   * `WoozyMailBridge.exe` can survive an abrupt Electron termination.
+   */
+  killSync(): void {
+    this.shuttingDown = true;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    this.clearHealthyResetTimer();
+    const proc = this.child;
+    this.child = null;
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+      return;
+    }
+    try {
+      proc.stdin.end();
+    } catch {
+      // Ignore
+    }
+    if (process.platform === 'win32' && proc.pid) {
+      terminateWindowsProcessTreeSync(proc.pid);
+    }
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      try {
+        proc.kill();
+      } catch {
+        // Ignore
+      }
+    }
   }
 
   /**
@@ -963,6 +1119,7 @@ export class BridgeHost {
       this.pushLog(this.stderrCarry);
       this.stderrCarry = '';
     }
+    this.clearHealthyResetTimer();
     if (this.child === proc) {
       this.child = null;
     }
@@ -998,16 +1155,53 @@ export class BridgeHost {
     this.scheduleAutoRestartIfEligible();
   }
 
+  private armHealthyResetTimer(proc: ChildProcessWithoutNullStreams): void {
+    this.clearHealthyResetTimer();
+    if (this.restartCount === 0) return;
+    const resetMs = this.options.healthyResetMs ?? DEFAULT_HEALTHY_RESET_MS;
+    if (resetMs <= 0) return;
+    this.healthyResetTimer = setTimeout(() => {
+      this.healthyResetTimer = null;
+      if (this.child === proc && !this.shuttingDown && this.status.state === 'ready') {
+        this.restartCount = 0;
+        this.updateStatus({
+          ...this.status,
+          restartCount: 0,
+        });
+      }
+    }, resetMs);
+    if (typeof this.healthyResetTimer.unref === 'function') {
+      this.healthyResetTimer.unref();
+    }
+  }
+
+  private clearHealthyResetTimer(): void {
+    if (this.healthyResetTimer) {
+      clearTimeout(this.healthyResetTimer);
+      this.healthyResetTimer = null;
+    }
+  }
+
   private scheduleAutoRestartIfEligible(): void {
     const autoRestart = this.options.autoRestart ?? true;
-    const maxRestarts = this.options.maxRestarts ?? 3;
+    const maxRestarts = this.options.maxRestarts ?? DEFAULT_MAX_RESTARTS;
     const ranLongEnough = Date.now() - this.lastSpawnAt > 500;
     if (autoRestart && this.restartCount < maxRestarts) {
       this.restartCount += 1;
-      const delayMs = ranLongEnough ? 500 * this.restartCount : 1_500 * this.restartCount;
+      const delayMs = computeRestartBackoffMs(
+        this.restartCount,
+        ranLongEnough,
+        this.options.backoffBaseMs,
+        this.options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS
+      );
       this.pushLog(
         `[BridgeHost] Scheduling restart #${this.restartCount}/${maxRestarts} in ${delayMs}ms.`
       );
+      this.updateStatus({
+        ...this.status,
+        restartCount: this.restartCount,
+        nextRestartMs: delayMs,
+      });
       this.restartTimer = setTimeout(() => {
         this.restartTimer = null;
         if (!this.shuttingDown) {

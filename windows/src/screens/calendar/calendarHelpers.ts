@@ -23,10 +23,32 @@ import type {
   CalendarReminder,
   CalendarRepeatRule,
   CalendarSpan,
+  FreeSlot,
+  FreeTimesRange,
+  FreeTimesResult,
   Preferences,
+  SeriesScope,
 } from '../../types/models';
-import { firstDayOfWeek, getSpanDays, type WeekStartDay } from '../../utils/calendarLayout';
-import { addLocalDays, formatIsoDate, pad2, startOfLocalDay } from '../../utils/dateParser';
+import {
+  firstDayOfWeek,
+  getLocalTimeZone,
+  getSpanDays,
+  isValidTimeZone,
+  secondTimeZoneAbbreviation,
+  type WeekStartDay,
+} from '../../utils/calendarLayout';
+import {
+  addLocalDays,
+  formatClock24ToLabel,
+  formatIsoDate,
+  pad2,
+  parseCalendarQuickAdd,
+  parseIsoDate,
+  resolveCalendarQuickAdd,
+  startOfLocalDay,
+  type ParsedCalendarQuickAdd,
+  type ResolvedCalendarQuickAdd,
+} from '../../utils/dateParser';
 
 // MARK: - Constants & Shared Types
 
@@ -368,7 +390,7 @@ export function isAnchorShowingToday(
     const todayWeekStart = firstDayOfWeek(today, options.weekStart);
     return isSameLocalDay(anchorWeekStart, todayWeekStart);
   }
-  const days = getSpanDays(anchorDate, span, {
+  const days = getVisibleSpanDays(anchorDate, span, {
     weekStart: options.weekStart,
     showsWeekends: options.showsWeekends,
   });
@@ -738,4 +760,588 @@ export function setActiveTaskDrag(payload: TaskDragPayload | null): void {
 
 export function getActiveTaskDrag(): TaskDragPayload | null {
   return activeDraggedTask;
+}
+
+// MARK: - Second Time Zone, Series Scopes & Default Duration Parity (C-2, C-4, C-11)
+
+const LAST_EVENT_LENGTH_STORAGE_KEY = 'woozy.calendar.lastEventLengthMin';
+
+/** Returns true only when `secondTimeZone` is enabled (not empty, not 'off'), valid IANA, and distinct from local zone. */
+export function isSecondTimeZoneActive(
+  secondTimeZone: string | null | undefined,
+  localZone: string = getLocalTimeZone()
+): boolean {
+  const tz = typeof secondTimeZone === 'string' ? secondTimeZone.trim() : '';
+  if (!tz || tz.toLowerCase() === 'off') return false;
+  if (!isValidTimeZone(tz)) return false;
+  return tz !== localZone;
+}
+
+/**
+ * Returns the recurring edit/delete scopes explicitly supported by this event's backend.
+ * Native Google OAuth defaults to ['single', 'all'] unless the wire payload explicitly declares 'future',
+ * preventing silent single-instance downgrade when the user asks for "This and following events" (C-2).
+ */
+export function getEventSupportedScopes(event: CalendarEvent): readonly SeriesScope[] {
+  const wire = (event as CalendarEvent & { supportedScopes?: readonly string[] }).supportedScopes;
+  if (Array.isArray(wire) && wire.length > 0) {
+    const valid = wire.filter(
+      (s): s is SeriesScope => s === 'single' || s === 'future' || s === 'all'
+    );
+    if (valid.length > 0) return valid;
+  }
+  return ['single', 'all'];
+}
+
+/** Rounds `now` up to the next half-hour boundary (macOS CalendarModel.swift / QuickAdd.swift:85). */
+export function nextHalfHour(now: Date): Date {
+  const d = new Date(now.getTime());
+  d.setSeconds(0, 0);
+  const mins = d.getMinutes();
+  if (mins === 0) {
+    d.setMinutes(30);
+  } else if (mins < 30) {
+    d.setMinutes(30);
+  } else {
+    d.setMinutes(0);
+    d.setHours(d.getHours() + 1);
+  }
+  return d;
+}
+
+export function getLastUsedEventDuration(fallback = 60): number {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(LAST_EVENT_LENGTH_STORAGE_KEY);
+      const num = raw ? Number(raw) : NaN;
+      if (Number.isFinite(num) && num >= 15 && num <= 720) {
+        return Math.round(num);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return fallback;
+}
+
+export function setLastUsedEventDuration(minutes: number): void {
+  if (!Number.isFinite(minutes) || minutes < 15 || minutes > 720) return;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LAST_EVENT_LENGTH_STORAGE_KEY, String(Math.round(minutes)));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resolveEventDurationMinutes(eventLength: Preferences['eventLength']): number {
+  if (eventLength === 'lastUsed') {
+    return getLastUsedEventDuration(60);
+  }
+  const parsed = Number(eventLength);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 60;
+}
+
+/** Computes default start/end for a new event on `targetDay`, matching macOS: today -> nextHalfHour(now), other day -> newEventHour. */
+export function computeDefaultNewEventTimes(
+  targetDay: Date,
+  now: Date,
+  preferences: Pick<Preferences, 'newEventHour' | 'eventLength'>
+): { start: Date; end: Date } {
+  const start = isSameLocalDay(targetDay, now)
+    ? nextHalfHour(now)
+    : new Date(
+        targetDay.getFullYear(),
+        targetDay.getMonth(),
+        targetDay.getDate(),
+        typeof preferences.newEventHour === 'number' ? preferences.newEventHour : 9,
+        0,
+        0,
+        0
+      );
+  const lenMin = resolveEventDurationMinutes(preferences.eventLength);
+  return {
+    start,
+    end: new Date(start.getTime() + lenMin * 60_000),
+  };
+}
+
+// MARK: - Accurate Free Times Parity (FreeTimes.swift:1-284, C-5 & C-6)
+
+function getZoneYMDAndClock(
+  date: Date,
+  timeZone: string
+): { year: number; month: number; day: number; weekday: number; hour: number; minute: number } {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour12: false,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const parts = fmt.formatToParts(date);
+  const val = (t: string): string => parts.find((p) => p.type === t)?.value ?? '0';
+  let hour = Number(val('hour'));
+  if (hour === 24) hour = 0;
+  const wdMap: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+  return {
+    year: Number(val('year')),
+    month: Number(val('month')),
+    day: Number(val('day')),
+    weekday: wdMap[val('weekday')] ?? 0,
+    hour,
+    minute: Number(val('minute')),
+  };
+}
+
+function format12Piece(hour: number, minute: number, includeMeridiem: boolean): string {
+  const h = hour % 12 === 0 ? 12 : hour % 12;
+  const m = minute === 0 ? '' : `:${pad2(minute)}`;
+  const suffix = includeMeridiem ? (hour < 12 ? 'am' : 'pm') : '';
+  return `${h}${m}${suffix}`;
+}
+
+export function formatSlotRangeInTimeZone(
+  start: Date,
+  end: Date,
+  timeZone: string,
+  clock: Preferences['clock']
+): string {
+  const s = getZoneYMDAndClock(start, timeZone);
+  const e = getZoneYMDAndClock(end, timeZone);
+  if (clock === 'twentyFourHour') {
+    return `${pad2(s.hour)}:${pad2(s.minute)}–${pad2(e.hour)}:${pad2(e.minute)}`;
+  }
+  const sMer = s.hour < 12 ? 'am' : 'pm';
+  const eMer = e.hour < 12 ? 'am' : 'pm';
+  return `${format12Piece(s.hour, s.minute, sMer !== eMer)}–${format12Piece(e.hour, e.minute, true)}`;
+}
+
+/**
+ * Exact port of `FreeTimes.days(for:now:weekStart:includeWeekends:)`:
+ * always iterates all 7 days of the week and excludes Saturday/Sunday when `includeWeekends` is false,
+ * so Sunday-start weeks NEVER drop Friday!
+ */
+export function getFreeTimesDaysAccurate(
+  choice: FreeTimesRange,
+  now: Date = new Date(),
+  options: { weekStart?: WeekStartDay; includeWeekends?: boolean } = {}
+): Date[] {
+  const weekStart = options.weekStart ?? 'monday';
+  const includeWeekends = options.includeWeekends ?? false;
+  const today = startOfLocalDay(now);
+  const isWeekend = (d: Date): boolean => d.getDay() === 0 || d.getDay() === 6;
+
+  switch (choice) {
+    case 'todayAndTomorrow':
+      return [today, addLocalDays(today, 1)];
+
+    case 'nextThreeWorkdays': {
+      const out: Date[] = [];
+      let offset = 0;
+      while (out.length < 3 && offset < 14) {
+        const candidate = addLocalDays(today, offset);
+        if (!isWeekend(candidate)) out.push(candidate);
+        offset += 1;
+      }
+      return out;
+    }
+
+    case 'thisWeek': {
+      const weekStartDay = firstDayOfWeek(today, weekStart);
+      const out: Date[] = [];
+      for (let offset = 0; offset < 7; offset += 1) {
+        const candidate = addLocalDays(weekStartDay, offset);
+        if (candidate.getTime() >= today.getTime() && (includeWeekends || !isWeekend(candidate))) {
+          out.push(candidate);
+        }
+      }
+      if (out.length === 0) {
+        return getFreeTimesDaysAccurate('nextWeek', now, options);
+      }
+      return out;
+    }
+
+    case 'nextWeek': {
+      const weekStartDay = firstDayOfWeek(today, weekStart);
+      const nextWeekStart = addLocalDays(weekStartDay, 7);
+      const out: Date[] = [];
+      for (let offset = 0; offset < 7; offset += 1) {
+        const candidate = addLocalDays(nextWeekStart, offset);
+        if (includeWeekends || !isWeekend(candidate)) {
+          out.push(candidate);
+        }
+      }
+      return out;
+    }
+  }
+}
+
+export interface AccurateFreeTimesOptions {
+  readonly range?: FreeTimesRange;
+  readonly now?: Date;
+  readonly workStartHour?: number;
+  readonly workEndHour?: number;
+  readonly workEndMinute?: number;
+  readonly bufferMinutes?: number;
+  readonly minimumMinutes?: number;
+  readonly weekStart?: WeekStartDay;
+  readonly includeWeekends?: boolean;
+  readonly localTimeZone?: string;
+  readonly secondTimeZone?: string | null;
+  readonly clock?: Preferences['clock'];
+}
+
+/**
+ * Formats selected `FreeSlot[]` matching macOS `FreeTimes.swift:187-240`:
+ * - `"I'm free (LOCAL / SECOND):"` or `"I'm free (LOCAL):"` header
+ * - Cross-midnight second-zone day prefix (`otherDay`) whenever a slot falls on a different civil date in the second TZ.
+ */
+export function formatFreeTimesSlots(
+  slots: readonly FreeSlot[],
+  options: {
+    now?: Date;
+    localTimeZone?: string;
+    secondTimeZone?: string | null;
+    clock?: Preferences['clock'];
+  } = {}
+): string {
+  if (slots.length === 0) return '';
+  const now = options.now ?? new Date();
+  const localZone = options.localTimeZone || getLocalTimeZone();
+  const activeSecond = isSecondTimeZoneActive(options.secondTimeZone, localZone)
+    ? options.secondTimeZone!.trim()
+    : null;
+  const clock = options.clock ?? 'twelveHour';
+
+  // Group slots by local day ISO preserving order
+  const groups = new Map<string, { day: Date; slots: FreeSlot[] }>();
+  for (const slot of slots) {
+    let g = groups.get(slot.day);
+    if (!g) {
+      const start = new Date(slot.start);
+      g = { day: startOfLocalDay(start), slots: [] };
+      groups.set(slot.day, g);
+    }
+    g.slots.push(slot);
+  }
+
+  const firstGroup = Array.from(groups.values())[0];
+  const refDate = firstGroup?.day ?? now;
+  const localAbbr = secondTimeZoneAbbreviation(localZone, refDate);
+  const lines: string[] = [];
+  if (activeSecond) {
+    const secondAbbr = secondTimeZoneAbbreviation(activeSecond, refDate);
+    lines.push(`I'm free (${localAbbr} / ${secondAbbr}):`);
+  } else {
+    lines.push(`I'm free (${localAbbr}):`);
+  }
+
+  for (const group of groups.values()) {
+    const dayLabel = `${SHORT_WEEKDAYS[group.day.getDay()]} ${group.day.getDate()} ${SHORT_MONTHS[group.day.getMonth()]}`;
+    const localYMD = getZoneYMDAndClock(group.day, localZone);
+    const slotStrings = group.slots.map((slot) => {
+      const start = new Date(slot.start);
+      const end = new Date(slot.end);
+      const localRange = formatSlotRangeInTimeZone(start, end, localZone, clock);
+      if (activeSecond) {
+        const slotLocalAbbr = secondTimeZoneAbbreviation(localZone, start);
+        const otherRange = formatSlotRangeInTimeZone(start, end, activeSecond, clock);
+        const otherAbbr = secondTimeZoneAbbreviation(activeSecond, start);
+        const otherYMD = getZoneYMDAndClock(start, activeSecond);
+        const crossesDay =
+          otherYMD.year !== localYMD.year ||
+          otherYMD.month !== localYMD.month ||
+          otherYMD.day !== localYMD.day;
+        if (crossesDay) {
+          const otherDayLabel = `${SHORT_WEEKDAYS[otherYMD.weekday]} ${otherYMD.day} ${SHORT_MONTHS[otherYMD.month - 1] ?? ''}`.trim();
+          return `${localRange} ${slotLocalAbbr} (${otherDayLabel} ${otherRange} ${otherAbbr})`;
+        }
+        return `${localRange} ${slotLocalAbbr} (${otherRange} ${otherAbbr})`;
+      }
+      return localRange;
+    });
+    lines.push(`- ${dayLabel}: ${slotStrings.join(', ')}`);
+  }
+
+  return lines.join('\n');
+}
+
+/** Accurate port of `FreeTimes.compute` + `FreeTimes.format` with Sunday-start 5-day fix, 17:30 / 30m defaults, and cross-midnight second TZ. */
+export function computeFreeTimesAccurate(
+  events: readonly CalendarEvent[],
+  options: AccurateFreeTimesOptions = {}
+): FreeTimesResult {
+  const range = options.range ?? 'nextThreeWorkdays';
+  const now = options.now ?? new Date();
+  const workStartHour = options.workStartHour ?? 9;
+  const workEndHour = options.workEndHour ?? 17;
+  const workEndMinute = options.workEndMinute ?? 30;
+  const bufferMs = Math.max(0, options.bufferMinutes ?? 15) * 60_000;
+  const minDurationMs = Math.max(5, options.minimumMinutes ?? 30) * 60_000;
+  const localZone = options.localTimeZone || getLocalTimeZone();
+  const activeSecond = isSecondTimeZoneActive(options.secondTimeZone, localZone)
+    ? options.secondTimeZone!.trim()
+    : null;
+  const clock = options.clock ?? 'twelveHour';
+
+  const days = getFreeTimesDaysAccurate(range, now, {
+    weekStart: options.weekStart ?? 'monday',
+    includeWeekends: options.includeWeekends ?? false,
+  });
+
+  const todayMs = startOfLocalDay(now).getTime();
+  const stepMs = 15 * 60_000;
+  const earliestTodayMs = Math.ceil((now.getTime() + 15 * 60_000) / stepMs) * stepMs;
+
+  const blocking = events
+    .filter((e) => !e.isFree && e.myResponse !== 'declined')
+    .map((e) => ({
+      event: e,
+      startMs: Date.parse(e.start),
+      endMs: Date.parse(e.end),
+    }))
+    .filter((e) => Number.isFinite(e.startMs) && Number.isFinite(e.endMs));
+
+  const flatSlots: FreeSlot[] = [];
+
+  for (const day of days) {
+    const dayStart = startOfLocalDay(day);
+    const dayStartMs = dayStart.getTime();
+    const nextDayMs = addLocalDays(dayStart, 1).getTime();
+
+    const blockedAllDay = blocking.some(
+      (b) => b.event.isAllDay && b.startMs < nextDayMs && b.endMs > dayStartMs
+    );
+    if (blockedAllDay) continue;
+
+    let windowStartMs = new Date(
+      dayStart.getFullYear(),
+      dayStart.getMonth(),
+      dayStart.getDate(),
+      workStartHour,
+      0,
+      0,
+      0
+    ).getTime();
+    const windowEndMs = new Date(
+      dayStart.getFullYear(),
+      dayStart.getMonth(),
+      dayStart.getDate(),
+      workEndHour,
+      workEndMinute,
+      0,
+      0
+    ).getTime();
+
+    if (windowEndMs <= windowStartMs) continue;
+    if (dayStartMs === todayMs) {
+      windowStartMs = Math.max(windowStartMs, earliestTodayMs);
+      if (windowStartMs >= windowEndMs) continue;
+    }
+
+    const busy: Array<[number, number]> = [];
+    for (const b of blocking) {
+      if (b.event.isAllDay) continue;
+      const s = Math.max(windowStartMs, b.startMs - bufferMs);
+      const e = Math.min(windowEndMs, b.endMs + bufferMs);
+      if (e > s) busy.push([s, e]);
+    }
+    busy.sort((a, b) => a[0] - b[0]);
+
+    const merged: Array<[number, number]> = [];
+    for (const iv of busy) {
+      const last = merged[merged.length - 1];
+      if (last && iv[0] <= last[1]) {
+        last[1] = Math.max(last[1], iv[1]);
+      } else {
+        merged.push([iv[0], iv[1]]);
+      }
+    }
+
+    let cursor = windowStartMs;
+    const dayIso = formatIsoDate(dayStart);
+    for (const [bStart, bEnd] of merged) {
+      if (bStart > cursor && bStart - cursor >= minDurationMs) {
+        flatSlots.push({
+          start: new Date(cursor).toISOString(),
+          end: new Date(bStart).toISOString(),
+          day: dayIso,
+        });
+      }
+      cursor = Math.max(cursor, bEnd);
+    }
+    if (windowEndMs > cursor && windowEndMs - cursor >= minDurationMs) {
+      flatSlots.push({
+        start: new Date(cursor).toISOString(),
+        end: new Date(windowEndMs).toISOString(),
+        day: dayIso,
+      });
+    }
+  }
+
+  if (flatSlots.length === 0) {
+    return {
+      outcome: 'noneOpen',
+      slots: [],
+      formattedText: null,
+      secondTimeZone: activeSecond,
+    };
+  }
+
+  return {
+    outcome: 'ready',
+    slots: flatSlots,
+    formattedText: formatFreeTimesSlots(flatSlots, {
+      now,
+      localTimeZone: localZone,
+      secondTimeZone: activeSecond,
+      clock,
+    }),
+    secondTimeZone: activeSecond,
+  };
+}
+
+// MARK: - Quick Add Parser Parity Wrapper (QuickAdd.swift:85, 119, 570, C-13)
+
+const STANDALONE_COMPACT_DURATION_RE = /\b(\d+(?:\.\d+)?)\s*(m|min|mins|h|hr|hrs)\b/i;
+const LED_BY_FOR_OR_TIME_RE =
+  /(?:\bfor\s+|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+|\b(?:noon|midday|midnight)\s+)(\d+(?:\.\d+)?)\s*(?:m|min|mins|h|hr|hrs)\b/i;
+
+/**
+ * Wraps `parseCalendarQuickAdd` to enforce macOS `QuickAdd.swift:570` parity:
+ * - Never strips standalone compact duration tokens like "5m" in "Buy 5m USB cable" unless led by "for" or a time.
+ * - Formats preview text respecting 24-hour preference and includes repeat wording on all-day events.
+ */
+export function parseCalendarQuickAddSafe(
+  raw: string,
+  now: Date = new Date(),
+  is24Hour = false
+): SafeParsedCalendarQuickAdd {
+  let base = parseCalendarQuickAdd(raw, now);
+
+  // Guard against standalone compact durations stripped without "for" or preceding time (e.g. "Buy 5m USB cable")
+  if (
+    base.durationMinutes !== null &&
+    base.startClock === null &&
+    STANDALONE_COMPACT_DURATION_RE.test(raw) &&
+    !LED_BY_FOR_OR_TIME_RE.test(raw)
+  ) {
+    // Re-parse without letting the standalone measurement token get stripped from the title
+    const sentinel = '__WOOZY_MEASUREMENT__';
+    const match = STANDALONE_COMPACT_DURATION_RE.exec(raw);
+    if (match) {
+      const protectedRaw =
+        raw.slice(0, match.index) + sentinel + raw.slice(match.index + match[0].length);
+      const reparsed = parseCalendarQuickAdd(protectedRaw, now);
+      base = {
+        ...reparsed,
+        title: reparsed.title.replace(sentinel, match[0]),
+        durationMinutes: null,
+      };
+    }
+  }
+
+  // Build accurate previewText honoring 24h clock and all-day repeat wording
+  const parts: string[] = [];
+  if (base.day) {
+    const d = parseIsoDate(base.day);
+    if (d) {
+      parts.push(`${SHORT_WEEKDAYS[d.getDay()]} ${d.getDate()} ${SHORT_MONTHS[d.getMonth()]}`);
+    }
+  }
+  if (base.allDay) {
+    parts.push('All day');
+  } else if (base.startClock) {
+    const startStr = formatClock24ToLabel(
+      `${pad2(base.startClock.hour)}:${pad2(base.startClock.minute)}`,
+      is24Hour
+    );
+    if (base.endClock) {
+      const endStr = formatClock24ToLabel(
+        `${pad2(base.endClock.hour)}:${pad2(base.endClock.minute)}`,
+        is24Hour
+      );
+      parts.push(`${startStr} – ${endStr}`);
+    } else if (base.durationMinutes) {
+      parts.push(`${startStr} (${formatDurationWords(base.durationMinutes)})`);
+    } else {
+      parts.push(startStr);
+    }
+  } else if (base.durationMinutes) {
+    parts.push(formatDurationWords(base.durationMinutes));
+  }
+  if (base.repeatRule) {
+    const repLabel =
+      REPEAT_OPTIONS.find((o) => o.value === base.repeatRule)?.label ?? base.repeatRule;
+    parts.push(repLabel);
+  }
+
+  return {
+    ...base,
+    previewLine: parts.join(' · '),
+  };
+}
+
+export interface SafeParsedCalendarQuickAdd extends ParsedCalendarQuickAdd {
+  readonly previewLine: string;
+}
+
+export interface SafeResolvedCalendarQuickAdd extends ResolvedCalendarQuickAdd {
+  readonly previewLine: string;
+}
+
+/**
+ * Resolves a parsed Quick Add into concrete start/end dates:
+ * - On today without an explicit start clock, uses `nextHalfHour(now)` (QuickAdd.swift:85).
+ */
+export function resolveCalendarQuickAddSafe(
+  parsed: ParsedCalendarQuickAdd & { readonly previewLine?: string },
+  options: {
+    now?: Date;
+    fallbackDay?: Date;
+    defaultStartHour?: number;
+    defaultLengthMinutes?: number;
+    is24Hour?: boolean;
+  } = {}
+): SafeResolvedCalendarQuickAdd {
+  const now = options.now ?? new Date();
+  const fallbackDay = options.fallbackDay ?? now;
+  const resolved = resolveCalendarQuickAdd(parsed, options);
+  const clock: Preferences['clock'] = options.is24Hour ? 'twentyFourHour' : 'twelveHour';
+  let start = resolved.start;
+  let end = resolved.end;
+
+  if (!parsed.allDay && !parsed.startClock) {
+    const parsedDayDate = parsed.day ? parseIsoDate(parsed.day) : null;
+    const effectiveDay = parsedDayDate ?? fallbackDay;
+    if (isSameLocalDay(effectiveDay, now)) {
+      start = nextHalfHour(now);
+      const lenMin = parsed.durationMinutes ?? options.defaultLengthMinutes ?? 60;
+      end = new Date(start.getTime() + lenMin * 60_000);
+    }
+  }
+
+  const fallbackPreview = resolved.isAllDay
+    ? `${SHORT_WEEKDAYS[start.getDay()]} ${start.getDate()} ${SHORT_MONTHS[start.getMonth()]} · All day`
+    : `${SHORT_WEEKDAYS[start.getDay()]} ${start.getDate()} ${SHORT_MONTHS[start.getMonth()]} · ${formatClock(start, clock)} – ${formatClock(end, clock)}`;
+
+  return {
+    ...resolved,
+    start,
+    end,
+    previewLine: parsed.previewLine && parsed.previewLine.length > 0 ? parsed.previewLine : fallbackPreview,
+  };
 }

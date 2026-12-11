@@ -260,6 +260,8 @@ export function deriveAccent(
   const bestInk = (fill: RGBA): [RGBA, number] => {
     const w = ratio(WHITE, fill);
     const b = ratio(BLACK, fill);
+    // Prefer white whenever it clears WCAG AA (4.5:1) so crimson/red/royal accents get crisp white labels instead of black.
+    if (w >= 4.5) return [WHITE, w];
     return w >= b ? [WHITE, w] : [BLACK, b];
   };
 
@@ -392,6 +394,15 @@ export function recolouredInk(ink: MailInk, colours: ThemeColours): MailInk {
     };
   }
 
+  const clearGlass = pickedPanel !== null || dark !== ink.isDark;
+  const nextSheet = {
+    ...ink.sheet,
+    edge: ink.sheet.edge.a > 0.001 ? quiet(ink.sheet.edge, 1) : ink.sheet.edge,
+    // Custom panel colours (or an appearance flip) must render as solid panels so dark custom panels
+    // never show white text over light frosted glass (~1.1:1) (ThemeColours.swift:130-135).
+    glass: clearGlass ? null : ink.sheet.glass,
+  };
+
   return {
     ...ink,
     isDark: dark,
@@ -403,10 +414,7 @@ export function recolouredInk(ink: MailInk, colours: ThemeColours): MailInk {
     buttonFill: quiet(ink.buttonFill, 0.1),
     hover: quiet(ink.hover, 0.06),
     selection: quiet(ink.selection, 0.12),
-    sheet:
-      ink.sheet.edge.a > 0.001
-        ? { ...ink.sheet, edge: quiet(ink.sheet.edge, 1) }
-        : ink.sheet,
+    sheet: nextSheet,
     red: readable(ink.red, 4.5),
     amber: readable(ink.amber, 4.5),
     green: readable(ink.green, 4.5),

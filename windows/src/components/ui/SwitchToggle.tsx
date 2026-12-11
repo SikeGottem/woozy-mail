@@ -10,6 +10,8 @@ export interface SwitchToggleProps {
   readonly checked: boolean;
   readonly onChange: (next: boolean) => void;
   readonly help?: string;
+  /** Shows the text label beside the switch (default true; pass false for trailing-only toggle rows matching Controls.swift:411). */
+  readonly showsLabel?: boolean;
   readonly disabled?: boolean;
   readonly className?: string;
   readonly style?: CSSProperties;
@@ -24,6 +26,7 @@ export function SwitchToggle({
   checked,
   onChange,
   help,
+  showsLabel = true,
   disabled = false,
   className,
   style,
@@ -145,7 +148,9 @@ export function SwitchToggle({
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        gap: SPACE.s,
+        justifyContent: showsLabel ? 'flex-start' : 'flex-end',
+        gap: showsLabel ? SPACE.s : 0,
+        minWidth: showsLabel ? undefined : 32,
         minHeight: HEIGHT.compact,
         padding: 0,
         border: 'none',
@@ -159,18 +164,20 @@ export function SwitchToggle({
       }}
     >
       {trackElement}
-      <span
-        className="woozy-role-label"
-        style={{
-          fontFamily: typo.fontFamily,
-          fontSize: typo.fontSizePx,
-          fontWeight: typo.fontWeight,
-          letterSpacing: typo.letterSpacingPx,
-          lineHeight: typo.lineHeightCss,
-        }}
-      >
-        {title}
-      </span>
+      {showsLabel && (
+        <span
+          className="woozy-role-label"
+          style={{
+            fontFamily: typo.fontFamily,
+            fontSize: typo.fontSizePx,
+            fontWeight: typo.fontWeight,
+            letterSpacing: typo.letterSpacingPx,
+            lineHeight: typo.lineHeightCss,
+          }}
+        >
+          {title}
+        </span>
+      )}
     </button>
   );
 }

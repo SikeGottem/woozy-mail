@@ -1,4 +1,4 @@
-// Responsive 2-pane / 3-pane MailScreen with draggable PaneResizeHandle dividers (Inbox | Reading Pane | collapsible Today Strip), pinned ToastStack, and unified J/K/Enter/E/R/S/U/H keyboard navigation.
+// Responsive 2-pane / 3-pane MailScreen with draggable PaneResizeHandle dividers, pinned ToastStack, dedicated clean email Ctrl+P print, list-anchored Snooze/FollowUp without marking read, and unified macOS-parity single-key shortcuts (`j`/`k`/`Enter`/`e`/`r`/`a`/`c`/`s`/`u`/`h`/`t`/`b`/`w`/`f`/`n`/`/`/`Esc`).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PaneMath,
@@ -11,8 +11,17 @@ import { ROOT_LAYOUT } from '../../theme/types';
 import type { InboxRow } from '../../types/models';
 import { WIDE_ROOM_BREAKPOINT } from '../../utils/paneMath';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
+import { buildForwardPrefill } from '../compose/composeHelpers';
+import { getV14Prefs, type AIHealthAlert } from '../compose/v14WritingBridge';
+import { getShownQuotedMessageIds } from './EmailHtmlFrame';
 import { InboxPane, getOrderedInboxRows } from './InboxPane';
-import { ReadingPane } from './ReadingPane';
+import { is24HourClock, isRowNeedsYou } from './mailHelpers';
+import { buildPrintableEmailHtml, printEmailDocument } from './printEmail';
+import {
+  FollowUpFloatingMenu,
+  ReadingPane,
+  SnoozeFloatingMenu,
+} from './ReadingPane';
 import { TodayStrip } from './TodayStrip';
 
 export interface MailScreenProps {
@@ -22,6 +31,8 @@ export interface MailScreenProps {
   readonly renderDraftPane?: (row: InboxRow) => React.ReactNode;
   /** Optional override to hide ToastStack if parent shell already renders a global ToastStack. */
   readonly showToasts?: boolean;
+  /** Optional v0.14 AI health alert override (Phase 4 forward compat). */
+  readonly aiHealthAlert?: AIHealthAlert | null;
   readonly className?: string;
   readonly style?: React.CSSProperties;
 }
@@ -32,12 +43,15 @@ export function MailScreen({
   initialWidth,
   renderDraftPane,
   showToasts = true,
+  aiHealthAlert,
   className,
   style,
 }: MailScreenProps): React.ReactElement {
   const app = useApp();
   const {
     mailRows,
+    archivedRows,
+    snoozedRows,
     filteredMailRows,
     remoteSearchRows,
     searchQuery,
@@ -57,13 +71,19 @@ export function MailScreen({
     archiveThread,
     unarchiveThread,
     toggleStarred,
+    markThreadRead,
     markThreadUnread,
     toggleHandled,
+    snoozeThread,
+    setFollowUp,
+    clearFollowUp,
     startReply,
     closeReplyPane,
     openCompose,
     preferences,
     updatePreferences,
+    remoteImagesLoadedByThread,
+    plainTextByThread,
     paneWidths,
     setPaneWidth,
     resetPaneWidth,
@@ -77,9 +97,14 @@ export function MailScreen({
     shortcutsOpen,
     accountsModalOpen,
     composeOpen,
+    ftueOpen,
     linkWarning,
     setLinkWarning,
   } = app;
+
+  const v14Prefs = getV14Prefs(preferences);
+  const smartAutoSort = v14Prefs.smartAutoSort ?? true;
+  const promoAutoFold = v14Prefs.promoAutoFold ?? true;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [roomWidth, setRoomWidth] = useState<number>(() => {
@@ -91,6 +116,11 @@ export function MailScreen({
   });
   const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
   const [followUpMenuOpen, setFollowUpMenuOpen] = useState(false);
+  // List-level Snooze/FollowUp target (when triggered via B/W without opening/marking-read the thread!)
+  const [listActionPopover, setListActionPopover] = useState<{
+    kind: 'snooze' | 'followup';
+    threadKey: string;
+  } | null>(null);
   const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
 
   useEffect(() => {
@@ -118,9 +148,12 @@ export function MailScreen({
     if (!openThreadKey) return null;
     return (
       mailRows.find((r) => r.id === openThreadKey) ??
+      snoozedRows.find((r) => r.id === openThreadKey) ??
+      archivedRows.find((r) => r.id === openThreadKey) ??
+      remoteSearchRows?.find((r) => r.id === openThreadKey) ??
       (openThreadDetail?.row.id === openThreadKey ? openThreadDetail.row : null)
     );
-  }, [openThreadKey, mailRows, openThreadDetail]);
+  }, [openThreadKey, mailRows, snoozedRows, archivedRows, remoteSearchRows, openThreadDetail]);
 
   const hasEventSuggestion = Boolean(openRow && !openRow.event && openRow.brief?.event);
 
@@ -144,7 +177,15 @@ export function MailScreen({
     const listRange = PaneMath.range('mailList', roomWidth);
     const stripRange = PaneMath.range('todayStrip', roomWidth);
     return { list, strip: 0, listRange, stripRange };
-  }, [isWide, roomWidth, paneWidths.mailList, paneWidths.mailListWide, paneWidths.todayStrip, hasEventSuggestion, showTodayStrip]);
+  }, [
+    isWide,
+    roomWidth,
+    paneWidths.mailList,
+    paneWidths.mailListWide,
+    paneWidths.todayStrip,
+    hasEventSuggestion,
+    showTodayStrip,
+  ]);
 
   const orderedRows = useMemo(
     () =>
@@ -155,40 +196,124 @@ export function MailScreen({
         searchQuery,
         bulkFolded,
         followUps,
+        smartAutoSort,
+        promoAutoFold,
       }),
-    [mailFilter, filteredMailRows, remoteSearchRows, searchQuery, bulkFolded, followUps]
+    [
+      mailFilter,
+      filteredMailRows,
+      remoteSearchRows,
+      searchQuery,
+      bulkFolded,
+      followUps,
+      smartAutoSort,
+      promoAutoFold,
+    ]
+  );
+
+  const findRowByKey = useCallback(
+    (key: string): InboxRow | null =>
+      orderedRows.find((r) => r.id === key) ??
+      mailRows.find((r) => r.id === key) ??
+      snoozedRows.find((r) => r.id === key) ??
+      archivedRows.find((r) => r.id === key) ??
+      remoteSearchRows?.find((r) => r.id === key) ??
+      (openThreadDetail?.row.id === key ? openThreadDetail.row : null),
+    [orderedRows, mailRows, snoozedRows, archivedRows, remoteSearchRows, openThreadDetail]
+  );
+
+  const isArchivedKey = useCallback(
+    (key: string): boolean =>
+      !mailRows.some((r) => r.id === key) && archivedRows.some((r) => r.id === key),
+    [mailRows, archivedRows]
   );
 
   const openNextNeeding = useCallback(() => {
     const next = mailRows.find(
       (r) =>
         r.id !== openThreadKey &&
-        !r.thread.isBulk &&
         !r.thread.isReplied &&
-        !r.isHandled &&
-        r.brief?.kind === 'needsYou'
+        isRowNeedsYou(r, { promoAutoFold })
     );
     if (next) {
       setSelectedMailKey(next.id);
       void selectThread(next.id);
     }
-  }, [mailRows, openThreadKey, setSelectedMailKey, selectThread]);
+  }, [mailRows, openThreadKey, promoAutoFold, setSelectedMailKey, selectThread]);
 
-  // Unified Mail keyboard handler (`J`/`K`/`Enter`/`E`/`R`/`S`/`U`/`H`/`T`/`B`/`F`/`N`/`/`/`Esc`)
+  // Clean Ctrl+P print handler (overrides App.tsx shell print & respects !composeOpen guard!)
+  useEffect(() => {
+    const onPrintShortcut = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || isImeComposing(event)) return;
+      if (
+        composeOpen ||
+        settingsOpen ||
+        commandBarOpen ||
+        shortcutsOpen ||
+        accountsModalOpen ||
+        ftueOpen
+      ) {
+        return;
+      }
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'p') return;
+      if (!openRow) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      const plain = plainTextByThread[openRow.id] ?? preferences.plainTextFirst;
+      const allowWeb =
+        !plain &&
+        (preferences.remoteImages === 'load' || Boolean(remoteImagesLoadedByThread[openRow.id]));
+      const messagesHtml =
+        openThreadDetail?.row.id === openRow.id ? openThreadDetail.messagesHtml : {};
+      const html = buildPrintableEmailHtml(openRow, messagesHtml, {
+        plainText: plain,
+        showQuotedByMsgId: getShownQuotedMessageIds(),
+        allowWebPictures: allowWeb,
+        is24Hour: is24HourClock(preferences),
+      });
+      void printEmailDocument(html, openRow.thread.subject);
+    };
+    window.addEventListener('keydown', onPrintShortcut, true);
+    return () => window.removeEventListener('keydown', onPrintShortcut, true);
+  }, [
+    composeOpen,
+    settingsOpen,
+    commandBarOpen,
+    shortcutsOpen,
+    accountsModalOpen,
+    ftueOpen,
+    openRow,
+    openThreadDetail,
+    plainTextByThread,
+    remoteImagesLoadedByThread,
+    preferences,
+  ]);
+
+  // Unified Mail keyboard handler (`J`/`K`/`Enter`/`E`/`R`/`A`/`C`/`S`/`U`/`H`/`T`/`B`/`W`/`F`/`N`/`/`/`Esc`)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isImeComposing(event)) return;
-      if (settingsOpen || commandBarOpen || shortcutsOpen || accountsModalOpen || composeOpen) {
+      if (
+        settingsOpen ||
+        commandBarOpen ||
+        shortcutsOpen ||
+        accountsModalOpen ||
+        composeOpen ||
+        ftueOpen
+      ) {
         return;
       }
 
       const typing = isTypingTarget(event.target);
       const mod = event.ctrlKey || event.metaKey;
 
-      // Ctrl+Z Undo when not typing inside an input
+      // Ctrl+Z Undo (stops propagation so App.tsx never double-undoes!)
       if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
         if (!typing && hasUndoableToast) {
           event.preventDefault();
+          event.stopPropagation();
           undoNewestToast();
         }
         return;
@@ -200,6 +325,11 @@ export function MailScreen({
         if (linkWarning) {
           event.preventDefault();
           setLinkWarning(null);
+          return;
+        }
+        if (listActionPopover) {
+          event.preventDefault();
+          setListActionPopover(null);
           return;
         }
         if (snoozeMenuOpen) {
@@ -242,6 +372,12 @@ export function MailScreen({
         event.preventDefault();
         setSearchOpen(true);
         setSearchFocusTrigger((t) => t + 1);
+        return;
+      }
+
+      if (lower === 'c' && !event.shiftKey && activeReadingPane === 'none') {
+        event.preventDefault();
+        openCompose();
         return;
       }
 
@@ -295,11 +431,12 @@ export function MailScreen({
 
       const targetKey = openThreadKey ?? selectedMailKey;
       if (!targetKey) return;
+      const targetRow = findRowByKey(targetKey);
 
       switch (lower) {
         case 'e':
           event.preventDefault();
-          if (mailFilter === 'archived') void unarchiveThread(targetKey);
+          if (isArchivedKey(targetKey)) void unarchiveThread(targetKey);
           else void archiveThread(targetKey);
           break;
         case 'r':
@@ -310,13 +447,25 @@ export function MailScreen({
             void selectThread(targetKey).then(() => startReply(targetKey));
           }
           break;
+        case 'a':
+          event.preventDefault();
+          if (openThreadKey === targetKey) {
+            startReply(targetKey, { replyAll: true });
+          } else {
+            void selectThread(targetKey).then(() => startReply(targetKey, { replyAll: true }));
+          }
+          break;
         case 's':
           event.preventDefault();
           void toggleStarred(targetKey);
           break;
         case 'u':
           event.preventDefault();
-          void markThreadUnread(targetKey);
+          if (targetRow?.thread.isUnread) {
+            void markThreadRead(targetKey);
+          } else {
+            void markThreadUnread(targetKey);
+          }
           break;
         case 'h':
           event.preventDefault();
@@ -334,34 +483,38 @@ export function MailScreen({
           event.preventDefault();
           setFollowUpMenuOpen(false);
           if (openThreadKey === targetKey) {
+            setListActionPopover(null);
             setSnoozeMenuOpen((v) => !v);
           } else {
-            void selectThread(targetKey).then(() => setSnoozeMenuOpen(true));
+            // Open Snooze menu directly without force-opening or marking unread mail as read!
+            setSnoozeMenuOpen(false);
+            setListActionPopover((prev) =>
+              prev?.kind === 'snooze' && prev.threadKey === targetKey
+                ? null
+                : { kind: 'snooze', threadKey: targetKey }
+            );
           }
           break;
         case 'w':
           event.preventDefault();
           setSnoozeMenuOpen(false);
           if (openThreadKey === targetKey) {
+            setListActionPopover(null);
             setFollowUpMenuOpen((v) => !v);
           } else {
-            void selectThread(targetKey).then(() => setFollowUpMenuOpen(true));
+            // Open Follow-Up menu directly without force-opening or marking unread mail as read!
+            setFollowUpMenuOpen(false);
+            setListActionPopover((prev) =>
+              prev?.kind === 'followup' && prev.threadKey === targetKey
+                ? null
+                : { kind: 'followup', threadKey: targetKey }
+            );
           }
           break;
         case 'f': {
           event.preventDefault();
-          const row =
-            orderedRows.find((r) => r.id === targetKey) ??
-            mailRows.find((r) => r.id === targetKey);
-          if (row) {
-            const latest = row.thread.messages[row.thread.messages.length - 1];
-            openCompose({
-              accountId: row.account.id,
-              subject: row.thread.subject.startsWith('Fwd:')
-                ? row.thread.subject
-                : `Fwd: ${row.thread.subject}`,
-              body: `\n\n---------- Forwarded message ---------\n${latest?.bodyText ?? ''}`,
-            });
+          if (targetRow) {
+            openCompose(buildForwardPrefill(targetRow));
           }
           break;
         }
@@ -376,10 +529,12 @@ export function MailScreen({
     shortcutsOpen,
     accountsModalOpen,
     composeOpen,
+    ftueOpen,
     hasUndoableToast,
     undoNewestToast,
     linkWarning,
     setLinkWarning,
+    listActionPopover,
     snoozeMenuOpen,
     followUpMenuOpen,
     activeReadingPane,
@@ -395,14 +550,15 @@ export function MailScreen({
     selectedMailKey,
     setSelectedMailKey,
     selectThread,
-    mailFilter,
+    findRowByKey,
+    isArchivedKey,
     archiveThread,
     unarchiveThread,
     startReply,
     toggleStarred,
+    markThreadRead,
     markThreadUnread,
     toggleHandled,
-    mailRows,
     openCompose,
   ]);
 
@@ -422,6 +578,59 @@ export function MailScreen({
         })),
     [visibleToasts, triggerToastAction, triggerToastExtra]
   );
+
+  const renderListActionOverlay = (): React.ReactNode => {
+    if (!listActionPopover) return null;
+    const targetKey = listActionPopover.threadKey;
+    const now = new Date();
+    return (
+      <div
+        data-testid="list-action-popover-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) setListActionPopover(null);
+        }}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 130,
+        }}
+      >
+        <div
+          style={{
+            position: 'fixed',
+            left: Math.min(layoutWidths.list + 16, Math.max(24, roomWidth - 310)),
+            top: 96,
+          }}
+        >
+          {listActionPopover.kind === 'snooze' ? (
+            <SnoozeFloatingMenu
+              now={now}
+              preferences={preferences}
+              onClose={() => setListActionPopover(null)}
+              onPick={(iso) => {
+                setListActionPopover(null);
+                void snoozeThread(targetKey, iso);
+              }}
+            />
+          ) : (
+            <FollowUpFloatingMenu
+              now={now}
+              hasActive={Boolean(followUps[targetKey])}
+              onClear={() => {
+                setListActionPopover(null);
+                void clearFollowUp(targetKey);
+              }}
+              onClose={() => setListActionPopover(null)}
+              onPick={(iso) => {
+                setListActionPopover(null);
+                void setFollowUp(targetKey, iso);
+              }}
+            />
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const gap = ROOT_LAYOUT.sheetGap; // 8px
 
@@ -465,13 +674,18 @@ export function MailScreen({
               width={roomWidth}
               enableKeyboardNav={false}
               searchFocusTrigger={searchFocusTrigger}
-              onRequestSnooze={(key) => {
-                void selectThread(key).then(() => setSnoozeMenuOpen(true));
-              }}
+              aiHealthAlert={aiHealthAlert}
+              onRequestSnooze={(key) =>
+                setListActionPopover({ kind: 'snooze', threadKey: key })
+              }
+              onRequestFollowUp={(key) =>
+                setListActionPopover({ kind: 'followup', threadKey: key })
+              }
             />
             {showToasts && <ToastStack toasts={uiToasts} maxVisible={1} />}
           </div>
         )}
+        {renderListActionOverlay()}
       </div>
     );
   }
@@ -511,8 +725,20 @@ export function MailScreen({
           width={layoutWidths.list}
           enableKeyboardNav={false}
           searchFocusTrigger={searchFocusTrigger}
+          aiHealthAlert={aiHealthAlert}
           onRequestSnooze={(key) => {
-            void selectThread(key).then(() => setSnoozeMenuOpen(true));
+            if (openThreadKey === key) {
+              setSnoozeMenuOpen(true);
+            } else {
+              setListActionPopover({ kind: 'snooze', threadKey: key });
+            }
+          }}
+          onRequestFollowUp={(key) => {
+            if (openThreadKey === key) {
+              setFollowUpMenuOpen(true);
+            } else {
+              setListActionPopover({ kind: 'followup', threadKey: key });
+            }
           }}
         />
       </div>
@@ -579,6 +805,8 @@ export function MailScreen({
           </div>
         </>
       )}
+
+      {renderListActionOverlay()}
     </div>
   );
 }

@@ -29,6 +29,7 @@ import {
   isLegacyFocusMainNotification,
   parseAppArgs,
   resolveIconAssetPath,
+  WINDOWS_APP_USER_MODEL_ID,
 } from './appIcons';
 import { BridgeHost, BridgeRpcError } from './bridgeHost';
 import {
@@ -42,21 +43,31 @@ import {
   type ThemeAppearanceMode,
   type TodoBarAnchor,
   type TodoBarState,
+  type UpdateCheckResult,
+  type UpdaterCheckOptions,
   type WindowMaterial,
+  type WindowPrintOptions,
   type WoozyAppCommand,
   type WoozyBridgeEvent,
 } from './ipcTypes';
 import { TodoBarWindowManager } from './todoBarWindow';
+import { WindowsUpdater } from './updater';
 import {
   applyWindowMaterial,
+  buildLoginItemOptions,
+  clampWindowBoundsToDisplays,
+  clearActiveNotifications,
+  extractMailtoFromArgv,
   getDesktopWallpaper,
   getPlatformInfo,
   isAllowedAppNavigationUrl,
   openAttachmentSafe,
   openExternalSafe,
+  parseMailtoUrl,
   pickAttachments,
   pickHomePicture,
   registerApprovedAttachmentPath,
+  resolveTodoBarShortcutFallback,
   revealInFolder,
   sanitizeNtfsFilename,
   saveAllAttachments,
@@ -163,39 +174,55 @@ function loadWindowState(statePath: string): PersistedWindowState {
   try {
     const raw = fs.readFileSync(statePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedWindowState>;
-    const width =
+    const rawWidth =
       typeof parsed.width === 'number' && parsed.width >= MIN_WINDOW_WIDTH
         ? Math.round(parsed.width)
         : fallback.width;
-    const height =
+    const rawHeight =
       typeof parsed.height === 'number' && parsed.height >= MIN_WINDOW_HEIGHT
         ? Math.round(parsed.height)
         : fallback.height;
     const isMaximized = Boolean(parsed.isMaximized);
 
-    if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-      const displays = screen.getAllDisplays();
-      const visibleOnSomeDisplay = displays.some((d) => {
-        const wa = d.workArea;
-        return (
-          parsed.x! + 100 >= wa.x &&
-          parsed.x! <= wa.x + wa.width - 100 &&
-          parsed.y! >= wa.y &&
-          parsed.y! <= wa.y + wa.height - 80
-        );
-      });
-      if (visibleOnSomeDisplay) {
-        return {
-          x: Math.round(parsed.x),
-          y: Math.round(parsed.y),
-          width,
-          height,
-          isMaximized,
-        };
-      }
-    }
+    const displays = screen.getAllDisplays();
+    const primaryDisplay = screen.getPrimaryDisplay();
+    const hasCoords =
+      typeof parsed.x === 'number' &&
+      Number.isFinite(parsed.x) &&
+      typeof parsed.y === 'number' &&
+      Number.isFinite(parsed.y);
+    const matchedDisplay = hasCoords
+      ? screen.getDisplayMatching({
+          x: Math.round(parsed.x!),
+          y: Math.round(parsed.y!),
+          width: rawWidth,
+          height: rawHeight,
+        })
+      : primaryDisplay;
 
-    return { width, height, isMaximized };
+    const clamped = clampWindowBoundsToDisplays(
+      {
+        x: hasCoords ? parsed.x : undefined,
+        y: hasCoords ? parsed.y : undefined,
+        width: rawWidth,
+        height: rawHeight,
+      },
+      displays,
+      {
+        minWidth: MIN_WINDOW_WIDTH,
+        minHeight: MIN_WINDOW_HEIGHT,
+        primaryDisplay,
+        matchedDisplay,
+      }
+    );
+
+    return {
+      ...(clamped.x !== undefined ? { x: clamped.x } : {}),
+      ...(clamped.y !== undefined ? { y: clamped.y } : {}),
+      width: clamped.width,
+      height: clamped.height,
+      isMaximized,
+    };
   } catch {
     return fallback;
   }
@@ -203,6 +230,7 @@ function loadWindowState(statePath: string): PersistedWindowState {
 
 function saveWindowState(statePath: string, win: BrowserWindow): void {
   if (win.isDestroyed()) return;
+  const tempPath = `${statePath}.tmp.${process.pid}.${Date.now()}`;
   try {
     const isMaximized = win.isMaximized();
     const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
@@ -214,11 +242,14 @@ function saveWindowState(statePath: string, win: BrowserWindow): void {
       isMaximized,
     };
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    const tempPath = `${statePath}.tmp.${process.pid}`;
     fs.writeFileSync(tempPath, JSON.stringify(payload, null, 2), 'utf8');
     fs.renameSync(tempPath, statePath);
   } catch {
-    // Non-fatal persistence error
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      // Ignore temp cleanup failures
+    }
   }
 }
 
@@ -238,7 +269,7 @@ if (!gotSingleInstanceLock) {
 } else {
   // Windows AppUserModelID for native Toast Notifications & taskbar grouping
   if (process.platform === 'win32') {
-    app.setAppUserModelId('com.woozy.mail');
+    app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID);
   }
 
   const parsedArgs = parseAppArgs(process.argv, process.env);
@@ -250,12 +281,16 @@ if (!gotSingleInstanceLock) {
   const todoBarHtmlPath = path.join(distDir, 'todobar.html');
 
   let mainWindow: BrowserWindow | null = null;
+  let mainWindowReadyForCommands = false;
   let tray: Tray | null = null;
   let todoBarManager: TodoBarWindowManager | null = null;
   let bridgeHost: BridgeHost | null = null;
+  let windowsUpdater: WindowsUpdater | null = null;
   let isQuitting = false;
   let quitFlushStarted = false;
   let unreadBadgeCount = 0;
+  let saveStateDebounceTimer: NodeJS.Timeout | null = null;
+  const pendingAppCommands: WoozyAppCommand[] = [];
 
   const getWindowStatePath = () =>
     path.join(app.getPath('userData'), 'window-state.json');
@@ -264,8 +299,156 @@ if (!gotSingleInstanceLock) {
     path.join(app.getPath('userData'), 'todobar-prefs.json');
 
   function sendAppCommand(command: WoozyAppCommand): void {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      !mainWindow.webContents.isDestroyed() &&
+      mainWindowReadyForCommands
+    ) {
       mainWindow.webContents.send(IPC_CHANNELS.APP_COMMAND, command);
+    } else {
+      pendingAppCommands.push(command);
+    }
+  }
+
+  function flushPendingAppCommands(): void {
+    if (
+      !mainWindow ||
+      mainWindow.isDestroyed() ||
+      mainWindow.webContents.isDestroyed() ||
+      !mainWindowReadyForCommands
+    ) {
+      return;
+    }
+    while (pendingAppCommands.length > 0) {
+      const next = pendingAppCommands.shift();
+      if (next) {
+        mainWindow.webContents.send(IPC_CHANNELS.APP_COMMAND, next);
+      }
+    }
+  }
+
+  function handleIncomingMailtoUrl(rawUrl: string): boolean {
+    const mailto = parseMailtoUrl(rawUrl);
+    if (!mailto) return false;
+    focusMainWindow();
+    sendAppCommand({ type: 'compose-mailto', mailto });
+    return true;
+  }
+
+  function handleLaunchCommandArgs(argv: readonly string[]): void {
+    const mailtoUrl = extractMailtoFromArgv(argv);
+    if (mailtoUrl) {
+      handleIncomingMailtoUrl(mailtoUrl);
+      return;
+    }
+    const parsed = parseAppArgs([...argv], {});
+    if (parsed.initialAction === 'new-email') {
+      focusMainWindow();
+      sendAppCommand({ type: 'new-email' });
+    } else if (parsed.initialAction === 'new-event') {
+      focusMainWindow();
+      sendAppCommand({ type: 'new-event' });
+    } else if (parsed.initialAction === 'open-settings') {
+      focusMainWindow();
+      sendAppCommand({ type: 'open-settings' });
+    }
+  }
+
+  function broadcastUpdaterStatus(state: UpdateCheckResult): void {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.UPDATER_STATUS_CHANGED, state);
+    }
+    if (state.status === 'available' && state.release) {
+      sendAppCommand({ type: 'update-available', release: state.release });
+    }
+  }
+
+  function scheduleSaveWindowState(statePath: string, win: BrowserWindow): void {
+    if (saveStateDebounceTimer) {
+      clearTimeout(saveStateDebounceTimer);
+    }
+    saveStateDebounceTimer = setTimeout(() => {
+      saveStateDebounceTimer = null;
+      saveWindowState(statePath, win);
+    }, 250);
+  }
+
+  function flushSaveWindowState(statePath: string, win: BrowserWindow): void {
+    if (saveStateDebounceTimer) {
+      clearTimeout(saveStateDebounceTimer);
+      saveStateDebounceTimer = null;
+    }
+    saveWindowState(statePath, win);
+  }
+
+  function reClampMainWindowBounds(): void {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMaximized() || mainWindow.isMinimized() || mainWindow.isFullScreen()) {
+      return;
+    }
+    try {
+      const current = mainWindow.getBounds();
+      const displays = screen.getAllDisplays();
+      const primaryDisplay = screen.getPrimaryDisplay();
+      const matchedDisplay = screen.getDisplayMatching(current);
+      const clamped = clampWindowBoundsToDisplays(current, displays, {
+        minWidth: MIN_WINDOW_WIDTH,
+        minHeight: MIN_WINDOW_HEIGHT,
+        primaryDisplay,
+        matchedDisplay,
+      });
+      if (
+        clamped.x !== undefined &&
+        clamped.y !== undefined &&
+        (clamped.x !== current.x ||
+          clamped.y !== current.y ||
+          clamped.width !== current.width ||
+          clamped.height !== current.height)
+      ) {
+        mainWindow.setBounds({
+          x: clamped.x,
+          y: clamped.y,
+          width: clamped.width,
+          height: clamped.height,
+        });
+      }
+    } catch {
+      // Non-fatal display metrics clamp failure
+    }
+  }
+
+  function configureWindowsJumpList(): void {
+    if (process.platform !== 'win32' || typeof app.setUserTasks !== 'function') return;
+    try {
+      app.setUserTasks([
+        {
+          program: process.execPath,
+          arguments: '--new-email',
+          iconPath: process.execPath,
+          iconIndex: 0,
+          title: 'New Email',
+          description: 'Compose a new email in Woozy Mail',
+        },
+        {
+          program: process.execPath,
+          arguments: '--new-event',
+          iconPath: process.execPath,
+          iconIndex: 0,
+          title: 'New Event',
+          description: 'Create a calendar event in Woozy Mail',
+        },
+        {
+          program: process.execPath,
+          arguments: '--open-settings',
+          iconPath: process.execPath,
+          iconIndex: 0,
+          title: 'Settings',
+          description: 'Open Woozy Mail settings',
+        },
+      ]);
+    } catch {
+      // Non-fatal on unpackaged dev runs or restricted policies
     }
   }
 
@@ -312,11 +495,20 @@ if (!gotSingleInstanceLock) {
     if (!tray || tray.isDestroyed()) return;
     const todoVisible = todoBarManager?.getState().visible ?? false;
     const shortcutLabel = todoBarManager?.getState().shortcut ?? 'Alt+Space';
+    const mainVisible = Boolean(
+      mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+    );
 
     const menu = Menu.buildFromTemplate([
       {
-        label: 'Open Woozy Mail',
-        click: () => focusMainWindow(),
+        label: mainVisible ? 'Hide to Tray' : 'Open Woozy Mail',
+        click: () => {
+          if (mainVisible && mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.hide();
+          } else {
+            focusMainWindow();
+          }
+        },
       },
       {
         label: 'New Email',
@@ -348,6 +540,14 @@ if (!gotSingleInstanceLock) {
         },
       },
       { type: 'separator' },
+      {
+        label: 'Check for Updates…',
+        click: () => {
+          focusMainWindow();
+          sendAppCommand({ type: 'check-for-updates' });
+          void windowsUpdater?.check({ userInitiated: true });
+        },
+      },
       {
         label: 'Settings…',
         click: () => {
@@ -406,7 +606,11 @@ if (!gotSingleInstanceLock) {
       minWidth: MIN_WINDOW_WIDTH,
       minHeight: MIN_WINDOW_HEIGHT,
       frame: false,
-      titleBarStyle: 'hidden',
+      thickFrame: true,
+      resizable: true,
+      maximizable: true,
+      minimizable: true,
+      ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' as const } : {}),
       show: false,
       title: 'Woozy Mail',
       icon: appIcon,
@@ -421,9 +625,11 @@ if (!gotSingleInstanceLock) {
       },
     });
 
-    // Security hardening: block popups & arbitrary external navigations
+    // Security hardening: block popups & arbitrary external navigations, routing mailto: in-app
     win.webContents.setWindowOpenHandler(({ url }) => {
-      void openExternalSafe(url);
+      if (!handleIncomingMailtoUrl(url)) {
+        void openExternalSafe(url);
+      }
       return { action: 'deny' };
     });
     win.webContents.on('will-navigate', (event, url) => {
@@ -431,7 +637,9 @@ if (!gotSingleInstanceLock) {
         return;
       }
       event.preventDefault();
-      void openExternalSafe(url);
+      if (!handleIncomingMailtoUrl(url)) {
+        void openExternalSafe(url);
+      }
     });
     win.webContents.on('will-frame-navigate', (details) => {
       if (details.url === 'about:srcdoc' || details.url === 'about:blank') {
@@ -444,53 +652,87 @@ if (!gotSingleInstanceLock) {
         return;
       }
       details.preventDefault();
-      void openExternalSafe(details.url);
+      if (!handleIncomingMailtoUrl(details.url)) {
+        void openExternalSafe(details.url);
+      }
     });
     win.webContents.on('will-attach-webview', (event) => {
       event.preventDefault();
     });
 
-    const emitMaximizedState = () => {
-      if (!win.isDestroyed()) {
-        win.webContents.send(
-          IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED,
-          win.isMaximized()
-        );
-      }
+    let lastEmittedMaximized: boolean | null = null;
+    const emitMaximizedState = (force = false) => {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+      const maximized = win.isMaximized() || win.isFullScreen();
+      if (!force && maximized === lastEmittedMaximized) return;
+      lastEmittedMaximized = maximized;
+      win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, maximized);
     };
 
     win.on('maximize', () => {
-      saveWindowState(statePath, win);
+      flushSaveWindowState(statePath, win);
       emitMaximizedState();
     });
     win.on('unmaximize', () => {
-      saveWindowState(statePath, win);
+      flushSaveWindowState(statePath, win);
       emitMaximizedState();
     });
+    win.on('enter-full-screen', () => {
+      emitMaximizedState();
+    });
+    win.on('leave-full-screen', () => {
+      emitMaximizedState();
+    });
+    win.on('restore', () => {
+      emitMaximizedState();
+      rebuildTrayMenu();
+    });
+    win.on('show', () => {
+      rebuildTrayMenu();
+    });
+    win.on('hide', () => {
+      rebuildTrayMenu();
+    });
+    win.on('minimize', () => {
+      rebuildTrayMenu();
+    });
     win.on('resize', () => {
+      // Aero Snap on Windows can transition maximize/restore across resize boundaries
+      emitMaximizedState();
       if (!win.isMaximized()) {
-        saveWindowState(statePath, win);
+        scheduleSaveWindowState(statePath, win);
       }
+    });
+    win.on('resized', () => {
+      emitMaximizedState();
     });
     win.on('move', () => {
       if (!win.isMaximized()) {
-        saveWindowState(statePath, win);
+        scheduleSaveWindowState(statePath, win);
       }
     });
 
     // Hide to system tray on window close so scheduled sends & Undo-send holds survive
     win.on('close', (event) => {
-      saveWindowState(statePath, win);
+      flushSaveWindowState(statePath, win);
       if (!isQuitting && tray && !tray.isDestroyed()) {
         event.preventDefault();
         win.hide();
+        rebuildTrayMenu();
       }
     });
 
     win.on('closed', () => {
       if (mainWindow === win) {
         mainWindow = null;
+        mainWindowReadyForCommands = false;
       }
+    });
+
+    win.webContents.on('did-finish-load', () => {
+      mainWindowReadyForCommands = true;
+      emitMaximizedState(true);
+      flushPendingAppCommands();
     });
 
     win.once('ready-to-show', () => {
@@ -498,11 +740,17 @@ if (!gotSingleInstanceLock) {
       if (persisted.isMaximized) {
         win.maximize();
       }
-      win.show();
-      emitMaximizedState();
+      const startHiddenInTray =
+        Boolean(parsedArgs.launchedAtLogin) && Boolean(tray && !tray.isDestroyed());
+      if (!startHiddenInTray) {
+        win.show();
+      }
+      emitMaximizedState(true);
+      rebuildTrayMenu();
     });
 
     mainWindow = win;
+    mainWindowReadyForCommands = false;
 
     if (devServerUrl) {
       const base = devServerUrl.replace(/\/$/, '');
@@ -703,8 +951,55 @@ if (!gotSingleInstanceLock) {
       rebuildTrayMenu();
     });
 
+    const printWindowContents = (
+      win: BrowserWindow | null,
+      options?: WindowPrintOptions
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!win || win.isDestroyed()) {
+        return Promise.resolve({ ok: false, error: 'Window unavailable.' });
+      }
+      return new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        win.webContents.print(
+          {
+            silent: Boolean(options?.silent),
+            printBackground: options?.printBackground ?? true,
+          },
+          (success, failureReason) => {
+            if (success) {
+              resolve({ ok: true });
+            } else {
+              resolve({ ok: false, error: failureReason || 'Print cancelled.' });
+            }
+          }
+        );
+      });
+    };
+
     ipcMain.handle(IPC_CHANNELS.WINDOW_FOCUS_MAIN, () => {
       focusMainWindow();
+    });
+
+    ipcMain.handle(
+      IPC_CHANNELS.WINDOW_PRINT,
+      (event, options?: WindowPrintOptions) =>
+        printWindowContents(getSenderWindow(event), options)
+    );
+
+    ipcMain.handle(IPC_CHANNELS.WINDOW_HIDE_TO_TRAY, (event) => {
+      const win = getSenderWindow(event);
+      if (win && !win.isDestroyed()) {
+        if (tray && !tray.isDestroyed()) {
+          win.hide();
+          rebuildTrayMenu();
+        } else {
+          win.minimize();
+        }
+      }
+    });
+
+    ipcMain.handle(IPC_CHANNELS.WINDOW_QUIT, () => {
+      isQuitting = true;
+      app.quit();
     });
 
     // --- Floating To-Do Bar controls ---
@@ -835,21 +1130,9 @@ if (!gotSingleInstanceLock) {
       (_event, filePath: string) => openAttachmentSafe(filePath)
     );
 
-    ipcMain.handle(IPC_CHANNELS.PLATFORM_PRINT_PAGE, async (event) => {
-      const win = getSenderWindow(event);
-      if (!win || win.isDestroyed()) {
-        return { ok: false, error: 'Window unavailable.' };
-      }
-      return new Promise<{ ok: boolean; error?: string }>((resolve) => {
-        win.webContents.print({ silent: false, printBackground: true }, (success, failureReason) => {
-          if (success) {
-            resolve({ ok: true });
-          } else {
-            resolve({ ok: false, error: failureReason || 'Print cancelled.' });
-          }
-        });
-      });
-    });
+    ipcMain.handle(IPC_CHANNELS.PLATFORM_PRINT_PAGE, (event) =>
+      printWindowContents(getSenderWindow(event))
+    );
 
     ipcMain.handle(
       IPC_CHANNELS.PLATFORM_SAVE_PDF,
@@ -894,18 +1177,32 @@ if (!gotSingleInstanceLock) {
       IPC_CHANNELS.PLATFORM_SET_LAUNCH_AT_LOGIN,
       (_event, enabled: boolean) => {
         const openAtLogin = Boolean(enabled);
+        const loginOpts = buildLoginItemOptions(openAtLogin, {
+          platform: process.platform,
+          isPackaged: app.isPackaged,
+          execPath: process.execPath,
+        });
         try {
-          app.setLoginItemSettings({ openAtLogin });
+          app.setLoginItemSettings(loginOpts);
         } catch {
           // Unsupported on some Linux environments
         }
-        return { enabled: app.getLoginItemSettings().openAtLogin };
+        try {
+          return { enabled: app.getLoginItemSettings(loginOpts).openAtLogin };
+        } catch {
+          return { enabled: openAtLogin };
+        }
       }
     );
 
     ipcMain.handle(IPC_CHANNELS.PLATFORM_GET_LAUNCH_AT_LOGIN, () => {
+      const loginOpts = buildLoginItemOptions(true, {
+        platform: process.platform,
+        isPackaged: app.isPackaged,
+        execPath: process.execPath,
+      });
       try {
-        return { enabled: app.getLoginItemSettings().openAtLogin };
+        return { enabled: app.getLoginItemSettings(loginOpts).openAtLogin };
       } catch {
         return { enabled: false };
       }
@@ -916,10 +1213,89 @@ if (!gotSingleInstanceLock) {
       (event, material: WindowMaterial) =>
         applyWindowMaterial(getSenderWindow(event), material)
     );
+
+    ipcMain.handle(IPC_CHANNELS.PLATFORM_IS_DEFAULT_MAILTO, () => {
+      try {
+        return { isDefault: app.isDefaultProtocolClient('mailto') };
+      } catch {
+        return { isDefault: false };
+      }
+    });
+
+    ipcMain.handle(IPC_CHANNELS.PLATFORM_REGISTER_MAILTO, () => {
+      try {
+        const registered = app.setAsDefaultProtocolClient('mailto');
+        return { registered };
+      } catch {
+        return { registered: false };
+      }
+    });
+
+    // --- Windows GitHub Releases updater (zero unverified auto-exec) ---
+    ipcMain.handle(
+      IPC_CHANNELS.UPDATER_CHECK,
+      async (_event, options?: UpdaterCheckOptions) => {
+        if (!windowsUpdater) {
+          return {
+            status: 'disabled',
+            currentVersion: app.getVersion(),
+            channel: 'stable',
+            available: false,
+            latestVersion: null,
+            release: null,
+            checkedAt: null,
+            autoCheckEnabled: false,
+          } satisfies UpdateCheckResult;
+        }
+        return windowsUpdater.check({ ...options, userInitiated: options?.userInitiated ?? true });
+      }
+    );
+
+    ipcMain.handle(
+      IPC_CHANNELS.UPDATER_OPEN_DOWNLOAD,
+      async (_event, url?: string) => {
+        if (!windowsUpdater) {
+          return { ok: false, error: 'Updater is not initialized.' };
+        }
+        return windowsUpdater.openDownload(url);
+      }
+    );
+
+    ipcMain.handle(IPC_CHANNELS.UPDATER_GET_STATE, () => {
+      if (!windowsUpdater) {
+        return {
+          status: 'disabled',
+          currentVersion: app.getVersion(),
+          channel: 'stable',
+          available: false,
+          latestVersion: null,
+          release: null,
+          checkedAt: null,
+          autoCheckEnabled: false,
+        } satisfies UpdateCheckResult;
+      }
+      return windowsUpdater.getState();
+    });
+
+    ipcMain.handle(
+      IPC_CHANNELS.UPDATER_SET_AUTO_CHECK,
+      (_event, enabled: boolean) => {
+        if (!windowsUpdater) {
+          return { enabled: false };
+        }
+        return windowsUpdater.setAutoCheck(Boolean(enabled));
+      }
+    );
   }
 
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
     focusMainWindow();
+    handleLaunchCommandArgs(commandLine);
+  });
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    handleIncomingMailtoUrl(url);
   });
 
   app.on('activate', () => {
@@ -933,6 +1309,16 @@ if (!gotSingleInstanceLock) {
     }
   });
 
+  app.on('will-quit', () => {
+    windowsUpdater?.dispose();
+    clearActiveNotifications();
+    bridgeHost?.killSync();
+  });
+
+  process.once('exit', () => {
+    bridgeHost?.killSync();
+  });
+
   app.on('before-quit', (event) => {
     isQuitting = true;
     if (quitFlushStarted) return;
@@ -941,8 +1327,14 @@ if (!gotSingleInstanceLock) {
 
     void (async () => {
       try {
+        windowsUpdater?.dispose();
+        clearActiveNotifications();
+      } catch {
+        // Ignore
+      }
+      try {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          saveWindowState(getWindowStatePath(), mainWindow);
+          flushSaveWindowState(getWindowStatePath(), mainWindow);
         }
       } catch {
         // Ignore persistence errors during quit
@@ -967,7 +1359,7 @@ if (!gotSingleInstanceLock) {
           await bridgeHost.shutdown(6_000);
         }
       } catch {
-        // Ignore
+        bridgeHost?.killSync();
       }
       app.exit(0);
     })();
@@ -975,6 +1367,7 @@ if (!gotSingleInstanceLock) {
 
   void app.whenReady().then(async () => {
     configureSessionSecurity();
+    configureWindowsJumpList();
 
     bridgeHost = new BridgeHost({
       demo: parsedArgs.demo,
@@ -990,6 +1383,14 @@ if (!gotSingleInstanceLock) {
 
     bridgeHost.onEvent((event) => {
       broadcastBridgeEvent(event);
+    });
+
+    windowsUpdater = new WindowsUpdater({
+      currentVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      demo: parsedArgs.demo,
+      noUpdates: parsedArgs.noUpdates,
+      onStatusChange: (state) => broadcastUpdaterStatus(state),
     });
 
     todoBarManager = new TodoBarWindowManager({
@@ -1008,7 +1409,27 @@ if (!gotSingleInstanceLock) {
     // Start bridge in parallel with window creation so UI renders immediately
     void bridgeHost.start();
     await createMainWindow();
-    void todoBarManager.initialize().then(() => rebuildTrayMenu());
+
+    // Handle any cold-launch mailto: URI or Windows Jump List command
+    handleLaunchCommandArgs(process.argv);
+
+    // Initialize To-Do Bar and automatically resolve Alt+Space conflicts on Windows
+    void todoBarManager.initialize().then(async () => {
+      if (todoBarManager) {
+        await resolveTodoBarShortcutFallback(
+          todoBarManager.getState(),
+          (accelerator) => todoBarManager!.registerGlobalShortcut(accelerator),
+          process.platform
+        );
+      }
+      rebuildTrayMenu();
+    });
+
+    // Keep main window clamped within visible displays after monitor unplug or DPI changes
+    screen.on('display-removed', reClampMainWindowBounds);
+    screen.on('display-metrics-changed', reClampMainWindowBounds);
+
+    windowsUpdater.startBackgroundChecks();
 
     powerMonitor.on('suspend', () => {
       sendAppCommand({ type: 'power-suspend' });

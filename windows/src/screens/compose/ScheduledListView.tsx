@@ -273,7 +273,11 @@ export function ScheduledListView({
     [cancelScheduledSend, onOpenThread, openThreadInMail, startReply, updateReplyDraft, openCompose]
   );
 
-  /** Explicit user click to send a scheduled email immediately (never called automatically!). */
+  /** Explicit user click to send a scheduled email immediately (never called automatically!).
+   * On the live Electron Swift bridge, routes through `updateScheduledSend` so Swift's `ScheduledSender`
+   * persists `state = "sending"` durably on disk BEFORE provider dispatch (CONTRACT.md crash-safety).
+   * In browser/test demo mode (where DemoBridgeAdapter has no background scheduler timer), delivers cleanly once.
+   */
   const handleSendNow = useCallback(
     async (item: ScheduledSend) => {
       if (item.state === 'sending' || sendingIds.has(item.id)) return;
@@ -294,6 +298,30 @@ export function ScheduledListView({
       });
 
       try {
+        if (bridge.mode === 'electron') {
+          // Crash-safe bridge scheduler dispatch: Swift persists `state = .sending` before calling provider!
+          const soonIso = new Date(Date.now() + 1_200).toISOString();
+          await updateScheduledSend({
+            id: item.id,
+            sendAt: soonIso,
+            retryFailed: true,
+          });
+          setLocalEdits((prev) => ({
+            ...prev,
+            [item.id]: {
+              ...(prev[item.id] ?? {}),
+              sendAt: soonIso,
+              state: 'sending',
+            },
+          }));
+          if (editing?.id === item.id) setEditing(null);
+          pushToast({
+            text: `Sending to ${item.name || item.to[0] || 'recipient'}…`,
+            tone: 'note',
+          });
+          return;
+        }
+
         if (item.threadKey) {
           await bridge.mail.sendReply({
             threadKey: item.threadKey,
@@ -349,7 +377,7 @@ export function ScheduledListView({
         });
       }
     },
-    [bridge, cancelScheduledSend, editing?.id, pushToast, sendingIds]
+    [bridge, cancelScheduledSend, editing?.id, pushToast, sendingIds, updateScheduledSend]
   );
 
   /** Explicit Cancel with Undo toast that re-schedules cleanly if Undo is clicked. */

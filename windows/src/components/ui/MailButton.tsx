@@ -26,6 +26,7 @@ export interface MailButtonProps {
   readonly onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   readonly className?: string;
   readonly style?: CSSProperties;
+  readonly 'data-testid'?: string;
 }
 
 export function MailButton({
@@ -40,6 +41,7 @@ export function MailButton({
   onClick,
   className,
   style,
+  'data-testid': testId,
 }: MailButtonProps): React.ReactElement {
   const ink = useInk();
   const [hovering, setHovering] = useState(false);
@@ -66,6 +68,7 @@ export function MailButton({
     return (
       <button
         type={type}
+        data-testid={testId}
         disabled={disabled}
         aria-busy={busy || undefined}
         aria-label={spokenLabel}
@@ -152,6 +155,7 @@ export function MailButton({
   return (
     <button
       type={type}
+      data-testid={testId}
       disabled={disabled}
       aria-busy={busy || undefined}
       aria-label={spokenLabel}

@@ -1,7 +1,7 @@
-// Mail Inbox left column: responsive date header, inline BoxField search + progressive all-mail search, TabRow filters + Account MenuWord, sectioned rows with hover actions, and full keyboard navigation.
+// Mail Inbox left column: responsive date header, operator-aware BoxField search + progressive streaming search, TabRow filters + Smart Auto-Sort label pills, AI Health banner, Promo Auto-Fold guardrail, Waiting Reply badges, Not Sorted Yet & Last Checked footer, full Snooze/FollowUp context menus, and keyboard nav.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCheck, Inbox as InboxIcon } from 'lucide-react';
+import { AlertCircle, CheckCheck, Inbox as InboxIcon } from 'lucide-react';
 import {
   Banner,
   BoxField,
@@ -29,25 +29,45 @@ import {
 } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
 import { FloodPane, InkScope, useInk } from '../../theme/ThemeProvider';
-import { EDGE, HEIGHT, ICON_SIZE, SPACE } from '../../theme/types';
+import { EDGE, ICON_SIZE, SPACE } from '../../theme/types';
 import type { InboxRow, MailFilter, ScheduledSend } from '../../types/models';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
+import { AIHealthAlertBanner } from '../compose/AIHealthAlertBanner';
+import { buildForwardPrefill } from '../compose/composeHelpers';
 import { ScheduledListView } from '../compose/ScheduledListView';
+import {
+  getV14Prefs,
+  type AIHealthAlert,
+  type BriefLabel,
+} from '../compose/v14WritingBridge';
 import { computeRowSurface } from '../shell/shellChrome';
 import {
+  computeFollowUpPresets,
   computeSnoozePresets,
   formatCheckedTooltip,
   formatDeadlineInfo,
   formatInboxDateHeader,
+  formatLastCheckedFooter,
   formatRowTime,
   formatSnoozeUntil,
   formatTimeOfDay,
+  getFreshBrief,
+  getRowImportance,
+  getSmartLabelMeta,
   groupInboxRows,
   is24HourClock,
+  isPromoAutoFoldedRow,
   openExternalUrlSafely,
   rowPrimaryAddress,
   rowSenderDisplay,
+  SMART_LABEL_CATALOG,
 } from './mailHelpers';
+import {
+  buildScopedRemoteSearchQuery,
+  isMailQueryEmpty,
+  matchesMailQuery,
+  parseMailQuery,
+} from './mailQuery';
 
 export interface InboxPaneProps {
   /** Whether the Today strip is currently shown beside Mail (hides redundant next-event strip). */
@@ -56,10 +76,18 @@ export interface InboxPaneProps {
   readonly width?: number;
   /** Optional callback to open snooze popover for a thread key. */
   readonly onRequestSnooze?: (threadKey: string) => void;
+  /** Optional callback to open follow-up reminder popover for a thread key. */
+  readonly onRequestFollowUp?: (threadKey: string) => void;
   /** Attach J/K/Enter/E/R/S/U/H keyboard listener directly when rendered standalone (MailScreen passes false to avoid double-handling). */
   readonly enableKeyboardNav?: boolean;
   /** Ref callback exposing the inline search input focus trigger. */
   readonly searchFocusTrigger?: number;
+  /** Optional v0.14 AI health alert override (Phase 4 forward compat). */
+  readonly aiHealthAlert?: AIHealthAlert | null;
+  /** Optional Smart Auto-Sort override (defaults to `preferences.smartAutoSort ?? true`). */
+  readonly smartAutoSort?: boolean;
+  /** Optional Promo Auto-Fold override (defaults to `preferences.promoAutoFold ?? true`). */
+  readonly promoAutoFold?: boolean;
   readonly className?: string;
   readonly style?: React.CSSProperties;
 }
@@ -76,6 +104,16 @@ const FILTER_TABS: readonly TabItem[] = [
   { id: 'archived', title: 'Archived', help: 'Show archived mail' },
 ];
 
+type InboxRowSection =
+  | 'noReply'
+  | 'needsYou'
+  | 'waiting'
+  | 'reading'
+  | 'notSortedYet'
+  | 'bulk'
+  | 'handled'
+  | 'flat';
+
 /** Computes the exact visible row ordering in the inbox for deterministic J/K keyboard stepping. */
 export function getOrderedInboxRows(params: {
   filter: MailFilter;
@@ -84,8 +122,19 @@ export function getOrderedInboxRows(params: {
   searchQuery: string;
   bulkFolded: boolean;
   followUps: Record<string, { threadKey: string; due: string; since: string }>;
+  smartAutoSort?: boolean;
+  promoAutoFold?: boolean;
 }): InboxRow[] {
-  const { filter, filteredRows, remoteRows, searchQuery, bulkFolded, followUps } = params;
+  const {
+    filter,
+    filteredRows,
+    remoteRows,
+    searchQuery,
+    bulkFolded,
+    followUps,
+    smartAutoSort = true,
+    promoAutoFold = true,
+  } = params;
   if (filter === 'scheduled') return [];
 
   const out: InboxRow[] = [];
@@ -105,10 +154,12 @@ export function getOrderedInboxRows(params: {
   }
 
   if (filter === 'all') {
-    const groups = groupInboxRows(filteredRows, followUps);
+    const groups = groupInboxRows(filteredRows, followUps, { smartAutoSort, promoAutoFold });
+    pushUnique(groups.noReply);
     pushUnique(groups.needsYou);
     pushUnique(groups.waiting);
     pushUnique(groups.reading);
+    pushUnique(groups.notSortedYet);
     if (!bulkFolded) {
       pushUnique(groups.everythingElse);
     }
@@ -130,20 +181,28 @@ export function InboxPane({
   todayStripShown = false,
   width = 380,
   onRequestSnooze,
+  onRequestFollowUp,
   enableKeyboardNav = true,
   searchFocusTrigger = 0,
+  aiHealthAlert,
+  smartAutoSort: smartAutoSortProp,
+  promoAutoFold: promoAutoFoldProp,
   className,
   style,
 }: InboxPaneProps): React.ReactElement {
   const ink = useInk();
   const app = useApp();
   const {
+    bridge,
     accounts,
     accountErrors,
     engineStatus,
     status,
     lastMailSync,
     olderNotFetched,
+    mailRows,
+    snoozedRows,
+    archivedRows,
     filteredMailRows,
     followUps,
     openThreadKey,
@@ -177,6 +236,7 @@ export function InboxPane({
     toggleHandled,
     snoozeThread,
     unsnoozeThread,
+    setFollowUp,
     clearFollowUp,
     setSenderRule,
     setActiveReadingPane,
@@ -191,33 +251,106 @@ export function InboxPane({
     isBootstrapping,
   } = app;
 
+  const v14Prefs = getV14Prefs(preferences);
+  const smartAutoSort = smartAutoSortProp ?? v14Prefs.smartAutoSort ?? true;
+  const promoAutoFold = promoAutoFoldProp ?? v14Prefs.promoAutoFold ?? true;
   const is24 = is24HourClock(preferences);
+
   const [now, setNow] = useState<Date>(() => new Date());
   const [searchFocused, setSearchFocused] = useState(false);
+  const [activeLabelFilter, setActiveLabelFilter] = useState<BriefLabel | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [contextSubmenu, setContextSubmenu] = useState<'none' | 'snooze' | 'followup'>('none');
+  const [streamingRows, setStreamingRows] = useState<InboxRow[] | null>(null);
+  const [searchPartialErrors, setSearchPartialErrors] = useState<Record<string, string>>({});
+  const [isStreamingSearch, setIsStreamingSearch] = useState(false);
+
   const searchBoxWrapRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const activeSearchIdRef = useRef<string | null>(null);
 
-  // Minute tick so relative timestamps & "Checked just now" stay accurate
+  // Minute tick so relative timestamps & "Last checked" stay accurate
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 60_000);
     return () => clearInterval(id);
   }, []);
 
-  // Progressive remote search debounce (500ms when >= 3 chars)
+  // Reset label filter when switching main tabs
+  useEffect(() => {
+    setActiveLabelFilter(null);
+  }, [mailFilter]);
+
+  // Subscribe to v0.14 progressive `mail.searchBatch` push notifications
+  useEffect(() => {
+    const unsub = bridge.on('mail.searchBatch', (ev) => {
+      if (!activeSearchIdRef.current || ev.searchId !== activeSearchIdRef.current) return;
+      if (Array.isArray(ev.rows) && ev.rows.length > 0) {
+        setStreamingRows((prev) => {
+          const map = new Map<string, InboxRow>();
+          for (const r of prev ?? []) map.set(r.id, r);
+          for (const r of ev.rows) map.set(r.id, r);
+          return Array.from(map.values());
+        });
+      }
+      if (ev.done) {
+        setIsStreamingSearch(false);
+      }
+    });
+    return unsub;
+  }, [bridge]);
+
+  // Progressive remote search with cancellation + active tab scope (skipping Scheduled tab!)
+  const runScopedRemoteSearch = useCallback(
+    async (raw?: string) => {
+      const target = (raw ?? searchQuery).trim();
+      if (!target || mailFilter === 'scheduled') return;
+      const scoped = buildScopedRemoteSearchQuery(target, mailFilter);
+      const searchId = `search-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      activeSearchIdRef.current = searchId;
+      setStreamingRows([]);
+      setSearchPartialErrors({});
+      setIsStreamingSearch(true);
+      try {
+        const res = await bridge.mail.search(scoped, {
+          limit: 40,
+          progressive: true,
+          searchId,
+        });
+        if (activeSearchIdRef.current !== searchId) return;
+        setStreamingRows(res.rows);
+        setSearchPartialErrors(res.partialErrors ?? {});
+      } catch {
+        // Fallback to AppContext searchAllMail
+        if (activeSearchIdRef.current === searchId) {
+          await searchAllMail(scoped);
+        }
+      } finally {
+        if (activeSearchIdRef.current === searchId) {
+          setIsStreamingSearch(false);
+        }
+      }
+    },
+    [searchQuery, mailFilter, bridge.mail, searchAllMail]
+  );
+
+  // Debounced remote search (500ms when >= 3 chars and NOT on Scheduled tab)
   useEffect(() => {
     const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      clearRemoteSearch();
+    if (!trimmed || mailFilter === 'scheduled') {
+      activeSearchIdRef.current = null;
+      setStreamingRows(null);
+      setSearchPartialErrors({});
+      setIsStreamingSearch(false);
+      if (!trimmed) clearRemoteSearch();
       return;
     }
     if (trimmed.length < 3) return;
     const timer = setTimeout(() => {
-      void searchAllMail(trimmed);
+      void runScopedRemoteSearch(trimmed);
     }, 500);
     return () => clearTimeout(timer);
-  }, [searchQuery, searchAllMail, clearRemoteSearch]);
+  }, [searchQuery, mailFilter, runScopedRemoteSearch, clearRemoteSearch]);
 
   const focusSearchInput = useCallback(() => {
     setSearchOpen(true);
@@ -233,9 +366,10 @@ export function InboxPane({
     }
   }, [searchFocusTrigger, focusSearchInput]);
 
-  // Close context menu on outside click or Esc (capture phase so Esc never leaks to MailScreen / ReadingPane)
+  // Close context menu on outside click or Esc
   useEffect(() => {
     if (!contextMenu) return;
+    setContextSubmenu('none');
     const onDown = (e: MouseEvent): void => {
       if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
         setContextMenu(null);
@@ -265,17 +399,121 @@ export function InboxPane({
     }
   }, [selectedMailKey]);
 
+  // Operator-aware local filtering (fixes `from:`, `has:attachment`, `after:`, `is:unread`, `"phrase"`, `-negation`)
+  const parsedQuery = useMemo(() => parseMailQuery(searchQuery), [searchQuery]);
+
+  const tabBaseRows = useMemo(() => {
+    let source: readonly InboxRow[];
+    switch (mailFilter) {
+      case 'snoozed':
+        source = snoozedRows;
+        break;
+      case 'archived':
+        source = archivedRows;
+        break;
+      case 'needsYou':
+        source = mailRows.filter(
+          (r) =>
+            !(r.thread.isBulk && !r.thread.isStarred) &&
+            !isPromoAutoFoldedRow(r, promoAutoFold) &&
+            !r.thread.isReplied &&
+            !r.isHandled &&
+            getFreshBrief(r)?.kind === 'needsYou'
+        );
+        break;
+      case 'unread':
+        source = mailRows.filter((r) => r.thread.isUnread);
+        break;
+      case 'important':
+        source = mailRows.filter(
+          (r) => r.thread.isImportant || getRowImportance(r) === 'high'
+        );
+        break;
+      case 'starred':
+        source = mailRows.filter((r) => r.thread.isStarred);
+        break;
+      case 'sent':
+        source = mailRows.filter(
+          (r) => r.thread.isReplied || r.thread.messages.some((m) => m.isFromMe)
+        );
+        break;
+      case 'all':
+      default:
+        source = mailRows;
+        break;
+    }
+    if (accountFilter) {
+      return source.filter((r) => r.account.id === accountFilter);
+    }
+    return [...source];
+  }, [mailFilter, snoozedRows, archivedRows, mailRows, accountFilter, promoAutoFold]);
+
+  const operatorAwareRows = useMemo(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      return mailFilter === 'needsYou' ? tabBaseRows : filteredMailRows;
+    }
+    if (parsedQuery.hasOperators && !isMailQueryEmpty(parsedQuery)) {
+      const inInbox = mailFilter !== 'archived' && mailFilter !== 'sent';
+      return tabBaseRows.filter((r) => matchesMailQuery(r, parsedQuery, { inInbox, now }));
+    }
+    return filteredMailRows;
+  }, [searchQuery, mailFilter, tabBaseRows, filteredMailRows, parsedQuery, now]);
+
+  // Discover available Smart Auto-Sort labels in current rows for quick filter pills
+  const availableSmartLabels = useMemo(() => {
+    if (!smartAutoSort || mailFilter === 'scheduled') return [];
+    const counts = new Map<BriefLabel, number>();
+    for (const r of operatorAwareRows) {
+      const meta = getSmartLabelMeta(r);
+      if (meta) {
+        counts.set(meta.id, (counts.get(meta.id) ?? 0) + 1);
+      }
+    }
+    return (Object.keys(SMART_LABEL_CATALOG) as BriefLabel[])
+      .filter((id) => (counts.get(id) ?? 0) > 0)
+      .map((id) => ({
+        ...SMART_LABEL_CATALOG[id],
+        count: counts.get(id) ?? 0,
+      }));
+  }, [smartAutoSort, mailFilter, operatorAwareRows]);
+
+  const displayRows = useMemo(() => {
+    if (!activeLabelFilter) return operatorAwareRows;
+    return operatorAwareRows.filter((r) => getSmartLabelMeta(r)?.id === activeLabelFilter);
+  }, [operatorAwareRows, activeLabelFilter]);
+
+  const effectiveRemoteRows = streamingRows ?? remoteSearchRows;
+  const effectiveSearchingRemote = isStreamingSearch || isSearchingRemote;
+
+  const isArchivedRow = useCallback(
+    (row: InboxRow): boolean =>
+      !mailRows.some((r) => r.id === row.id) && archivedRows.some((r) => r.id === row.id),
+    [mailRows, archivedRows]
+  );
+
   const orderedRows = useMemo(
     () =>
       getOrderedInboxRows({
         filter: mailFilter,
-        filteredRows: filteredMailRows,
-        remoteRows: remoteSearchRows,
+        filteredRows: displayRows,
+        remoteRows: effectiveRemoteRows,
         searchQuery,
         bulkFolded,
         followUps,
+        smartAutoSort,
+        promoAutoFold,
       }),
-    [mailFilter, filteredMailRows, remoteSearchRows, searchQuery, bulkFolded, followUps]
+    [
+      mailFilter,
+      displayRows,
+      effectiveRemoteRows,
+      searchQuery,
+      bulkFolded,
+      followUps,
+      smartAutoSort,
+      promoAutoFold,
+    ]
   );
 
   // Standalone keyboard navigation (`J`/`K`/`Enter`/`E`/`R`/`S`/`U`/`H`/`/`/`Esc`)
@@ -345,10 +583,11 @@ export function InboxPane({
 
       const targetKey = selectedMailKey ?? openThreadKey;
       if (!targetKey) return;
+      const targetRow = orderedRows.find((r) => r.id === targetKey);
 
       if (lower === 'e') {
         event.preventDefault();
-        if (mailFilter === 'archived') void unarchiveThread(targetKey);
+        if (targetRow && isArchivedRow(targetRow)) void unarchiveThread(targetKey);
         else void archiveThread(targetKey);
       } else if (lower === 'r') {
         event.preventDefault();
@@ -358,7 +597,8 @@ export function InboxPane({
         void toggleStarred(targetKey);
       } else if (lower === 'u') {
         event.preventDefault();
-        void markThreadUnread(targetKey);
+        if (targetRow?.thread.isUnread) void markThreadRead(targetKey);
+        else void markThreadUnread(targetKey);
       } else if (lower === 'h') {
         event.preventDefault();
         void toggleHandled(targetKey);
@@ -379,11 +619,12 @@ export function InboxPane({
     openThreadKey,
     setSelectedMailKey,
     selectThread,
-    mailFilter,
+    isArchivedRow,
     archiveThread,
     unarchiveThread,
     startReply,
     toggleStarred,
+    markThreadRead,
     markThreadUnread,
     toggleHandled,
   ]);
@@ -439,15 +680,20 @@ export function InboxPane({
   }, [scheduledSends]);
 
   const groups = useMemo(
-    () => groupInboxRows(filteredMailRows, followUps),
-    [filteredMailRows, followUps]
+    () => groupInboxRows(displayRows, followUps, { smartAutoSort, promoAutoFold }),
+    [displayRows, followUps, smartAutoSort, promoAutoFold]
+  );
+
+  const promoFoldedCount = useMemo(
+    () => groups.everythingElse.filter((r) => isPromoAutoFoldedRow(r, promoAutoFold)).length,
+    [groups.everythingElse, promoAutoFold]
   );
 
   const remoteExtraRows = useMemo(() => {
-    if (!searchQuery.trim() || !remoteSearchRows) return [];
-    const localIds = new Set(filteredMailRows.map((r) => r.id));
-    return remoteSearchRows.filter((r) => !localIds.has(r.id));
-  }, [searchQuery, remoteSearchRows, filteredMailRows]);
+    if (!searchQuery.trim() || !effectiveRemoteRows) return [];
+    const localIds = new Set(displayRows.map((r) => r.id));
+    return effectiveRemoteRows.filter((r) => !localIds.has(r.id));
+  }, [searchQuery, effectiveRemoteRows, displayRows]);
 
   const searchPlaceholder =
     mailFilter === 'all' || mailFilter === 'unread'
@@ -459,18 +705,45 @@ export function InboxPane({
   const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
 
   const accountErrorEntries = Object.entries(accountErrors);
-  const engineWarnText =
-    engineStatus.state === 'signedOut'
-      ? 'Claude is signed out. Plain mail works as usual.'
-      : engineStatus.state === 'missing'
-        ? 'Claude CLI not found. Plain mail works as usual.'
-        : engineStatus.state === 'failing'
-          ? engineStatus.message || 'AI briefs are unavailable right now.'
-          : null;
+  const partialSearchErrorEntries = Object.entries(searchPartialErrors);
+  const engineWarnInfo = useMemo(() => {
+    if (engineStatus.state === 'signedOut') {
+      return {
+        text: 'AI writer is signed out. Plain mail works as usual.',
+        actionTitle: engineStatus.fix ? 'Copy sign-in' : 'Fix AI',
+        onAction: () => {
+          if (engineStatus.fix && navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(engineStatus.fix);
+            pushToast({ text: `Copied "${engineStatus.fix}"`, tone: 'done' });
+          } else {
+            openSettings('writing');
+          }
+        },
+      };
+    }
+    if (engineStatus.state === 'missing') {
+      return {
+        text: 'No AI provider connected yet. Plain mail works as usual.',
+        actionTitle: 'Fix AI',
+        onAction: () => openSettings('writing'),
+      };
+    }
+    if (engineStatus.state === 'failing') {
+      return {
+        text: engineStatus.message || 'AI briefs are unavailable right now.',
+        actionTitle: 'Fix AI',
+        onAction: () => openSettings('writing'),
+      };
+    }
+    return null;
+  }, [engineStatus, openSettings, pushToast]);
 
   const emptyWords = useMemo(() => {
     if (isBootstrapping) return 'Getting your mail';
     if (searchQuery.trim()) return `Nothing here matches “${searchQuery.trim()}”.`;
+    if (activeLabelFilter) {
+      return `No ${SMART_LABEL_CATALOG[activeLabelFilter].displayName.toLowerCase()} emails here.`;
+    }
     switch (mailFilter) {
       case 'all':
         return accounts.length === 0 ? 'No mail account yet.' : 'All clear.';
@@ -491,7 +764,7 @@ export function InboxPane({
       case 'archived':
         return 'Nothing archived.';
     }
-  }, [isBootstrapping, searchQuery, mailFilter, accounts.length]);
+  }, [isBootstrapping, searchQuery, activeLabelFilter, mailFilter, accounts.length]);
 
   const handleOpenRow = useCallback(
     (row: InboxRow) => {
@@ -501,12 +774,59 @@ export function InboxPane({
     [setSelectedMailKey, selectThread]
   );
 
-  const renderRow = (row: InboxRow, section: 'needsYou' | 'waiting' | 'reading' | 'bulk' | 'handled' | 'flat'): React.ReactElement => {
+  // Safe Archive all: never archives starred rows and honors promoAutoFolded rows too
+  const handleArchiveAllEverythingElse = useCallback(async () => {
+    const hasStarredBulk = mailRows.some((r) => r.thread.isBulk && r.thread.isStarred);
+    const hasPromoFoldedNonBulk = groups.everythingElse.some(
+      (r) => !r.thread.isBulk && isPromoAutoFoldedRow(r, promoAutoFold)
+    );
+    if (!hasStarredBulk && !hasPromoFoldedNonBulk) {
+      await archiveAllBulk();
+      return;
+    }
+    const targets = groups.everythingElse.filter((r) => !r.thread.isStarred);
+    if (targets.length === 0) return;
+    for (const r of targets) {
+      await archiveThread(r.id);
+    }
+    const targetIds = targets.map((r) => r.id);
+    pushToast({
+      text: `Archived ${targets.length} receipts & newsletters`,
+      tone: 'done',
+      action: 'Undo',
+      durationMs: preferences.undoSeconds * 1000,
+      onAction: () => {
+        void Promise.all(targetIds.map((id) => unarchiveThread(id)));
+      },
+    });
+  }, [
+    mailRows,
+    groups.everythingElse,
+    promoAutoFold,
+    archiveAllBulk,
+    archiveThread,
+    unarchiveThread,
+    pushToast,
+    preferences.undoSeconds,
+  ]);
+
+  const lastCheckedFooter = useMemo(
+    () => formatLastCheckedFooter(lastMailSync, now, is24),
+    [lastMailSync, now, is24]
+  );
+  const sortingCount = useMemo(
+    () => groups.notSortedYet.filter((r) => !r.thread.isReplied).length,
+    [groups.notSortedYet]
+  );
+
+  const renderRow = (row: InboxRow, section: InboxRowSection): React.ReactElement => {
     const isOpen = openThreadKey === row.id;
     const isSelected = selectedMailKey === row.id;
     const hasDraft = Boolean(parkedDrafts[row.id] || predrafts[row.id]);
     const scheduled = scheduledByThread.get(row.id) ?? null;
     const followUp = row.followUp ?? followUps[row.id] ?? null;
+    const archivedRow = isArchivedRow(row);
+    const promoFolded = section === 'bulk' && isPromoAutoFoldedRow(row, promoAutoFold);
 
     return (
       <div
@@ -520,19 +840,20 @@ export function InboxPane({
           row={row}
           section={section}
           filter={mailFilter}
+          isArchivedRow={archivedRow}
           isOpen={isOpen}
           isSelected={isSelected}
           showAccountDot={showAccountDotOnRows}
           showSecondLine={preferences.secondLine}
+          smartAutoSort={smartAutoSort}
+          isPromoAutoFolded={promoFolded}
           hasDraft={hasDraft}
           scheduled={scheduled}
           followUp={followUp}
           now={now}
           is24Hour={is24}
           onOpen={() => handleOpenRow(row)}
-          onArchive={() =>
-            void (mailFilter === 'archived' ? unarchiveThread(row.id) : archiveThread(row.id))
-          }
+          onArchive={() => void (archivedRow ? unarchiveThread(row.id) : archiveThread(row.id))}
           onToggleStar={() => void toggleStarred(row.id)}
           onToggleHandled={() => void toggleHandled(row.id)}
           onWakeNow={() => void unsnoozeThread(row.id)}
@@ -540,11 +861,15 @@ export function InboxPane({
             void selectThread(row.id).then(() => startReply(row.id));
           }}
           onDoneWaiting={() => void clearFollowUp(row.id)}
+          onAlwaysShowSender={() => {
+            const email = rowPrimaryAddress(row).email;
+            void setSenderRule(email, 'show');
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             setContextMenu({
-              x: Math.max(8, Math.min(e.clientX, window.innerWidth - 236)),
-              y: Math.max(8, Math.min(e.clientY, window.innerHeight - 360)),
+              x: Math.max(8, Math.min(e.clientX, window.innerWidth - 246)),
+              y: Math.max(8, Math.min(e.clientY, window.innerHeight - 400)),
               row,
             });
           }}
@@ -554,6 +879,8 @@ export function InboxPane({
   };
 
   const marginLeft = EDGE.text - EDGE.box; // 22px
+  const hasGmailAccount = accounts.some((a) => a.kind === 'gmail');
+  const hasOutlookAccount = accounts.some((a) => a.kind === 'outlook');
 
   return (
     <FloodPane
@@ -624,7 +951,7 @@ export function InboxPane({
           <IconButton
             icon="square.and.pencil"
             label="New email"
-            help="New email, Ctrl+N"
+            help="New email, Ctrl+N or C"
             glyph={accentGlyph(ink)}
             onClick={() => openCompose()}
           />
@@ -673,8 +1000,11 @@ export function InboxPane({
                   whiteSpace: 'nowrap',
                 }}
               >
-                Next: <strong style={{ fontWeight: 600, color: rgbaToCss(ink.primary) }}>{nextTodayEvent.title}</strong> ·{' '}
-                {formatTimeOfDay(new Date(nextTodayEvent.start), is24)}
+                Next:{' '}
+                <strong style={{ fontWeight: 600, color: rgbaToCss(ink.primary) }}>
+                  {nextTodayEvent.title}
+                </strong>{' '}
+                · {formatTimeOfDay(new Date(nextTodayEvent.start), is24)}
               </span>
             </button>
           </div>
@@ -712,6 +1042,72 @@ export function InboxPane({
           />
         </div>
 
+        {/* Smart Auto-Sort Label Filter Pills (shown cleanly when labeled rows exist) */}
+        {smartAutoSort && availableSmartLabels.length > 0 && (
+          <div
+            role="group"
+            aria-label="Smart auto-sort labels"
+            data-testid="smart-label-filter-bar"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 5,
+              paddingLeft: EDGE.text,
+              paddingRight: EDGE.box + SPACE.xs,
+            }}
+          >
+            <button
+              type="button"
+              aria-pressed={activeLabelFilter === null}
+              onClick={() => setActiveLabelFilter(null)}
+              className="woozy-focusable"
+              style={{
+                height: 22,
+                padding: '0 8px',
+                borderRadius: ink.style.squareShapes ? 0 : 9999,
+                border: `1px solid ${rgbaToCss(activeLabelFilter === null ? ink.accent : ink.rule)}`,
+                backgroundColor:
+                  activeLabelFilter === null ? rgbaToCss(ink.selection) : 'transparent',
+                color: rgbaToCss(activeLabelFilter === null ? ink.primary : ink.secondary),
+                fontFamily: smallTypo.fontFamily,
+                fontSize: 11,
+                fontWeight: activeLabelFilter === null ? 600 : 500,
+                cursor: 'pointer',
+              }}
+            >
+              All labels
+            </button>
+            {availableSmartLabels.map((lbl) => {
+              const active = activeLabelFilter === lbl.id;
+              return (
+                <button
+                  key={lbl.id}
+                  type="button"
+                  data-testid={`smart-label-filter-${lbl.id}`}
+                  aria-pressed={active}
+                  onClick={() => setActiveLabelFilter((prev) => (prev === lbl.id ? null : lbl.id))}
+                  className="woozy-focusable"
+                  style={{
+                    height: 22,
+                    padding: '0 8px',
+                    borderRadius: ink.style.squareShapes ? 0 : 9999,
+                    border: `1px solid ${rgbaToCss(active ? ink.accent : ink.rule)}`,
+                    backgroundColor: active ? rgbaToCss(ink.selection) : rgbaToCss(ink.wash),
+                    color: rgbaToCss(active ? ink.primary : ink.secondary),
+                    fontFamily: smallTypo.fontFamily,
+                    fontSize: 11,
+                    fontWeight: active ? 600 : 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {lbl.displayName} {lbl.count}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Inline Search BoxField (shown ONLY while active or non-empty) */}
         {showSearchField && (
           <div
@@ -739,12 +1135,13 @@ export function InboxPane({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  void searchAllMail();
+                  void runScopedRemoteSearch();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
                   if (searchQuery) {
                     setSearchQuery('');
                     clearRemoteSearch();
+                    setStreamingRows(null);
                   } else {
                     setSearchOpen(false);
                   }
@@ -766,6 +1163,7 @@ export function InboxPane({
                     onClick={() => {
                       setSearchQuery('');
                       clearRemoteSearch();
+                      setStreamingRows(null);
                     }}
                   />
                 ) : undefined
@@ -784,41 +1182,46 @@ export function InboxPane({
                   textOverflow: 'ellipsis',
                 }}
               >
-                from: &nbsp;has:attachment &nbsp;after:2026/10/01 work too
+                from: &nbsp;has:attachment &nbsp;after:2026/10/01 &nbsp;is:unread work too
               </div>
             )}
           </div>
         )}
 
-        {/* Status / Offline / Error Banners */}
-        {(status.isOffline || accountErrorEntries.length > 0 || engineWarnText) && (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: SPACE.s,
-              paddingLeft: EDGE.text,
-              paddingRight: EDGE.box,
-            }}
-          >
-            {status.isOffline && (
-              <Banner tone="amber" text="Offline. Showing saved mail." inMargin />
-            )}
-            {accountErrorEntries.map(([accId, msg]) => (
-              <Banner
-                key={accId}
-                tone="red"
-                text={`${accId}: ${msg}`}
-                actionTitle="Accounts"
-                onAction={() => openSettings('accounts')}
-                inMargin
-              />
-            ))}
-            {engineWarnText && (
-              <Banner tone="amber" text={engineWarnText} inMargin />
-            )}
-          </div>
-        )}
+        {/* Status / Offline / Account Error / AI Health Banners */}
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: SPACE.xs,
+            paddingLeft: EDGE.text,
+            paddingRight: EDGE.box,
+          }}
+        >
+          <AIHealthAlertBanner alert={aiHealthAlert} variant="compact" />
+          {status.isOffline && (
+            <Banner tone="amber" text="Offline. Showing saved mail." inMargin />
+          )}
+          {accountErrorEntries.map(([accId, msg]) => (
+            <Banner
+              key={accId}
+              tone="red"
+              text={`${accId}: ${msg}`}
+              actionTitle="Accounts"
+              onAction={() => openSettings('accounts')}
+              inMargin
+            />
+          ))}
+          {engineWarnInfo && (
+            <Banner
+              tone="amber"
+              text={engineWarnInfo.text}
+              actionTitle={engineWarnInfo.actionTitle}
+              onAction={engineWarnInfo.onAction}
+              inMargin
+            />
+          )}
+        </div>
       </div>
 
       {/* Scrollable Thread List */}
@@ -845,11 +1248,20 @@ export function InboxPane({
             data-testid="progressive-search-banner"
             style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs, marginBottom: SPACE.xs }}
           >
-            {isSearchingRemote ? (
+            {partialSearchErrorEntries.length > 0 && (
+              <div style={{ paddingLeft: marginLeft, paddingRight: SPACE.s }}>
+                <Banner
+                  tone="amber"
+                  text={`Couldn't search ${partialSearchErrorEntries.map(([k]) => k).join(', ')}.`}
+                  inMargin
+                />
+              </div>
+            )}
+            {effectiveSearchingRemote ? (
               <div style={{ paddingLeft: marginLeft, paddingTop: SPACE.xs }}>
                 <EmptyState title="Looking through all mail" busy />
               </div>
-            ) : remoteSearchRows === null ? (
+            ) : effectiveRemoteRows === null ? (
               <div
                 style={{
                   display: 'flex',
@@ -865,7 +1277,7 @@ export function InboxPane({
                   tone="accent"
                   cuts
                   help="Look through all mail, not just the inbox, Enter"
-                  onClick={() => void searchAllMail()}
+                  onClick={() => void runScopedRemoteSearch()}
                 />
                 <div style={{ flex: 1 }} />
                 <KeyCap text="Enter" />
@@ -887,7 +1299,7 @@ export function InboxPane({
           </div>
         )}
 
-        {/* Scheduled Filter View (mounted full ScheduledListView supporting Edit, Reschedule, Send now, Cancel + Undo, account filter & search) */}
+        {/* Scheduled Filter View */}
         {mailFilter === 'scheduled' ? (
           <div style={{ paddingTop: SPACE.s }}>
             <ScheduledListView
@@ -895,7 +1307,7 @@ export function InboxPane({
               onOpenThread={(key) => void selectThread(key)}
             />
           </div>
-        ) : filteredMailRows.length === 0 && remoteExtraRows.length === 0 ? (
+        ) : displayRows.length === 0 && remoteExtraRows.length === 0 ? (
           <div style={{ paddingLeft: marginLeft, paddingRight: SPACE.m, paddingTop: SPACE.l }}>
             <EmptyState
               title={emptyWords}
@@ -903,18 +1315,34 @@ export function InboxPane({
               actionTitle={
                 accounts.length === 0 && mailFilter === 'all' && !searchQuery.trim()
                   ? 'Add a mail account'
-                  : undefined
+                  : activeLabelFilter
+                    ? 'Show all labels'
+                    : undefined
               }
               onAction={
                 accounts.length === 0 && mailFilter === 'all' && !searchQuery.trim()
                   ? () => openSettings('accounts')
-                  : undefined
+                  : activeLabelFilter
+                    ? () => setActiveLabelFilter(null)
+                    : undefined
               }
             />
           </div>
         ) : mailFilter === 'all' ? (
           <>
-            {/* Section 1: Needs you */}
+            {/* Section 0: No reply yet (active follow-ups lead the inbox) */}
+            {groups.noReply.length > 0 && (
+              <>
+                <SectionHeader
+                  title="No reply yet"
+                  count={groups.noReply.length}
+                  style={{ paddingLeft: marginLeft, paddingTop: SPACE.m }}
+                />
+                {groups.noReply.map((row) => renderRow(row, 'noReply'))}
+              </>
+            )}
+
+            {/* Section 1: Needs you (high-importance floated first when Smart Auto-Sort is enabled) */}
             {groups.needsYou.length > 0 && (
               <>
                 <SectionHeader
@@ -926,7 +1354,7 @@ export function InboxPane({
               </>
             )}
 
-            {/* Section 2: Waiting */}
+            {/* Section 2: Waiting (replied threads awaiting answer) */}
             {groups.waiting.length > 0 && (
               <>
                 <SectionHeader
@@ -938,7 +1366,7 @@ export function InboxPane({
               </>
             )}
 
-            {/* Non-bulk reading emails */}
+            {/* Section 3: Just for reading */}
             {groups.reading.length > 0 && (
               <>
                 <SectionHeader
@@ -950,7 +1378,19 @@ export function InboxPane({
               </>
             )}
 
-            {/* Section 3: Everything else (collapsible bulk fold with Archive all) */}
+            {/* Section 4: Not sorted yet (unbriefed / stale brief — never inflates Needs you!) */}
+            {groups.notSortedYet.length > 0 && (
+              <>
+                <SectionHeader
+                  title="Not sorted yet"
+                  count={groups.notSortedYet.length}
+                  style={{ paddingLeft: marginLeft }}
+                />
+                {groups.notSortedYet.map((row) => renderRow(row, 'notSortedYet'))}
+              </>
+            )}
+
+            {/* Section 5: Everything else (bulk + promo auto-folded guardrail fold, starred NEVER folded!) */}
             {groups.everythingElse.length > 0 && (
               <>
                 <SectionHeader
@@ -958,12 +1398,28 @@ export function InboxPane({
                   count={groups.everythingElse.length}
                   fold={{ open: !bulkFolded, toggle: toggleBulkFold }}
                   trailing={
-                    <TextButton
-                      title="Archive all"
-                      tone="accent"
-                      help="Archive every receipt and newsletter shown here. Nothing is deleted, and you can undo."
-                      onClick={() => void archiveAllBulk()}
-                    />
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: SPACE.s }}>
+                      {promoFoldedCount > 0 && (
+                        <span
+                          data-testid="promo-autofold-indicator"
+                          title={`${promoFoldedCount} promotional ${promoFoldedCount === 1 ? 'email' : 'emails'} auto-folded out of Needs you`}
+                          style={{
+                            fontFamily: smallTypo.fontFamily,
+                            fontSize: 11,
+                            color: rgbaToCss(ink.secondary),
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {promoFoldedCount} promo folded
+                        </span>
+                      )}
+                      <TextButton
+                        title="Archive all"
+                        tone="accent"
+                        help="Archive every receipt, newsletter, and auto-folded promo shown here. Starred emails are never archived and nothing is deleted."
+                        onClick={() => void handleArchiveAllEverythingElse()}
+                      />
+                    </div>
                   }
                   style={{ paddingLeft: marginLeft, paddingRight: SPACE.m }}
                 />
@@ -972,7 +1428,7 @@ export function InboxPane({
               </>
             )}
 
-            {/* Section 4: Handled */}
+            {/* Section 6: Handled */}
             {groups.handled.length > 0 && (
               <>
                 <SectionHeader
@@ -986,19 +1442,66 @@ export function InboxPane({
           </>
         ) : (
           <>
-            {filteredMailRows.map((row) =>
-              renderRow(
-                row,
-                mailFilter === 'needsYou' ? 'needsYou' : 'flat'
-              )
+            {displayRows.map((row) =>
+              renderRow(row, mailFilter === 'needsYou' ? 'needsYou' : 'flat')
+            )}
+
+            {/* Snoozed PC-only calm disclaimer */}
+            {mailFilter === 'snoozed' && (
+              <div
+                data-testid="snoozed-disclaimer"
+                style={{
+                  padding: `${SPACE.m}px ${SPACE.m}px ${SPACE.xs}px ${marginLeft}px`,
+                  fontFamily: smallTypo.fontFamily,
+                  fontSize: smallTypo.fontSizePx,
+                  lineHeight: smallTypo.lineHeightCss,
+                  color: rgbaToCss(ink.secondary),
+                }}
+              >
+                Snoozed mail is hidden on this PC only — it stays in your inbox on other devices.
+              </div>
+            )}
+
+            {/* Archived provider link */}
+            {mailFilter === 'archived' && (hasGmailAccount || hasOutlookAccount) && (
+              <div
+                style={{
+                  padding: `${SPACE.m}px ${SPACE.m}px ${SPACE.xs}px ${marginLeft}px`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: SPACE.m,
+                }}
+              >
+                {hasGmailAccount && (
+                  <TextButton
+                    title="Open All Mail in Gmail"
+                    tone="quiet"
+                    leaves
+                    onClick={() =>
+                      void openExternalUrlSafely('https://mail.google.com/mail/u/0/#all')
+                    }
+                  />
+                )}
+                {hasOutlookAccount && (
+                  <TextButton
+                    title="Open Archive in Outlook"
+                    tone="quiet"
+                    leaves
+                    onClick={() =>
+                      void openExternalUrlSafely('https://outlook.office.com/mail/archive')
+                    }
+                  />
+                )}
+              </div>
             )}
           </>
         )}
       </div>
 
-      {/* Quiet Footer (shown ONLY when older mail is not yet fetched; Sample data is already communicated in TitleBar) */}
-      {olderNotFetched > 0 && (
+      {/* Quiet Freshness & Sorting Footer (shows Last checked [amber if >15m stale], Sorting N, or olderNotFetched) */}
+      {(olderNotFetched > 0 || sortingCount > 0 || lastCheckedFooter) && (
         <div
+          data-testid="inbox-list-footer"
           style={{
             flexShrink: 0,
             paddingLeft: EDGE.text,
@@ -1008,18 +1511,28 @@ export function InboxPane({
             borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
             fontFamily: smallTypo.fontFamily,
             fontSize: smallTypo.fontSizePx,
-            color: rgbaToCss(ink.secondary),
+            color: rgbaToCss(lastCheckedFooter?.isStale ? ink.amber : ink.secondary),
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: SPACE.s,
+            flexWrap: 'wrap',
           }}
         >
-          <span>{olderNotFetched} older not shown</span>
+          <span>
+            {sortingCount > 0
+              ? `Sorting ${sortingCount} new ${sortingCount === 1 ? 'email' : 'emails'}`
+              : lastCheckedFooter?.text ?? ''}
+          </span>
+          {olderNotFetched > 0 && (
+            <span style={{ color: rgbaToCss(ink.secondary) }}>
+              {olderNotFetched} older not shown
+            </span>
+          )}
         </div>
       )}
 
-      {/* Right-click Row Context Menu (portalled outside FloodPane with root ink so Riso menus stay crisp paper; NEVER Delete!) */}
+      {/* Right-click Row Context Menu (portalled outside FloodPane; NEVER Delete/Trash!) */}
       {contextMenu &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -1033,168 +1546,236 @@ export function InboxPane({
                 zIndex: 145,
               }}
             >
-              <FloatingCard width={220} role="menu" aria-label="Email actions" style={{ padding: SPACE.xs }}>
+              <FloatingCard width={232} role="menu" aria-label="Email actions" style={{ padding: SPACE.xs }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.hair }}>
-                  <ContextMenuItem
-                    label="Open"
-                    onClick={() => {
-                      const r = contextMenu.row;
-                      setContextMenu(null);
-                      handleOpenRow(r);
-                    }}
-                  />
-                  <ContextMenuItem
-                    label="Reply"
-                    shortcut="R"
-                    onClick={() => {
-                      const r = contextMenu.row;
-                      setContextMenu(null);
-                      void selectThread(r.id).then(() => startReply(r.id));
-                    }}
-                  />
-                  <ContextMenuItem
-                    label="Forward"
-                    shortcut="F"
-                    onClick={() => {
-                      const r = contextMenu.row;
-                      setContextMenu(null);
-                      openCompose({
-                        accountId: r.account.id,
-                        subject: r.thread.subject.startsWith('Fwd:')
-                          ? r.thread.subject
-                          : `Fwd: ${r.thread.subject}`,
-                        body: `\n\n---------- Forwarded message ---------\n${
-                          r.thread.messages[r.thread.messages.length - 1]?.bodyText ?? ''
-                        }`,
-                      });
-                    }}
-                  />
-                  {!contextMenu.row.link && (
-                    <ContextMenuItem
-                      label="Add task"
-                      shortcut="T"
-                      onClick={() => {
-                        const r = contextMenu.row;
-                        setContextMenu(null);
-                        void selectThread(r.id).then(() => setActiveReadingPane('task'));
-                      }}
-                    />
-                  )}
-                  <ContextMenuItem
-                    label={mailFilter === 'archived' ? 'Move to inbox' : 'Archive'}
-                    shortcut={mailFilter === 'archived' ? undefined : 'E'}
-                    onClick={() => {
-                      const r = contextMenu.row;
-                      setContextMenu(null);
-                      if (mailFilter === 'archived') void unarchiveThread(r.id);
-                      else void archiveThread(r.id);
-                    }}
-                  />
+                  {contextSubmenu === 'snooze' ? (
+                    <>
+                      <ContextMenuItem
+                        label="← Back"
+                        onClick={() => setContextSubmenu('none')}
+                      />
+                      <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 6px' }} />
+                      {computeSnoozePresets(now, preferences).map((preset) => (
+                        <ContextMenuItem
+                          key={preset.id}
+                          label={preset.label}
+                          shortcut={preset.hint}
+                          onClick={() => {
+                            const r = contextMenu.row;
+                            setContextMenu(null);
+                            void snoozeThread(r.id, preset.iso);
+                          }}
+                        />
+                      ))}
+                      {onRequestSnooze && (
+                        <ContextMenuItem
+                          label="Pick date & time…"
+                          onClick={() => {
+                            const r = contextMenu.row;
+                            setContextMenu(null);
+                            onRequestSnooze(r.id);
+                          }}
+                        />
+                      )}
+                    </>
+                  ) : contextSubmenu === 'followup' ? (
+                    <>
+                      <ContextMenuItem
+                        label="← Back"
+                        onClick={() => setContextSubmenu('none')}
+                      />
+                      <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 6px' }} />
+                      {computeFollowUpPresets(now).map((preset) => (
+                        <ContextMenuItem
+                          key={preset.id}
+                          label={preset.label}
+                          shortcut={preset.hint}
+                          onClick={() => {
+                            const r = contextMenu.row;
+                            setContextMenu(null);
+                            void setFollowUp(r.id, preset.iso);
+                          }}
+                        />
+                      ))}
+                      {(contextMenu.row.followUp || followUps[contextMenu.row.id]) && (
+                        <ContextMenuItem
+                          label="Done waiting"
+                          onClick={() => {
+                            const r = contextMenu.row;
+                            setContextMenu(null);
+                            void clearFollowUp(r.id);
+                          }}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <ContextMenuItem
+                        label="Open"
+                        onClick={() => {
+                          const r = contextMenu.row;
+                          setContextMenu(null);
+                          handleOpenRow(r);
+                        }}
+                      />
+                      <ContextMenuItem
+                        label="Reply"
+                        shortcut="R"
+                        onClick={() => {
+                          const r = contextMenu.row;
+                          setContextMenu(null);
+                          void selectThread(r.id).then(() => startReply(r.id));
+                        }}
+                      />
+                      <ContextMenuItem
+                        label="Forward"
+                        shortcut="F"
+                        onClick={() => {
+                          const r = contextMenu.row;
+                          setContextMenu(null);
+                          openCompose(buildForwardPrefill(r));
+                        }}
+                      />
+                      {!contextMenu.row.link && (
+                        <ContextMenuItem
+                          label="Add task"
+                          shortcut="T"
+                          onClick={() => {
+                            const r = contextMenu.row;
+                            setContextMenu(null);
+                            void selectThread(r.id).then(() => setActiveReadingPane('task'));
+                          }}
+                        />
+                      )}
+                      {(() => {
+                        const rowArchived = isArchivedRow(contextMenu.row);
+                        return (
+                          <ContextMenuItem
+                            label={rowArchived ? 'Move to inbox' : 'Archive'}
+                            shortcut={rowArchived ? undefined : 'E'}
+                            onClick={() => {
+                              const r = contextMenu.row;
+                              setContextMenu(null);
+                              if (rowArchived) void unarchiveThread(r.id);
+                              else void archiveThread(r.id);
+                            }}
+                          />
+                        );
+                      })()}
 
-                  <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 6px' }} />
+                      <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 6px' }} />
 
-                  <ContextMenuItem
-                    label={contextMenu.row.thread.isStarred ? 'Remove star' : 'Star'}
-                    shortcut="S"
-                    onClick={() => {
-                      const r = contextMenu.row;
-                      setContextMenu(null);
-                      void toggleStarred(r.id);
-                    }}
-                  />
-                  <ContextMenuItem
-                    label={contextMenu.row.thread.isUnread ? 'Mark as read' : 'Mark as unread'}
-                    shortcut="U"
-                    onClick={() => {
-                      const r = contextMenu.row;
-                      setContextMenu(null);
-                      if (r.thread.isUnread) void markThreadRead(r.id);
-                      else void markThreadUnread(r.id);
-                    }}
-                  />
-                  <ContextMenuItem
-                    label={contextMenu.row.isHandled ? 'Mark as not handled' : 'Mark handled'}
-                    shortcut="H"
-                    onClick={() => {
-                      const r = contextMenu.row;
-                      setContextMenu(null);
-                      void toggleHandled(r.id);
-                    }}
-                  />
+                      <ContextMenuItem
+                        label={contextMenu.row.thread.isStarred ? 'Remove star' : 'Star'}
+                        shortcut="S"
+                        onClick={() => {
+                          const r = contextMenu.row;
+                          setContextMenu(null);
+                          void toggleStarred(r.id);
+                        }}
+                      />
+                      <ContextMenuItem
+                        label={contextMenu.row.thread.isUnread ? 'Mark as read' : 'Mark as unread'}
+                        shortcut="U"
+                        onClick={() => {
+                          const r = contextMenu.row;
+                          setContextMenu(null);
+                          if (r.thread.isUnread) void markThreadRead(r.id);
+                          else void markThreadUnread(r.id);
+                        }}
+                      />
+                      <ContextMenuItem
+                        label={contextMenu.row.isHandled ? 'Mark as not handled' : 'Mark handled'}
+                        shortcut="H"
+                        onClick={() => {
+                          const r = contextMenu.row;
+                          setContextMenu(null);
+                          void toggleHandled(r.id);
+                        }}
+                      />
 
-                  {mailFilter === 'snoozed' ? (
-                    <ContextMenuItem
-                      label="Wake now"
-                      onClick={() => {
-                        const r = contextMenu.row;
-                        setContextMenu(null);
-                        void unsnoozeThread(r.id);
-                      }}
-                    />
-                  ) : mailFilter !== 'archived' ? (
-                    <ContextMenuItem
-                      label="Snooze until tomorrow"
-                      shortcut="B"
-                      onClick={() => {
-                        const r = contextMenu.row;
-                        setContextMenu(null);
-                        if (onRequestSnooze) {
-                          onRequestSnooze(r.id);
-                        } else {
-                          const presets = computeSnoozePresets(now, preferences);
-                          const tomorrow = presets[1] ?? presets[0];
-                          if (tomorrow) void snoozeThread(r.id, tomorrow.iso);
+                      {mailFilter === 'snoozed' ? (
+                        <ContextMenuItem
+                          label="Wake now"
+                          onClick={() => {
+                            const r = contextMenu.row;
+                            setContextMenu(null);
+                            void unsnoozeThread(r.id);
+                          }}
+                        />
+                      ) : !isArchivedRow(contextMenu.row) ? (
+                        <ContextMenuItem
+                          label="Snooze…"
+                          shortcut="B"
+                          onClick={() => setContextSubmenu('snooze')}
+                        />
+                      ) : null}
+
+                      <ContextMenuItem
+                        label="Remind me if no reply…"
+                        shortcut="W"
+                        onClick={() => {
+                          if (onRequestFollowUp) {
+                            const r = contextMenu.row;
+                            setContextMenu(null);
+                            onRequestFollowUp(r.id);
+                          } else {
+                            setContextSubmenu('followup');
+                          }
+                        }}
+                      />
+
+                      <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 6px' }} />
+
+                      {contextMenu.row.thread.webUrl && (
+                        <ContextMenuItem
+                          label={
+                            contextMenu.row.account.kind === 'gmail'
+                              ? 'Open in Gmail'
+                              : 'Open in Outlook'
+                          }
+                          onClick={() => {
+                            const url = contextMenu.row.thread.webUrl!;
+                            setContextMenu(null);
+                            void openExternalUrlSafely(url);
+                          }}
+                        />
+                      )}
+                      <ContextMenuItem
+                        label={
+                          contextMenu.row.senderRule === 'show'
+                            ? 'Stop always showing sender'
+                            : contextMenu.row.senderRule === 'fold'
+                              ? 'Stop always folding sender'
+                              : contextMenu.row.thread.isBulk ||
+                                  isPromoAutoFoldedRow(contextMenu.row, promoAutoFold)
+                                ? 'Always show this sender'
+                                : 'Always fold this sender'
                         }
-                      }}
-                    />
-                  ) : null}
-
-                  <div style={{ height: 'var(--ink-hairline)', backgroundColor: rgbaToCss(ink.rule), margin: '4px 6px' }} />
-
-                  {contextMenu.row.thread.webUrl && (
-                    <ContextMenuItem
-                      label={
-                        contextMenu.row.account.kind === 'gmail'
-                          ? 'Open in Gmail'
-                          : 'Open in Outlook'
-                      }
-                      onClick={() => {
-                        const url = contextMenu.row.thread.webUrl!;
-                        setContextMenu(null);
-                        void openExternalUrlSafely(url);
-                      }}
-                    />
+                        onClick={() => {
+                          const r = contextMenu.row;
+                          const email = rowPrimaryAddress(r).email;
+                          const currentlyFolded =
+                            r.thread.isBulk || isPromoAutoFoldedRow(r, promoAutoFold);
+                          const nextRule =
+                            r.senderRule !== null ? null : currentlyFolded ? 'show' : 'fold';
+                          setContextMenu(null);
+                          void setSenderRule(email, nextRule);
+                        }}
+                      />
+                      <ContextMenuItem
+                        label="Copy address"
+                        onClick={() => {
+                          const email = rowPrimaryAddress(contextMenu.row).email;
+                          setContextMenu(null);
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard.writeText(email);
+                          }
+                          pushToast({ text: `Copied ${email}`, tone: 'done' });
+                        }}
+                      />
+                    </>
                   )}
-                  <ContextMenuItem
-                    label={
-                      contextMenu.row.senderRule === 'show'
-                        ? 'Stop always showing sender'
-                        : contextMenu.row.senderRule === 'fold'
-                          ? 'Stop always folding sender'
-                          : contextMenu.row.thread.isBulk
-                            ? 'Always show this sender'
-                            : 'Always fold this sender'
-                    }
-                    onClick={() => {
-                      const r = contextMenu.row;
-                      const email = rowPrimaryAddress(r).email;
-                      const nextRule =
-                        r.senderRule !== null ? null : r.thread.isBulk ? 'show' : 'fold';
-                      setContextMenu(null);
-                      void setSenderRule(email, nextRule);
-                    }}
-                  />
-                  <ContextMenuItem
-                    label="Copy address"
-                    onClick={() => {
-                      const email = rowPrimaryAddress(contextMenu.row).email;
-                      setContextMenu(null);
-                      if (navigator.clipboard?.writeText) {
-                        void navigator.clipboard.writeText(email);
-                      }
-                      pushToast({ text: `Copied ${email}`, tone: 'done' });
-                    }}
-                  />
                 </div>
               </FloatingCard>
             </div>
@@ -1205,16 +1786,19 @@ export function InboxPane({
   );
 }
 
-// MARK: - InboxRowItem (DESIGN.md §Rows)
+// MARK: - InboxRowItem (DESIGN.md §Rows + macOS v0.14.2 Smart Auto-Sort badges & Promo Auto-Fold guardrail)
 
 interface InboxRowItemProps {
   readonly row: InboxRow;
-  readonly section: 'needsYou' | 'waiting' | 'reading' | 'bulk' | 'handled' | 'flat';
+  readonly section: InboxRowSection;
   readonly filter: MailFilter;
+  readonly isArchivedRow: boolean;
   readonly isOpen: boolean;
   readonly isSelected: boolean;
   readonly showAccountDot: boolean;
   readonly showSecondLine: boolean;
+  readonly smartAutoSort: boolean;
+  readonly isPromoAutoFolded: boolean;
   readonly hasDraft: boolean;
   readonly scheduled: ScheduledSend | null;
   readonly followUp: { due: string; since: string } | null;
@@ -1227,6 +1811,7 @@ interface InboxRowItemProps {
   readonly onWakeNow: () => void;
   readonly onNudge: () => void;
   readonly onDoneWaiting: () => void;
+  readonly onAlwaysShowSender: () => void;
   readonly onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
 
@@ -1234,10 +1819,13 @@ function InboxRowItem({
   row,
   section,
   filter,
+  isArchivedRow,
   isOpen,
   isSelected,
   showAccountDot,
   showSecondLine,
+  smartAutoSort,
+  isPromoAutoFolded,
   hasDraft,
   scheduled,
   followUp,
@@ -1250,6 +1838,7 @@ function InboxRowItem({
   onWakeNow,
   onNudge,
   onDoneWaiting,
+  onAlwaysShowSender,
   onContextMenu,
 }: InboxRowItemProps): React.ReactElement {
   const ink = useInk();
@@ -1258,18 +1847,28 @@ function InboxRowItem({
   const margin = EDGE.text - EDGE.box; // 22px
   const sender = rowSenderDisplay(row, filter);
   const timeText = formatRowTime(row.thread.lastDate, now, is24Hour);
-  const deadline = formatDeadlineInfo(row.brief?.deadline, now, is24Hour);
-  const askText = row.brief?.ask || row.thread.subject;
+  const freshBrief = getFreshBrief(row);
+  const deadline = formatDeadlineInfo(freshBrief?.deadline, now, is24Hour);
+  const askText = freshBrief?.ask || row.thread.subject;
+
+  const smartLabel = smartAutoSort ? getSmartLabelMeta(row) : null;
+  const importance = smartAutoSort ? getRowImportance(row) : null;
+  const showHighImportanceIcon = importance === 'high' && section === 'needsYou';
+  // Hide redundant "Action" capsule when already inside Needs you (InboxView.swift:678)
+  const showSmartLabelPill = Boolean(
+    smartLabel && !(smartLabel.id === 'action' && section === 'needsYou')
+  );
 
   const isUnread = row.thread.isUnread;
   const isSnoozedView = filter === 'snoozed' && row.snooze !== null;
-  const isArchivedView = filter === 'archived';
-  const offersHandled = section === 'needsYou' && !row.isHandled && !row.thread.isBulk && !isArchivedView;
+  const offersHandled =
+    section === 'needsYou' && !row.isHandled && !row.thread.isBulk && !isArchivedRow;
+  const isFollowUpRow = (section === 'noReply' || section === 'waiting') && Boolean(followUp);
 
   const bodyTypo = resolveRoleTypography(ink, 'body', isUnread ? 600 : 400, 'body');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
+  const smallTypo = resolveRoleTypography(ink, 'small', 500, 'label');
 
-  // Use shared computeRowSurface so Noir/Terminal invert, Riso uses orange openBlock, Neubrutal uses loud openRow, and Editorial draws 3px accent bar (UX-048).
   const surface = computeRowSurface(ink, {
     open: isOpen,
     hovering: !isOpen && hovering,
@@ -1277,12 +1876,13 @@ function InboxRowItem({
     openFill: ink.paper,
     ruled: true,
   });
-  const rowStyle: React.CSSProperties = !isOpen && isSelected
-    ? {
-        ...surface.style,
-        backgroundColor: rgbaToCss(ink.wash),
-      }
-    : surface.style;
+  const rowStyle: React.CSSProperties =
+    !isOpen && isSelected
+      ? {
+          ...surface.style,
+          backgroundColor: rgbaToCss(ink.wash),
+        }
+      : surface.style;
 
   const primaryFg = surface.foregroundOverride ?? ink.primary;
   const secondaryFg = surface.foregroundOverride
@@ -1290,13 +1890,15 @@ function InboxRowItem({
     : ink.secondary;
   const unreadDotColor = surface.foregroundOverride ?? ink.accent;
 
-  // Build tooltip summarizing state marks
   const markDescriptions: string[] = [];
   if (hasDraft) markDescriptions.push('Reply drafted');
   if (scheduled) markDescriptions.push('Scheduled reply');
+  if (followUp) markDescriptions.push('Waiting for reply');
   if (row.thread.isReplied) markDescriptions.push('Replied');
   if (row.link) markDescriptions.push(row.link.done ? 'Task done' : 'Linked task');
   if (row.thread.hasAttachments) markDescriptions.push('Has attachments');
+  if (showHighImportanceIcon) markDescriptions.push('High importance');
+  if (smartLabel) markDescriptions.push(`Label: ${smartLabel.displayName}`);
   const rowTooltip =
     markDescriptions.length > 0 ? `${sender} · ${markDescriptions.join(', ')}` : undefined;
 
@@ -1348,7 +1950,7 @@ function InboxRowItem({
         </span>
       )}
 
-      {/* First line: Sender + state marks/account dot/time (replaced cleanly on hover by actions!) */}
+      {/* First line: Sender + Smart Auto-Sort badges / state marks / account dot / time (replaced on hover) */}
       <div
         style={{
           display: 'flex',
@@ -1414,14 +2016,10 @@ function InboxRowItem({
             />
             <IconButton
               icon={
-                isArchivedView ? (
-                  <InboxIcon size={14} strokeWidth={1.85} />
-                ) : (
-                  'archivebox'
-                )
+                isArchivedRow ? <InboxIcon size={14} strokeWidth={1.85} /> : 'archivebox'
               }
-              label={isArchivedView ? 'Move to inbox' : 'Archive'}
-              help={isArchivedView ? 'Move to inbox' : 'Archive, E'}
+              label={isArchivedRow ? 'Move to inbox' : 'Archive'}
+              help={isArchivedRow ? 'Move to inbox' : 'Archive, E'}
               glyph={surface.foregroundOverride}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1440,11 +2038,13 @@ function InboxRowItem({
           >
             {/* State marks beside the time */}
             {hasDraft && (
-              <MailIcon
-                icon="pencil.line"
-                size={ICON_SIZE.inline}
-                color={rgbaToCss(secondaryFg)}
-              />
+              <span title="Waiting reply drafted" data-testid={`row-draft-badge-${row.id}`} style={{ display: 'inline-flex' }}>
+                <MailIcon
+                  icon="pencil.line"
+                  size={ICON_SIZE.inline}
+                  color={rgbaToCss(secondaryFg)}
+                />
+              </span>
             )}
             {scheduled && (
               <MailIcon
@@ -1486,15 +2086,56 @@ function InboxRowItem({
               />
             )}
 
-            {/* 6px Account dot when >1 account & unfiltered */}
-            {showAccountDot && (
-              <Dot
-                color={accountDot(ink, row.account.colorIndex)}
-                size={6}
-              />
+            {/* High-importance accent icon (InboxView.swift:671-677) */}
+            {showHighImportanceIcon && (
+              <span
+                data-testid={`high-importance-${row.id}`}
+                title="High importance"
+                aria-label="High importance"
+                style={{ display: 'inline-flex', alignItems: 'center' }}
+              >
+                <AlertCircle
+                  size={12}
+                  strokeWidth={2.2}
+                  color={rgbaToCss(surface.foregroundOverride ?? accentGlyph(ink))}
+                  aria-hidden="true"
+                />
+              </span>
             )}
 
-            {/* Timestamp (never accent!) */}
+            {/* Smart Auto-Sort semantic label capsule (InboxView.swift:678-686) */}
+            {showSmartLabelPill && smartLabel && (
+              <span
+                data-testid={`smart-label-pill-${row.id}`}
+                aria-label={`Label: ${smartLabel.displayName}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: '1px 5px',
+                  borderRadius: ink.style.squareShapes ? 0 : 9999,
+                  backgroundColor: rgbaToCss(
+                    surface.foregroundOverride
+                      ? withAlpha(surface.foregroundOverride, 0.16)
+                      : ink.wash
+                  ),
+                  fontFamily: smallTypo.fontFamily,
+                  fontSize: 10.5,
+                  fontWeight: 500,
+                  lineHeight: 1.3,
+                  color: rgbaToCss(secondaryFg),
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {smartLabel.displayName}
+              </span>
+            )}
+
+            {/* 6px Account dot when >1 account & unfiltered */}
+            {showAccountDot && (
+              <Dot color={accountDot(ink, row.account.colorIndex)} size={6} />
+            )}
+
+            {/* Timestamp */}
             <span
               className="woozy-tabular-nums"
               style={{
@@ -1511,8 +2152,8 @@ function InboxRowItem({
         )}
       </div>
 
-      {/* Second line: respects Settings › Mail › Second line (always visible for Snoozed Wake now / Waiting) */}
-      {(showSecondLine || isSnoozedView || (section === 'waiting' && followUp)) && (
+      {/* Second line */}
+      {(showSecondLine || isSnoozedView || isFollowUpRow || isPromoAutoFolded) && (
         <div
           style={{
             display: 'flex',
@@ -1529,7 +2170,7 @@ function InboxRowItem({
               lineHeight: noteTypo.lineHeightCss,
               color: rgbaToCss(secondaryFg),
               display: '-webkit-box',
-              WebkitLineClamp: 2,
+              WebkitLineClamp: section === 'bulk' ? 1 : 2,
               WebkitBoxOrient: 'vertical',
               overflow: 'hidden',
             }}
@@ -1541,7 +2182,7 @@ function InboxRowItem({
                   : `Wakes ${formatSnoozeUntil(row.snooze.until, now, is24Hour)}. `}
               </span>
             )}
-            {deadline && section !== 'waiting' && (
+            {deadline && !isFollowUpRow && (
               <span
                 style={{
                   fontWeight: deadline.tone === 'plain' ? 400 : 600,
@@ -1553,7 +2194,7 @@ function InboxRowItem({
                 Due {deadline.short}.{' '}
               </span>
             )}
-            {section === 'waiting' && followUp ? (
+            {isFollowUpRow ? (
               <>
                 <span style={{ fontWeight: 600, color: rgbaToCss(primaryFg) }}>
                   No reply yet.{' '}
@@ -1581,8 +2222,39 @@ function InboxRowItem({
         </div>
       )}
 
+      {/* Promo Auto-Fold guardrail inline cue + 1-click "Always show" */}
+      {isPromoAutoFolded && (
+        <div
+          data-testid={`promo-autofold-row-guard-${row.id}`}
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: SPACE.s,
+            marginTop: 2,
+          }}
+        >
+          <span
+            style={{
+              fontFamily: smallTypo.fontFamily,
+              fontSize: 11,
+              color: rgbaToCss(secondaryFg),
+            }}
+          >
+            Auto-folded promo
+          </span>
+          <TextButton
+            title="Always show"
+            tone="accent"
+            size="compact"
+            help={`Always keep ${sender} out of Everything else`}
+            onClick={onAlwaysShowSender}
+          />
+        </div>
+      )}
+
       {/* Waiting follow-up inline actions (Nudge / Done waiting) */}
-      {section === 'waiting' && followUp && (
+      {isFollowUpRow && (
         <div
           onClick={(e) => e.stopPropagation()}
           style={{
@@ -1601,7 +2273,7 @@ function InboxRowItem({
           <TextButton
             title="Done waiting"
             tone="quiet"
-            help="Clear follow-up reminder"
+            help="Clear the follow-up reminder"
             onClick={onDoneWaiting}
           />
         </div>
@@ -1622,7 +2294,7 @@ function ContextMenuItem({
   readonly onClick: () => void;
 }): React.ReactElement {
   const ink = useInk();
-  const [hovering, setHovering] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
 
   return (
@@ -1630,8 +2302,8 @@ function ContextMenuItem({
       type="button"
       role="menuitem"
       onClick={onClick}
-      onMouseEnter={() => setHovering(true)}
-      onMouseLeave={() => setHovering(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       className="woozy-focusable"
       style={{
         display: 'flex',
@@ -1639,22 +2311,24 @@ function ContextMenuItem({
         justifyContent: 'space-between',
         gap: SPACE.m,
         width: '100%',
-        minHeight: HEIGHT.compact,
+        minHeight: 28,
         paddingLeft: SPACE.s,
         paddingRight: SPACE.s,
         border: 'none',
         borderRadius: ink.radius.compact,
-        backgroundColor: hovering ? rgbaToCss(ink.hover) : 'transparent',
+        backgroundColor: hovered ? rgbaToCss(ink.hover) : 'transparent',
         color: rgbaToCss(ink.primary),
         fontFamily: noteTypo.fontFamily,
         fontSize: noteTypo.fontSizePx,
-        lineHeight: noteTypo.lineHeightCss,
         cursor: 'pointer',
         textAlign: 'left',
+        whiteSpace: 'nowrap',
       }}
     >
       <span>{label}</span>
-      {shortcut && <KeyCap text={shortcut} />}
+      {shortcut && (
+        <span style={{ color: rgbaToCss(ink.secondary), fontSize: 11.5 }}>{shortcut}</span>
+      )}
     </button>
   );
 }

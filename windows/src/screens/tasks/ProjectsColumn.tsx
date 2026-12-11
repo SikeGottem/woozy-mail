@@ -30,6 +30,7 @@ import {
 export type ProjectColumnFilter = 'active' | 'on_hold' | 'done';
 
 export const DRAG_TASK_MIME = 'application/x-woozy-step-id';
+export const DRAG_PROJECT_MIME = 'application/x-woozy-project-id';
 
 export interface ProjectsColumnProps {
   readonly projects: readonly Project[];
@@ -51,6 +52,7 @@ export interface ProjectsColumnProps {
   readonly onDissolveProject: (projectId: number) => void;
   readonly onMakeProjectFromTask: (task: ProjectStep) => void;
   readonly onDropTaskOnProject: (taskId: number, projectId: number | null) => void;
+  readonly onReorderProjects?: (orderedIds: number[]) => void;
 }
 
 const LOOSE_LIMIT = 8;
@@ -75,6 +77,7 @@ export function ProjectsColumn({
   onDissolveProject,
   onMakeProjectFromTask,
   onDropTaskOnProject,
+  onReorderProjects,
 }: ProjectsColumnProps): React.ReactElement {
   const ink = useInk();
   const [filter, setFilter] = useState<ProjectColumnFilter>('active');
@@ -271,11 +274,26 @@ export function ProjectsColumn({
             key={project.id}
             project={project}
             selected={!isAllTasksActive && selectedProjectId === project.id}
+            draggableProject={Boolean(onReorderProjects)}
             onSelect={() => onSelectProject(project.id)}
             onEdit={() => onEditProject(project.id)}
             onChangeStatus={(status) => onChangeProjectStatus(project.id, status)}
             onDissolve={() => onDissolveProject(project.id)}
             onDropTask={(taskId) => onDropTaskOnProject(taskId, project.id)}
+            onDropProjectBefore={
+              onReorderProjects
+                ? (draggedProjectId) => {
+                    if (draggedProjectId === project.id) return;
+                    const ids = visibleProjects.map((p) => p.id);
+                    const fromIdx = ids.indexOf(draggedProjectId);
+                    const toIdx = ids.indexOf(project.id);
+                    if (fromIdx < 0 || toIdx < 0) return;
+                    ids.splice(fromIdx, 1);
+                    ids.splice(toIdx, 0, draggedProjectId);
+                    onReorderProjects(ids);
+                  }
+                : undefined
+            }
           />
         ))}
       </div>
@@ -521,21 +539,25 @@ export function ProjectsColumn({
 interface ProjectListRowProps {
   readonly project: Project;
   readonly selected: boolean;
+  readonly draggableProject?: boolean;
   readonly onSelect: () => void;
   readonly onEdit: () => void;
   readonly onChangeStatus: (status: ProjectStatus) => void;
   readonly onDissolve: () => void;
   readonly onDropTask: (taskId: number) => void;
+  readonly onDropProjectBefore?: (draggedProjectId: number) => void;
 }
 
 function ProjectListRow({
   project,
   selected,
+  draggableProject = false,
   onSelect,
   onEdit,
   onChangeStatus,
   onDissolve,
   onDropTask,
+  onDropProjectBefore,
 }: ProjectListRowProps): React.ReactElement {
   const ink = useInk();
   let rootInk = ink;
@@ -686,6 +708,12 @@ function ProjectListRow({
   return (
     <div
       ref={menuWrapRef}
+      draggable={draggableProject}
+      onDragStart={(e) => {
+        if (!draggableProject) return;
+        e.dataTransfer.setData(DRAG_PROJECT_MIME, String(project.id));
+        e.dataTransfer.effectAllowed = 'move';
+      }}
       onMouseEnter={() => setHovering(true)}
       onMouseLeave={() => setHovering(false)}
       onContextMenu={(e) => {
@@ -694,6 +722,7 @@ function ProjectListRow({
       }}
       onDragOver={(e) => {
         if (
+          e.dataTransfer.types.includes(DRAG_PROJECT_MIME) ||
           e.dataTransfer.types.includes(DRAG_TASK_MIME) ||
           e.dataTransfer.types.includes('text/plain')
         ) {
@@ -706,6 +735,14 @@ function ProjectListRow({
       onDrop={(e) => {
         e.preventDefault();
         setTargeted(false);
+        const projRaw = e.dataTransfer.getData(DRAG_PROJECT_MIME);
+        if (projRaw && onDropProjectBefore) {
+          const draggedId = Number(projRaw);
+          if (Number.isInteger(draggedId) && draggedId > 0) {
+            onDropProjectBefore(draggedId);
+          }
+          return;
+        }
         const raw =
           e.dataTransfer.getData(DRAG_TASK_MIME) || e.dataTransfer.getData('text/plain');
         const id = Number(raw);

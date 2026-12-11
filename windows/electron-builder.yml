@@ -4,6 +4,11 @@ productName: Woozy Mail
 copyright: Copyright © 2026 Woozy Mail
 asar: true
 
+protocols:
+  - name: Mailto Protocol
+    schemes:
+      - mailto
+
 directories:
   output: release
   buildResources: resources

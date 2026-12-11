@@ -11,21 +11,97 @@ import {
   BridgeHost,
   BridgeRpcError,
   buildBridgeChildEnv,
+  computeRestartBackoffMs,
   resolveBridgeBinary,
   scrubLogLine,
 } from '../bridgeHost';
 import type { WoozyBridgeEvent } from '../ipcTypes';
 
 describe('scrubLogLine (credential hygiene)', () => {
-  it('redacts JSON secret fields, Bearer/Basic headers, and key=value passwords', () => {
+  it('redacts JSON secret fields, Bearer/Basic headers, API key prefixes, and key=value passwords', () => {
     const raw =
-      'IMAP auth failed {"password":"super-secret-app-pw","refresh_token":"rt_999"} Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload token=abc12345';
+      'IMAP auth failed {"password":"super-secret-app-pw","refresh_token":"rt_999","x-api-key":"secret-hdr"} Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload token=abc12345 sk-ant-api03-secretkey1234567 gsk_secretgroqkey1234567 AIzaSyA1234567890abcdefghijk';
     const scrubbed = scrubLogLine(raw);
     expect(scrubbed).not.toContain('super-secret-app-pw');
     expect(scrubbed).not.toContain('rt_999');
+    expect(scrubbed).not.toContain('secret-hdr');
     expect(scrubbed).not.toContain('eyJhbGciOiJIUzI1NiJ9');
     expect(scrubbed).not.toContain('abc12345');
+    expect(scrubbed).not.toContain('sk-ant-api03');
+    expect(scrubbed).not.toContain('gsk_secretgroq');
+    expect(scrubbed).not.toContain('AIzaSyA123456');
     expect(scrubbed).toContain('[REDACTED]');
+  });
+});
+
+describe('BridgeHost crash backoff & zombie-free shutdown', () => {
+  it('computes bounded exponential restart backoff delays', () => {
+    expect(computeRestartBackoffMs(1, true)).toBe(500);
+    expect(computeRestartBackoffMs(2, true)).toBe(1000);
+    expect(computeRestartBackoffMs(3, true)).toBe(2000);
+    expect(computeRestartBackoffMs(1, false)).toBe(1500);
+    expect(computeRestartBackoffMs(10, false)).toBe(30_000);
+  });
+
+  it('auto-restarts after unexpected crash with backoff and resets restartCount once healthy', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'woozy-crash-bridge-'));
+    const scriptPath = path.join(tmpDir, 'crash-once-bridge.js');
+    const markerPath = path.join(tmpDir, 'crashed-once.flag');
+
+    fs.writeFileSync(
+      scriptPath,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const readline = require('node:readline');
+const marker = ${JSON.stringify(markerPath)};
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'system.hello') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { bridgeVersion: '0.14.3', mode: 'demo' } }) + '\\n');
+    if (!fs.existsSync(marker)) {
+      fs.writeFileSync(marker, '1');
+      setTimeout(() => process.exit(1), 25);
+    }
+    return;
+  }
+  if (msg.method === 'test.ping') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { alive: true } }) + '\\n');
+  }
+});
+`,
+      'utf8'
+    );
+
+    try {
+      const states: string[] = [];
+      const host = new BridgeHost({
+        binaryPath: process.execPath,
+        spawnArgsPrefix: [scriptPath],
+        demo: true,
+        autoRestart: true,
+        maxRestarts: 3,
+        backoffBaseMs: 40,
+        healthyResetMs: 80,
+      });
+      host.onStatusChange((s) => states.push(s.state));
+
+      await host.start();
+      // Wait for crash + auto-restart + healthy reset
+      await new Promise((r) => setTimeout(r, 260));
+      expect(states).toContain('crashed');
+      expect(host.getStatus().state).toBe('ready');
+      expect(host.getStatus().restartCount).toBe(0);
+      expect(await host.call<{ alive: boolean }>('test.ping')).toEqual({ alive: true });
+
+      // killSync cleanly stops without throwing, and subsequent shutdown returns immediately
+      host.killSync();
+      await host.shutdown(100);
+      expect(host.getStatus().state).toBe('stopped');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 

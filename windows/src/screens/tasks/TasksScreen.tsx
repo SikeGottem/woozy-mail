@@ -25,6 +25,7 @@ import type {
   TasksViewMode,
 } from '../../types/models';
 import { computeFlowLayoutResult } from '../../utils/flowLayout';
+import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
 import { ProjectBoardView } from './ProjectBoardView';
 import { ProjectIconTile, TasksPulseStyles } from './ProjectIcon';
 import { ProjectsColumn } from './ProjectsColumn';
@@ -34,9 +35,11 @@ import { ProjectTreeView } from './ProjectTreeView';
 import {
   buildAllTaskRows,
   proposeProjectSort,
+  proposeProjectSteps,
   resolveProjectFnvDot,
   suggestProjectIcon,
   type ProjectPlanProposal,
+  type ProposedNewStep,
 } from './tasksHelpers';
 
 export interface TasksScreenProps {
@@ -46,43 +49,18 @@ export interface TasksScreenProps {
   readonly containerWidth?: number;
 }
 
-interface ProjectLocalOverride {
-  readonly name?: string;
-  readonly icon?: string | null;
-  readonly color?: string | null;
-  readonly status?: ProjectStatus;
-  readonly goal?: string;
+interface TasksUndoEntry {
+  readonly label: string;
+  readonly changeId?: string;
+  readonly revert?: () => Promise<void>;
 }
 
-const PROJECT_OVERRIDES_STORAGE_KEY = 'woozy.tasks.projectOverrides.v1';
-
-function loadStoredProjectOverrides(): Record<number, ProjectLocalOverride> {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return {};
-    const raw = window.localStorage.getItem(PROJECT_OVERRIDES_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, ProjectLocalOverride>;
-    if (!parsed || typeof parsed !== 'object') return {};
-    const out: Record<number, ProjectLocalOverride> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      const id = Number(k);
-      if (Number.isInteger(id) && v && typeof v === 'object') {
-        out[id] = v;
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function saveStoredProjectOverrides(next: Record<number, ProjectLocalOverride>): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(PROJECT_OVERRIDES_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota errors
-  }
+function extractChangeId(res: unknown): string | undefined {
+  if (!res || typeof res !== 'object') return undefined;
+  const r = res as Record<string, unknown>;
+  if (typeof r.changeId === 'string' && r.changeId.trim()) return r.changeId;
+  if (typeof r.change_id === 'string' && r.change_id.trim()) return r.change_id;
+  return undefined;
 }
 
 export function TasksScreen({
@@ -96,23 +74,18 @@ export function TasksScreen({
   const [measuredWidth, setMeasuredWidth] = useState(containerWidthProp ?? 1252);
   const [showArchived, setShowArchived] = useState(false);
   const [archivedExtra, setArchivedExtra] = useState<Project[]>([]);
-  const [projectOverrides, setProjectOverrides] = useState<
-    Record<number, ProjectLocalOverride>
-  >(() => loadStoredProjectOverrides());
-  const updateProjectOverrides = useCallback(
-    (
-      updater: (
-        prev: Record<number, ProjectLocalOverride>
-      ) => Record<number, ProjectLocalOverride>
-    ) => {
-      setProjectOverrides((prev) => {
-        const next = updater(prev);
-        saveStoredProjectOverrides(next);
-        return next;
-      });
-    },
-    []
+  // P-2: Store archived project details returned by snapshot(true) so selecting archived projects renders immediately
+  const [archivedDetailsExtra, setArchivedDetailsExtra] = useState<Record<number, ProjectDetail>>(
+    {}
   );
+  // P-7: Gate AI planning strictly on bridge canPlan when running in live Electron mode
+  const [canPlan, setCanPlan] = useState<boolean>(true);
+  // P-15: Optimistic local order when dragging projects to reorder
+  const [orderedProjectIds, setOrderedProjectIds] = useState<number[] | null>(null);
+  // P-10: Session-completed step tracker — only steps completed in this session may be reopened
+  const [completedInSession, setCompletedInSession] = useState<Record<number, string | null>>({});
+  // P-6: Undo stack for Ctrl+Z & 6s Undo toasts
+  const undoStackRef = useRef<TasksUndoEntry[]>([]);
   const [allTasksMode, setAllTasksMode] = useState(false);
 
   const [addingHeaderStep, setAddingHeaderStep] = useState(false);
@@ -121,6 +94,72 @@ export function TasksScreen({
     { open: false } | { open: true; mode: 'create' } | { open: true; mode: 'edit'; projectId: number }
   >({ open: false });
   const [aiProposal, setAiProposal] = useState<ProjectPlanProposal | null>(null);
+
+  // Fetch authoritative canPlan capability from bridge projects.snapshot
+  // In live Electron mode, strictly honor bridge `canPlan` (hiding AI buttons when no provider is configured — P-7).
+  // In demo mode, keep local preview proposals enabled so interactive previews work offline.
+  useEffect(() => {
+    if (app.bridgeMode !== 'electron') {
+      setCanPlan(true);
+      return;
+    }
+    let cancelled = false;
+    void app.bridge.projects
+      .snapshot(false)
+      .then((snap) => {
+        if (cancelled) return;
+        const raw = snap as unknown as { canPlan?: unknown };
+        setCanPlan(raw?.canPlan === true);
+      })
+      .catch(() => {
+        if (!cancelled) setCanPlan(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [app.bridge.projects, app.bridgeMode]);
+
+  const executeUndoEntry = useCallback(
+    async (entry: TasksUndoEntry): Promise<void> => {
+      try {
+        if (entry.changeId) {
+          await app.undoTaskChange(entry.changeId);
+        } else if (entry.revert) {
+          await entry.revert();
+        }
+        await app.refreshTasksAndProjects();
+        app.pushToast({ text: `Undid ${entry.label}`, tone: 'done' });
+      } catch {
+        app.pushToast({ text: `Could not undo ${entry.label}`, tone: 'note' });
+      }
+    },
+    [app]
+  );
+
+  const recordUndo = useCallback(
+    (entry: TasksUndoEntry, toastText: string): void => {
+      undoStackRef.current = [...undoStackRef.current.slice(-19), entry];
+      app.pushToast({
+        text: toastText,
+        tone: 'done',
+        action: 'Undo',
+        durationMs: 6000,
+        onAction: () => {
+          const idx = undoStackRef.current.lastIndexOf(entry);
+          if (idx >= 0) {
+            undoStackRef.current.splice(idx, 1);
+          }
+          void executeUndoEntry(entry);
+        },
+      });
+    },
+    [app, executeUndoEntry]
+  );
+
+  const canReopenStep = useCallback(
+    (stepId: number): boolean => Object.prototype.hasOwnProperty.call(completedInSession, stepId),
+    [completedInSession]
+  );
 
   useEffect(() => {
     if (containerWidthProp !== undefined) {
@@ -142,25 +181,35 @@ export function TasksScreen({
   const effectiveWidth = containerWidthProp ?? measuredWidth;
   const isCompact = compactProp ?? effectiveWidth < ROOT_LAYOUT.compactBreakpoint;
 
-  // Merge live projects with any archived snapshot extras and immediate local overrides
+  // P-1: Authoritative bridge projects + archived snapshot extras (ZERO localStorage shadowing!)
   const mergedProjects = useMemo<Project[]>(() => {
     const byId = new Map<number, Project>();
     for (const p of app.projects) byId.set(p.id, p);
     for (const p of archivedExtra) {
       if (!byId.has(p.id)) byId.set(p.id, p);
     }
-    return Array.from(byId.values()).map((p) => {
-      const ov = projectOverrides[p.id];
-      if (!ov) return p;
-      return {
-        ...p,
-        name: ov.name ?? p.name,
-        icon: ov.icon !== undefined ? ov.icon : p.icon,
-        color: ov.color !== undefined ? ov.color : p.color,
-        status: ov.status ?? p.status,
-      };
+    const list = Array.from(byId.values());
+    if (!orderedProjectIds || orderedProjectIds.length === 0) return list;
+    const rank = new Map<number, number>();
+    orderedProjectIds.forEach((id, idx) => rank.set(id, idx));
+    return [...list].sort((a, b) => {
+      const ra = rank.get(a.id);
+      const rb = rank.get(b.id);
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return 0;
     });
-  }, [app.projects, archivedExtra, projectOverrides]);
+  }, [app.projects, archivedExtra, orderedProjectIds]);
+
+  // P-2: Merge live projectDetails with archived project details fetched by snapshot(true)
+  const mergedDetails = useMemo<Record<number, ProjectDetail>>(
+    () => ({
+      ...archivedDetailsExtra,
+      ...app.projectDetails,
+    }),
+    [archivedDetailsExtra, app.projectDetails]
+  );
 
   const nonArchivedProjects = useMemo(
     () => mergedProjects.filter((p) => p.status !== 'archived'),
@@ -179,11 +228,11 @@ export function TasksScreen({
 
   const selectedDetail = useMemo<ProjectDetail | null>(() => {
     if (app.selectedProjectId === null) return null;
-    const raw = app.projectDetails[app.selectedProjectId];
+    const raw = mergedDetails[app.selectedProjectId];
     if (!raw) return null;
     if (!selectedProject) return raw;
     return { ...raw, project: selectedProject };
-  }, [app.selectedProjectId, app.projectDetails, selectedProject]);
+  }, [app.selectedProjectId, mergedDetails, selectedProject]);
 
   // Clear header add & AI proposal when switching projects
   useEffect(() => {
@@ -208,11 +257,11 @@ export function TasksScreen({
     () =>
       buildAllTaskRows({
         projects: mergedProjects,
-        projectDetails: app.projectDetails,
+        projectDetails: mergedDetails,
         looseSteps: app.looseSteps,
         stepLabels: app.stepLabels,
       }),
-    [mergedProjects, app.projectDetails, app.looseSteps, app.stepLabels]
+    [mergedProjects, mergedDetails, app.looseSteps, app.stepLabels]
   );
 
   const allOpenCount = useMemo(
@@ -277,6 +326,17 @@ export function TasksScreen({
       try {
         const snap = await app.bridge.projects.snapshot(true);
         setArchivedExtra(snap.projects.filter((p) => p.status === 'archived'));
+        // P-2: Merge archived project details too so clicking an archived project never spins forever!
+        const detailsMap: Record<number, ProjectDetail> = {};
+        if (snap.details && typeof snap.details === 'object') {
+          for (const [k, detail] of Object.entries(snap.details)) {
+            const pid = Number(k);
+            if (Number.isInteger(pid) && detail) {
+              detailsMap[pid] = detail;
+            }
+          }
+        }
+        setArchivedDetailsExtra((prev) => ({ ...prev, ...detailsMap }));
       } catch {
         // Keep locally known archived projects
       }
@@ -300,6 +360,18 @@ export function TasksScreen({
     [app]
   );
 
+  const handleJumpToProjectByName = useCallback(
+    (projectName: string) => {
+      const match = mergedProjects.find(
+        (p) => p.name.toLowerCase() === projectName.trim().toLowerCase()
+      );
+      if (match) {
+        handleSelectProject(match.id);
+      }
+    },
+    [mergedProjects, handleSelectProject]
+  );
+
   const handleSwitchView = useCallback(
     (nextView: TasksViewMode) => {
       if (nextView === 'tree') {
@@ -314,46 +386,90 @@ export function TasksScreen({
   const handleChangeProjectStatus = useCallback(
     async (projectId: number, status: ProjectStatus) => {
       const target = mergedProjects.find((p) => p.id === projectId);
-      updateProjectOverrides((prev) => ({
-        ...prev,
-        [projectId]: { ...prev[projectId], status },
-      }));
+      const prevStatus = target?.status;
       await app.updateProject({ projectId, status });
-      app.pushToast({
-        text: target ? `${target.name} marked ${status.replace('_', ' ')}` : 'Project updated',
-        tone: 'done',
-      });
+      recordUndo(
+        {
+          label: `status change on ${target?.name ?? 'project'}`,
+          revert: prevStatus
+            ? async () => {
+                await app.updateProject({ projectId, status: prevStatus });
+              }
+            : undefined,
+        },
+        target ? `${target.name} marked ${status.replace('_', ' ')}` : 'Project updated'
+      );
     },
-    [mergedProjects, app, updateProjectOverrides]
+    [mergedProjects, app, recordUndo]
   );
 
+  // P-5: Atomic `projects.dissolve` RPC (with graceful -32601 fallback for demo adapter) + 6s Undo toast
   const handleDissolveProject = useCallback(
     async (projectId: number) => {
-      const detail = app.projectDetails[projectId];
+      const detail = mergedDetails[projectId];
       const target = mergedProjects.find((p) => p.id === projectId);
-      if (detail) {
-        const openSteps = detail.steps.filter(
-          (s) => s.status !== 'done' && s.status !== 'skipped'
-        );
-        for (const s of openSteps) {
-          await app.updateProjectStep({ stepId: s.id, projectId: null });
-        }
+      const openStepIds = detail
+        ? detail.steps
+            .filter((s) => s.status !== 'done' && s.status !== 'skipped')
+            .map((s) => s.id)
+        : [];
+      const prevStatus = target?.status ?? 'active';
+
+      let changeId: string | undefined;
+      let usedRpc = false;
+      try {
+        const res = await app.bridge.rpc<unknown>('projects.dissolve', { projectId });
+        changeId = extractChangeId(res);
+        usedRpc = true;
+      } catch {
+        // Demo adapter or older bridge — fall back to step unlink + archive
       }
-      updateProjectOverrides((prev) => ({
-        ...prev,
-        [projectId]: { ...prev[projectId], status: 'archived' },
-      }));
-      await app.updateProject({ projectId, status: 'archived' });
+
+      if (usedRpc) {
+        await app.refreshTasksAndProjects();
+      } else {
+        for (const sid of openStepIds) {
+          await app.updateProjectStep({ stepId: sid, projectId: null });
+        }
+        await app.updateProject({ projectId, status: 'archived' });
+      }
+
       if (app.selectedProjectId === projectId) {
         const nextActive = nonArchivedProjects.find((p) => p.id !== projectId);
         app.selectProject(nextActive?.id ?? null);
       }
-      app.pushToast({
-        text: target ? `${target.name} dissolved to loose tasks` : 'Project dissolved',
-        tone: 'done',
-      });
+
+      recordUndo(
+        {
+          label: `dissolving ${target?.name ?? 'project'}`,
+          changeId,
+          revert: changeId
+            ? undefined
+            : async () => {
+                await app.updateProject({ projectId, status: prevStatus });
+                for (const sid of openStepIds) {
+                  await app.updateProjectStep({ stepId: sid, projectId });
+                }
+              },
+        },
+        target ? `${target.name} dissolved to loose tasks` : 'Project dissolved'
+      );
     },
-    [app, mergedProjects, nonArchivedProjects, updateProjectOverrides]
+    [app, mergedDetails, mergedProjects, nonArchivedProjects, recordUndo]
+  );
+
+  // P-15: Drag-to-reorder projects in sidebar via `projects.reorder`
+  const handleReorderProjects = useCallback(
+    async (orderedIds: number[]) => {
+      setOrderedProjectIds(orderedIds);
+      try {
+        await app.bridge.rpc('projects.reorder', { projectIds: orderedIds });
+        await app.refreshTasksAndProjects();
+      } catch {
+        // Demo adapter fallback: keep optimistic local order
+      }
+    },
+    [app]
   );
 
   const handleMakeProjectFromTask = useCallback(
@@ -374,58 +490,175 @@ export function TasksScreen({
 
   const handleDropTaskOnProject = useCallback(
     async (taskId: number, projectId: number | null) => {
+      const prevRow = allRows.find((r) => r.id === taskId);
+      const prevProjectId = prevRow?.project?.id ?? null;
       await app.updateProjectStep({ stepId: taskId, projectId });
       const target = projectId !== null ? mergedProjects.find((p) => p.id === projectId) : null;
-      app.pushToast({
-        text: target ? `Moved to ${target.name}` : 'Removed from project',
-        tone: 'done',
-      });
+      recordUndo(
+        {
+          label: 'moving task',
+          revert: async () => {
+            await app.updateProjectStep({ stepId: taskId, projectId: prevProjectId });
+          },
+        },
+        target ? `Moved to ${target.name}` : 'Removed from project'
+      );
     },
-    [app, mergedProjects]
+    [allRows, app, mergedProjects, recordUndo]
   );
 
+  // P-7: Real Bridge `projects.planNew` for Create modal (falls back cleanly to local heuristic in demo mode)
+  const handleRequestAiPlan = useCallback(
+    async (name: string, goal: string): Promise<ProposedNewStep[]> => {
+      try {
+        const res = await app.bridge.rpc<{
+          steps?: Array<{ id?: string; title?: string; afterIds?: string[]; after?: string[] }>;
+        }>('projects.planNew', { name, goal });
+        if (Array.isArray(res?.steps) && res.steps.length > 0) {
+          const filtered = res.steps
+            .filter((s) => typeof s?.title === 'string' && s.title.trim().length > 0)
+            .map((s, idx) => ({
+              id: typeof s.id === 'string' && s.id.trim() ? s.id : `ai-${idx + 1}`,
+              title: s.title!.trim(),
+              afterIds: Array.isArray(s.afterIds)
+                ? s.afterIds
+                : Array.isArray(s.after)
+                  ? s.after
+                  : [],
+            }));
+          const indexById = new Map<string, number>();
+          filtered.forEach((s, i) => indexById.set(s.id, i));
+          return filtered.map((s) => ({
+            ...s,
+            afterIndices: s.afterIds
+              .map((depId) => indexById.get(depId))
+              .filter((idx): idx is number => typeof idx === 'number'),
+            included: true,
+          }));
+        }
+      } catch {
+        // Fallback for demo mode / bridge without projects.planNew
+      }
+      return proposeProjectSteps(name, goal);
+    },
+    [app.bridge]
+  );
+
+  // P-7: Real Bridge `projects.planSort` when sorting an existing project (with graceful fallback in demo mode)
   const handleTriggerAiPlanOrSort = useCallback(() => {
+    if (!canPlan) return;
     if (app.tasksView === 'tree' && selectedDetail) {
       const openSteps = selectedDetail.steps.filter(
         (s) => !s.isIdea && s.status !== 'done' && s.status !== 'skipped'
       );
       if (openSteps.length >= 2) {
-        setAiProposal(proposeProjectSort(selectedDetail));
         app.selectStep(null);
+        void app.bridge
+          .rpc<{
+            add?: Array<{ fromStepId: number; toStepId: number }>;
+            remove?: Array<{ fromStepId: number; toStepId: number }>;
+            note?: string;
+            summary?: string;
+          }>('projects.planSort', { projectId: selectedDetail.project.id })
+          .then((res) => {
+            if (res && (Array.isArray(res.add) || Array.isArray(res.remove))) {
+              setAiProposal({
+                projectId: selectedDetail.project.id,
+                add: Array.isArray(res.add) ? res.add : [],
+                remove: Array.isArray(res.remove) ? res.remove : [],
+                reason: res.note ?? res.summary ?? 'Suggested dependency order',
+              });
+              return;
+            }
+            setAiProposal(proposeProjectSort(selectedDetail));
+          })
+          .catch(() => {
+            setAiProposal(proposeProjectSort(selectedDetail));
+          });
         return;
       }
     }
     setSheetModal({ open: true, mode: 'create' });
-  }, [app, selectedDetail]);
+  }, [canPlan, app, selectedDetail]);
 
+  // P-7 & P-6: Atomic `projects.applyPlan` RPC + 6s Undo toast
   const handleApplyProposal = useCallback(async () => {
     if (!aiProposal) return;
-    const addsByTarget = new Map<number, number[]>();
-    const removesByTarget = new Map<number, number[]>();
-    for (const a of aiProposal.add) {
-      const list = addsByTarget.get(a.toStepId) ?? [];
-      list.push(a.fromStepId);
-      addsByTarget.set(a.toStepId, list);
-    }
-    for (const r of aiProposal.remove) {
-      const list = removesByTarget.get(r.toStepId) ?? [];
-      list.push(r.fromStepId);
-      removesByTarget.set(r.toStepId, list);
-    }
-    const touchedIds = new Set<number>([
-      ...addsByTarget.keys(),
-      ...removesByTarget.keys(),
-    ]);
-    for (const stepId of touchedIds) {
-      await app.updateProjectStep({
-        stepId,
-        addAfter: addsByTarget.get(stepId),
-        removeAfter: removesByTarget.get(stepId),
+    const snapshot = aiProposal;
+    let changeId: string | undefined;
+    let usedRpc = false;
+    try {
+      const res = await app.bridge.rpc<unknown>('projects.applyPlan', {
+        projectId: snapshot.projectId,
+        add: snapshot.add,
+        remove: snapshot.remove,
       });
+      changeId = extractChangeId(res);
+      usedRpc = true;
+    } catch {
+      // Demo adapter fallback
+    }
+
+    if (usedRpc) {
+      await app.refreshTasksAndProjects();
+    } else {
+      const addsByTarget = new Map<number, number[]>();
+      const removesByTarget = new Map<number, number[]>();
+      for (const a of snapshot.add) {
+        const list = addsByTarget.get(a.toStepId) ?? [];
+        list.push(a.fromStepId);
+        addsByTarget.set(a.toStepId, list);
+      }
+      for (const r of snapshot.remove) {
+        const list = removesByTarget.get(r.toStepId) ?? [];
+        list.push(r.fromStepId);
+        removesByTarget.set(r.toStepId, list);
+      }
+      const touchedIds = new Set<number>([
+        ...addsByTarget.keys(),
+        ...removesByTarget.keys(),
+      ]);
+      for (const stepId of touchedIds) {
+        await app.updateProjectStep({
+          stepId,
+          addAfter: addsByTarget.get(stepId),
+          removeAfter: removesByTarget.get(stepId),
+        });
+      }
     }
     setAiProposal(null);
-    app.pushToast({ text: 'Applied suggested order', tone: 'done' });
-  }, [aiProposal, app]);
+    recordUndo(
+      {
+        label: 'suggested order',
+        changeId,
+        revert: changeId
+          ? undefined
+          : async () => {
+              const undoAdd = new Map<number, number[]>();
+              const undoRem = new Map<number, number[]>();
+              for (const r of snapshot.remove) {
+                const list = undoAdd.get(r.toStepId) ?? [];
+                list.push(r.fromStepId);
+                undoAdd.set(r.toStepId, list);
+              }
+              for (const a of snapshot.add) {
+                const list = undoRem.get(a.toStepId) ?? [];
+                list.push(a.fromStepId);
+                undoRem.set(a.toStepId, list);
+              }
+              const ids = new Set<number>([...undoAdd.keys(), ...undoRem.keys()]);
+              for (const stepId of ids) {
+                await app.updateProjectStep({
+                  stepId,
+                  addAfter: undoAdd.get(stepId),
+                  removeAfter: undoRem.get(stepId),
+                });
+              }
+            },
+      },
+      'Applied suggested order'
+    );
+  }, [aiProposal, app, recordUndo]);
 
   const handleAddStepUniversal = useCallback(
     async (
@@ -484,6 +717,7 @@ export function TasksScreen({
     setHeaderStepTitle('');
   };
 
+  // P-6 & P-10: Update step with session-completion tracking & Undo stack
   const handleUpdateStep = useCallback(
     (params: {
       stepId: number;
@@ -495,10 +729,230 @@ export function TasksScreen({
       addAfter?: number[];
       removeAfter?: number[];
     }) => {
-      void app.updateProjectStep(params);
+      const existing = allRows.find((r) => r.id === params.stepId);
+      const prevStatus = existing?.step.status;
+
+      // P-10: Block reopening historical done steps not completed during this session
+      if (
+        prevStatus === 'done' &&
+        params.status &&
+        params.status !== 'done' &&
+        !Object.prototype.hasOwnProperty.call(completedInSession, params.stepId)
+      ) {
+        return;
+      }
+
+      if (params.status === 'done') {
+        void (async () => {
+          let changeId: string | undefined;
+          try {
+            const res = await app.bridge.tasks.complete(params.stepId);
+            changeId = extractChangeId(res);
+            await app.refreshTasksAndProjects();
+          } catch {
+            await app.updateProjectStep(params);
+          }
+          setCompletedInSession((prev) => ({ ...prev, [params.stepId]: changeId ?? null }));
+          recordUndo(
+            {
+              label: `completing "${existing?.step.title ?? 'step'}"`,
+              changeId,
+              revert: changeId
+                ? undefined
+                : async () => {
+                    await app.updateProjectStep({
+                      stepId: params.stepId,
+                      status: prevStatus ?? 'todo',
+                    });
+                  },
+            },
+            `Completed "${existing?.step.title ?? 'step'}"`
+          );
+        })();
+        return;
+      }
+
+      if (
+        prevStatus === 'done' &&
+        params.status &&
+        Object.prototype.hasOwnProperty.call(completedInSession, params.stepId)
+      ) {
+        const storedChangeId = completedInSession[params.stepId];
+        setCompletedInSession((prev) => {
+          const next = { ...prev };
+          delete next[params.stepId];
+          return next;
+        });
+        if (storedChangeId) {
+          void app.undoTaskChange(storedChangeId).then(() => app.refreshTasksAndProjects());
+          return;
+        }
+      }
+
+      void app.updateProjectStep(params).then(() => {
+        if (params.status && prevStatus && params.status !== prevStatus) {
+          undoStackRef.current = [
+            ...undoStackRef.current.slice(-19),
+            {
+              label: `updating "${existing?.step.title ?? 'step'}"`,
+              revert: async () => {
+                await app.updateProjectStep({ stepId: params.stepId, status: prevStatus });
+              },
+            },
+          ];
+        }
+      });
+    },
+    [allRows, completedInSession, app, recordUndo]
+  );
+
+  // P-18: Surface -32019 STEP_MOVE_REFUSED inline + capture Undo on successful move
+  const handleMoveStep = useCallback(
+    async (stepId: number, afterStepId: number | null): Promise<boolean | string> => {
+      if (!selectedProject) return false;
+      const existing = allRows.find((r) => r.id === stepId);
+      const prevAfter = existing ? [...existing.step.after] : [];
+      try {
+        const res = await app.bridge.projects.moveStep({
+          projectId: selectedProject.id,
+          stepId,
+          afterStepId,
+        });
+        const changeId = extractChangeId(res);
+        await app.refreshTasksAndProjects();
+        recordUndo(
+          {
+            label: 'moving step',
+            changeId,
+            revert: changeId
+              ? undefined
+              : async () => {
+                  const cur = allRows.find((r) => r.id === stepId)?.step.after ?? [];
+                  await app.updateProjectStep({
+                    stepId,
+                    removeAfter: cur.filter((d) => !prevAfter.includes(d)),
+                    addAfter: prevAfter,
+                  });
+                },
+          },
+          afterStepId === null ? 'Step starts on its own' : 'Updated dependency order'
+        );
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : 'That move would create a loop';
+        return msg;
+      }
+    },
+    [selectedProject, allRows, app, recordUndo]
+  );
+
+  // P-13: Set due date/time or natural-language text
+  const handleSetStepDue = useCallback(
+    (stepId: number, isoDate: string | null, dueTime?: string | null) => {
+      if (dueTime === null && isoDate !== null) {
+        void app.setStepDue(stepId, { dueDate: isoDate, clearTime: true });
+      } else if (dueTime && isoDate) {
+        void app.setStepDue(stepId, { text: `${isoDate} ${dueTime}` });
+      } else {
+        void app.setStepDue(stepId, { dueDate: isoDate });
+      }
     },
     [app]
   );
+
+  const handleSetStepDueText = useCallback(
+    (stepId: number, rawText: string) => {
+      void app.setStepDue(stepId, { text: rawText });
+    },
+    [app]
+  );
+
+  // P-17 & P-6: Keyboard navigation (n, Space, Ctrl+Enter, 1/2/3, Ctrl+Z) guarded cleanly
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || isImeComposing(e)) return;
+      if (
+        sheetModal.open ||
+        app.settingsOpen ||
+        app.commandBarOpen ||
+        app.shortcutsOpen ||
+        app.accountsModalOpen ||
+        app.composeOpen ||
+        app.ftueOpen ||
+        app.linkWarning !== null
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const lower = e.key.toLowerCase();
+
+      if (mod && !e.altKey && lower === 'z' && !e.shiftKey) {
+        if (isTypingTarget(e.target)) return;
+        const top = undoStackRef.current.pop();
+        if (top) {
+          e.preventDefault();
+          void executeUndoEntry(top);
+        }
+        return;
+      }
+
+      if (mod && !e.altKey && e.key === 'Enter' && app.selectedStepId !== null) {
+        if (isTypingTarget(e.target)) return;
+        e.preventDefault();
+        handleUpdateStep({ stepId: app.selectedStepId, status: 'done' });
+        return;
+      }
+
+      if (isTypingTarget(e.target) || mod || e.altKey) return;
+
+      if (lower === 'n') {
+        e.preventDefault();
+        setAddingHeaderStep(true);
+      } else if (e.key === '1') {
+        e.preventDefault();
+        handleSwitchView('tree');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        handleSwitchView('board');
+      } else if (e.key === '3') {
+        e.preventDefault();
+        handleSwitchView('table');
+      } else if (e.key === ' ' && app.selectedStepId !== null) {
+        const targetRow = allRows.find((r) => r.id === app.selectedStepId);
+        if (!targetRow) return;
+        e.preventDefault();
+        if (targetRow.standing === 'canStart') {
+          handleUpdateStep({ stepId: targetRow.id, status: 'in_progress' });
+        } else if (targetRow.standing === 'doingNow') {
+          handleUpdateStep({ stepId: targetRow.id, status: 'done' });
+        } else if (targetRow.standing === 'done' && canReopenStep(targetRow.id)) {
+          handleUpdateStep({ stepId: targetRow.id, status: 'todo' });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    sheetModal.open,
+    app.settingsOpen,
+    app.commandBarOpen,
+    app.shortcutsOpen,
+    app.accountsModalOpen,
+    app.composeOpen,
+    app.ftueOpen,
+    app.linkWarning,
+    app.selectedStepId,
+    allRows,
+    canReopenStep,
+    executeUndoEntry,
+    handleSwitchView,
+    handleUpdateStep,
+  ]);
 
   const fetchBridgeLayout = useCallback(
     (
@@ -593,6 +1047,7 @@ export function TasksScreen({
               onDropTaskOnProject={(taskId, projectId) =>
                 void handleDropTaskOnProject(taskId, projectId)
               }
+              onReorderProjects={(orderedIds) => void handleReorderProjects(orderedIds)}
             />
           </FloodPane>
 
@@ -756,14 +1211,16 @@ export function TasksScreen({
                 />
               )}
 
-              {/* Plan / Sort with AI quiet action */}
-              <TextButton
-                title="Plan / Sort with AI"
-                tone="quiet"
-                icon={<Sparkles size={ICON_SIZE.inline} strokeWidth={2} />}
-                help="Review a suggested dependency order or plan steps (nothing changes until Apply)"
-                onClick={handleTriggerAiPlanOrSort}
-              />
+              {/* Plan / Sort with AI quiet action (P-7: gated on canPlan) */}
+              {canPlan && (
+                <TextButton
+                  title="Plan / Sort with AI"
+                  tone="quiet"
+                  icon={<Sparkles size={ICON_SIZE.inline} strokeWidth={2} />}
+                  help="Review a suggested dependency order or plan steps (nothing changes until Apply)"
+                  onClick={handleTriggerAiPlanOrSort}
+                />
+              )}
 
               {/* + Add step primary button */}
               <MailButton
@@ -905,18 +1362,14 @@ export function TasksScreen({
               onToggleStageOpen={app.toggleStageOpen}
               onAddStep={(title, opts) => void handleAddStepUniversal(title, opts)}
               onUpdateStep={handleUpdateStep}
-              onMoveStep={(stepId, afterStepId) =>
-                selectedProject
-                  ? app.moveProjectStep(selectedProject.id, stepId, afterStepId)
-                  : Promise.resolve(false)
-              }
+              onMoveStep={handleMoveStep}
               onSetStepLabel={(stepId, label) =>
                 void app.setStepLabel(stepId, label, selectedProject?.id)
               }
-              onSetStepDue={(stepId, isoDate) =>
-                void app.setStepDue(stepId, { dueDate: isoDate })
-              }
-              onDeleteStep={(stepId) => void app.archiveTask(stepId)}
+              onSetStepDue={handleSetStepDue}
+              onSetStepDueText={handleSetStepDueText}
+              canReopenStep={canReopenStep}
+              onJumpToProject={handleJumpToProjectByName}
               onApplyProposal={() => void handleApplyProposal()}
               onCancelProposal={() => setAiProposal(null)}
               onNewProject={() => setSheetModal({ open: true, mode: 'create' })}
@@ -925,7 +1378,7 @@ export function TasksScreen({
             <ProjectBoardView
               rows={allRows}
               projects={mergedProjects}
-              projectDetails={app.projectDetails}
+              projectDetails={mergedDetails}
               selectedProjectId={app.selectedProjectId}
               scope={allTasksMode ? 'all' : app.tableScope}
               sort={app.tableSort}
@@ -933,6 +1386,7 @@ export function TasksScreen({
               weekStart={app.preferences.weekStart}
               layout={app.flowLayout}
               stepLabels={app.stepLabels}
+              canReopenStep={canReopenStep}
               onChangeScope={(sc) => {
                 setAllTasksMode(sc === 'all');
                 app.setTableScope(sc);
@@ -942,16 +1396,14 @@ export function TasksScreen({
               onAddStep={(title, opts) => void handleAddStepUniversal(title, opts)}
               onUpdateStep={handleUpdateStep}
               onSetStepLabel={(stepId, label, pid) => void app.setStepLabel(stepId, label, pid)}
-              onSetStepDue={(stepId, isoDate) =>
-                void app.setStepDue(stepId, { dueDate: isoDate })
-              }
-              onDeleteStep={(stepId) => void app.archiveTask(stepId)}
+              onSetStepDue={handleSetStepDue}
+              onSetStepDueText={handleSetStepDueText}
             />
           ) : (
             <ProjectTableView
               rows={allRows}
               projects={mergedProjects}
-              projectDetails={app.projectDetails}
+              projectDetails={mergedDetails}
               selectedProjectId={app.selectedProjectId}
               scope={allTasksMode ? 'all' : app.tableScope}
               defaultSort={app.preferences.tableSort}
@@ -960,6 +1412,7 @@ export function TasksScreen({
               weekStart={app.preferences.weekStart}
               layout={app.flowLayout}
               stepLabels={app.stepLabels}
+              canReopenStep={canReopenStep}
               onChangeScope={(sc) => {
                 setAllTasksMode(sc === 'all');
                 app.setTableScope(sc);
@@ -969,10 +1422,8 @@ export function TasksScreen({
               onAddStep={(title, opts) => void handleAddStepUniversal(title, opts)}
               onUpdateStep={handleUpdateStep}
               onSetStepLabel={(stepId, label, pid) => void app.setStepLabel(stepId, label, pid)}
-              onSetStepDue={(stepId, isoDate) =>
-                void app.setStepDue(stepId, { dueDate: isoDate })
-              }
-              onDeleteStep={(stepId) => void app.archiveTask(stepId)}
+              onSetStepDue={handleSetStepDue}
+              onSetStepDueText={handleSetStepDueText}
             />
           )}
         </div>
@@ -983,12 +1434,10 @@ export function TasksScreen({
         open={sheetModal.open}
         mode={sheetModal.open ? sheetModal.mode : 'create'}
         project={editingProject}
-        initialGoal={
-          editingProject
-            ? editingProject.goal ?? projectOverrides[editingProject.id]?.goal ?? ''
-            : ''
-        }
+        initialGoal={editingProject?.goal ?? ''}
         allProjects={mergedProjects}
+        canPlan={canPlan}
+        onRequestAiPlan={handleRequestAiPlan}
         onClose={() => setSheetModal({ open: false })}
         onCreate={async ({ name, icon, color, goal, steps, stepPlan }) => {
           const hasDepPlan = Boolean(
@@ -1016,22 +1465,12 @@ export function TasksScreen({
                 }
               }
             }
-            if (goal) {
-              updateProjectOverrides((prev) => ({
-                ...prev,
-                [created.id]: { ...prev[created.id], goal },
-              }));
-            }
             setAllTasksMode(false);
             app.setTableScope('project');
             app.setTasksView('tree');
           }
         }}
         onUpdate={async ({ projectId, name, icon, color, goal, status }) => {
-          updateProjectOverrides((prev) => ({
-            ...prev,
-            [projectId]: { name, icon, color, goal, status },
-          }));
           await app.updateProject({
             projectId,
             name,

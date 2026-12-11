@@ -15,8 +15,12 @@ import { MailAccountsModal } from './screens/accounts';
 import { CalendarScreen } from './screens/calendar';
 import { CommandBar, ShortcutsSheet } from './screens/command';
 import { ComposeModal, ReplyPane } from './screens/compose';
+import { FTUEModal } from './screens/ftue';
 import { HomeScreen, type HomeBackdropPicture } from './screens/home';
 import { MailScreen } from './screens/mail';
+import { getShownQuotedMessageIds } from './screens/mail/EmailHtmlFrame';
+import { is24HourClock } from './screens/mail/mailHelpers';
+import { buildPrintableEmailHtml, printEmailDocument } from './screens/mail/printEmail';
 import { SettingsModal } from './screens/settings';
 import { NavRail, TitleBar } from './screens/shell';
 import { TasksScreen } from './screens/tasks';
@@ -403,7 +407,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
       const ctx: ShortcutDispatchContext = {
         platform: effectivePlatform,
         activePlace: app.activePlace,
-        setupOpen: false,
+        setupOpen: app.ftueOpen,
         linkWarningOpen: app.linkWarning !== null,
         settingsOpen: app.settingsOpen,
         accountsModalOpen: app.accountsModalOpen,
@@ -517,8 +521,39 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
 
         case 'printEmail': {
           event.preventDefault();
+          const openRow =
+            app.openThreadDetail?.row ??
+            (app.openThreadKey
+              ? app.mailRows.find((r) => r.id === app.openThreadKey) ??
+                app.snoozedRows.find((r) => r.id === app.openThreadKey) ??
+                app.archivedRows.find((r) => r.id === app.openThreadKey) ??
+                null
+              : null);
+          if (openRow) {
+            const plain =
+              app.plainTextByThread[openRow.id] ?? app.preferences.plainTextFirst;
+            const allowWeb =
+              !plain &&
+              (app.preferences.remoteImages === 'load' ||
+                Boolean(app.remoteImagesLoadedByThread[openRow.id]));
+            const messagesHtml =
+              app.openThreadDetail?.row.id === openRow.id
+                ? app.openThreadDetail.messagesHtml
+                : {};
+            const html = buildPrintableEmailHtml(openRow, messagesHtml, {
+              plainText: plain,
+              showQuotedByMsgId: getShownQuotedMessageIds(),
+              allowWebPictures: allowWeb,
+              is24Hour: is24HourClock(app.preferences),
+            });
+            void printEmailDocument(html, openRow.thread.subject);
+            break;
+          }
+          const winPrint = window.woozy?.windowControls?.print;
           const plat = window.woozy?.platform;
-          if (plat && typeof plat === 'object' && typeof plat.printPage === 'function') {
+          if (typeof winPrint === 'function') {
+            void winPrint().catch(() => {});
+          } else if (plat && typeof plat === 'object' && typeof plat.printPage === 'function') {
             void plat.printPage().catch(() => {});
           } else if (typeof window.print === 'function') {
             window.print();
@@ -558,9 +593,35 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
 
   // Wire full rich ReplyPane into MailScreen's ReadingPane slot.
   const renderDraftPane = useCallback(
-    (row: InboxRow): React.ReactNode => <ReplyPane row={row} />,
-    []
+    (row: InboxRow): React.ReactNode => (
+      <ReplyPane row={row} aiHealthAlert={app.aiHealthAlert} />
+    ),
+    [app.aiHealthAlert]
   );
+
+  const handleReplayFtue = useCallback(() => {
+    app.closeSettings();
+    app.openFtue(true);
+  }, [app]);
+
+  const handleInstallUpdate = useCallback(() => {
+    void app.openUpdateDownload();
+  }, [app]);
+
+  const navAiHealthState: 'healthy' | 'warning' | 'error' = app.aiHealthAlert
+    ? app.aiHealthAlert.fellBackToOnDevice === false
+      ? 'error'
+      : 'warning'
+    : app.brokenAiCount > 0 || app.engineStatus.state === 'failing'
+      ? 'error'
+      : app.engineStatus.state === 'signedOut'
+        ? 'warning'
+        : 'healthy';
+
+  const ftueNeedsAttention =
+    !app.isBootstrapping &&
+    app.status.mode === 'live' &&
+    (app.accounts.length === 0 || !app.ftueCompleted);
 
   // Adapt AppContext toasts (oldest -> newest order, since ToastStack reverses newest on top).
   const uiToasts: UiToastItem[] = useMemo(
@@ -588,6 +649,10 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
             compact={isCompact}
             railed={!isCompact}
             customPicture={homePicture}
+            aiHealthAlert={app.aiHealthAlert}
+            onDismissAiHealthAlert={(id) => void app.dismissAiHealthAlert(id)}
+            smartAutoSort={app.preferences.smartAutoSort ?? true}
+            promoAutoFold={app.preferences.promoAutoFold ?? true}
           />
         );
       case 'mail':
@@ -595,6 +660,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
           <MailScreen
             showToasts={false}
             renderDraftPane={renderDraftPane}
+            aiHealthAlert={app.aiHealthAlert}
           />
         );
       case 'calendar':
@@ -605,6 +671,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
   };
 
   const hasModalOpen =
+    app.ftueOpen ||
     app.settingsOpen ||
     app.accountsModalOpen ||
     app.shortcutsOpen ||
@@ -616,6 +683,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
     <div
       data-testid="woozy-app-shell"
       data-active-place={app.activePlace}
+      data-maximized={app.isWindowMaximized ? 'true' : 'false'}
       className="woozy-window-ground woozy-crt-scanlines"
       style={{
         display: 'flex',
@@ -630,6 +698,9 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
       <TitleBar
         compact={isCompact}
         todayStripVisible={todayStripVisible}
+        updateVersion={app.updateAvailableVersion}
+        onInstallUpdate={handleInstallUpdate}
+        aiHealthAlert={app.aiHealthAlert}
         platform={platform}
       />
 
@@ -645,7 +716,15 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
           position: 'relative',
         }}
       >
-        {!isCompact && <NavRail platform={platform} />}
+        {!isCompact && (
+          <NavRail
+            updateVersion={app.updateAvailableVersion}
+            onInstallUpdate={handleInstallUpdate}
+            aiHealthState={navAiHealthState}
+            ftueNeedsAttention={ftueNeedsAttention}
+            platform={platform}
+          />
+        )}
 
         <div
           data-testid="woozy-stage"
@@ -670,10 +749,16 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
       </div>
 
       {/* Application Overlays & Modals */}
-      <ComposeModal compact={isCompact} />
-      <SettingsModal />
+      <ComposeModal compact={isCompact} aiHealthAlert={app.aiHealthAlert} />
+      <SettingsModal onReplayFtue={handleReplayFtue} />
       <MailAccountsModal />
-      <CommandBar platform={platform} />
+      <FTUEModal
+        open={app.ftueOpen}
+        replay={app.ftueReplay}
+        onClose={app.closeFtue}
+        onComplete={() => void app.completeFtue()}
+      />
+      <CommandBar platform={platform} onRestartFtue={() => app.openFtue(true)} />
       <ShortcutsSheet platform={platform} />
     </div>
   );

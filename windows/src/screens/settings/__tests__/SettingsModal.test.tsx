@@ -1,15 +1,14 @@
-// Unit and integration tests for SettingsModal, all 8 Settings tabs, AppearanceTab (20 themes + visual Look & Craft pickers + accent + Home background), and Shortcuts reference.
+// Unit and integration tests for the redesigned 840x720 two-pane SettingsModal, all 9 tabs, live search, Updates panel, Smart Auto-Sort + deep array Reset (BUG-3), Writing Voice/Tone/Bridge Snippets (BUG-1/2/7), Appearance (20 themes), and searchable Windows Shortcuts.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BridgeClient } from '../../../bridge/client';
 import { AppProvider } from '../../../state/AppContext';
 import { THEMES } from '../../../theme/themes';
 import { ThemeProvider } from '../../../theme/ThemeProvider';
-import type { SettingsTab } from '../../../types/models';
-import { SettingsModal } from '../index';
+import { SettingsModal, type VisualSettingsTab } from '../index';
 
 function renderSettings(options?: {
-  initialTab?: SettingsTab;
+  initialTab?: VisualSettingsTab;
   onClose?: () => void;
   client?: BridgeClient;
 }) {
@@ -30,17 +29,18 @@ function renderSettings(options?: {
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  delete (window as unknown as { woozy?: unknown }).woozy;
   vi.restoreAllMocks();
 });
 
-describe('SettingsModal & 8 Tabs', () => {
-  it('renders steady 680x720 dialog with Settings title, Done button, 8 tabs, and closes on Esc or Done', async () => {
+describe('SettingsModal — Visual v0.14.3 Two-Pane Redesign & 9 Tabs', () => {
+  it('renders spacious 840x720 two-pane dialog with all 9 tabs, live search, Esc-clears-search-first, and Replay Setup Wizard', async () => {
     const onClose = vi.fn();
     renderSettings({ onClose });
 
     const dialog = await screen.findByTestId('settings-modal');
     expect(dialog.getAttribute('role')).toBe('dialog');
-    expect(dialog.style.width).toContain('680px');
+    expect(dialog.style.width).toContain('840px');
     expect(dialog.style.height).toContain('720px');
 
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy();
@@ -49,6 +49,7 @@ describe('SettingsModal & 8 Tabs', () => {
     for (const tabTitle of [
       'General',
       'Accounts',
+      'AI Connections',
       'Mail',
       'Calendar',
       'Tasks',
@@ -59,14 +60,56 @@ describe('SettingsModal & 8 Tabs', () => {
       expect(screen.getByRole('tab', { name: tabTitle })).toBeTruthy();
     }
 
+    // Live multi-token search across tabs + Esc clears search BEFORE closing modal
+    const searchInput = screen.getByTestId('settings-search-input') as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'auto-sort' } });
+    const results = await screen.findByTestId('settings-search-results');
+    expect(within(results).getByText(/Smart Auto-Sort/i)).toBeTruthy();
+
+    // First Esc clears search query without closing modal
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(searchInput.value).toBe('');
+    expect(onClose).toHaveBeenCalledTimes(0);
+
+    // Second Esc closes Settings modal
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
-    expect(onClose).toHaveBeenCalledTimes(2);
+    // Replay Setup Wizard button opens FTUEModal in replay mode
+    const footer = screen.getByTestId('settings-sidebar-footer');
+    fireEvent.click(within(footer).getByRole('button', { name: 'Replay Setup Wizard' }));
+    expect(await screen.findByTestId('ftue-modal')).toBeTruthy();
+    expect(screen.getByText('Setup replay')).toBeTruthy();
   });
 
-  it('exercises General tab toggles and Reset this tab', async () => {
+  it('exercises General tab visual cards, 24h quiet hours bar, Updates panel (updater:check), and Reset this tab', async () => {
+    // Wire a mock Electron updater API to verify Updates panel end-to-end
+    (window as unknown as { woozy?: Record<string, unknown> }).woozy = {
+      updater: {
+        check: vi.fn().mockResolvedValue({
+          status: 'available',
+          currentVersion: '0.14.3',
+          channel: 'stable',
+          available: true,
+          latestVersion: '0.15.0',
+          release: {
+            version: '0.15.0',
+            tagName: 'v0.15.0',
+            name: 'Woozy Mail 0.15.0',
+            prerelease: false,
+            publishedAt: '2026-12-12T00:00:00Z',
+            releaseNotes: 'New Windows release',
+            releaseUrl: 'https://github.com/ethanswu/woozy-mail/releases/tag/v0.15.0',
+            downloadUrl: 'https://github.com/ethanswu/woozy-mail/releases/download/v0.15.0/WoozyMail-Setup.exe',
+            assetName: 'WoozyMail-Setup.exe',
+            assetSize: 42000000,
+          },
+          checkedAt: '2026-12-12T00:00:00Z',
+          autoCheckEnabled: true,
+        }),
+      },
+    };
+
     renderSettings({ initialTab: 'general' });
 
     const resetBtn = (await screen.findByRole('button', {
@@ -74,7 +117,7 @@ describe('SettingsModal & 8 Tabs', () => {
     })) as HTMLButtonElement;
     expect(resetBtn.disabled).toBe(true);
 
-    // Toggle "Show Calendar" (preference tracked by General Reset this tab)
+    // Toggle "Show Calendar" -> enables Reset & updates customized counter
     const calSwitch = screen.getByRole('switch', { name: 'Show Calendar' });
     expect(calSwitch.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(calSwitch);
@@ -84,11 +127,23 @@ describe('SettingsModal & 8 Tabs', () => {
       expect(resetBtn.disabled).toBe(false);
     });
 
-    // Check Home screen switch & To-Do Bar toggle with Alt+Space label are present
+    // Enable Quiet Hours -> reveals 24-hour visual QuietHoursBar
+    fireEvent.click(screen.getByRole('switch', { name: 'Keep quiet at night' }));
+    expect(await screen.findByTestId('quiet-hours-bar')).toBeTruthy();
+
+    // Check for updates via updater:check -> surfaces latest Windows version + Download CTA
+    const updatesCard = screen.getByTestId('settings-updates-card');
+    fireEvent.click(within(updatesCard).getByRole('button', { name: 'Check for updates' }));
+    await waitFor(() => {
+      expect(within(updatesCard).getByText(/Update v0\.15\.0 is available/i)).toBeTruthy();
+      expect(within(updatesCard).getByRole('button', { name: /Download v0\.15\.0/i })).toBeTruthy();
+    });
+
+    // Show Home screen & To-Do Bar (Alt+Space) toggles present
     expect(screen.getByRole('switch', { name: 'Show Home screen' })).toBeTruthy();
     expect(screen.getByRole('switch', { name: /Show To-Do Bar \(Alt\+Space\)/i })).toBeTruthy();
 
-    // Reset this tab restores defaults
+    // Reset restores defaults
     fireEvent.click(resetBtn);
     await waitFor(() => {
       expect(calSwitch.getAttribute('aria-checked')).toBe('true');
@@ -96,25 +151,50 @@ describe('SettingsModal & 8 Tabs', () => {
     });
   });
 
-  it('embeds MailAccountsPanel and default Send new mail from selector on Accounts tab', async () => {
+  it('embeds MailAccountsPanel with Native Google OAuth and Send new mail from selector on Accounts tab', async () => {
     renderSettings({ initialTab: 'accounts' });
 
     await waitFor(() => {
       expect(screen.getByTestId('mail-accounts-panel')).toBeTruthy();
     });
+    expect(screen.getByRole('button', { name: /Continue with Google/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Send new mail from/i })).toBeTruthy();
   });
 
-  it('renders Mail, Calendar (with second time zone picker), and Tasks tabs cleanly', async () => {
+  it('renders Mail Smart Auto-Sort, Promo Fold, Custom Labels (BUG-3 deep array Reset), Re-sort inbox, Calendar Live Preview & Dual Clock, and Tasks To-Do Bar', async () => {
     const { rerender, client, onClose } = renderSettings({ initialTab: 'mail' });
 
-    expect(await screen.findByRole('button', { name: /Undo send/i })).toBeTruthy();
+    const autoSortCard = await screen.findByTestId('mail-smart-autosort-card');
+    expect(within(autoSortCard).getByRole('switch', { name: 'Enable Smart Auto-Sort' })).toBeTruthy();
     expect(
-      screen.getByRole('switch', { name: /Open designed emails as plain text first/i })
+      within(autoSortCard).getByRole('switch', { name: 'Auto-fold promos and newsletters' })
     ).toBeTruthy();
-    expect(screen.getByRole('switch', { name: /Show Today strip beside Mail/i })).toBeTruthy();
 
-    // Switch to Calendar tab and toggle Second time zone to reveal zone picker
+    // BUG-3 regression: adding a custom auto-sort label marks Mail changed; Reset restores [] cleanly
+    const labelInput = within(autoSortCard).getByLabelText('Add custom auto-sort label');
+    fireEvent.change(labelInput, { target: { value: 'VIP Clients' } });
+    fireEvent.click(within(autoSortCard).getByRole('button', { name: '+ Add' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('custom-autosort-labels').textContent).toContain('VIP Clients');
+    });
+
+    const mailReset = screen.getByRole('button', { name: 'Reset this tab' }) as HTMLButtonElement;
+    expect(mailReset.disabled).toBe(false);
+    fireEvent.click(mailReset);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('custom-autosort-labels')).toBeNull();
+      expect(mailReset.disabled).toBe(true);
+    });
+
+    // Re-sort inbox now runs cleanly
+    fireEvent.click(within(autoSortCard).getByRole('button', { name: 'Re-sort inbox now' }));
+    await waitFor(() => {
+      expect(within(autoSortCard).getByText(/Re-sorted \d+ inbox threads/i)).toBeTruthy();
+    });
+
+    // Calendar tab: Live Mini Calendar + Second Time Zone Dual Clock
     rerender(
       <ThemeProvider initialThemeId="classic" persist={false}>
         <AppProvider client={client}>
@@ -123,16 +203,17 @@ describe('SettingsModal & 8 Tabs', () => {
       </ThemeProvider>
     );
 
-    const secondZoneSwitch = await screen.findByRole('switch', {
-      name: 'Show second time zone',
-    });
+    expect(await screen.findByTestId('live-mini-calendar-preview')).toBeTruthy();
+    expect(screen.getByTestId('dual-clock-preview')).toBeTruthy();
+
+    const secondZoneSwitch = screen.getByRole('switch', { name: 'Show second time zone' });
     expect(screen.queryByRole('button', { name: 'Pick second time zone' })).toBeNull();
     fireEvent.click(secondZoneSwitch);
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Pick second time zone' })).toBeTruthy();
     });
 
-    // Switch to Tasks tab
+    // Tasks tab: visual view cards + Floating To-Do Bar card
     rerender(
       <ThemeProvider initialThemeId="classic" persist={false}>
         <AppProvider client={client}>
@@ -141,93 +222,104 @@ describe('SettingsModal & 8 Tabs', () => {
       </ThemeProvider>
     );
 
-    expect(await screen.findByRole('button', { name: /Tasks opens on/i })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Trees run/i })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Table default sort/i })).toBeTruthy();
+    expect(await screen.findByTestId('tasks-todobar-card')).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Tasks opens on' })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Trees run' })).toBeTruthy();
   });
 
-  it('requires explicit Save/Cancel on Writing profile and shows Local AI endpoint/model fields for Ollama / Foundry', async () => {
+  it('supports Writing tone chips, live reply preview Casual/Formal switch, sign-off auto-fill (BUG-7), bridge snippets add/edit/delete (BUG-2), and zero localStorage AI (BUG-1)', async () => {
     renderSettings({ initialTab: 'writing' });
 
-    const nameInput = (await screen.findByLabelText('Your name')) as HTMLInputElement;
+    expect(await screen.findByTestId('writing-active-ai-strip')).toBeTruthy();
+    const preview = screen.getByTestId('writing-live-reply-preview');
+    expect(preview.textContent).toMatch(/Hi Maya/i);
+
+    // Switch live preview to Formal
+    fireEvent.click(within(preview).getByRole('radio', { name: 'Formal' }));
+    expect(preview.textContent).toMatch(/Hi Elena/i);
+
+    // Pick Direct & crisp tone chip
+    fireEvent.click(screen.getByRole('radio', { name: 'Direct & crisp' }));
+    expect(preview.textContent).toMatch(/DIRECT & CRISP/i);
+
+    // Explicit Save/Cancel & BUG-7 auto-fill on name change
+    const nameInput = screen.getByLabelText('Your name') as HTMLInputElement;
+    const casualInput = screen.getByLabelText('Casual sign-off') as HTMLInputElement;
     const saveBtn = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
-    expect(saveBtn.disabled).toBe(true);
 
-    // Edit profile -> becomes dirty, Cancel appears, Save enables
-    const originalName = nameInput.value;
-    fireEvent.change(nameInput, { target: { value: 'Ethan W.' } });
-    expect(saveBtn.disabled).toBe(false);
-    const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
-    expect(cancelBtn).toBeTruthy();
-
-    // Cancel reverts without saving
-    fireEvent.click(cancelBtn);
-    expect(nameInput.value).toBe(originalName);
-    expect(saveBtn.disabled).toBe(true);
-
-    // Edit again and click explicit Save
     fireEvent.change(nameInput, { target: { value: 'Ethan Wu' } });
-    fireEvent.click(saveBtn);
+    expect(casualInput.value).toBe('Cheers, Ethan');
+    expect(saveBtn.disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(saveBtn.disabled).toBe(true);
+
+    // Bridge-backed Snippets: Add, Edit, and Remove (BUG-2)
+    const snipCard = screen.getByTestId('writing-snippets-card');
+    fireEvent.click(within(snipCard).getByRole('button', { name: 'Add snippet' }));
+    fireEvent.change(within(snipCard).getByLabelText('Snippet name'), {
+      target: { value: 'Quick thanks' },
+    });
+    fireEvent.change(within(snipCard).getByLabelText('Shortcut'), {
+      target: { value: 'ty' },
+    });
+    fireEvent.change(within(snipCard).getByLabelText('Snippet text'), {
+      target: { value: 'Thanks so much — appreciate the quick turnaround!' },
+    });
+    fireEvent.click(within(snipCard).getByRole('button', { name: 'Add snippet' }));
+
     await waitFor(() => {
-      expect(saveBtn.disabled).toBe(true);
+      expect(within(snipCard).getByText('Quick thanks')).toBeTruthy();
+      expect(within(snipCard).getByText(';ty')).toBeTruthy();
     });
 
-    // Switch AI engine to Local AI (Ollama / Foundry) -> reveals endpoint + model fields
-    fireEvent.click(screen.getByRole('button', { name: /AI engine/i }));
-    fireEvent.click(screen.getByRole('option', { name: 'Local AI (Ollama / Foundry)' }));
+    // Inline Edit existing snippet
+    const editButtons = within(snipCard).getAllByRole('button', { name: 'Edit' });
+    fireEvent.click(editButtons[editButtons.length - 1]);
+    fireEvent.change(within(snipCard).getByLabelText('Snippet name'), {
+      target: { value: 'Warm thanks' },
+    });
+    fireEvent.click(within(snipCard).getByRole('button', { name: 'Save snippet' }));
 
-    const endpointInput = (await screen.findByLabelText('Local AI endpoint')) as HTMLInputElement;
-    const modelInput = screen.getByLabelText('Local AI model') as HTMLInputElement;
-    expect(endpointInput.value).toContain('127.0.0.1');
-    expect(modelInput.value.length).toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(within(snipCard).getByText('Warm thanks')).toBeTruthy();
+    });
 
-    // Non-localhost endpoint warns user
-    fireEvent.change(endpointInput, { target: { value: 'https://remote.example.com/v1' } });
-    expect(screen.getByText(/This URL is not localhost/i)).toBeTruthy();
+    // BUG-1: zero AI keys in localStorage
+    expect(window.localStorage.getItem('woozy.aiEngine')).toBeNull();
+    expect(window.localStorage.getItem('woozy.localAiEndpoint')).toBeNull();
   });
 
-  it('renders AppearanceTab with all 20 themes, category filters, visual Look & Craft pickers, accent swatches, Home background, and Reset preserving theme/accent', async () => {
+  it('renders AppearanceTab with all 20 themes, category filters, Look & Craft pickers, accent swatches, Home background, and Reset preserving theme/accent', async () => {
     renderSettings({ initialTab: 'appearance' });
 
-    // All 20 themes present in theme grid
     const themeGrid = await screen.findByTestId('theme-grid');
-    const allTileButtons = within(themeGrid).getAllByRole('button');
-    expect(allTileButtons).toHaveLength(THEMES.length);
+    expect(within(themeGrid).getAllByRole('button')).toHaveLength(THEMES.length);
     expect(THEMES.length).toBe(20);
 
-    // Category filter pills: All, Glass, Editorial, Retro & Bold, Clean & Dark
     const categoryTablist = screen.getByRole('tablist', { name: 'Theme categories' });
-    const glassPill = within(categoryTablist).getByRole('tab', { name: /Glass/i });
-    fireEvent.click(glassPill);
-
+    fireEvent.click(within(categoryTablist).getByRole('tab', { name: /Glass/i }));
     const glassExpected = THEMES.filter((t) => t.category === 'glass').length;
     expect(within(themeGrid).getAllByRole('button')).toHaveLength(glassExpected);
 
-    // Switch back to All and pick Neubrutal
     fireEvent.click(within(categoryTablist).getByRole('tab', { name: /All/i }));
     fireEvent.click(within(themeGrid).getByRole('button', { name: /Neubrutal/i }));
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe('neubrutal');
     });
 
-    // Pick a custom accent swatch ("Forest accent") and verify reset button appears
-    const customAccentBtn = screen.getByRole('button', { name: 'Forest accent' });
-    fireEvent.click(customAccentBtn);
+    fireEvent.click(screen.getByRole('button', { name: 'Forest accent' }));
     expect(screen.getByRole('button', { name: "Use the theme's colour" })).toBeTruthy();
 
-    // Change Look & Craft (Text size -> Larger, Increase contrast -> on)
     fireEvent.click(screen.getByRole('button', { name: /Larger/i }));
     const contrastSwitch = screen.getByRole('switch', { name: 'Increase contrast' });
     fireEvent.click(contrastSwitch);
     expect(contrastSwitch.getAttribute('aria-checked')).toBe('true');
 
-    // Home background controls exist
     expect(screen.getByRole('switch', { name: 'Use Windows desktop wallpaper' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Home picture…' })).toBeTruthy();
 
-    // Reset this tab resets Look & Craft while preserving chosen theme (neubrutal) & accent!
-    const resetBtn = screen.getByRole('button', { name: 'Reset this tab' });
-    fireEvent.click(resetBtn);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset this tab' }));
     await waitFor(() => {
       expect(contrastSwitch.getAttribute('aria-checked')).toBe('false');
       expect(document.documentElement.dataset.theme).toBe('neubrutal');
@@ -235,55 +327,24 @@ describe('SettingsModal & 8 Tabs', () => {
     });
   });
 
-  it('renders read-only Windows Shortcuts reference table including Alt+Space', async () => {
+  it('renders searchable Windows Shortcuts tab with modifier aliases (ctrl/alt/del) and ZERO ⌘ symbols', async () => {
     renderSettings({ initialTab: 'shortcuts' });
 
-    expect(await screen.findByText(/Shortcuts can't be changed yet\./i)).toBeTruthy();
+    const panel = await screen.findByTestId('settings-panel-shortcuts');
+    expect(panel.textContent).not.toContain('⌘');
     expect(screen.getAllByText('Alt+Space').length).toBeGreaterThan(0);
     expect(screen.getByText('Ctrl+,')).toBeTruthy();
-    expect(screen.getByText('Archive thread (never deletes)')).toBeTruthy();
-  });
 
-  it('tracks Show Home screen in General Reset and Local AI overrides in Writing Reset (UX-012, UX-007)', async () => {
-    const { rerender, client, onClose } = renderSettings({ initialTab: 'general' });
+    // Filter with alias 'backspace' -> matches 'Del' shortcut
+    const filterInput = screen.getByTestId('shortcuts-filter-input');
+    fireEvent.change(filterInput, { target: { value: 'backspace' } });
+    expect(screen.getByText('Delete selected editable event')).toBeTruthy();
+    expect(screen.queryByText('Command bar')).toBeNull();
 
-    const resetBtn = (await screen.findByRole('button', {
-      name: 'Reset this tab',
-    })) as HTMLButtonElement;
-    expect(resetBtn.disabled).toBe(true);
-
-    // Toggling Show Home screen enables Reset this tab and Reset restores it
-    const homeSwitch = screen.getByRole('switch', { name: 'Show Home screen' });
-    fireEvent.click(homeSwitch);
-    await waitFor(() => {
-      expect(homeSwitch.getAttribute('aria-checked')).toBe('false');
-      expect(resetBtn.disabled).toBe(false);
-    });
-    fireEvent.click(resetBtn);
-    await waitFor(() => {
-      expect(homeSwitch.getAttribute('aria-checked')).toBe('true');
-      expect(resetBtn.disabled).toBe(true);
-    });
-
-    // Switch to Writing tab -> changing Local AI endpoint/model enables Reset and restores defaults
-    rerender(
-      <ThemeProvider initialThemeId="classic" persist={false}>
-        <AppProvider client={client}>
-          <SettingsModal open onClose={onClose} tab="writing" />
-        </AppProvider>
-      </ThemeProvider>
-    );
-
-    fireEvent.click(await screen.findByRole('button', { name: /AI engine/i }));
-    fireEvent.click(screen.getByRole('option', { name: 'Local AI (Ollama / Foundry)' }));
-    const modelInput = (await screen.findByLabelText('Local AI model')) as HTMLInputElement;
-    fireEvent.change(modelInput, { target: { value: 'llama3.3:8b' } });
-
-    const writingReset = screen.getByRole('button', { name: 'Reset this tab' }) as HTMLButtonElement;
-    expect(writingReset.disabled).toBe(false);
-    fireEvent.click(writingReset);
-    await waitFor(() => {
-      expect(writingReset.disabled).toBe(true);
-    });
+    // Category pill filter
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'To-Do Bar' }));
+    expect(screen.getByText('Toggle To-Do Bar and focus Quick Add')).toBeTruthy();
+    expect(screen.queryByText('Open selected thread')).toBeNull();
   });
 });
