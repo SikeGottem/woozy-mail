@@ -59,7 +59,9 @@ final class ProjectStoreTests: XCTestCase {
     }
 
     func testTwoWritersInterleaveInWAL() throws {
-        XCTAssertEqual(try TodoDatabase(url: url).connect(readOnly: true).rows("PRAGMA journal_mode") { $0.text(0) }.first, "wal")
+        // Querying PRAGMA journal_mode on a writable connection checks the database's actual journal mode even when
+        // SQLite removed -wal/-shm on close (so a read-only connection uses immutable=1 and reports "delete").
+        XCTAssertEqual(try TodoDatabase(url: url).connect(readOnly: false).rows("PRAGMA journal_mode") { $0.text(0) }.first, "wal")
         try interleave()
     }
 
