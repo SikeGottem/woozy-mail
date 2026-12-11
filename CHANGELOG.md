@@ -17,6 +17,11 @@ Multi-provider AI Connections (direct APIs, local Ollama/proxies, and subscripti
 ### Greater Cross-Thread Context Understanding
 - **Local relationship memory:** When drafting a reply, Woozy Mail now pulls up to 4 compact, dated summaries of recent prior threads with the same person from your local `mail.db` (zero extra network calls) and passes them safely inside `<related_history>` so replies reflect past decisions and commitments.
 
+### Refined Settings, First-Time Setup & Inline Subscription Login
+- **Connect any AI subscription inline:** Added one-click subscription sign-in and zero-token status checks for **Claude** (Sonnet / Haiku), **ChatGPT** (`codex` CLI pinned to GPT mini with low reasoning), **Gemini** (`gemini` CLI pinned to 2.5 Flash), and **On-device Mac** in both First-Time Setup (Step 3) and **Settings › Writing**.
+- **Cleaner macOS typography & geometry:** Removed redundant header icon squares, eyebrows, replay pills, and filler cards across FTUE and Settings, unified zero-radius corners for square themes like Swiss, and fixed white-on-red accent contrast across buttons and toggles.
+- **Compact Accounts layout:** Removed duplicate account cards on FTUE Step 2, collapsed per-account signatures behind an inline toggle so the Add Account form stays visible above the fold, and toned down Rename beside destructive Remove.
+
 ## 0.12.1
 
 Visual polish for Writing settings and the 7-step First-Time Setup tour.
