@@ -51,7 +51,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { KeyCap, SwitchToggle, TextButton } from '../../components/ui';
-import { rgbaToCss, withAlpha } from '../../theme/contrast';
+import { composite, rgbaToCss, withAlpha } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
 import { useInk } from '../../theme/ThemeProvider';
 import { OPACITY, SPACE, STROKE, type RGBA } from '../../theme/types';
@@ -408,7 +408,7 @@ export function SettingsCardSection({
   const bg =
     ink.style.cards === 'ruled'
       ? rgbaToCss(ink.paper)
-      : rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.55 : 0.48));
+      : rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.85 : 0.72)));
   const borderWidth = ink.increaseContrast ? STROKE.outline : 1;
 
   return (
@@ -556,7 +556,7 @@ export function VisualChoiceCardGrid<T extends string>({
                 ? `1.75px solid ${rgbaToCss(ink.accent)}`
                 : `1px solid ${rgbaToCss(ink.rule)}`,
               backgroundColor: active
-                ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.14 : 0.08))
+                ? rgbaToCss(composite(withAlpha(ink.accent, ink.isDark ? 0.16 : 0.08), ink.paper))
                 : rgbaToCss(ink.paper),
               cursor: opt.disabled ? 'not-allowed' : 'pointer',
               opacity: opt.disabled ? OPACITY.disabled : 1,
@@ -568,7 +568,7 @@ export function VisualChoiceCardGrid<T extends string>({
               style={{
                 height: 52,
                 borderRadius: ink.style.squareShapes ? 0 : 6,
-                backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.65 : 0.72)),
+                backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.9 : 0.85))),
                 border: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
                 overflow: 'hidden',
                 display: 'flex',
@@ -670,7 +670,7 @@ export function VisualPillBar<T extends string>({
         gap: 4,
         padding: 3,
         borderRadius: radius,
-        backgroundColor: rgbaToCss(withAlpha(ink.card, ink.isDark ? 0.9 : 0.85)),
+        backgroundColor: rgbaToCss(ink.card),
         border: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
         opacity: disabled ? OPACITY.disabled : 1,
       }}
@@ -795,6 +795,7 @@ export function VisualToggleRow({
       <SwitchToggle
         title={switchTitle ?? title}
         checked={checked}
+        showsLabel={false}
         disabled={disabled}
         onChange={onChange}
       />
@@ -904,7 +905,7 @@ export function VisualDisclosureCard({
         backgroundColor:
           ink.style.cards === 'ruled'
             ? rgbaToCss(ink.paper)
-            : rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.48 : 0.42)),
+            : rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.85 : 0.72))),
         border: `1px solid ${rgbaToCss(ink.rule)}`,
         overflow: 'hidden',
       }}
@@ -1235,7 +1236,7 @@ export function TodoBarMiniIllustration({
       <span style={{ fontSize: 11, fontWeight: 600, color: rgbaToCss(ink.primary) }}>
         3 tasks today
       </span>
-      <KeyCap text={shortcut} />
+      <KeyCap text={shortcut} variant="badge" />
     </div>
   );
 }
@@ -1525,7 +1526,7 @@ export function LiveMiniCalendarPreview({
                 backgroundColor:
                   idx === 1
                     ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.24 : 0.14))
-                    : rgbaToCss(withAlpha(ink.wash, 0.85)),
+                    : rgbaToCss(withAlpha(ink.wash, ink.wash.a * 0.85)),
                 border:
                   idx === 1
                     ? `1px solid ${rgbaToCss(withAlpha(ink.accent, 0.45))}`

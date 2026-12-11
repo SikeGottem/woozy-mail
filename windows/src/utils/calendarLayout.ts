@@ -427,7 +427,7 @@ export function formatSecondTimeZoneHour(
   }
   const mer = hour < 12 ? 'am' : 'pm';
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
-  return minute === 0 ? `${h12}${mer}` : `${h12}:${pad2(minute)}${mer}`;
+  return minute === 0 ? `${h12} ${mer}` : `${h12}:${pad2(minute)} ${mer}`;
 }
 
 // MARK: - Free Times Slot Finder (Sources/WoozyMail/FreeTimes.swift)

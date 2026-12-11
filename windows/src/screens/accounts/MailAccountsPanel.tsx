@@ -1217,7 +1217,7 @@ function AddGmailForm({
           gap: SPACE.m,
           padding: SPACE.m,
           borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.card, 10),
-          backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.55 : 0.45)),
+          backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.85 : 0.72))),
           border: `1px solid ${rgbaToCss(ink.rule)}`,
         }}
       >

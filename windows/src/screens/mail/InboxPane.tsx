@@ -1042,19 +1042,25 @@ export function InboxPane({
           />
         </div>
 
-        {/* Smart Auto-Sort Label Filter Pills (shown cleanly when labeled rows exist) */}
+        {/* Smart Auto-Sort Label Filter Pills (sleek single-row horizontal scroll strip) */}
         {smartAutoSort && availableSmartLabels.length > 0 && (
           <div
             role="group"
             aria-label="Smart auto-sort labels"
             data-testid="smart-label-filter-bar"
+            className="woozy-scroll-hidden"
             style={{
               display: 'flex',
-              flexWrap: 'wrap',
+              flexWrap: 'nowrap',
               alignItems: 'center',
               gap: 5,
+              overflowX: 'auto',
               paddingLeft: EDGE.text,
-              paddingRight: EDGE.box + SPACE.xs,
+              paddingRight: EDGE.box + SPACE.m,
+              paddingTop: 1,
+              paddingBottom: 1,
+              maskImage: 'linear-gradient(to right, #000 calc(100% - 18px), transparent 100%)',
+              WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 18px), transparent 100%)',
             }}
           >
             <button
@@ -1063,17 +1069,23 @@ export function InboxPane({
               onClick={() => setActiveLabelFilter(null)}
               className="woozy-focusable"
               style={{
-                height: 22,
-                padding: '0 8px',
+                height: 23,
+                padding: '0 9px',
                 borderRadius: ink.style.squareShapes ? 0 : 9999,
-                border: `1px solid ${rgbaToCss(activeLabelFilter === null ? ink.accent : ink.rule)}`,
+                border: `1px solid ${rgbaToCss(
+                  activeLabelFilter === null ? withAlpha(ink.accent, 0.45) : ink.rule
+                )}`,
                 backgroundColor:
-                  activeLabelFilter === null ? rgbaToCss(ink.selection) : 'transparent',
-                color: rgbaToCss(activeLabelFilter === null ? ink.primary : ink.secondary),
+                  activeLabelFilter === null
+                    ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.22 : 0.1))
+                    : 'transparent',
+                color: rgbaToCss(activeLabelFilter === null ? ink.accentText : ink.secondary),
                 fontFamily: smallTypo.fontFamily,
                 fontSize: 11,
                 fontWeight: activeLabelFilter === null ? 600 : 500,
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
               }}
             >
               All labels
@@ -1089,19 +1101,26 @@ export function InboxPane({
                   onClick={() => setActiveLabelFilter((prev) => (prev === lbl.id ? null : lbl.id))}
                   className="woozy-focusable"
                   style={{
-                    height: 22,
-                    padding: '0 8px',
+                    height: 23,
+                    padding: '0 9px',
                     borderRadius: ink.style.squareShapes ? 0 : 9999,
-                    border: `1px solid ${rgbaToCss(active ? ink.accent : ink.rule)}`,
-                    backgroundColor: active ? rgbaToCss(ink.selection) : rgbaToCss(ink.wash),
-                    color: rgbaToCss(active ? ink.primary : ink.secondary),
+                    border: `1px solid ${rgbaToCss(
+                      active ? withAlpha(ink.accent, 0.45) : ink.rule
+                    )}`,
+                    backgroundColor: active
+                      ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.22 : 0.1))
+                      : rgbaToCss(ink.wash),
+                    color: rgbaToCss(active ? ink.accentText : ink.secondary),
                     fontFamily: smallTypo.fontFamily,
                     fontSize: 11,
                     fontWeight: active ? 600 : 500,
                     cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
                   }}
                 >
-                  {lbl.displayName} {lbl.count}
+                  {lbl.displayName}{' '}
+                  <span style={{ opacity: active ? 0.85 : 0.65 }}>{lbl.count}</span>
                 </button>
               );
             })}
@@ -2032,7 +2051,7 @@ function InboxRowItem({
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 5,
+              gap: 6,
               flexShrink: 0,
             }}
           >
@@ -2111,7 +2130,7 @@ function InboxRowItem({
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  padding: '1px 5px',
+                  padding: '1.5px 6px',
                   borderRadius: ink.style.squareShapes ? 0 : 9999,
                   backgroundColor: rgbaToCss(
                     surface.foregroundOverride

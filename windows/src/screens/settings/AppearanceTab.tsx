@@ -978,10 +978,10 @@ function VisualOptionTile({
         borderRadius: cardRadius,
         backgroundColor: rgbaToCss(
           active
-            ? withAlpha(ink.selection, 0.75)
+            ? withAlpha(ink.selection, ink.selection.a * 0.85)
             : hovering
               ? ink.hover
-              : withAlpha(ink.wash, 0.55)
+              : withAlpha(ink.wash, ink.wash.a * 0.72)
         ),
         border: active
           ? `${STROKE.ring}px solid ${rgbaToCss(choiceMark(ink))}`
@@ -1001,7 +1001,7 @@ function VisualOptionTile({
           borderRadius: wellRadius,
           overflow: 'hidden',
           backgroundColor: rgbaToCss(withAlpha(ink.ground.base, ink.isDark ? 0.85 : 0.72)),
-          border: `var(--ink-hairline) solid ${rgbaToCss(withAlpha(ink.rule, 0.7))}`,
+          border: `var(--ink-hairline) solid ${rgbaToCss(withAlpha(ink.rule, ink.rule.a * 0.7))}`,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -1149,7 +1149,7 @@ export function AccentPickerSection({
         gap: SPACE.s,
         padding: SPACE.m,
         borderRadius: Math.max(ink.radius.card, 8),
-        backgroundColor: rgbaToCss(withAlpha(ink.wash, 0.55)),
+        backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * 0.75)),
         border: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
       }}
     >
@@ -1347,7 +1347,7 @@ function ThemeColourCardsSection({
                 paddingTop: 9,
                 paddingBottom: 9,
                 borderRadius: Math.max(Math.round(ink.radius.card * 0.85), 6),
-                backgroundColor: rgbaToCss(withAlpha(ink.wash, 0.55)),
+                backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * 0.75)),
                 border: overrideHex
                   ? `1px solid ${rgbaToCss(withAlpha(choiceMark(ink), 0.65))}`
                   : `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
@@ -2312,7 +2312,7 @@ export function AppearanceTab(): React.ReactElement {
               paddingTop: 10,
               paddingBottom: 10,
               borderRadius: Math.max(ink.radius.card, 8),
-              backgroundColor: rgbaToCss(withAlpha(ink.wash, 0.55)),
+              backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * 0.75)),
               border: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
             }}
           >

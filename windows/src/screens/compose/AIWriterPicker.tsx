@@ -251,7 +251,7 @@ export function AIWriterPicker({
           alignItems: 'center',
           gap: 5,
           height: HEIGHT.compact,
-          maxWidth: compact ? 156 : 240,
+          maxWidth: compact ? 156 : 300,
           padding: `0 ${SPACE.s}px`,
           borderRadius: ink.style.squareShapes ? 0 : ink.radius.compact,
           border: `${edgeW}px solid ${rgbaToCss(open ? ink.accent : edgeColor)}`,

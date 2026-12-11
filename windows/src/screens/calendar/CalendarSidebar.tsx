@@ -624,7 +624,7 @@ export function CalendarSidebar({
               display: 'flex',
               flexWrap: 'wrap',
               alignItems: 'center',
-              columnGap: SPACE.m,
+              columnGap: SPACE.s,
               rowGap: SPACE.xs,
             }}
           >
@@ -747,7 +747,9 @@ export function CalendarSidebar({
             overflowY: 'auto',
             paddingLeft: EDGE.box,
             paddingRight: EDGE.box,
-            paddingBottom: SPACE.l,
+            paddingBottom: SPACE.xl,
+            maskImage: 'linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%)',
+            WebkitMaskImage: 'linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%)',
           }}
         >
           {/* Today's TasksList + Catch-Up Pass ("N from earlier" — P-11) */}
@@ -913,6 +915,7 @@ export function CalendarSidebar({
                         style={{
                           display: 'flex',
                           alignItems: 'flex-start',
+                          gap: SPACE.xs,
                           minHeight: HEIGHT.compact,
                           paddingRight: SPACE.m,
                           borderRadius: ink.radius.compact,
@@ -923,11 +926,10 @@ export function CalendarSidebar({
                       >
                         <div
                           style={{
-                            width: rowMargin,
+                            width: rowMargin + 2,
                             display: 'inline-flex',
                             justifyContent: 'center',
                             flexShrink: 0,
-                            marginLeft: -2,
                           }}
                         >
                           <button
@@ -1001,6 +1003,7 @@ export function CalendarSidebar({
                 style={{
                   display: 'flex',
                   alignItems: 'center',
+                  gap: SPACE.xs,
                   minHeight: HEIGHT.compact,
                   paddingRight: SPACE.m,
                   marginTop: SPACE.xs,
@@ -1009,11 +1012,10 @@ export function CalendarSidebar({
                 <span
                   aria-hidden="true"
                   style={{
-                    width: rowMargin,
+                    width: rowMargin + 2,
                     display: 'inline-flex',
                     justifyContent: 'center',
                     flexShrink: 0,
-                    marginLeft: -2,
                   }}
                 >
                   <MailIcon
@@ -1224,6 +1226,7 @@ export function CalendarSidebar({
               paddingRight: EDGE.box + SPACE.m,
               paddingTop: SPACE.s,
               paddingBottom: SPACE.m,
+              borderTop: `var(--ink-hairline) solid ${rgbaToCss(withAlpha(ink.rule, ink.rule.a * 0.65))}`,
               fontFamily: noteTypo.fontFamily,
               fontSize: noteTypo.fontSizePx,
               lineHeight: noteTypo.lineHeightCss,

@@ -625,7 +625,7 @@ export interface AppContextValue {
   saveEventForm: (scope?: SeriesScope) => Promise<void>;
   createEvent: (calendarId: string, accountEmail: string, draft: EventDraft) => Promise<CalendarEvent | null>;
   updateEvent: (eventId: string, draft: EventDraft, scope?: SeriesScope) => Promise<CalendarEvent | null>;
-  deleteEvent: (eventId: string, scope?: SeriesScope) => Promise<void>;
+  deleteEvent: (eventId: string, scope?: SeriesScope, options?: { silent?: boolean }) => Promise<void>;
   respondToInvite: (params: {
     eventId?: string | null;
     threadKey?: string | null;
@@ -3771,7 +3771,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   );
 
   const deleteEvent = useCallback(
-    async (eventId: string, scope: SeriesScope = 'single') => {
+    async (eventId: string, scope: SeriesScope = 'single', options?: { silent?: boolean }) => {
       const prevEvents = calendarEvents;
       const target = calendarEvents.find((e) => e.id === eventId);
       setCalendarEvents((prev) => prev.filter((e) => e.id !== eventId));
@@ -3779,27 +3779,29 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       if (eventForm?.eventId === eventId) setEventForm(null);
       try {
         await client.calendar.deleteEvent(eventId, scope);
-        pushToast({
-          text: target ? `Deleted "${target.title}"` : 'Event deleted',
-          tone: 'done',
-          action: target ? 'Undo' : undefined,
-          onAction: target
-            ? () => {
-                void createEvent(target.calendarId, target.accountEmail, {
-                  title: target.title,
-                  start: target.start,
-                  end: target.end,
-                  isAllDay: target.isAllDay,
-                  location: target.location ?? '',
-                  notes: target.notes ?? '',
-                  repeatRule: null,
-                  reminder: 'tenMinutes',
-                  withMeet: Boolean(target.meetingUrl),
-                  showAsFree: target.isFree,
-                });
-              }
-            : undefined,
-        });
+        if (!options?.silent) {
+          pushToast({
+            text: target ? `Deleted "${target.title}"` : 'Event deleted',
+            tone: 'done',
+            action: target ? 'Undo' : undefined,
+            onAction: target
+              ? () => {
+                  void createEvent(target.calendarId, target.accountEmail, {
+                    title: target.title,
+                    start: target.start,
+                    end: target.end,
+                    isAllDay: target.isAllDay,
+                    location: target.location ?? '',
+                    notes: target.notes ?? '',
+                    repeatRule: null,
+                    reminder: 'tenMinutes',
+                    withMeet: Boolean(target.meetingUrl),
+                    showAsFree: target.isFree,
+                  });
+                }
+              : undefined,
+          });
+        }
       } catch (err) {
         setCalendarEvents(prevEvents);
         pushToast({ text: err instanceof Error ? err.message : 'Could not delete event.', tone: 'failed' });

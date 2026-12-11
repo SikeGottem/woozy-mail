@@ -421,7 +421,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
 
       const timer = setTimeout(() => {
         pendingDeleteTimersRef.current.delete(event.id);
-        void deleteEvent(event.id, scope)
+        void deleteEvent(event.id, scope, { silent: true })
           .then(() => {
             if (scope !== 'single') {
               void refreshCalendar();
@@ -1118,7 +1118,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     compact ? 700 : 600,
     'display'
   );
-  const showToolbarTitle = compact || calendarSpan !== 'month';
+  const showToolbarTitle = true;
   const showQuickAdd = !compact && sheetSize.width >= 960;
   const showFreeTimesWord = sheetSize.width >= 700;
   const showNewEventWord = sheetSize.width >= 560;

@@ -1355,7 +1355,13 @@ export function ReadingPane({
               <span style={{ flexShrink: 0 }}>to</span>
               <Dot color={accountDot(ink, row.account.colorIndex)} size={6} />
               <span style={{ flexShrink: 0 }}>
-                {row.account.label} ({row.account.kind})
+                {row.account.label} (
+                {row.account.kind === 'gmail'
+                  ? 'Gmail'
+                  : row.account.kind === 'outlook'
+                    ? 'Outlook'
+                    : 'IMAP'}
+                )
               </span>
             </div>
           </div>

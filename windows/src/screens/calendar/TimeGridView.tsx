@@ -676,12 +676,12 @@ export function TimeGridView({
                   data-testid="second-tz-now-tick"
                   style={{
                     position: 'absolute',
-                    top: nowIndicatorY - 1,
-                    right: 4,
-                    width: 10,
-                    height: 2,
-                    borderRadius: 1,
-                    backgroundColor: rgbaToCss(ink.red),
+                    top: nowIndicatorY - 2,
+                    right: 0,
+                    width: 4,
+                    height: 4,
+                    borderRadius: '9999px',
+                    backgroundColor: rgbaToCss(withAlpha(ink.red, 0.78)),
                     pointerEvents: 'none',
                   }}
                 />

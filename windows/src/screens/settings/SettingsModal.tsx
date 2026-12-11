@@ -459,7 +459,7 @@ export function SettingsModal({
               gap: SPACE.m,
               padding: SPACE.m,
               borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact, 8),
-              backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.55 : 0.45)),
+              backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.85 : 0.72))),
               border: `1px solid ${rgbaToCss(ink.rule)}`,
               cursor: 'pointer',
               textAlign: 'left',
@@ -533,7 +533,7 @@ export function SettingsModal({
                 backgroundColor:
                   ink.style.cards === 'ruled'
                     ? rgbaToCss(ink.paper)
-                    : rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.52 : 0.42)),
+                    : rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.95 : 0.85))),
                 borderRight: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
               }}
             >

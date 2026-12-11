@@ -1,0 +1,297 @@
+# Fast CI parity gate checking Mac-to-Windows version lockstep, Swift portability, theme & Bridge RPC parity, Windows UI copy hygiene, and Mac->Windows UI drift.
+name: Mac-Windows Parity Gate
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Sources/**"
+      - "windows/**"
+      - "Scripts/**"
+      - "Package.swift"
+      - "parity/**"
+      - ".github/workflows/mac-windows-parity.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "Sources/**"
+      - "windows/**"
+      - "Scripts/**"
+      - "Package.swift"
+      - "parity/**"
+      - ".github/workflows/mac-windows-parity.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: mac-windows-parity-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    name: Mac-to-Windows Parity & Drift Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Mac-to-Windows parity & drift check
+        id: parity
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          # Resolve the best diff base commit for Mac -> Windows drift detection.
+          DIFF_BASE=""
+          DIFF_RANGE=""
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            if [[ -n "$PR_BASE_SHA" ]] && git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              DIFF_BASE="$PR_BASE_SHA"
+            elif [[ -n "$PR_BASE_REF" ]] && git rev-parse --verify "origin/${PR_BASE_REF}^{commit}" >/dev/null 2>&1; then
+              DIFF_BASE="origin/${PR_BASE_REF}"
+            fi
+            if [[ -n "$DIFF_BASE" ]]; then
+              DIFF_RANGE="${DIFF_BASE}...HEAD"
+            fi
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ -n "$PUSH_BEFORE" && "$PUSH_BEFORE" != "$ZERO_SHA" ]] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              DIFF_BASE="$PUSH_BEFORE"
+              DIFF_RANGE="${DIFF_BASE}..HEAD"
+            elif git rev-parse --verify "HEAD~1^{commit}" >/dev/null 2>&1; then
+              DIFF_BASE="HEAD~1"
+              DIFF_RANGE="HEAD~1..HEAD"
+            fi
+          else
+            if git rev-parse --verify "origin/main^{commit}" >/dev/null 2>&1; then
+              DIFF_BASE="origin/main"
+              DIFF_RANGE="origin/main...HEAD"
+            elif git rev-parse --verify "HEAD~1^{commit}" >/dev/null 2>&1; then
+              DIFF_BASE="HEAD~1"
+              DIFF_RANGE="HEAD~1..HEAD"
+            fi
+          fi
+
+          REPORT_FILE="${RUNNER_TEMP}/parity-report.md"
+          MAC_UI_FILE="${RUNNER_TEMP}/changed-mac-ui.txt"
+          WIN_FILES_FILE="${RUNNER_TEMP}/changed-windows.txt"
+          : > "$MAC_UI_FILE"
+          : > "$WIN_FILES_FILE"
+
+          if [[ -n "$DIFF_RANGE" ]]; then
+            git diff --name-only "$DIFF_RANGE" > "${RUNNER_TEMP}/changed-files.txt" || true
+            grep -E '^Sources/(WoozyMail|WoozyTodo)/' "${RUNNER_TEMP}/changed-files.txt" > "$MAC_UI_FILE" || true
+            grep -E '^windows/' "${RUNNER_TEMP}/changed-files.txt" > "$WIN_FILES_FILE" || true
+          fi
+
+          MAC_UI_COUNT="$(wc -l < "$MAC_UI_FILE" | tr -d ' ')"
+          WIN_COUNT="$(wc -l < "$WIN_FILES_FILE" | tr -d ' ')"
+          MAC_UI_DRIFT="false"
+          if (( MAC_UI_COUNT > 0 && WIN_COUNT == 0 )); then
+            MAC_UI_DRIFT="true"
+          fi
+
+          # Run check-parity.mjs and capture markdown output + exit status without aborting summary output.
+          PARITY_EXIT=0
+          if [[ -n "$DIFF_BASE" ]]; then
+            node Scripts/check-parity.mjs --diff-base "$DIFF_BASE" --markdown > "$REPORT_FILE" 2>&1 || PARITY_EXIT=$?
+          else
+            node Scripts/check-parity.mjs --markdown > "$REPORT_FILE" 2>&1 || PARITY_EXIT=$?
+          fi
+
+          cat "$REPORT_FILE"
+
+          {
+            echo "# Mac-to-Windows Parity Report"
+            echo
+            if [[ "$PARITY_EXIT" == "0" ]]; then
+              echo "> **Status:** All parity & portability checks passed."
+            else
+              echo "> **Status:** Parity gate failed (exit code \`$PARITY_EXIT\`). See details below."
+            fi
+            if [[ -n "$DIFF_BASE" ]]; then
+              echo "> **Diff base:** \`$DIFF_BASE\`"
+            fi
+            echo
+            cat "$REPORT_FILE"
+            echo
+            echo "## Mac UI -> Windows Drift Watch"
+            echo
+            if [[ "$MAC_UI_DRIFT" == "true" ]]; then
+              echo "> [!WARNING]"
+              echo "> **${MAC_UI_COUNT} macOS UI file(s)** under \`Sources/WoozyMail/**\` or \`Sources/WoozyTodo/**\` changed with **0 matching updates under \`windows/\`**."
+              echo
+              echo "Changed macOS UI files:"
+              while IFS= read -r file; do
+                [[ -n "$file" ]] && echo "- \`$file\`"
+              done < "$MAC_UI_FILE"
+              echo
+              echo "See \`parity/manifest.json\` for mapped Windows counterparts and \`docs/windows/MAC-TO-WINDOWS-SYNC.md\` for sync guidance."
+            elif (( MAC_UI_COUNT > 0 )); then
+              echo "- ${MAC_UI_COUNT} macOS UI file(s) changed alongside ${WIN_COUNT} \`windows/\` file(s)."
+            else
+              echo "- No macOS UI files (\`Sources/WoozyMail/**\` or \`Sources/WoozyTodo/**\`) changed in this diff."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$MAC_UI_DRIFT" == "true" ]]; then
+            echo "::warning title=Mac-to-Windows UI Drift::${MAC_UI_COUNT} macOS UI file(s) changed without matching updates under windows/. Review the Job Summary and parity/manifest.json."
+          fi
+
+          {
+            echo "diff_base=${DIFF_BASE}"
+            echo "mac_ui_drift=${MAC_UI_DRIFT}"
+            echo "mac_ui_count=${MAC_UI_COUNT}"
+            echo "win_count=${WIN_COUNT}"
+            echo "parity_exit=${PARITY_EXIT}"
+          } >> "$GITHUB_OUTPUT"
+
+          exit "$PARITY_EXIT"
+
+      - name: Post or update PR parity drift comment
+        if: >-
+          ${{ (success() || failure()) &&
+              steps.parity.outcome != '' &&
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/github-script@v7
+        env:
+          MAC_UI_DRIFT: ${{ steps.parity.outputs.mac_ui_drift }}
+          MAC_UI_COUNT: ${{ steps.parity.outputs.mac_ui_count }}
+          WIN_COUNT: ${{ steps.parity.outputs.win_count }}
+          PARITY_EXIT: ${{ steps.parity.outputs.parity_exit }}
+          DIFF_BASE: ${{ steps.parity.outputs.diff_base }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+
+            const marker = '<!-- woozy-mac-windows-parity-comment -->';
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const issue_number = context.issue.number;
+
+            const macUiDrift = process.env.MAC_UI_DRIFT === 'true';
+            const macUiCount = Number(process.env.MAC_UI_COUNT || '0');
+            const winCount = Number(process.env.WIN_COUNT || '0');
+            const parityExit = Number(process.env.PARITY_EXIT || '0');
+            const diffBase = process.env.DIFF_BASE || '';
+
+            const tempDir = process.env.RUNNER_TEMP || '/tmp';
+            const macUiPath = path.join(tempDir, 'changed-mac-ui.txt');
+            const reportPath = path.join(tempDir, 'parity-report.md');
+
+            const macUiFiles = fs.existsSync(macUiPath)
+              ? fs.readFileSync(macUiPath, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+              : [];
+            const rawReport = fs.existsSync(reportPath)
+              ? fs.readFileSync(reportPath, 'utf8').trim()
+              : '';
+
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              });
+              const existing = comments.find((c) => typeof c.body === 'string' && c.body.includes(marker));
+
+              if (!macUiDrift) {
+                if (existing) {
+                  const resolvedBody = [
+                    marker,
+                    '### Mac -> Windows Parity Check',
+                    '',
+                    winCount > 0 && macUiCount > 0
+                      ? `Updated: ${macUiCount} macOS UI file(s) now have ${winCount} accompanying \`windows/\` change(s) in this PR.`
+                      : 'Updated: No unmatched macOS UI changes remain in this PR.',
+                    '',
+                    parityExit === 0
+                      ? '_All automated parity & portability checks passed._'
+                      : `_Note: \`Scripts/check-parity.mjs\` exited with status \`${parityExit}\` — check the workflow Job Summary for details._`,
+                  ].join('\n');
+
+                  await github.rest.issues.updateComment({
+                    owner,
+                    repo,
+                    comment_id: existing.id,
+                    body: resolvedBody,
+                  });
+                }
+                return;
+              }
+
+              const maxListed = 30;
+              const listedFiles = macUiFiles.slice(0, maxListed).map((f) => `- \`${f}\``);
+              if (macUiFiles.length > maxListed) {
+                listedFiles.push(`- _...and ${macUiFiles.length - maxListed} more file(s)_`);
+              }
+
+              const truncatedReport = rawReport.length > 20000
+                ? `${rawReport.slice(0, 20000)}\n\n_(truncated — see workflow Job Summary for full output)_`
+                : rawReport;
+
+              const lines = [
+                marker,
+                '### Mac -> Windows UI Drift Notice',
+                '',
+                `This PR modifies **${macUiCount} macOS UI file(s)** (\`Sources/WoozyMail/**\` / \`Sources/WoozyTodo/**\`) with **no matching updates under \`windows/\`**.`,
+                '',
+                ...listedFiles,
+                '',
+                'If this change is user-facing on macOS, please mirror it in `windows/` (see `parity/manifest.json` for exact file mappings and `docs/windows/MAC-TO-WINDOWS-SYNC.md` for sync steps). If it is strictly macOS-specific (for example Sparkle or AppKit-only internals), no Windows change is required.',
+              ];
+
+              if (truncatedReport) {
+                lines.push(
+                  '',
+                  '<details>',
+                  `<summary>Parity gate report${diffBase ? ` (base: \`${diffBase.slice(0, 12)}\`)` : ''}</summary>`,
+                  '',
+                  truncatedReport,
+                  '',
+                  '</details>'
+                );
+              }
+
+              const body = lines.join('\n');
+
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body,
+                });
+              }
+            } catch (error) {
+              core.warning(`Unable to post or update PR parity comment (likely restricted token permissions): ${error?.message || error}`);
+            }

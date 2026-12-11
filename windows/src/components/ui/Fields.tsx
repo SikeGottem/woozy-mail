@@ -763,6 +763,8 @@ export interface MenuWordProps {
   readonly typeStyle?: Extract<TypeStyle, 'note' | 'body'>;
   readonly colour?: string | RGBA;
   readonly align?: 'start' | 'end';
+  /** Constrain label with ellipsis inside narrow cards/grids (default false). */
+  readonly truncate?: boolean;
   readonly disabled?: boolean;
   readonly className?: string;
   readonly style?: CSSProperties;
@@ -779,6 +781,7 @@ export function MenuWord({
   typeStyle = 'note',
   colour,
   align = 'start',
+  truncate = false,
   disabled = false,
   className,
   style,
@@ -824,6 +827,7 @@ export function MenuWord({
       style={{
         position: 'relative',
         display: 'inline-flex',
+        ...(truncate ? { maxWidth: `calc(100% + ${EDGE.word * 2}px)`, minWidth: 0 } : undefined),
         marginLeft: -EDGE.word,
         marginRight: -EDGE.word,
         ...style,
@@ -845,6 +849,7 @@ export function MenuWord({
           position: 'relative',
           display: 'inline-flex',
           alignItems: 'center',
+          ...(truncate ? { maxWidth: '100%', minWidth: 0 } : undefined),
           minHeight: HEIGHT.compact,
           paddingLeft: EDGE.word,
           paddingRight: EDGE.word,
@@ -864,6 +869,7 @@ export function MenuWord({
             display: 'inline-flex',
             alignItems: 'center',
             gap: 6,
+            ...(truncate ? { maxWidth: '100%', minWidth: 0 } : undefined),
             paddingTop: SPACE.xs,
             paddingBottom: SPACE.xs,
           }}
@@ -877,6 +883,9 @@ export function MenuWord({
               lineHeight: typo.lineHeightCss,
               color: fg,
               whiteSpace: 'nowrap',
+              ...(truncate
+                ? { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: '0 1 auto' }
+                : undefined),
             }}
           >
             <span>{shownTitle}</span>

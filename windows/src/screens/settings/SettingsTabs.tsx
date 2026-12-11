@@ -2816,7 +2816,7 @@ export function ShortcutsTab(): React.ReactElement {
                 key={`${group.title}-${row.keys.join('-')}-${row.action}`}
                 style={{
                   display: 'flex',
-                  alignItems: 'baseline',
+                  alignItems: 'center',
                   gap: SPACE.l,
                 }}
               >
@@ -2825,13 +2825,13 @@ export function ShortcutsTab(): React.ReactElement {
                     width: 158,
                     flexShrink: 0,
                     display: 'flex',
-                    alignItems: 'baseline',
-                    gap: SPACE.s,
+                    alignItems: 'center',
+                    gap: SPACE.xs + 2,
                     flexWrap: 'wrap',
                   }}
                 >
                   {row.keys.map((k) => (
-                    <KeyCap key={k} text={k} />
+                    <KeyCap key={k} text={k} variant="badge" />
                   ))}
                 </div>
                 <span

@@ -219,13 +219,13 @@ export function SendLaterPopover({
     width: '100%',
     minWidth: 0,
     height: HEIGHT.compact,
-    padding: `0 ${SPACE.s}px`,
+    padding: '0 6px',
     borderRadius: ink.radius.compact,
     border: `${inputEdgeW}px solid ${pastError ? rgbaToCss(ink.red) : inputEdge}`,
     backgroundColor: rgbaToCss(ink.wash),
     color: rgbaToCss(ink.primary),
     fontFamily: noteTypo.fontFamily,
-    fontSize: noteTypo.fontSizePx,
+    fontSize: 13,
     fontVariantNumeric: 'tabular-nums',
     outline: 'none',
   };
@@ -402,8 +402,8 @@ export function SendLaterPopover({
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: '1fr 96px',
-                  gap: SPACE.s,
+                  gridTemplateColumns: 'minmax(0, 1.12fr) minmax(0, 1fr)',
+                  gap: 6,
                 }}
               >
                 <input

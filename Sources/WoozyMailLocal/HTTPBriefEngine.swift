@@ -12,7 +12,7 @@ public protocol AIHTTPTransport: Sendable {
 }
 
 /// Blocks cross-origin or scheme-changing redirects so API keys and OAuth Bearer tokens can never leak to third-party hosts.
-private final class SameOriginAIRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+private final class SameOriginAIRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

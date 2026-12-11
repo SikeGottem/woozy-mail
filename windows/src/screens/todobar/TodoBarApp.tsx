@@ -3311,17 +3311,26 @@ export function TodoBarContent({
               )}
               <div
                 ref={tasksScrollRef}
+                data-testid="todobar-tasks-scroll"
                 onScroll={syncScrollEdges}
                 style={{
                   flex: 1,
                   minHeight: 0,
                   overflowY: 'auto',
                   scrollPaddingTop: SPACE.m,
+                  paddingTop: SPACE.xs,
                   paddingLeft: SPACE.m,
                   paddingRight: SPACE.m,
                   paddingBottom: SPACE.m,
                   display: 'flex',
                   flexDirection: 'column',
+                  ...(scrollEdges.top
+                    ? {
+                        maskImage: 'linear-gradient(to bottom, transparent 0px, #000 18px, #000 100%)',
+                        WebkitMaskImage:
+                          'linear-gradient(to bottom, transparent 0px, #000 18px, #000 100%)',
+                      }
+                    : undefined),
                 }}
               >
                 {/* T-7: Active Working Card with elapsed timer + TaskStickyLine + Done / Pause */}
@@ -3665,6 +3674,7 @@ export function TodoBarContent({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: SPACE.s,
             paddingLeft: SPACE.m,
             paddingRight: SPACE.m,
             paddingTop: 6,
@@ -3676,7 +3686,15 @@ export function TodoBarContent({
             flexShrink: 0,
           }}
         >
-          <span>
+          <span
+            style={{
+              flex: 1,
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
             {hintText({
               focusedTaskId,
               focusedTaskLane:
@@ -3685,7 +3703,7 @@ export function TodoBarContent({
               captureText,
             })}
           </span>
-          <span>{shortcutLabel}</span>
+          <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{shortcutLabel}</span>
         </div>
       </div>
     </div>

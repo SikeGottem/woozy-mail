@@ -260,5 +260,5 @@ export function hintText(state: {
   if (state.hasUndo) {
     return 'Ctrl+Z undo · ↓ navigate · Drag to nest';
   }
-  return '↓ navigate · Drag task onto another to nest · Tab / Shift+Tab';
+  return '↑↓ navigate · Drag to nest · Tab / Shift+Tab';
 }

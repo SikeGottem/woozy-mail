@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LineField, MailButton, MenuWord, SwitchToggle, TextButton, type MenuOption } from '../../components/ui';
 import { useApp } from '../../state/AppContext';
-import { rgbaToCss, withAlpha } from '../../theme/contrast';
+import { composite, rgbaToCss, withAlpha } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
 import { useInk } from '../../theme/ThemeProvider';
 import { SPACE } from '../../theme/types';
@@ -629,15 +629,26 @@ export function SettingsAIConnectionsCard({
               flexDirection: 'column',
               gap: SPACE.xs + 2,
               padding: SPACE.m,
+              minWidth: 0,
               borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact, 8),
               backgroundColor: rgbaToCss(ink.paper),
               border: `1px solid ${rgbaToCss(ink.rule)}`,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <KitIcon name="zap" size={13} color={rgbaToCss(ink.accentText)} />
-              <span style={{ fontFamily: noteSemi.fontFamily, fontSize: noteSemi.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.primary) }}>
-                Fast Scanner (Triage & Labels)
+              <span
+                style={{
+                  fontFamily: noteSemi.fontFamily,
+                  fontSize: noteSemi.fontSizePx,
+                  fontWeight: 600,
+                  color: rgbaToCss(ink.primary),
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                Fast Scanner · Triage
               </span>
             </div>
             <MenuWord
@@ -645,9 +656,10 @@ export function SettingsAIConnectionsCard({
               value={currentScannerValue}
               options={scannerOptions}
               onChange={(v) => void handleSetScanner(v)}
+              truncate
             />
-            <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
-              Runs once per incoming thread for Smart Auto-Sort, promo fold & brief summaries.
+            <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, lineHeight: 1.4, color: rgbaToCss(ink.secondary) }}>
+              Runs once per incoming thread for Smart Auto-Sort, promo fold &amp; brief summaries.
             </span>
           </div>
 
@@ -657,15 +669,26 @@ export function SettingsAIConnectionsCard({
               flexDirection: 'column',
               gap: SPACE.xs + 2,
               padding: SPACE.m,
+              minWidth: 0,
               borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact, 8),
               backgroundColor: rgbaToCss(ink.paper),
               border: `1px solid ${rgbaToCss(ink.rule)}`,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <KitIcon name="wand" size={13} color={rgbaToCss(ink.accentText)} />
-              <span style={{ fontFamily: noteSemi.fontFamily, fontSize: noteSemi.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.primary) }}>
-                Reasoning Writer (Drafts & Briefs)
+              <span
+                style={{
+                  fontFamily: noteSemi.fontFamily,
+                  fontSize: noteSemi.fontSizePx,
+                  fontWeight: 600,
+                  color: rgbaToCss(ink.primary),
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                Reasoning Writer · Drafts
               </span>
             </div>
             <MenuWord
@@ -673,23 +696,51 @@ export function SettingsAIConnectionsCard({
               value={currentWriterValue}
               options={writerOptions}
               onChange={(v) => void handleSetWriter(v)}
+              truncate
             />
-            <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+            <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, lineHeight: 1.4, color: rgbaToCss(ink.secondary) }}>
               Drafts replies in your voice with cross-thread context. Sorter-only models (Jev) are excluded.
             </span>
           </div>
         </div>
 
         {/* One-Click Presets Strip */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, flexWrap: 'wrap' }}>
-          <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.secondary) }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.secondary), marginRight: 2 }}>
             Quick presets:
           </span>
-          <TextButton title="Groq Free (~150ms)" tone="accent" onClick={() => setSelectedId('groq')} />
-          <TextButton title="Google Gemini OAuth" tone="accent" onClick={() => void handleStartGeminiOAuth()} />
-          <TextButton title="Jev System 1 ($0.04/1M)" tone="accent" onClick={() => setSelectedId('jev')} />
-          <TextButton title="Ollama ($0 Local)" tone="accent" onClick={() => setSelectedId('ollama')} />
-          <TextButton title="LM Studio ($0 Local)" tone="accent" onClick={() => setSelectedId('lm-studio')} />
+          {(
+            [
+              { label: 'Groq Free (~150ms)', onClick: () => setSelectedId('groq') },
+              { label: 'Google Gemini OAuth', onClick: () => void handleStartGeminiOAuth() },
+              { label: 'Jev System 1 ($0.04/1M)', onClick: () => setSelectedId('jev') },
+              { label: 'Ollama ($0 Local)', onClick: () => setSelectedId('ollama') },
+              { label: 'LM Studio ($0 Local)', onClick: () => setSelectedId('lm-studio') },
+            ] as const
+          ).map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={preset.onClick}
+              className="woozy-focusable woozy-pressable"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: '3px 9px',
+                borderRadius: ink.style.squareShapes ? 0 : 9999,
+                border: `1px solid ${rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.35 : 0.24))}`,
+                backgroundColor: rgbaToCss(ink.paper),
+                color: rgbaToCss(ink.accentText),
+                fontFamily: tinyTypo.fontFamily,
+                fontSize: 11.5,
+                fontWeight: 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {preset.label}
+            </button>
+          ))}
         </div>
       </SettingsCardSection>
 
@@ -735,7 +786,7 @@ export function SettingsAIConnectionsCard({
                   padding: SPACE.s + 2,
                   borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact, 8),
                   backgroundColor: selected
-                    ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.15 : 0.08))
+                    ? rgbaToCss(composite(withAlpha(ink.accent, ink.isDark ? 0.16 : 0.08), ink.paper))
                     : rgbaToCss(ink.paper),
                   border: selected
                     ? `1.75px solid ${rgbaToCss(ink.accent)}`
@@ -837,7 +888,7 @@ export function SettingsAIConnectionsCard({
                     gap: SPACE.s,
                     padding: SPACE.m,
                     borderRadius: ink.style.squareShapes ? 0 : 8,
-                    backgroundColor: rgbaToCss(withAlpha(ink.wash, 0.7)),
+                    backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * 0.85)),
                     border: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
                   }}
                 >

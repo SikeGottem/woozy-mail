@@ -485,30 +485,52 @@ export function VoiceSignOffPreview({
             flexShrink: 0,
           }}
         />
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: SPACE.xs }}>
-          <TextButton
-            title="Casual"
-            tone={variant === 'casual' ? 'accent' : 'quiet'}
-            disabled={disabled}
-            onClick={() => setVariant('casual')}
-            style={{ marginLeft: 0, marginRight: 0 }}
-          />
-          <TextButton
-            title="Formal"
-            tone={variant === 'formal' ? 'accent' : 'quiet'}
-            disabled={disabled}
-            onClick={() => setVariant('formal')}
-            style={{ marginLeft: 0, marginRight: 0 }}
-          />
-          {hasAccountSig && (
-            <TextButton
-              title="Signature"
-              tone={variant === 'signature' ? 'accent' : 'quiet'}
-              disabled={disabled}
-              onClick={() => setVariant('signature')}
-              style={{ marginLeft: 0, marginRight: 0 }}
-            />
-          )}
+        <span
+          role="group"
+          aria-label="Sign-off style"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 2,
+            padding: 2,
+            borderRadius: ink.style.squareShapes ? 0 : ink.radius.compact,
+            backgroundColor: rgbaToCss(ink.wash),
+          }}
+        >
+          {(
+            [
+              { id: 'casual' as const, label: 'Casual' },
+              { id: 'formal' as const, label: 'Formal' },
+              ...(hasAccountSig ? [{ id: 'signature' as const, label: 'Signature' }] : []),
+            ]
+          ).map((opt) => {
+            const active = variant === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                disabled={disabled}
+                onClick={() => setVariant(opt.id)}
+                className="woozy-focusable"
+                style={{
+                  padding: '2px 7px',
+                  border: active ? `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}` : '1px solid transparent',
+                  borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.compact - 2, 4),
+                  backgroundColor: active ? rgbaToCss(ink.paper) : 'transparent',
+                  color: rgbaToCss(active ? ink.primary : ink.secondary),
+                  fontFamily: smallTypo.fontFamily,
+                  fontSize: smallTypo.fontSizePx,
+                  fontWeight: active ? 600 : 500,
+                  lineHeight: 1.3,
+                  cursor: disabled ? 'default' : 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
         </span>
       </div>
 

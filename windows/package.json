@@ -1,6 +1,6 @@
 {
   "name": "woozy-mail-windows",
-  "version": "0.10.0",
+  "version": "0.14.3",
   "private": true,
   "description": "Woozy Mail for Windows — keyboard-first calm mail, calendar, and tasks desktop app",
   "author": "Woozy Mail",
@@ -15,6 +15,8 @@
     "test": "vitest run",
     "verify:package-inputs": "node electron/checkPackageInputs.mjs --require-bridge",
     "verify:icons": "node electron/checkPackageInputs.mjs",
+    "sync:version": "node ../Scripts/sync-version.mjs",
+    "parity:check": "node ../Scripts/check-parity.mjs",
     "package:win": "npm run build && npm run verify:package-inputs && electron-builder --win --publish never",
     "package:dir": "npm run build && npm run verify:package-inputs && electron-builder --win --dir --publish never",
     "start:electron": "npm run build:electron && node electron/launchElectron.mjs"

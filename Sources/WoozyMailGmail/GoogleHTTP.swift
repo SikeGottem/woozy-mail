@@ -46,7 +46,7 @@ public protocol GoogleHTTPSending: Sendable {
 }
 
 /// Blocks cross-origin or non-HTTPS redirects so OAuth Bearer tokens can never leak to third-party hosts.
-private final class GoogleSameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+private final class GoogleSameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         guard let from = task.originalRequest?.url, let to = request.url,

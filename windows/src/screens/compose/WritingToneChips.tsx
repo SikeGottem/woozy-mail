@@ -139,7 +139,7 @@ export function WritingToneChips({
                   : rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.22 : 0.12))
                 : hovered
                   ? rgbaToCss(ink.hover)
-                  : rgbaToCss(withAlpha(ink.wash, 0.65));
+                  : rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.95 : 0.85)));
           const border =
             active && !inverted
               ? `${STROKE.focus}px solid ${rgbaToCss(choiceMark(ink))}`
@@ -208,7 +208,7 @@ export function WritingToneChips({
             display: 'flex',
             flexWrap: 'wrap',
             alignItems: 'center',
-            gap: SPACE.m,
+            gap: SPACE.s + 2,
             rowGap: SPACE.xs,
           }}
         >
@@ -235,8 +235,8 @@ export function WritingToneChips({
 
           <div
             style={{
-              flex: '1 1 170px',
-              minWidth: 150,
+              flex: '1 1 230px',
+              minWidth: 210,
               display: 'flex',
               alignItems: 'center',
               gap: SPACE.s,

@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { LineField, MailButton, TextButton } from '../../components/ui';
 import { useApp } from '../../state/AppContext';
-import { rgbaToCss, withAlpha } from '../../theme/contrast';
+import { composite, rgbaToCss, withAlpha } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
 import { useInk } from '../../theme/ThemeProvider';
 import { SPACE } from '../../theme/types';
@@ -339,7 +339,7 @@ export function FTUEVoiceAIStep({
       <SettingsCardSection
         icon="ai"
         title="Step A · Set up AI (one-click presets)"
-        subtitle="Windows has no built-in Apple Intelligence — pick any free cloud, ultra-cheap Jev sorter, CLI subscription, or $0 local model."
+        subtitle="Pick a free cloud model, ultra-cheap Jev sorter, CLI subscription, or $0 local model on Windows."
       >
         <div
           data-testid="ftue-ai-presets"
@@ -371,7 +371,7 @@ export function FTUEVoiceAIStep({
                   padding: SPACE.s,
                   borderRadius: ink.style.squareShapes ? 0 : 8,
                   backgroundColor: selected
-                    ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.16 : 0.09))
+                    ? rgbaToCss(composite(withAlpha(ink.accent, ink.isDark ? 0.18 : 0.09), ink.paper))
                     : rgbaToCss(ink.paper),
                   border: selected
                     ? `1.75px solid ${rgbaToCss(ink.accent)}`
@@ -380,9 +380,11 @@ export function FTUEVoiceAIStep({
                   textAlign: 'left',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <KitIcon name={tile.icon} size={13} color={rgbaToCss(selected ? ink.accentText : ink.primary)} />
-                  <span style={{ fontFamily: noteSemi.fontFamily, fontSize: 12, fontWeight: 600, color: rgbaToCss(ink.primary) }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5 }}>
+                  <span style={{ display: 'inline-flex', paddingTop: 1.5, flexShrink: 0 }}>
+                    <KitIcon name={tile.icon} size={13} color={rgbaToCss(selected ? ink.accentText : ink.primary)} />
+                  </span>
+                  <span style={{ fontFamily: noteSemi.fontFamily, fontSize: 12, fontWeight: 600, lineHeight: 1.3, color: rgbaToCss(ink.primary) }}>
                     {tile.title}
                   </span>
                 </div>
@@ -579,7 +581,7 @@ export function FTUEVoiceAIStep({
                     ? `1.5px solid ${rgbaToCss(ink.accent)}`
                     : `1px solid ${rgbaToCss(ink.rule)}`,
                   backgroundColor: active
-                    ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.2 : 0.12))
+                    ? rgbaToCss(composite(withAlpha(ink.accent, ink.isDark ? 0.2 : 0.11), ink.paper))
                     : rgbaToCss(ink.paper),
                   color: rgbaToCss(active ? ink.accentText : ink.primary),
                   fontSize: 12,

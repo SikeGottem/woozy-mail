@@ -162,7 +162,17 @@ var packageTargets: [Target] = [
     ),
     // All 12 cross-platform backend test targets.
     .testTarget(name: "WoozyMailCoreTests", dependencies: ["WoozyMailCore"]),
-    .testTarget(name: "WoozyMailGmailTests", dependencies: ["WoozyMailGmail"]),
+    .testTarget(
+        name: "WoozyMailGmailTests",
+        dependencies: [
+            "WoozyMailGmail",
+            "WoozyMailCore",
+            .target(name: "CWinSecurity", condition: .when(platforms: [.windows])),
+        ],
+        linkerSettings: [
+            .linkedLibrary("Ws2_32", .when(platforms: [.windows])),
+        ]
+    ),
     .testTarget(name: "WoozyMailOutlookTests", dependencies: ["WoozyMailOutlook"]),
     .testTarget(name: "WoozyMailIMAPTests", dependencies: ["WoozyMailIMAP"]),
     .testTarget(name: "WoozyMailClaudeTests", dependencies: ["WoozyMailClaude"]),

@@ -73,7 +73,7 @@ export function FTUEWelcomeStep({
               gap: SPACE.xs + 2,
               padding: SPACE.m,
               borderRadius: ink.style.squareShapes ? 0 : Math.max(ink.radius.card, 10),
-              backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.55 : 0.45)),
+              backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.85 : 0.72))),
               border: `1px solid ${rgbaToCss(ink.rule)}`,
             }}
           >
@@ -158,7 +158,7 @@ export function FTUEAccountsStep({
           flexWrap: 'wrap',
           padding: `${SPACE.s}px ${SPACE.m}px`,
           borderRadius: ink.style.squareShapes ? 0 : 8,
-          backgroundColor: rgbaToCss(withAlpha(ink.wash, 0.65)),
+          backgroundColor: rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.85 : 0.75))),
           border: `1px solid ${rgbaToCss(ink.rule)}`,
         }}
       >

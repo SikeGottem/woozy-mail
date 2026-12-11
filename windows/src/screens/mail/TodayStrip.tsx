@@ -467,7 +467,7 @@ export function TodayStrip({
                   marginLeft: GUTTER_WIDTH,
                   marginRight: 16,
                   height: 'var(--ink-hairline)',
-                  backgroundColor: rgbaToCss(withAlpha(ink.rule, 0.7)),
+                  backgroundColor: rgbaToCss(withAlpha(ink.rule, ink.rule.a * 0.7)),
                 }}
               />
               {hour > 0 && (
@@ -694,7 +694,9 @@ export function TodayStrip({
           borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
           maxHeight: 300,
           overflowY: 'auto',
-          paddingBottom: SPACE.m,
+          paddingBottom: SPACE.l,
+          maskImage: 'linear-gradient(to bottom, #000 calc(100% - 14px), transparent 100%)',
+          WebkitMaskImage: 'linear-gradient(to bottom, #000 calc(100% - 14px), transparent 100%)',
         }}
       >
         <TasksList

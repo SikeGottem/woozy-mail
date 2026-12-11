@@ -422,7 +422,7 @@ export function FTUEModal({
             backgroundColor:
               ink.style.cards === 'ruled'
                 ? rgbaToCss(ink.paper)
-                : rgbaToCss(withAlpha(ink.wash, ink.isDark ? 0.52 : 0.42)),
+                : rgbaToCss(withAlpha(ink.wash, ink.wash.a * (ink.isDark ? 0.95 : 0.85))),
             borderRight: narrowLayout
               ? undefined
               : `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
@@ -480,7 +480,7 @@ export function FTUEModal({
                 height: 2.5,
                 width: '100%',
                 borderRadius: ink.style.squareShapes ? 0 : 99,
-                backgroundColor: rgbaToCss(withAlpha(ink.rule, 0.7)),
+                backgroundColor: rgbaToCss(withAlpha(ink.rule, ink.rule.a * 0.7)),
                 overflow: 'hidden',
               }}
             >

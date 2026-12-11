@@ -11,6 +11,9 @@ on:
     branches:
       - feat/windows-port
       - main
+  release:
+    types:
+      - published
   workflow_dispatch:
     inputs:
       skip_electron:
@@ -24,7 +27,7 @@ on:
         default: "false"
         type: boolean
       release_tag:
-        description: "Tag name when publish_release is true (defaults to windows-v0.10.0-beta.<run_number>)"
+        description: "Tag name when publish_release is true (defaults to windows-v<version>-beta.<run_number>)"
         required: false
         default: ""
         type: string
@@ -33,12 +36,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   windows-build-and-package:
     name: Build, Test & Package (Windows x64)
+    if: ${{ github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'windows-v') }}
     runs-on: windows-latest
     defaults:
       run:
@@ -47,6 +51,24 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "windows/package-lock.json"
+
+      - name: Verify Mac-to-Windows parity & portability gates
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          if (-not (Test-Path "Scripts\check-parity.mjs")) {
+            throw "Missing Scripts\check-parity.mjs"
+          }
+          $global:LASTEXITCODE = 0
+          node Scripts/check-parity.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Set up Visual Studio MSVC build environment
         uses: compnerd/gha-setup-vsdevenv@v6
@@ -355,14 +377,6 @@ jobs:
           Write-Host "Bundled $copied DLL(s) + WoozyMailBridge.exe in ${bundleDir}:"
           Get-ChildItem -Path $bundleDir | Format-Table Name, Length -AutoSize
 
-      - name: Set up Node.js 22
-        if: ${{ inputs.skip_electron != true }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: "windows/package-lock.json"
-
       - name: Install, typecheck, test, and build Windows Electron + React app
         if: ${{ inputs.skip_electron != true }}
         working-directory: windows
@@ -424,53 +438,96 @@ jobs:
             windows/resources/bin/*.dll
           retention-days: 30
 
-      - name: Publish GitHub Pre-release (Windows installer & portable zip)
-        if: ${{ (startsWith(github.ref, 'refs/tags/windows-v') || inputs.publish_release == true) && inputs.skip_electron != true }}
+      - name: Publish / Attach Windows Installers to GitHub Release
+        if: ${{ (github.event_name == 'release' || startsWith(github.ref, 'refs/tags/windows-v') || inputs.publish_release == true) && inputs.skip_electron != true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG_NAME: ${{ github.event.release.tag_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+          GIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           $ErrorActionPreference = "Stop"
           Set-StrictMode -Version Latest
 
-          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) {
-            "${{ github.ref_name }}"
-          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.release_tag }}")) {
-            "${{ inputs.release_tag }}".Trim()
-          } else {
-            "windows-v0.10.0-beta.${{ github.run_number }}"
-          }
-
-          $files = @(Get-ChildItem -Path "windows\release" -File | Where-Object { $_.Extension -in @(".exe", ".zip") })
+          $files = @(Get-ChildItem -Path "windows\release" -File | Where-Object {
+            ($_.Name -like "WoozyMail-Setup-*.exe") -or ($_.Name -like "WoozyMail-Portable-*.zip")
+          })
           if ($files.Count -eq 0) {
-            throw "No Windows installer (.exe) or portable (.zip) files found in windows\release"
+            throw "No Windows installer (WoozyMail-Setup-*.exe) or portable (WoozyMail-Portable-*.zip) files found in windows\release"
           }
 
-          $notes = @'
-          Windows 10/11 (x64) preview build of Woozy Mail + floating Woozy To-Do Bar (`feat/windows-port`).
-
-          > **Pre-release note:** Marked as a pre-release so macOS Sparkle auto-updates (`releases/latest/download/appcast.xml`) stay unaffected. Windows SmartScreen may show an unsigned-app warning on first run ("More info" -> "Run anyway").
-
-          ### Install
-          - **Installer (recommended):** Download and run `WoozyMail-Setup-*.exe`
-          - **Portable:** Extract the `.zip` archive and run `Woozy Mail.exe`
-          - **Try without connecting accounts:** Launch with `--demo`
-          '@
+          foreach ($f in $files) {
+            if (($f.Name -like "*.dmg") -or ($f.Name -like "Woozy-Mail-*.zip") -or ($f.Name -eq "appcast.xml")) {
+              throw "Refusing to upload macOS release asset from Windows job: $($f.Name)"
+            }
+          }
 
           $assetPaths = @($files | ForEach-Object { $_.FullName })
-          $prevEAP = $ErrorActionPreference
-          $ErrorActionPreference = "Continue"
-          $global:LASTEXITCODE = 0
-          & gh release view $tag > $null 2>&1
-          $releaseExists = ($LASTEXITCODE -eq 0)
-          $ErrorActionPreference = $prevEAP
-          $global:LASTEXITCODE = 0
-          if ($releaseExists) {
+
+          if ($env:EVENT_NAME -eq "release") {
+            # Unified Mac + Windows release: upload only Windows installers directly onto the published
+            # Mac v* release without touching macOS .dmg, .zip, or Sparkle appcast.xml.
+            $tag = if ([string]::IsNullOrWhiteSpace($env:RELEASE_TAG_NAME)) { "" } else { $env:RELEASE_TAG_NAME.Trim() }
+            if ([string]::IsNullOrWhiteSpace($tag)) {
+              throw "Missing github.event.release.tag_name on release event"
+            }
+            Write-Host "==> Attaching Windows installers to published release $tag"
+            $global:LASTEXITCODE = 0
             gh release upload $tag @assetPaths --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag @assetPaths `
-              --prerelease `
-              --target "${{ github.sha }}" `
-              --title "Woozy Mail for Windows ($tag)" `
-              --notes $notes
+            # Standalone Windows beta/prerelease (refs/tags/windows-v* or workflow_dispatch publish_release).
+            # Always marked --prerelease so macOS Sparkle releases/latest/download/appcast.xml stays unaffected.
+            $defaultVersion = "0.14.3"
+            if (Test-Path "Scripts\version.sh") {
+              $verLine = Get-Content "Scripts\version.sh" | Where-Object { $_ -match '^VERSION=' } | Select-Object -First 1
+              if ($verLine) {
+                $parsed = ($verLine -replace '^VERSION=', '').Trim()
+                if ($parsed) { $defaultVersion = $parsed }
+              }
+            }
+
+            $gitRef = if ($null -eq $env:GIT_REF) { "" } else { $env:GIT_REF }
+            $tag = if ($gitRef.StartsWith("refs/tags/")) {
+              $env:GIT_REF_NAME
+            } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
+              $env:INPUT_RELEASE_TAG.Trim()
+            } else {
+              "windows-v${defaultVersion}-beta.$($env:RUN_NUMBER)"
+            }
+
+            $notes = @(
+              'Windows 10/11 (x64) preview build of Woozy Mail + floating Woozy To-Do Bar.',
+              '',
+              '> **Pre-release note:** Marked as a pre-release so macOS Sparkle auto-updates (`releases/latest/download/appcast.xml`) stay unaffected. Windows SmartScreen may show an unsigned-app warning on first run ("More info" -> "Run anyway").',
+              '',
+              '### Install',
+              '- **Installer (recommended):** Download and run `WoozyMail-Setup-*.exe`',
+              '- **Portable:** Extract the `.zip` archive and run `Woozy Mail.exe`',
+              '- **Try without connecting accounts:** Launch with `--demo`'
+            ) -join "`n"
+
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $global:LASTEXITCODE = 0
+            & gh release view $tag > $null 2>&1
+            $releaseExists = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $prevEAP
+            $global:LASTEXITCODE = 0
+            if ($releaseExists) {
+              Write-Host "==> Uploading Windows installers to existing pre-release $tag"
+              gh release upload $tag @assetPaths --clobber
+            } else {
+              Write-Host "==> Creating GitHub Pre-release $tag"
+              gh release create $tag @assetPaths `
+                --prerelease `
+                --target "$($env:GIT_SHA)" `
+                --title "Woozy Mail for Windows ($tag)" `
+                --notes $notes
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
