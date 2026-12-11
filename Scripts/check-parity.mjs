@@ -258,7 +258,7 @@ function runCheck2SwiftPortability(repoRoot, manifest) {
       const rel = toPosix(path.relative(repoRoot, filePath));
       const raw = fs.readFileSync(filePath, 'utf8');
       const cleaned = stripSwiftCommentsAndStrings(raw);
-      const lines = cleaned.split('\n');
+      const lines = cleaned.split(/\r?\n/);
 
       const stack = [];
       let hasFoundationNetworkingImport = false;
@@ -554,7 +554,7 @@ function runCheck4BridgeRpcParity(repoRoot, manifest) {
     const rest = bridgeSrc.slice(dispatchIdx);
     const defaultIdx = rest.indexOf('default:');
     const dispatchBody = defaultIdx !== -1 ? rest.slice(0, defaultIdx) : rest;
-    const lines = dispatchBody.split('\n');
+    const lines = dispatchBody.split(/\r?\n/);
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
@@ -787,8 +787,8 @@ function runCheck5WindowsCopyLeaks(repoRoot) {
   for (const filePath of files) {
     const rel = toPosix(path.relative(repoRoot, filePath));
     const raw = fs.readFileSync(filePath, 'utf8');
-    const rawLines = raw.split('\n');
-    const strippedLines = stripJsTsComments(raw).split('\n');
+    const rawLines = raw.split(/\r?\n/);
+    const strippedLines = stripJsTsComments(raw).split(/\r?\n/);
 
     for (let i = 0; i < strippedLines.length; i += 1) {
       if (rawLines[i] && rawLines[i].includes('parity-allow-macos-copy')) continue;
