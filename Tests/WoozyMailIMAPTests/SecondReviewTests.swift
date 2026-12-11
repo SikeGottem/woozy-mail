@@ -1,4 +1,5 @@
 // Tests for the second security review: no mail lost to a look-alike copy, one bad message not stopping the inbox, own copies shown once, drifted thread ids, big sends on slow links, bounded searches, and unsolicited answers in a thread lookup.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Testing
 import WoozyMailCore
@@ -152,3 +153,4 @@ private func site(_ threads: [MailThread]) -> MailThread? { threads.first { $0.s
         #expect(opened.messages.map(\.id) == ["<b1@example.org>", "<b2@example.org>"])
     }
 }
+#endif

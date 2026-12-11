@@ -1,4 +1,5 @@
 // Tests for the final review: a spoofed copy can't hide a real message, a literal marker split across reads is never lost, and archiving without MOVE removes nothing the server didn't confirm copying.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Testing
 import WoozyMailCore
@@ -113,3 +114,4 @@ import WoozyMailCore
         #expect(IMAPClient.copyUIDSource("[COPYUID x 1 2]") == nil)
     }
 }
+#endif

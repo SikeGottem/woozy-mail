@@ -1,4 +1,5 @@
 // Tests for the security review's findings: hostile literals and nesting, memory and time bounds, consistent threads, the answered-message check, stale connections, unsolicited answers, quarantine, guessed hosts, and the smaller fixes.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Network
 import Testing
@@ -355,3 +356,4 @@ private func site(_ threads: [MailThread]) -> MailThread? { threads.first { $0.s
         #expect(isOpaque(h.imap.relayedBytes))
     }
 }
+#endif

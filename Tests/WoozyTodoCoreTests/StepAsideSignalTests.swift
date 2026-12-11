@@ -15,15 +15,17 @@ final class StepAsideSignalTests: XCTestCase {
     private let desktop = DodgeContext(somethingUnder: false, frontmostUnder: false)
 
     private func line(from start: CGPoint, velocity: CGVector, duration: TimeInterval, dt: TimeInterval = 0.008, t0: TimeInterval = 100) -> [CursorSample] {
-        stride(from: 0.0, through: duration + 1e-9, by: dt).map {
-            CursorSample(time: t0 + $0, point: CGPoint(x: start.x + velocity.dx * $0, y: start.y + velocity.dy * $0))
+        stride(from: 0.0, through: duration + 1e-9, by: dt).map { t in
+            let dtCG = CGFloat(t)
+            return CursorSample(time: t0 + t, point: CGPoint(x: start.x + velocity.dx * dtCG, y: start.y + velocity.dy * dtCG))
         }
     }
 
     private func reach(from start: CGPoint, to end: CGPoint, duration: TimeInterval) -> [CursorSample] {
         let moving = stride(from: 0.0, through: duration, by: 0.008).map { t -> CursorSample in
             let s = t / duration
-            let f = CGFloat(10 * pow(s, 3) - 15 * pow(s, 4) + 6 * pow(s, 5))
+            let s3 = s * s * s
+            let f = CGFloat(s3 * (10.0 + s * (-15.0 + 6.0 * s)))
             return CursorSample(time: 100 + t, point: CGPoint(x: start.x + (end.x - start.x) * f, y: start.y + (end.y - start.y) * f))
         }
         return moving + stride(from: 0.008, through: 0.5, by: 0.008).map { CursorSample(time: 100 + duration + $0, point: end) }

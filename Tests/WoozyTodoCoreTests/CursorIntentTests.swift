@@ -22,14 +22,18 @@ final class CursorIntentTests: XCTestCase {
     }
 
     private func constant(from start: CGPoint, velocity: CGVector, duration: TimeInterval, t0: TimeInterval = 100) -> [CursorSample] {
-        trace(from: t0, duration: duration) { CGPoint(x: start.x + velocity.dx * $0, y: start.y + velocity.dy * $0) }
+        trace(from: t0, duration: duration) { t in
+            let dtCG = CGFloat(t)
+            return CGPoint(x: start.x + velocity.dx * dtCG, y: start.y + velocity.dy * dtCG)
+        }
     }
 
     /// A human-like reach: the minimum-jerk profile, accelerating to a peak halfway and braking all the way to the target.
     private func reach(from start: CGPoint, to end: CGPoint, duration: TimeInterval, t0: TimeInterval = 100) -> [CursorSample] {
         let samples = trace(from: t0, duration: duration) { t in
             let s = t / duration
-            let f = CGFloat(10 * pow(s, 3) - 15 * pow(s, 4) + 6 * pow(s, 5))
+            let s3 = s * s * s
+            let f = CGFloat(s3 * (10.0 + s * (-15.0 + 6.0 * s)))
             return CGPoint(x: start.x + (end.x - start.x) * f, y: start.y + (end.y - start.y) * f)
         }
         // Then it rests there for half a second, with the odd jitter sample.
@@ -169,8 +173,9 @@ final class CursorIntentTests: XCTestCase {
         for seed in UInt64(1)...20 {
             var reach = PillDodger()
             let reachTrace = roughly({ t in
-                let s = min(1, t / 0.4)
-                let f = CGFloat(10 * pow(s, 3) - 15 * pow(s, 4) + 6 * pow(s, 5))
+                let s = min(1.0, t / 0.4)
+                let s3 = s * s * s
+                let f = CGFloat(s3 * (10.0 + s * (-15.0 + 6.0 * s)))
                 return CGPoint(x: 900 + 420 * f, y: 60 + 781 * f)
             }, duration: 0.8, seed: seed)
             XCTAssertTrue(feed(&reach, reachTrace).steps.isEmpty, "seed \(seed)")
@@ -185,8 +190,8 @@ final class CursorIntentTests: XCTestCase {
         // Swinging in on an arc: still being steered.
         var dodger = PillDodger()
         let samples = trace(duration: 0.5) { t in
-            let angle = CGFloat(t) * 3
-            return CGPoint(x: 1300 - 700 * cos(angle), y: 100 + 760 * sin(angle))
+            let angle = t * 3.0
+            return CGPoint(x: 1300.0 - 700.0 * cos(angle), y: 100.0 + 760.0 * sin(angle))
         }
         XCTAssertTrue(feed(&dodger, samples).steps.isEmpty)
     }

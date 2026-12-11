@@ -1,4 +1,5 @@
 // Proves the security rules against the fake servers: the app's own trust check refuses the test certificate, a server without TLS is refused, STARTTLS is required and safe, and the password never shows up in the clear, an error, the log or accounts.json.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Testing
 import WoozyMailCore
@@ -241,3 +242,4 @@ final class LockedLines: @unchecked Sendable {
     func append(_ line: String) { lock.withLock { lines.append(line) } }
     var all: [String] { lock.withLock { lines } }
 }
+#endif

@@ -1,4 +1,5 @@
 // Makes a throwaway self-signed certificate for localhost with /usr/bin/openssl, held in memory only, and a trust policy that trusts it and nothing else, for the tests' own connections.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Security
 import Testing
@@ -74,3 +75,4 @@ extension TrustPolicy {
 
     static var test: TrustPolicy { onlyTesting(TestCertificate.shared.certificate) }
 }
+#endif

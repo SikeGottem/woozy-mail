@@ -1,4 +1,5 @@
 // Runs IMAPProvider end to end against the fake IMAP and SMTP servers: inbox threads with Sent joined in, cleaning, flags, archive and unarchive, search, attachments, and sending with the exact bytes checked.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Testing
 import WoozyMailCore
@@ -384,3 +385,4 @@ import WoozyMailCore
         await #expect { try await IMAPProvider.test(settings: h.settings, password: testPassword) } throws: { untrusted($0) }
     }
 }
+#endif

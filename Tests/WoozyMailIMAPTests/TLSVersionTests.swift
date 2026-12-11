@@ -1,4 +1,5 @@
 // Checks that a server offering nothing newer than TLS 1.1 is refused, and that the refusal comes from the client's minimum (a client allowing TLS 1.0 still reaches it).
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Network
 import Testing
@@ -46,3 +47,4 @@ private final class AnyTrust: NSObject, URLSessionTaskDelegate, @unchecked Senda
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }
+#endif

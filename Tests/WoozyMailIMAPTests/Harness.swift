@@ -1,4 +1,5 @@
 // Starts a fake IMAP and a fake SMTP server on localhost with made-up mail, and an IMAPProvider pointed at them that trusts only the test certificate.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import WoozyMailCore
 @testable import WoozyMailIMAP
@@ -93,3 +94,4 @@ enum Fixtures {
         return [inbox, sent, archive, FakeMailbox("Drafts", specialUse: "\\Drafts", uidValidity: 10)]
     }
 }
+#endif

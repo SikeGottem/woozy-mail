@@ -1,4 +1,5 @@
 // Tests for Wave 2C IMAP performance and stability fixes: budget-exceeded tagged completion, cached body skips, LRU cache bounds, auth backoff, and byte-level dotStuffed/quotedPrintable parity.
+#if canImport(Network) && canImport(Security)
 import Foundation
 import Testing
 import WoozyMailCore
@@ -176,3 +177,4 @@ import WoozyMailCore
         #expect(MIME.base64(Data()).isEmpty)
     }
 }
+#endif
