@@ -64,6 +64,14 @@ final class GmailSyncState: @unchecked Sendable {
         }
     }
 
+    func forget(id: String) {
+        lock.withLock {
+            if let existing = threads.removeValue(forKey: id) {
+                totalBytes = max(0, totalBytes - existing.bytes)
+            }
+        }
+    }
+
     /// Forgets threads that have left the inbox when over budget, keeping RAM bounded per account.
     func forgetAll(except keep: Set<String>, limit: Int = GmailSyncState.defaultEntryLimit) {
         lock.withLock {

@@ -16,6 +16,8 @@ struct SettingsAIConnectionsCard: View {
     @State private var testing: Bool = false
     @State private var testResult: TestOutcome?
     @State private var saveError: String?
+    @State private var rescanning: Bool = false
+    @State private var healthStates: [String: AIProviderHealthState] = [:]
 
     private enum TestOutcome: Equatable {
         case ok(latencyMs: Int, model: String)
@@ -24,17 +26,29 @@ struct SettingsAIConnectionsCard: View {
 
     var body: some View {
         let enabledCount = config.enabledConnections().count
+        let brokenCount = healthStates.values.filter(\.isBroken).count
         SettingsCardSection(
             icon: "cpu",
-            title: "Direct AI models, auto-sort & context",
-            subtitle: "Connect a cheap fast model (like Gemini 2.5 Flash-Lite, GPT-4.1 nano, or local Ollama) to scan, label, and auto-sort every inbox — works across Mac and Windows."
+            title: "Direct AI models, Jev triage & free local/cloud options",
+            subtitle: "Pair a free or ultra-cheap fast sorter (Groq Free ~150ms, Gemini Flash-Lite Free, Ollama $0 Local, or Jev $0.04/1M) with a strong reply writer — works on Mac and Windows."
         ) {
-            SettingsBadgePill(
-                enabledCount == 0 ? "Built-in" : (enabledCount == 1 ? "1 API ready" : "\(enabledCount) APIs ready"),
-                icon: enabledCount > 0 ? "checkmark.circle.fill" : "sparkles",
-                tone: enabledCount > 0 ? .green : .neutral
-            )
+            if brokenCount > 0 {
+                SettingsBadgePill(
+                    brokenCount == 1 ? "1 issue" : "\(brokenCount) issues",
+                    icon: "exclamationmark.triangle.fill",
+                    tone: .amber
+                )
+            } else {
+                SettingsBadgePill(
+                    enabledCount == 0 ? "Built-in" : (enabledCount == 1 ? "1 API ready" : "\(enabledCount) APIs ready"),
+                    icon: enabledCount > 0 ? "checkmark.circle.fill" : "sparkles",
+                    tone: enabledCount > 0 ? .green : .neutral
+                )
+            }
         } content: {
+            if let alert = model.aiHealthAlert {
+                healthAlertBanner(alert)
+            }
             roleRoutingSection
             VisualCardDivider()
             smartFeatureToggles
@@ -46,26 +60,59 @@ struct SettingsAIConnectionsCard: View {
         }
         .onAppear {
             loadConfig()
+            healthStates = AIConnectionHealth.shared.allStates
         }
+        .onReceive(NotificationCenter.default.publisher(for: AIConnectionHealth.didChangeNotification)) { _ in
+            healthStates = AIConnectionHealth.shared.allStates
+            model.syncAIHealth()
+        }
+    }
+
+    private func healthAlertBanner(_ alert: AIHealthAlert) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+        let tint = alert.fellBackToOnDevice ? ink.amber : ink.red
+        return HStack(alignment: .top, spacing: Space.s) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .icon(13, .semibold)
+                .foregroundStyle(tint)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("AI connection needs attention")
+                    .type(.small, .semibold)
+                    .foregroundStyle(ink.primary)
+                Text(alert.summary)
+                    .type(.small)
+                    .foregroundStyle(ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: Space.xs)
+            TextButton(title: "Dismiss", tone: .quiet, size: .compact) {
+                model.dismissAIHealthAlert()
+            }
+        }
+        .padding(Space.s)
+        .background(shape.fill(tint.opacity(ink.isDark ? 0.18 : 0.10)))
+        .overlay(shape.strokeBorder(tint.opacity(0.4), lineWidth: ink.hairline))
     }
 
     // MARK: - Role Routing
 
     private var roleRoutingSection: some View {
         let enabled = config.enabledConnections()
+        let writers = enabled.filter { $0.kind.supportsWriting }
         return VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .top, spacing: Space.m) {
                 rolePicker(
                     title: "Inbox scanner & auto-sort",
-                    caption: "Cheapest fast model · runs once per new email",
+                    caption: "Free/cheap System 1 sorter · runs once per new email",
                     selection: scannerSelection,
                     enabled: enabled
                 )
                 rolePicker(
                     title: "Reply & compose writer",
-                    caption: "Smarter model · runs only when you draft",
+                    caption: "Smart System 2 writer · mirrors your real sent emails",
                     selection: writerSelection,
-                    enabled: enabled
+                    enabled: writers
                 )
             }
         }
@@ -174,8 +221,8 @@ struct SettingsAIConnectionsCard: View {
 
             VisualToggleRow(
                 icon: "clock.arrow.circlepath",
-                title: "Cross-thread context",
-                subtitle: "Includes compact summaries of up to 4 recent past threads with the same person from local mail.db when drafting replies.",
+                title: "Cross-thread context & real voice examples",
+                subtitle: "Feeds up to 4 recent past threads with the sender plus 3 of your real sent replies from local mail.db so drafts sound like you.",
                 on: config.includeCrossThreadContext
             ) {
                 withAnimation(Moves.snappy(reduce: reduceMotion)) {
@@ -183,6 +230,26 @@ struct SettingsAIConnectionsCard: View {
                     persistConfig()
                 }
             }
+
+            HStack(spacing: Space.s) {
+                TextButton(
+                    title: rescanning ? "Re-sorting…" : "Re-sort inbox now",
+                    tone: .quiet,
+                    size: .compact,
+                    help: "Clears cached inbox briefs and freshly sorts & labels current inbox threads using your active scanner."
+                ) {
+                    rescanning = true
+                    Task {
+                        await model.rebriefInboxNow()
+                        await MainActor.run { rescanning = false }
+                    }
+                }
+                .disabled(rescanning || isSnapshot)
+                Text("Re-scans existing inbox emails with your newly picked scanner & labels.")
+                    .type(.tiny)
+                    .foregroundStyle(ink.secondary)
+            }
+            .padding(.top, 2)
         }
     }
 
@@ -207,6 +274,8 @@ struct SettingsAIConnectionsCard: View {
         let selected = selectedID == conn.id
         let isScanner = config.scanner == .connection(conn.id)
         let isWriter = config.writer == .connection(conn.id)
+        let health = healthStates[conn.id.lowercased()]
+        let isBroken = health?.isBroken == true
         let shape = RoundedRectangle(cornerRadius: ink.radius.control, style: .continuous)
 
         return Button {
@@ -218,14 +287,19 @@ struct SettingsAIConnectionsCard: View {
                 HStack(alignment: .center, spacing: Space.xs) {
                     Image(systemName: conn.kind.symbolName)
                         .icon(12, .semibold)
-                        .foregroundStyle(conn.enabled ? ink.accentGlyph : ink.secondary)
+                        .foregroundStyle(isBroken ? ink.red : (conn.enabled ? ink.accentGlyph : ink.secondary))
                         .accessibilityHidden(true)
                     Text(conn.name)
                         .type(.small, .semibold)
                         .foregroundStyle(ink.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if conn.enabled {
+                    if isBroken {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .icon(10, .semibold)
+                            .foregroundStyle(ink.red)
+                            .accessibilityLabel("Connection broken")
+                    } else if conn.enabled {
                         Circle()
                             .fill(ink.green)
                             .frame(width: 7, height: 7)
@@ -233,15 +307,15 @@ struct SettingsAIConnectionsCard: View {
                     }
                 }
 
-                Text(conn.kind.tagline)
+                Text(health?.message ?? conn.kind.tagline)
                     .type(.tiny)
-                    .foregroundStyle(ink.secondary)
+                    .foregroundStyle(isBroken ? ink.red : ink.secondary)
                     .lineLimit(1)
 
                 HStack(spacing: 4) {
-                    Text(conn.kind.privacyBadge)
+                    Text(conn.kind.costBadge)
                         .type(.tiny, .medium)
-                        .foregroundStyle(ink.secondary)
+                        .foregroundStyle(conn.kind == .groq || conn.kind == .gemini || conn.kind == .ollama ? ink.green : ink.secondary)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(ink.wash))
@@ -288,8 +362,14 @@ struct SettingsAIConnectionsCard: View {
         return VStack(alignment: .leading, spacing: Space.m) {
             editorHeader(at: index, conn: conn)
             scannerModelSection(at: index, conn: conn)
-            writerModelSection(at: index, conn: conn)
-            if conn.kind == .ollama || conn.kind == .customOpenAI || conn.kind == .openRouter || !conn.baseURL.isEmpty {
+            if conn.kind.supportsWriting {
+                writerModelSection(at: index, conn: conn)
+            } else {
+                Text("Jev is a System 1 probabilistic sorter ($0.042/1M input, $0 output) — pair it with any Reply writer above.")
+                    .type(.tiny)
+                    .foregroundStyle(ink.secondary)
+            }
+            if conn.kind == .ollama || conn.kind == .customOpenAI || conn.kind == .openRouter || conn.kind == .jev || !conn.baseURL.isEmpty {
                 endpointSection(at: index, conn: conn)
             }
             apiKeySection(conn: conn)
@@ -431,13 +511,15 @@ struct SettingsAIConnectionsCard: View {
                     config.scanner = .connection(conn.id)
                     persistConfig()
                 }
-                TextButton(
-                    title: config.writer == .connection(conn.id) ? "Writing with this ✓" : "Use for replies",
-                    tone: .quiet,
-                    size: .compact
-                ) {
-                    config.writer = .connection(conn.id)
-                    persistConfig()
+                if conn.kind.supportsWriting {
+                    TextButton(
+                        title: config.writer == .connection(conn.id) ? "Writing with this ✓" : "Use for replies",
+                        tone: .quiet,
+                        size: .compact
+                    ) {
+                        config.writer = .connection(conn.id)
+                        persistConfig()
+                    }
                 }
             }
         }

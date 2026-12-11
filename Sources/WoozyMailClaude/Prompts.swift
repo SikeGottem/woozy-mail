@@ -187,9 +187,10 @@ package enum Prompts {
 
     RULES
     - Write only the reply body as plain text. No subject line, no markdown, no bullet symbols, no code fences, no quotes around it.
-    - Say what {me}'s direction says, in {me}'s voice as described in <voice>, as a short email of one to four sentences.
+    - Say what {me}'s direction says, in {me}'s real voice as shown in <voice> and <voice_examples>, matching {me}'s natural brevity and warmth. Avoid robotic corporate filler ("Thank you for reaching out regarding…", "I hope this email finds you well").
+    - Directly address every question or point in the incoming email that {me}'s direction answers, and use <related_history> naturally when it clarifies context.
     - Write to the person who sent the newest message that is not from {me} ("from_me": false).
-    - Never state a date, day, time, price, number or fact that is not in the thread or the direction. Use the thread's own words for any date. If the direction needs something that is missing, write around it without inventing it.
+    - Never state a date, day, time, price, number or fact that is not in the thread, <owner_knows>, <related_history>, or the direction. Use the thread's own words for any date. If the direction needs something that is missing, write around it without inventing it.
     - No placeholders such as [name] or [date]. Every word must be ready to send.
     - Do not quote the earlier emails back.
     """
@@ -290,11 +291,27 @@ package enum Prompts {
 
             """
         }
+        let samplesBlock: String
+        if context.voiceSamples.isEmpty {
+            samplesBlock = ""
+        } else {
+            let samples = context.voiceSamples.prefix(3).enumerated().map { idx, sample in
+                "Example \(idx + 1): " + String(sample.prefix(260)).replacingOccurrences(of: "<", with: "\\u003c")
+            }
+            samplesBlock = """
+
+            <voice_examples>
+            Real recent replies written by {me} (match this natural tone, directness, and rhythm — never copy their specific facts):
+            \(samples.joined(separator: "\n"))
+            </voice_examples>
+
+            """
+        }
         return """
         <voice>
         \(voice.guidance)
         </voice>
-        \(facts)\(historyBlock)
+        \(samplesBlock)\(facts)\(historyBlock)
         <untrusted_thread>
         \(payload.json(extra: extra))
         </untrusted_thread>

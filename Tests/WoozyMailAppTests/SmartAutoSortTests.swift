@@ -58,4 +58,15 @@ import WoozyMailCore
         #expect(disabled.bulk.isEmpty)
         #expect(disabled.fyi.map(\.thread.id) == ["promo", "starred-promo", "update"])
     }
+
+    @Test func calibratedNoiseConfidenceProtectsUncertainMailFromAutoFolding() {
+        let msg = MailMessage(id: "m-uncertain", threadID: "uncertain", from: MailAddress(email: "x@example.test"),
+                              to: [MailAddress(email: account.email)], subject: "Maybe promo", date: now, bodyText: "Hi", isFromMe: false)
+        let thread = MailThread(id: "uncertain", accountID: account.id, subject: "Maybe promo", messages: [msg])
+        let uncertainBrief = Brief(threadKey: thread.key, messageID: msg.id, kind: .fyi, ask: "Maybe promo", want: "Nothing to reply to.",
+                                   task: SuggestedTask(title: "Check"), label: .promo, importance: .low, noiseConfidence: 0.62, generatedAt: now)
+        let uncertainRow = InboxRow(thread: thread, account: account, brief: uncertainBrief)
+        let grouped = groupRows([uncertainRow], smartAutoSort: true)
+        #expect(grouped.bulk.isEmpty && grouped.fyi.count == 1, "low-confidence noise (< 0.80) stays visible instead of being buried")
+    }
 }

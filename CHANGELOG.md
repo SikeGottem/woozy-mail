@@ -1,6 +1,24 @@
 <!-- What changed in each published version of Woozy Mail, newest first. The same words go in the GitHub release. -->
 # Changelog
 
+## 0.14.0
+
+Rock-solid AI connection visibility (zero silent fallbacks), native Jev System 1 auto-sorting + free user-reliant alternatives (Groq Free, Gemini Free, Ollama Local), real sent-mail voice matching for smarter replies, and native Google OAuth + Gmail/Calendar REST API support.
+
+### AI Connection Stability & Clear Broken-Provider Alerts
+- **No more silent broken fallbacks:** Added live `AIConnectionHealth` tracking across all direct APIs and subscription CLIs. Whenever a chosen AI provider fails (or falls back to the smaller on-device model), an inline alert banner appears right in the Draft pane and Settings › Writing naming the exact provider and fix, with a 1-click **Fix AI** button.
+- **Fixed Gemini CLI Workspace auth:** Forwarded `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_PROJECT_ID` to Gemini CLI and surfaced a clear actionable message when Google Workspace requires a project ID instead of silently dropping replies to the tiny on-device model.
+
+### Jev System 1 Auto-Sorting & Free / User-Reliant Alternatives
+- **Native Jev (`TypeSafe AI`) System 1 triage:** Added native support for `POST https://api.typesafe.ai/v1/systemone` (`$0.042/1M` input tokens, `$0` output) with calibrated `needs_reply` and `is_noise` probabilities. Confident noise (`>= 85%`) auto-folds in ~150ms with zero generative LLM tokens spent, while uncertain mail (`< 80%`) is never buried.
+- **Free & user-reliant Jev-speed alternatives:** Added **Groq (Fast Free · ~150ms)** (`llama-3.1-8b-instant` / `llama-3.3-70b-versatile`) alongside **Google Gemini (Free tier)** and **Ollama ($0 Local)** with clear cost badges in Settings › Writing, plus a one-click **Re-sort inbox now** button to immediately re-scan and label existing inbox threads.
+
+### Smarter Replies That Sound Like You
+- **Real sent-mail voice examples:** Reply drafting now pulls up to 3 short, clean recent replies you actually sent from local `mail.db` (`<voice_examples>`) alongside up to 4 prior threads with the sender (`<related_history>`) so replies mirror your natural brevity and tone instead of sounding like generic templates.
+
+### Native Google Sign-In & APIs
+- Added built-in Google OAuth PKCE + native Gmail and Google Calendar REST API support alongside existing accounts and notarization scripts.
+
 ## 0.13.0
 
 Multi-provider AI Connections (direct APIs, local Ollama/proxies, and subscription CLIs), Smart Auto-Sort & intelligent labels, and local Cross-Thread Context.

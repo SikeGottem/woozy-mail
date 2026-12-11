@@ -193,4 +193,39 @@ private final class StubFallbackEngine: BriefEngine, @unchecked Sendable {
         #expect(fallback.briefCalls == 0)
         #expect(fallback.draftCalls == 0)
     }
+
+    @Test func jevSystemOneCalibratedTriageAndBrokenWriterAlertWork() async throws {
+        let health = AIConnectionHealth()
+        let jevJSON = #"{"answers":{"needs_reply":{"probability":0.08},"is_noise":{"probability":0.94},"category":{"choice":"promo"},"importance":{"choice":"low"}}}"#
+        let transport = StubAITransport { req in
+            if req.url?.absoluteString.contains("systemone") == true {
+                return (200, jevJSON)
+            }
+            return (401, #"{"error":{"message":"Invalid API key"}}"#)
+        }
+        let keys = InMemoryAIKeyStore(["jev": "jv_live_test", "groq": "bad-key"])
+        var cfg = AIRoutingConfig()
+        if let j = cfg.connections.firstIndex(where: { $0.kind == .jev }) { cfg.connections[j].enabled = true }
+        if let g = cfg.connections.firstIndex(where: { $0.kind == .groq }) { cfg.connections[g].enabled = true }
+        cfg.scanner = .connection("jev")
+        cfg.writer = .connection("groq")
+        let fallback = StubFallbackEngine(ready: true)
+
+        let router = RoutingEngine(fallback: fallback, configStore: AIConfigStore(initial: cfg), keyStore: keys, transport: transport, health: health, now: { self.today })
+        // Confident noise from Jev folds immediately with 0 fallback generative calls!
+        let brief = try await router.brief(for: sampleThread(body: "50% off limited time sale!"), account: account, today: today)
+        #expect(brief.kind == .fyi)
+        #expect(brief.label == .promo)
+        #expect(brief.importance == .low)
+        #expect((brief.noiseConfidence ?? 0) >= 0.90)
+        #expect(fallback.briefCalls == 0, "confident Jev noise must skip generative LLM")
+
+        // Broken explicitly selected Groq writer surfaces clear error and records health alert instead of silently falling back!
+        await #expect(throws: MailError.self) {
+            _ = try await router.draft(for: sampleThread(), brief: nil, direction: "yes", voice: .sample, context: .none)
+        }
+        #expect(fallback.draftCalls == 0, "broken explicit API writer must not silently fall back")
+        #expect(health.state(for: "groq")?.isBroken == true)
+        #expect(health.activeAlert?.providerName == "Groq (Fast Free)")
+    }
 }

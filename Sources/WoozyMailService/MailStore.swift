@@ -492,6 +492,35 @@ final class MailStore {
         }
     }
 
+    /// Up to `limit` short, clean recent replies sent by the user (from `mail.db`) so AI writers mirror their real voice & brevity.
+    func recentSentSamples(limit: Int = 3) -> [String] {
+        guard limit > 0 else { return [] }
+        return read("read recentSentSamples", default: []) {
+            let rows = try db.rows("SELECT json FROM threads ORDER BY last_date DESC LIMIT 80") { $0.text(0) }
+            var samples: [String] = []
+            for raw in rows {
+                guard let thread = decode(MailThread.self, raw) else { continue }
+                for msg in thread.messages.reversed() where msg.isFromMe {
+                    let body = BodyText.plain(msg.bodyText)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Skip tiny 1-word acks and huge forwarded blocks; pick crisp human replies (40..320 chars).
+                    guard body.count >= 40, body.count <= 450,
+                          !body.localizedCaseInsensitiveContains("forwarded message") else { continue }
+                    let compact = body.replacingOccurrences(of: "\n\n\n+", with: "\n\n", options: .regularExpression)
+                    samples.append(String(compact.prefix(260)))
+                    break
+                }
+                if samples.count >= limit { break }
+            }
+            return samples
+        }
+    }
+
+    /// Removes cached briefs for current inbox threads so the active AI scanner can freshly sort and label them.
+    func clearInboxBriefs() throws {
+        try db.run("DELETE FROM briefs WHERE thread_key IN (SELECT key FROM threads WHERE in_inbox = 1)")
+    }
+
     // MARK: Search index (FTS5)
 
     private static func searchText(for thread: MailThread) -> String {

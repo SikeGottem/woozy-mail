@@ -137,7 +137,7 @@ public final class ClaudeCLIEngine: BriefEngine {
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
         let payload = ThreadPayload(thread)
         let input = Prompts.draftInput(payload, brief: brief, direction: direction, voice: voice, context: context)
-        let sources = ([payload.haystack, direction] + context.facts).joined(separator: "\n")
+        let sources = ([payload.haystack, direction] + context.facts + context.history + context.voiceSamples).joined(separator: "\n")
 
         var lastProblem = "Claude's draft could not be read."
         var lastCallFailure: String?

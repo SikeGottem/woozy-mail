@@ -7,7 +7,7 @@
   name **Woozy Mail IMAP** and your email address as the account. You can see or delete it in Keychain Access.
   Removing the account in **Mail Accounts** deletes that item.
 - **Outlook** refresh tokens are in the Keychain under `com.woozy.mail.outlook`.
-- **Gmail** sign-ins are held by the `gog` tool and Google; Woozy Mail never sees them.
+- **Gmail & Google Calendar** refresh tokens (via native "Continue with Google" OAuth with PKCE) are kept in the macOS login Keychain under `com.woozy.mail.google`. Access tokens live in memory only and never touch disk files or logs. Legacy `gog` sign-ins remain supported as a migration fallback.
 
 ## What is never stored or written
 

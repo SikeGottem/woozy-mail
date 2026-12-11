@@ -306,7 +306,7 @@ public final class CodexCLIEngine: BriefEngine {
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
         let payload = ThreadPayload(thread)
         let input = Prompts.draftInput(payload, brief: brief, direction: direction, voice: voice, context: context)
-        let sources = ([payload.haystack, direction] + context.facts).joined(separator: "\n")
+        let sources = ([payload.haystack, direction] + context.facts + context.history + context.voiceSamples).joined(separator: "\n")
         return try await generateText(model: draftModel, system: Prompts.draftSystem, input: input, sources: sources, label: "ChatGPT's draft")
     }
 
@@ -498,7 +498,7 @@ public final class GeminiCLIEngine: BriefEngine {
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
         let payload = ThreadPayload(thread)
         let input = Prompts.draftInput(payload, brief: brief, direction: direction, voice: voice, context: context)
-        let sources = ([payload.haystack, direction] + context.facts).joined(separator: "\n")
+        let sources = ([payload.haystack, direction] + context.facts + context.history + context.voiceSamples).joined(separator: "\n")
         return try await generateText(model: draftModel, system: Prompts.draftSystem, input: input, sources: sources, label: "Gemini's draft")
     }
 
@@ -570,9 +570,16 @@ public final class GeminiCLIEngine: BriefEngine {
                 "--allowed-mcp-server-names", "",
                 "--allowed-tools", "",
             ]
-            // Include /usr/local/bin and /opt/homebrew/bin in PATH because gemini CLI is a node script.
+            // Include /usr/local/bin and /opt/homebrew/bin in PATH because gemini CLI is a node script,
+            // and forward Google Cloud project / Gemini env vars so Workspace accounts don't fail with ProjectIdRequiredError.
             var envPairs = ClaudeCommand.childEnvironment().filter { !$0.hasPrefix("PATH=") }
             envPairs.insert("PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", at: 0)
+            let procEnv = ProcessInfo.processInfo.environment
+            for key in ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID", "GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+                if let value = procEnv[key], !value.isEmpty {
+                    envPairs.append("\(key)=\(value)")
+                }
+            }
             let wrapped = ["-i", "-C", scratch.path] + envPairs + [path] + geminiArgs
             let result = try await runner.run(ClaudeCommand.envPath, wrapped, stdin: combined, environment: nil, timeout: callTimeout)
 
@@ -583,6 +590,12 @@ public final class GeminiCLIEngine: BriefEngine {
                 }
             }
             let errText = ClaudeOutput.short(result.stderr + " " + result.stdout)
+            if errText.localizedCaseInsensitiveContains("ProjectIdRequiredError")
+                || errText.localizedCaseInsensitiveContains("GOOGLE_CLOUD_PROJECT") {
+                let message = "Gemini CLI needs GOOGLE_CLOUD_PROJECT for Workspace accounts. Connect a free Google Gemini API key in Settings → Writing instead."
+                await state.recordFailure(message, now: now())
+                throw MailError(message)
+            }
             if ClaudeOutput.matches(ClaudeOutput.loginError, errText) {
                 await state.recordSignedOut(now: now())
                 throw MailError("Gemini is signed out. Sign in from Settings → Writing.")

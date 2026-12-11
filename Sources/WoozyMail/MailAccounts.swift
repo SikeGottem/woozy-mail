@@ -52,7 +52,7 @@ final class MailAccountsModel {
         self.passwords = passwords
         self.tester = tester
         self.services = services
-        gmailAdd = AddGmailModel(signIn: services.gmail, unhide: { try MailAccounts.setGmail($0, hidden: false, home: home) }, open: services.open)
+        gmailAdd = AddGmailModel(googleAuth: services.googleAuth, home: home, open: services.open)
         outlookAdd = AddOutlookModel(home: home, makeAuth: services.makeAuth, open: services.open)
         reload()
         listed = MailAccounts.listed(gmail: [], home: home)

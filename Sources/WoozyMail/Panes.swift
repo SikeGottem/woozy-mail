@@ -366,7 +366,37 @@ struct DraftPane: View {
                 FileList(files: draft.files) { model.removeReplyFile($0) }.padding(.top, Space.m)
             }
             if let error = draft.error {
-                Text(error).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true).padding(.top, Space.m)
+                HStack(alignment: .top, spacing: Space.s) {
+                    Text(error).type(.note).foregroundStyle(ink.red).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    TextButton(title: "AI Settings", tone: .quiet, size: .compact) {
+                        model.openSetup(page: .writing)
+                    }
+                }
+                .padding(.top, Space.m)
+            } else if let alert = model.aiHealthAlert {
+                let shape = RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous)
+                HStack(alignment: .top, spacing: Space.s) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .icon(12, .semibold)
+                        .foregroundStyle(alert.fellBackToOnDevice ? ink.amber : ink.red)
+                        .padding(.top, 2)
+                    Text(alert.summary)
+                        .type(.small)
+                        .foregroundStyle(ink.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Space.xs)
+                    TextButton(title: "Fix AI", tone: .quiet, size: .compact) {
+                        model.openSetup(page: .writing)
+                    }
+                    TextButton(title: "Dismiss", tone: .quiet, size: .compact) {
+                        model.dismissAIHealthAlert()
+                    }
+                }
+                .padding(Space.s)
+                .background(shape.fill((alert.fellBackToOnDevice ? ink.amber : ink.red).opacity(ink.isDark ? 0.16 : 0.10)))
+                .overlay(shape.strokeBorder((alert.fellBackToOnDevice ? ink.amber : ink.red).opacity(0.4), lineWidth: ink.hairline))
+                .padding(.top, Space.m)
             }
             if draft.missingAttachment {
                 MissingAttachmentLine(attach: { FilePanels.pickFiles { model.addReplyFiles($0) } }, sendAnyway: { Task { await model.sendReplyAnyway() } })

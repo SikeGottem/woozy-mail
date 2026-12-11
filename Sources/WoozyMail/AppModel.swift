@@ -677,6 +677,24 @@ final class AppModel {
     @ObservationIgnored let aiKeys: AIKeyStore
     /// Bumped whenever Settings edits AI routing or Smart Auto-Sort so inbox grouping refreshes immediately.
     var aiConfigRevision = 0 { didSet { allGroupsVersion += 1; groupsVersion += 1 } }
+    /// Live warning surfaced when a chosen AI provider fails or falls back to the tiny on-device model.
+    var aiHealthAlert: AIHealthAlert? = AIConnectionHealth.shared.activeAlert
+    @ObservationIgnored private var aiHealthObserver: NSObjectProtocol?
+
+    func syncAIHealth() {
+        let latest = AIConnectionHealth.shared.activeAlert
+        if aiHealthAlert != latest { aiHealthAlert = latest }
+    }
+
+    func dismissAIHealthAlert() {
+        AIConnectionHealth.shared.dismissAlert()
+        aiHealthAlert = nil
+    }
+
+    func rebriefInboxNow() async {
+        showToast("Re-sorting inbox with your active AI scanner…")
+        await service.rebriefInbox()
+    }
     /// Cached account ID for the open reply pane so `replySignature` does not observe all row arrays during `watchDrafts()`.
     @ObservationIgnored var openDraftAccountID: String?
     /// The toast offering to take back the last star, so the next star replaces it.
@@ -885,6 +903,7 @@ final class AppModel {
         let launching = service as? LaunchingMailService
         self.aiConfig = launching?.aiConfig ?? AIConfigStore()
         self.aiKeys = launching?.aiKeys ?? InMemoryAIKeyStore()
+        self.aiHealthAlert = AIConnectionHealth.shared.activeAlert
         self.handledStore = handled
         self.handledMarks = handled?.load() ?? [:]
         self.tasks = tasks ?? TasksModel(clock: clock)
@@ -917,6 +936,13 @@ final class AppModel {
         self.calendar.toast = { [weak self] text, action, duration, run in
             self?.showToast(text, action: action, duration: duration, run: run)
         }
+        self.aiHealthObserver = NotificationCenter.default.addObserver(
+            forName: AIConnectionHealth.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.syncAIHealth() }
+        }
         self.calendar.isShowing = { [weak self] in self?.mode == .calendar }
         self.calendar.showCalendar = { [weak self] in self?.show(.calendar) }
         self.calendar.preferences = preferences
@@ -927,6 +953,12 @@ final class AppModel {
         if drafts != nil {
             loadDrafts()
             watchDrafts()
+        }
+    }
+
+    deinit {
+        if let aiHealthObserver {
+            NotificationCenter.default.removeObserver(aiHealthObserver)
         }
     }
 

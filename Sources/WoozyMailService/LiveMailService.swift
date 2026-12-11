@@ -208,6 +208,14 @@ public actor LiveMailService: MailService {
 
     public nonisolated func snapshots() -> AsyncStream<InboxSnapshot> { hub.subscribe() }
 
+    /// Clears cached briefs for current inbox threads and immediately triggers a fresh scan pass with the active AI scanner.
+    public func rebriefInbox() async {
+        briefFailures.removeAll()
+        Log.attempt("store", "clearInboxBriefs") { try store.clearInboxBriefs() }
+        publish()
+        startBriefingIfIdle()
+    }
+
     /// Fetches every account now and publishes. Returns once mail is in; briefs keep landing afterwards.
     public func refreshNow() async {
         if let running = passTask {
@@ -247,6 +255,7 @@ public actor LiveMailService: MailService {
             }
             context.history = store.recentHistory(with: email, excluding: threadKey, limit: 4)
         }
+        context.voiceSamples = store.recentSentSamples(limit: 3)
         return try await engine.draft(for: thread, brief: currentBrief(for: thread), direction: direction, voice: .current, context: context)
     }
 

@@ -9,6 +9,7 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
     public let configStore: AIConfigStore
     public let keyStore: AIKeyStore
     private let transport: AIHTTPTransport
+    private let health: AIConnectionHealth
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var cachedEngines: [AIConnection: HTTPBriefEngine] = [:]
@@ -18,12 +19,14 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
         configStore: AIConfigStore,
         keyStore: AIKeyStore,
         transport: AIHTTPTransport = SecureAIHTTPTransport(),
+        health: AIConnectionHealth = .shared,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.fallback = fallback
         self.configStore = configStore
         self.keyStore = keyStore
         self.transport = transport
+        self.health = health
         self.now = now
     }
 
@@ -77,10 +80,35 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
         let config = configStore.current
         if let scanner = explicitConnection(for: config.scanner, in: config), await scanner.status() == .ready {
             do {
-                return try await scanner.brief(for: thread, account: account, today: today)
+                let scanned = try await scanner.brief(for: thread, account: account, today: today)
+                health.recordSuccess(id: scanner.connection.id, providerName: scanner.connection.name)
+                // Jev two-stage pipeline: confident noise folds immediately at ~$0.00001 with 0 generative tokens.
+                // For real human mail, enrich prose/deadlines with fallback if available while preserving Jev's calibrated labels.
+                if scanner.connection.kind == .jev {
+                    if let noise = scanned.noiseConfidence, noise >= 0.85 {
+                        return scanned
+                    }
+                    if scanned.kind == .needsYou || scanned.importance == .high,
+                       await fallback.status() == .ready,
+                       var enriched = try? await fallback.brief(for: thread, account: account, today: today) {
+                        enriched.label = scanned.label
+                        enriched.importance = scanned.importance
+                        enriched.noiseConfidence = scanned.noiseConfidence
+                        enriched.needsReplyConfidence = scanned.needsReplyConfidence
+                        return enriched
+                    }
+                }
+                return scanned
             } catch {
                 if error is CancellationError || Task.isCancelled { throw error }
-                if await fallback.status() == .ready {
+                let canFallback = await fallback.status() == .ready
+                health.recordFailure(
+                    id: scanner.connection.id,
+                    providerName: scanner.connection.name,
+                    message: error.localizedDescription,
+                    fellBackToOnDevice: canFallback
+                )
+                if canFallback {
                     Log.failure("ai", "\(scanner.connection.name) scan failed, falling back", error)
                     return try await fallback.brief(for: thread, account: account, today: today)
                 }
@@ -103,23 +131,36 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
     public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
         try Task.checkCancellation()
         let config = configStore.current
-        let effectiveContext = config.includeCrossThreadContext ? context : DraftContext(facts: context.facts, greeting: context.greeting, signOff: context.signOff, history: [])
-        if let writer = explicitConnection(for: config.writer, in: config), await writer.status() == .ready {
+        let effectiveContext = config.includeCrossThreadContext
+            ? context
+            : DraftContext(facts: context.facts, greeting: context.greeting, signOff: context.signOff, history: [], voiceSamples: context.voiceSamples)
+        if let writer = explicitConnection(for: config.writer, in: config), writer.connection.kind.supportsWriting {
+            let status = await writer.status()
+            guard status == .ready else {
+                let reason: String = if case .failing(let msg) = status { msg } else { "\(writer.connection.name) is not ready." }
+                health.recordFailure(id: writer.connection.id, providerName: writer.connection.name, message: reason, fellBackToOnDevice: false)
+                throw MailError(reason)
+            }
             do {
-                return try await writer.draft(for: thread, brief: brief, direction: direction, voice: voice, context: effectiveContext)
+                let result = try await writer.draft(for: thread, brief: brief, direction: direction, voice: voice, context: effectiveContext)
+                health.recordSuccess(id: writer.connection.id, providerName: writer.connection.name)
+                return result
             } catch {
                 if error is CancellationError || Task.isCancelled { throw error }
-                if await fallback.status() == .ready {
-                    Log.failure("ai", "\(writer.connection.name) draft failed, falling back", error)
-                    return try await fallback.draft(for: thread, brief: brief, direction: direction, voice: voice, context: effectiveContext)
-                }
+                // Never silently downgrade an explicitly selected direct API writer to a tiny model: surface the exact failure!
+                health.recordFailure(
+                    id: writer.connection.id,
+                    providerName: writer.connection.name,
+                    message: error.localizedDescription,
+                    fellBackToOnDevice: false
+                )
                 throw error
             }
         }
         if await fallback.status() == .ready {
             return try await fallback.draft(for: thread, brief: brief, direction: direction, voice: voice, context: effectiveContext)
         }
-        if let autoHTTP = await firstReadyHTTPConnection(in: config) {
+        if let autoHTTP = await firstReadyHTTPConnection(in: config), autoHTTP.connection.kind.supportsWriting {
             return try await autoHTTP.draft(for: thread, brief: brief, direction: direction, voice: voice, context: effectiveContext)
         }
         return try await fallback.draft(for: thread, brief: brief, direction: direction, voice: voice, context: effectiveContext)

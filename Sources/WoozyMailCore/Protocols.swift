@@ -248,9 +248,12 @@ public protocol MailService: AnyObject, Sendable {
     /// Finds the accounts again after one was added, removed or renamed in Mail Accounts, and reads them without a relaunch.
     /// `renewing` are accounts whose sign-in or servers just changed; `forgetting` are removed ones whose cached mail goes too.
     func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async
+    /// Clears cached briefs for current inbox threads and immediately rescans them with the active AI scanner.
+    func rebriefInbox() async
 }
 
 public extension MailService {
+    func rebriefInbox() async {}
     /// A service that keeps no reminders (stand-ins in tests) says so in plain words.
     func setFollowUp(_ followUp: FollowUp) async throws {
         throw MailError("Reminders can't be kept here right now.")

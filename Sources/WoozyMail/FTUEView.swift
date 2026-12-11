@@ -652,18 +652,6 @@ private struct FTUEAccountsStep: View {
                 }
                 providerGuideGrid
             }
-
-            // Helpful Gmail setup link
-            HStack(spacing: Space.s) {
-                Text("Need help connecting Gmail?")
-                    .type(.small)
-                    .foregroundStyle(ink.secondary)
-                TextButton(title: "Open the one-time Gmail guide", tone: .accent, leaves: true,
-                           help: "Installing gog, the small free tool Woozy Mail reads Gmail through") {
-                    model.openSetupGuide()
-                }
-                Spacer(minLength: 0)
-            }
         }
     }
 
@@ -674,7 +662,7 @@ private struct FTUEAccountsStep: View {
                 .foregroundStyle(ink.primary)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)], spacing: Space.m) {
                 providerCard(icon: "envelope.fill", tint: ink.dots[0], name: "Gmail & Google Workspace",
-                             note: "Connects cleanly via gog with full labels, search, and Google Calendar sync.")
+                             note: "One-click Continue with Google — full labels, search, and Google Calendar sync.")
                 providerCard(icon: "building.2", tint: ink.dots[1], name: "Outlook & Microsoft 365",
                              note: "Sign in with Microsoft device-code OAuth — tokens kept privately in Keychain.")
                 providerCard(icon: "icloud", tint: ink.dots[2], name: "iCloud & Fastmail",

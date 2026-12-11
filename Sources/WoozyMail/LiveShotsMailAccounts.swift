@@ -6,17 +6,14 @@ import WoozyMailGmail
 import WoozyMailIMAP
 import WoozyMailOutlook
 
-/// The made-up gog of the pictures: a Google key set, and an add that prints its link and waits.
-private struct PictureGog: CommandStreaming {
-    func run(_ executable: String, _ arguments: [String], stdin: String?, environment: [String: String]?, timeout: TimeInterval) async throws -> ShellResult {
-        ShellResult(status: 0, stdout: "default\tDesktop app\n", stderr: "")
-    }
-
-    func stream(_ executable: String, _ arguments: [String], timeout: TimeInterval, output: @escaping @Sendable (String) -> Void) async throws -> ShellResult {
-        output("Opening browser for authorization...\nIf the browser doesn't open, visit this URL:\nhttps://accounts.google.com/o/oauth2/auth?client_id=made-up\n")
+/// A fake loopback callback session for screenshot generation that waits until cancelled.
+private final class PictureGoogleCallback: GoogleCallbackSession, @unchecked Sendable {
+    var redirectURI: String { "http://127.0.0.1:49152/callback" }
+    func waitForCallback(expectedState: String) async throws -> GoogleOAuthCallback {
         while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
         throw CancellationError()
     }
+    func cancel() {}
 }
 
 /// The made-up Microsoft of the pictures: a code, then "still waiting" for as long as it is asked.
@@ -57,9 +54,15 @@ func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
             if stage == .signature {
                 try? SignatureStore(home: home).set("Alex Chen\nDesigner, Example Studio\nstudio@woozy.example", for: gmail[0].id)
             }
+            let pictureGoogle = GoogleAuth(
+                client: GoogleOAuthClient(clientID: "1234567890-picture.apps.googleusercontent.com", clientSecret: "picture-secret"),
+                http: RefusingGoogleHTTP(),
+                store: InMemoryGoogleTokenStore(),
+                callbackFactory: { PictureGoogleCallback() }
+            )
             let services = AccountServices(
                 listAccounts: { MailAccounts.listed(gmail: gmail, home: home) }, tokens: InMemoryTokenStore(),
-                gmail: GmailSignIn(runner: PictureGog(), gogPath: "/opt/homebrew/bin/gog"),
+                googleAuth: pictureGoogle,
                 makeAuth: { OutlookAuth(clientID: $0, tenant: $1, http: PictureMicrosoft(), store: InMemoryTokenStore()) },
                 changed: { _, _ in }, health: { _ in .working }, isWaitingToSend: { _ in false }, open: { _ in })
             let model = MailAccountsModel(home: home, passwords: InMemoryPasswordStore(), tester: { _, _ in }, services: services)
@@ -70,8 +73,7 @@ func liveShotMailAccounts(to directory: URL, only: String?) async -> Int {
             case .addGmail:
                 model.adding = .gmail
                 await model.gmailAdd.check()
-                model.gmailAdd.address = "kim.chen@example.com"
-                model.gmailAdd.add()
+                model.gmailAdd.continueWithGoogle()
             case .outlookCode:
                 model.adding = .outlook
                 model.outlookAdd.label = "Uni"

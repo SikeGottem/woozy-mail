@@ -38,9 +38,6 @@ struct ConnectCard: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.top, Space.xs)
-                TextButton(title: "Gmail needs a one-time setup: open the guide", tone: .accent, help: "Installing gog, the small free tool Woozy Mail reads Gmail through") {
-                    model.openSetupGuide()
-                }
             }
         }
     }

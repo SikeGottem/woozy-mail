@@ -101,16 +101,20 @@ public struct PreferredEngine: BriefEngine {
     public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile, context: DraftContext) async throws -> String {
         try Task.checkCancellation()
         if let cloud = await readyCloudWriter() {
+            let name = selectedCloudName()
+            let id = writer.provider.rawValue
             do {
-                return try await cloud.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
+                let result = try await cloud.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
+                AIConnectionHealth.shared.recordSuccess(id: id, providerName: name)
+                return result
             } catch {
-                try await fallBack(after: error, doing: "a reply draft")
+                try await fallBack(after: error, doing: "a reply draft", id: id, providerName: name)
             }
         }
         guard await local.status() == .ready else {
             throw MailError(writer.onDeviceOnly
                 ? "The model on this Mac can't draft a reply right now, and Settings keeps drafting on this Mac."
-                : "Nothing on this Mac can draft a reply right now. Write it yourself, or connect an AI subscription in Settings → Writing.")
+                : "Nothing on this Mac can draft a reply right now. Write it yourself, or connect an AI provider in Settings → Writing.")
         }
         return try await local.draft(for: thread, brief: brief, direction: direction, voice: voice, context: context)
     }
@@ -118,10 +122,14 @@ public struct PreferredEngine: BriefEngine {
     public func adjust(draft: String, instruction: String, for thread: MailThread, voice: VoiceProfile) async throws -> String {
         try Task.checkCancellation()
         if let cloud = await readyCloudWriter() {
+            let name = selectedCloudName()
+            let id = writer.provider.rawValue
             do {
-                return try await cloud.adjust(draft: draft, instruction: instruction, for: thread, voice: voice)
+                let result = try await cloud.adjust(draft: draft, instruction: instruction, for: thread, voice: voice)
+                AIConnectionHealth.shared.recordSuccess(id: id, providerName: name)
+                return result
             } catch {
-                try await fallBack(after: error, doing: "a change to a reply")
+                try await fallBack(after: error, doing: "a change to a reply", id: id, providerName: name)
             }
         }
         guard await local.status() == .ready else {
@@ -133,20 +141,40 @@ public struct PreferredEngine: BriefEngine {
     public func compose(to name: String, subject: String, direction: String, known: Bool, voice: VoiceProfile) async throws -> String {
         try Task.checkCancellation()
         if let cloud = await readyCloudWriter() {
+            let providerName = selectedCloudName()
+            let id = writer.provider.rawValue
             do {
-                return try await cloud.compose(to: name, subject: subject, direction: direction, known: known, voice: voice)
+                let result = try await cloud.compose(to: name, subject: subject, direction: direction, known: known, voice: voice)
+                AIConnectionHealth.shared.recordSuccess(id: id, providerName: providerName)
+                return result
             } catch {
-                try await fallBack(after: error, doing: "a new email")
+                try await fallBack(after: error, doing: "a new email", id: id, providerName: providerName)
             }
         }
         return try await local.compose(to: name, subject: subject, direction: direction, known: known, voice: voice)
     }
 
-    /// Cloud provider's try failed. Returns when the on-device model can take the job, so the caller goes on to it; otherwise throws
-    /// the provider's own error. A cancelled job is never handed on.
-    private func fallBack(after error: Error, doing what: String) async throws {
+    private func selectedCloudName() -> String {
+        switch writer.provider {
+        case .claude: "Claude"
+        case .codex: "ChatGPT"
+        case .gemini: "Gemini CLI"
+        case .onDeviceOnly: "On-device"
+        }
+    }
+
+    /// Cloud provider's try failed. Always records the exact failure in `AIConnectionHealth` so the user sees why their
+    /// chosen provider broke instead of getting a silent fallback. Returns when the on-device model can still stand in.
+    private func fallBack(after error: Error, doing what: String, id: String, providerName: String) async throws {
         if error is CancellationError || Task.isCancelled { throw error }
-        guard await local.status() == .ready else { throw error }
+        let localReady = await local.status() == .ready
+        AIConnectionHealth.shared.recordFailure(
+            id: id,
+            providerName: providerName,
+            message: error.localizedDescription,
+            fellBackToOnDevice: localReady
+        )
+        guard localReady else { throw error }
         Log.failure("ai", "\(what) failed, so the on-device model wrote it", error)
     }
 

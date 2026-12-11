@@ -5,3 +5,5 @@ dist/
 .data/
 .DS_Store
 .claude/
+Scripts/*.local.json
+Scripts/*.local.sh

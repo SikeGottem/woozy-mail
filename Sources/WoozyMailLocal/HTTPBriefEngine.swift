@@ -86,20 +86,33 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         return .ready
     }
 
-    /// Runs a tiny 1-token health check against the configured endpoint and model, returning latency in milliseconds.
+    /// Runs a tiny health check against the configured endpoint and model, returning latency in milliseconds
+    /// and updating `AIConnectionHealth.shared`.
     public func testConnection(useWriterModel: Bool = false) async throws -> (latencyMs: Int, reply: String) {
-        let model = useWriterModel ? effectiveWriterModel : effectiveScannerModel
         let start = Date()
-        let reply = try await complete(
-            model: model,
-            system: "You are a connectivity check. Reply with the single word OK.",
-            user: "Reply OK.",
-            expectJSON: false,
-            maxTokens: 16,
-            temperature: 0
-        )
-        let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-        return (ms, reply.trimmingCharacters(in: .whitespacesAndNewlines))
+        do {
+            if connection.kind == .jev {
+                let sample = try await jevDecide(state: "Subject: Quick check\nFrom: test@example.com\nBody: Are we still on for tomorrow?")
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                AIConnectionHealth.shared.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
+                return (ms, "System 1 ready (\(sample.label.displayName))")
+            }
+            let model = useWriterModel ? effectiveWriterModel : effectiveScannerModel
+            let reply = try await complete(
+                model: model,
+                system: "You are a connectivity check. Reply with the single word OK.",
+                user: "Reply OK.",
+                expectJSON: false,
+                maxTokens: 16,
+                temperature: 0
+            )
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            AIConnectionHealth.shared.recordSuccess(id: connection.id, providerName: connection.name, latencyMs: ms)
+            return (ms, reply.trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch {
+            AIConnectionHealth.shared.recordFailure(id: connection.id, providerName: connection.name, message: error.localizedDescription)
+            throw error
+        }
     }
 
     // MARK: BriefEngine
@@ -107,6 +120,9 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
         try Task.checkCancellation()
         guard let newest = thread.lastIncoming ?? thread.lastMessage else { throw MailError("This thread has no messages.") }
+        if connection.kind == .jev {
+            return try await briefWithJev(thread: thread, newest: newest, today: today)
+        }
         let payload = ThreadPayload(thread, perMessageLimit: Self.maxPerMessageChars, totalLimit: Self.maxTotalChars)
         let who = VoiceProfile.current
         let system = who.fill(Prompts.briefSystem)
@@ -154,10 +170,13 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
         let direction = String(direction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
         guard !direction.isEmpty else { throw MailError("Pick or type what the reply should say.") }
         guard !thread.messages.isEmpty else { throw MailError("This thread has no messages.") }
+        guard connection.kind.supportsWriting else {
+            throw MailError("\(connection.name) is a System 1 sorter only and cannot write replies. Pick another provider as your Reply writer in Settings → Writing.")
+        }
         let payload = ThreadPayload(thread, perMessageLimit: Self.maxPerMessageChars, totalLimit: Self.maxTotalChars)
         let system = voice.fill(Prompts.draftSystem)
         let input = voice.fill(Prompts.draftInput(payload, brief: brief, direction: direction, voice: voice, context: context))
-        let sources = ([payload.haystack, direction] + context.facts + context.history).joined(separator: "\n")
+        let sources = ([payload.haystack, direction] + context.facts + context.history + context.voiceSamples).joined(separator: "\n")
 
         var lastProblem = "\(connection.name)'s draft could not be read."
         for attempt in 0..<Self.attempts {
@@ -403,7 +422,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
             return req
 
-        case .openAI, .openRouter, .ollama, .customOpenAI:
+        case .openAI, .groq, .openRouter, .ollama, .customOpenAI:
             let suffix = base.absoluteString.hasSuffix("/chat/completions") ? "" : "/chat/completions"
             guard let url = URL(string: base.absoluteString + suffix) else {
                 throw MailError("Invalid OpenAI-compatible endpoint URL.")
@@ -429,7 +448,159 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             }
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
             return req
+
+        case .jev:
+            throw MailError("Jev is a System 1 decision model and uses its structured triage endpoint instead of chat completions.")
         }
+    }
+
+    // MARK: Jev (TypeSafe AI System 1 Triage)
+
+    struct JevTriageOutcome: Sendable {
+        var needsReplyProb: Double
+        var noiseProb: Double
+        var label: BriefLabel
+        var importance: BriefImportance
+    }
+
+    private func briefWithJev(thread: MailThread, newest: MailMessage, today: Date) async throws -> Brief {
+        let sender = newest.from.displayName
+        let body = String(BodyText.plain(newest.bodyText).prefix(4_000))
+        let stateText = """
+        Subject: \(String(thread.subject.prefix(200)))
+        From: \(sender) <\(newest.from.email)>
+        Automated headers: \(newest.isAutomated ? "yes" : "no")
+        Body:
+        \(body)
+        """
+        let outcome = try await gate.run(priority: .background) { [self] in
+            try await self.jevDecide(state: stateText)
+        }
+        let isNeedsYou = outcome.needsReplyProb >= 0.55 && outcome.noiseProb < 0.70 && !newest.isAutomated
+        let kind: BriefKind = isNeedsYou ? .needsYou : .fyi
+        let cleanSubject = thread.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ask = cleanSubject.isEmpty ? "Message from \(sender)" : String(cleanSubject.prefix(80))
+        let snippet = newest.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        let want = isNeedsYou
+            ? (snippet.isEmpty ? "\(sender) may be waiting for a reply." : String(snippet.prefix(200)))
+            : "Nothing to reply to."
+        let priority: TaskPriority = outcome.importance == .high ? .high : (outcome.importance == .low ? .low : .medium)
+        return Brief(
+            threadKey: thread.key,
+            messageID: newest.id,
+            kind: kind,
+            ask: ask,
+            want: want,
+            directions: isNeedsYou ? ["Reply briefly", "Follow up later"] : [],
+            task: SuggestedTask(title: ask, project: nil, priority: priority),
+            label: outcome.label,
+            importance: outcome.importance,
+            noiseConfidence: outcome.noiseProb,
+            needsReplyConfidence: outcome.needsReplyProb,
+            generatedAt: now()
+        )
+    }
+
+    func jevDecide(state: String) async throws -> JevTriageOutcome {
+        try Task.checkCancellation()
+        guard let url = AIConnection.validatedBaseURL(connection.effectiveBaseURL) else {
+            throw MailError("\(connection.name) needs a valid HTTPS endpoint URL.")
+        }
+        guard let key = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            throw MailError("Add your Jev (TypeSafe AI) API key in Settings → Writing.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let payload: [String: Any] = [
+            "model": effectiveScannerModel,
+            "state": state,
+            "questions": [
+                "needs_reply": [
+                    "type": "noul",
+                    "instructions": "Is a real person waiting for a reply, decision, or concrete action from the recipient?",
+                ],
+                "is_noise": [
+                    "type": "noul",
+                    "instructions": "Is this promotional marketing, cold sales outreach, a newsletter, or low-value automated noise that can be safely folded away?",
+                ],
+                "category": [
+                    "type": "choice",
+                    "instructions": "Pick the single best inbox category for this email.",
+                    "choices": [
+                        "action": "Direct work or personal request needing a reply or decision",
+                        "finance": "Invoice, bill, receipt, payment, banking, or financial notice",
+                        "meeting": "Calendar invite, scheduling, call, or event coordination",
+                        "travel": "Flight, hotel, train, itinerary, or trip booking",
+                        "shipping": "Package delivery, order confirmation, or shipment tracking",
+                        "updates": "Status report, project update, product changelog, or alert",
+                        "personal": "Friend, family, or casual 1:1 note",
+                        "promo": "Marketing, sales cold outreach, discount, or newsletter",
+                    ],
+                ],
+                "importance": [
+                    "type": "choice",
+                    "instructions": "Rate the real-world urgency and importance of this email.",
+                    "choices": [
+                        "high": "Urgent human request, money/client/security impact, or imminent deadline",
+                        "normal": "Regular useful email",
+                        "low": "Cold sales outreach, marketing promo, or low-value automated noise",
+                    ],
+                ],
+            ],
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let (data, response) = try await transport.send(req)
+        let status = response.statusCode
+        if status == 401 || status == 403 {
+            throw MailError("Jev rejected your API key (HTTP \(status)). Check it in Settings → Writing.")
+        }
+        guard (200..<300).contains(status) else {
+            let detail = Self.extractErrorMessage(from: data) ?? "HTTP \(status)"
+            throw MailError("Jev: \(detail)")
+        }
+        return try Self.parseJevResponse(data)
+    }
+
+    static func parseJevResponse(_ data: Data) throws -> JevTriageOutcome {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw MailError("Jev returned an unreadable response.")
+        }
+        let answers = (root["answers"] as? [String: Any])
+            ?? (root["results"] as? [String: Any])
+            ?? root
+
+        func probability(for key: String) -> Double {
+            if let num = answers[key] as? Double { return num }
+            if let dict = answers[key] as? [String: Any] {
+                if let p = dict["probability"] as? Double { return p }
+                if let p = dict["score"] as? Double { return p }
+                if let p = dict["yes"] as? Double { return p }
+                if let p = dict["value"] as? Double { return p }
+            }
+            return 0.5
+        }
+
+        func choice(for key: String) -> String? {
+            if let s = answers[key] as? String { return s.lowercased() }
+            if let dict = answers[key] as? [String: Any] {
+                if let picked = (dict["choice"] as? String) ?? (dict["label"] as? String) ?? (dict["selected"] as? String) {
+                    return picked.lowercased()
+                }
+                if let probs = dict["probabilities"] as? [String: Double],
+                   let top = probs.max(by: { $0.value < $1.value }) {
+                    return top.key.lowercased()
+                }
+            }
+            return nil
+        }
+
+        let needsReply = min(1, max(0, probability(for: "needs_reply")))
+        let isNoise = min(1, max(0, probability(for: "is_noise")))
+        let label = choice(for: "category").flatMap(BriefLabel.init(rawValue:)) ?? (isNoise >= 0.7 ? .promo : .updates)
+        let importance = choice(for: "importance").flatMap(BriefImportance.init(rawValue:)) ?? (isNoise >= 0.8 ? .low : .normal)
+        return JevTriageOutcome(needsReplyProb: needsReply, noiseProb: isNoise, label: label, importance: importance)
     }
 
     private func parseResponseText(data: Data) throws -> String? {
@@ -450,7 +621,7 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
             }
             return texts.isEmpty ? nil : texts.joined(separator: "\n")
 
-        case .openAI, .openRouter, .ollama, .customOpenAI:
+        case .openAI, .groq, .openRouter, .ollama, .customOpenAI:
             guard let choices = json["choices"] as? [[String: Any]],
                   let message = choices.first?["message"] as? [String: Any] else { return nil }
             if let text = message["content"] as? String { return text }
@@ -458,6 +629,8 @@ public final class HTTPBriefEngine: BriefEngine, @unchecked Sendable {
                 let joined = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
                 return joined.isEmpty ? nil : joined
             }
+            return nil
+        case .jev:
             return nil
         }
     }

@@ -1,11 +1,17 @@
 #!/bin/bash
-# Makes a release's files in dist/: sets the version, builds the app and its disk image, zips the app for Sparkle, signs the zip with the key in the Keychain and writes appcast.xml. Publishes nothing: it prints the gh command to run.
-# Usage: Scripts/release.sh VERSION BUILD   (e.g. Scripts/release.sh 0.2.1 3). BUILD is a whole number, higher than the last release's.
-# WOOZY_MAIL_SCRATCH and WOOZY_MAIL_DIST work as in package-app.sh.
+# Makes a release's files in dist/: sets the version, builds, Developer-ID signs, notarizes & staples the app and disk image, zips the notarized app for Sparkle, signs the zip with the EdDSA update key in Keychain, and writes appcast.xml. Publishes nothing: prints the gh command to run.
+# Usage: Scripts/release.sh [--allow-adhoc] VERSION BUILD   (e.g. Scripts/release.sh 0.2.1 3)
+# WOOZY_MAIL_SCRATCH, WOOZY_MAIL_DIST, WOOZY_CODESIGN_IDENTITY, and WOOZY_NOTARY_PROFILE work as in package-app.sh / notarize.sh.
 set -euo pipefail
 
+ALLOW_ADHOC="${WOOZY_ALLOW_ADHOC_RELEASE:-0}"
+if [[ "${1:-}" == "--allow-adhoc" ]]; then
+    ALLOW_ADHOC="1"
+    shift
+fi
+
 if [[ $# -ne 2 || ! "$2" =~ ^[0-9]+$ || ! "$1" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
-    echo "usage: Scripts/release.sh VERSION BUILD   (e.g. Scripts/release.sh 0.2.1 3)" >&2
+    echo "usage: Scripts/release.sh [--allow-adhoc] VERSION BUILD   (e.g. Scripts/release.sh 0.2.1 3)" >&2
     exit 2
 fi
 VERSION="$1"
@@ -21,8 +27,8 @@ DMG="$DIST/Woozy-Mail-$VERSION.dmg"
 APPCAST="$DIST/appcast.xml"
 TAG="v$VERSION"
 URL="https://github.com/SikeGottem/woozy-mail/releases/download/$TAG/Woozy-Mail-$VERSION.zip"
-# The signing key lives in the login Keychain under this account (made once with generate_keys --account woozy-mail).
 ACCOUNT="woozy-mail"
+NOTARY_PROFILE="${WOOZY_NOTARY_PROFILE:-woozy-notary}"
 
 # Preflight: ensure BUILD is strictly higher than the previous Scripts/version.sh BUILD, and restore version.sh on error.
 VERSION_FILE="$ROOT/Scripts/version.sh"
@@ -32,6 +38,27 @@ if [[ "$PREV_BUILD" =~ ^[0-9]+$ ]] && (( BUILD <= PREV_BUILD )); then
     echo "error: BUILD ($BUILD) must be strictly higher than previous BUILD ($PREV_BUILD) in Scripts/version.sh" >&2
     exit 2
 fi
+
+# Preflight: check Developer ID cert + notarytool profile so we never ship a Gatekeeper-blocked build by accident.
+DEV_ID="${WOOZY_CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n1 || true)}"
+NOTARIZE_FLAG="0"
+if [[ -n "$DEV_ID" && "$ALLOW_ADHOC" != "1" ]]; then
+    if xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+        NOTARIZE_FLAG="1"
+    else
+        echo "error: Developer ID cert found ($DEV_ID), but notarytool keychain profile '$NOTARY_PROFILE' is not configured." >&2
+        echo "Run once:" >&2
+        echo "  xcrun notarytool store-credentials \"$NOTARY_PROFILE\" --apple-id <your-apple-id> --team-id YR24FZ553G --password <app-specific-password>" >&2
+        echo "Or pass --allow-adhoc for an unnotarized local test build." >&2
+        exit 1
+    fi
+elif [[ -z "$DEV_ID" && "$ALLOW_ADHOC" != "1" ]]; then
+    echo "error: no 'Developer ID Application' certificate found in your login Keychain." >&2
+    echo "Without Developer ID signing + Apple notarization, macOS Gatekeeper blocks Woozy Mail on any new Mac." >&2
+    echo "See RELEASING.md for the 2-minute setup, or pass --allow-adhoc to build an unverified local test release." >&2
+    exit 1
+fi
+
 restore_version() {
     printf '%s\n' "$PREV_VERSION_CONTENT" > "$VERSION_FILE"
 }
@@ -44,10 +71,10 @@ VERSION=$VERSION
 BUILD=$BUILD
 EOF
 
-# 2. The app and the disk image (make-dmg.sh builds the app first).
-WOOZY_MAIL_VERSION="$VERSION" WOOZY_MAIL_BUILD="$BUILD" "$ROOT/Scripts/make-dmg.sh"
+# 2. The app and the disk image (when NOTARIZE_FLAG=1, make-dmg.sh signs, notarizes & staples both .app and .dmg).
+WOOZY_MAIL_VERSION="$VERSION" WOOZY_MAIL_BUILD="$BUILD" WOOZY_NOTARIZE="$NOTARIZE_FLAG" "$ROOT/Scripts/make-dmg.sh"
 
-# 3. The zip Sparkle downloads. ditto keeps the framework's symlinks and the signatures whole.
+# 3. The zip Sparkle downloads. ditto keeps the framework's symlinks, Developer ID signatures, and stapled notarization ticket whole.
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 
@@ -57,7 +84,6 @@ if [[ ! -x "$SIGN_UPDATE" ]]; then
     echo "error: $SIGN_UPDATE is missing. It comes with Sparkle when the package resolves." >&2
     exit 1
 fi
-# The Keychain's key must be the one whose public half the app carries, or users would refuse the update.
 PUBLIC_KEY="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist")"
 KEYCHAIN_KEY="$("$(dirname "$SIGN_UPDATE")/generate_keys" --account "$ACCOUNT" -p 2>&1)" || {
     echo "error: no update key in the Keychain under account $ACCOUNT: $KEYCHAIN_KEY" >&2
@@ -68,7 +94,6 @@ if [[ "$KEYCHAIN_KEY" != "$PUBLIC_KEY" ]]; then
     exit 1
 fi
 SIGNATURE="$("$SIGN_UPDATE" --account "$ACCOUNT" "$ZIP" 2>&1)" || true
-# Only the two attributes go in the feed, whatever else sign_update says.
 ATTRS="$(grep -oE 'sparkle:edSignature="[^"]+" length="[0-9]+"' <<<"$SIGNATURE" || true)"
 if [[ -z "$ATTRS" ]]; then
     echo "If macOS asked about the Keychain, run this again and click Always Allow." >&2
@@ -101,7 +126,7 @@ xmllint --noout "$APPCAST"
 
 echo
 echo "Made in $DIST:"
-echo "  Woozy-Mail-$VERSION.dmg   for people downloading it by hand"
+echo "  Woozy-Mail-$VERSION.dmg   for people downloading it by hand$([[ "$NOTARIZE_FLAG" == "1" ]] && echo " (Developer ID signed & Apple notarized)" || echo " (ad-hoc)")"
 echo "  Woozy-Mail-$VERSION.zip   what the app downloads to update itself"
 echo "  appcast.xml               the feed the app checks"
 echo

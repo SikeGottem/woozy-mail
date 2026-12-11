@@ -29,16 +29,24 @@ func makeService(arguments: [String]) -> MailService {
 func makeCalendar(arguments: [String]) -> CalendarModel {
     if arguments.contains("--demo") { return CalendarModel(source: SampleCalendarSource(now: Date())) }
     let home = MailHome.url()
-    return CalendarModel(sourceMaker: { await calendarSource(for: MailAccounts.discover(home: home)) },
+    let googleAuth = MailAccounts.googleAuth(home: home)
+    return CalendarModel(sourceMaker: { await calendarSource(for: MailAccounts.discover(home: home), home: home, googleAuth: googleAuth) },
                          cache: CalendarCacheFile(url: home.appendingPathComponent("calendar.json")), defaults: .standard)
 }
 
-/// One calendar source over every Gmail account, or nil when there is none.
-func calendarSource(for accounts: [MailAccount], make: (@Sendable (String) -> any CalendarSource)? = nil) -> (any CalendarSource)? {
+/// One calendar source over every Gmail account, or nil when there is none. Native OAuth accounts use direct Google Calendar REST API; legacy gog accounts fall back to gog.
+func calendarSource(for accounts: [MailAccount], home: URL = MailHome.url(), googleAuth: GoogleAuth? = nil, make: (@Sendable (String) -> any CalendarSource)? = nil) -> (any CalendarSource)? {
     let gmail = accounts.filter { $0.kind == .gmail }.map(\.email)
     guard !gmail.isEmpty else { return nil }
     if let make { return AccountsCalendarSource(accounts: gmail, make: make) }
-    return AccountsCalendarSource(accounts: gmail)
+    let auth = googleAuth ?? MailAccounts.googleAuth(home: home)
+    let gogPath = Tool.find("gog")
+    return AccountsCalendarSource(accounts: gmail) { email in
+        if GmailAccounts.isNative(email, home: home) {
+            return GoogleCalendarSource(accountEmail: email, auth: auth)
+        }
+        return GogCalendarSource(accountEmail: email, gogPath: gogPath)
+    }
 }
 
 /// Today's tasks: made up for the demo, Woozy Todo's own list when its engine is on this Mac, else the to-do bar's Today lane from
@@ -130,9 +138,23 @@ enum MailAccounts {
         await listed(home: home, runner: runner, whenGogFails: whenGogFails).filter { !$0.hidden }.map(\.account)
     }
 
+    private static let googleAuthLock = NSLock()
+    private static var googleAuthInstances: [URL: GoogleAuth] = [:]
+
+    /// Shared GoogleAuth actor per home directory so Gmail, Google Calendar, and Mail Accounts share cached OAuth tokens.
+    static func googleAuth(home: URL = MailHome.url()) -> GoogleAuth {
+        let key = home.standardizedFileURL
+        return googleAuthLock.withLock {
+            if let existing = googleAuthInstances[key] { return existing }
+            let created = GoogleAuth.live(home: key)
+            googleAuthInstances[key] = created
+            return created
+        }
+    }
+
     static func listed(home: URL = MailHome.url(), runner: CommandRunning = ProcessRunner(), whenGogFails: [MailAccount] = []) async -> [Listed] {
-        let gog = await GmailAccounts.list(runner: runner) ?? whenGogFails.filter { $0.kind == .gmail }
-        return listed(gmail: gog, home: home)
+        let gmail = await GmailAccounts.list(home: home, runner: runner) ?? whenGogFails.filter { $0.kind == .gmail }
+        return listed(gmail: gmail, home: home)
     }
 
     /// Everything from a known Gmail list: Gmail (with its labels, colours and hidden marks), then Outlook, then IMAP.
@@ -216,13 +238,18 @@ enum MailAccounts {
         try data.write(to: url, options: .atomic)
     }
 
-    /// One provider per account. Outlook accounts share one sign-in helper, which holds their access tokens in memory.
+    /// One provider per account. Native Gmail accounts use direct Gmail REST API; legacy gog accounts fall back to gog.
     static func providers(for accounts: [MailAccount], home: URL = MailHome.url()) -> [MailProvider] {
-        let auth = accounts.contains { $0.kind == .outlook } ? OutlookAccounts.makeAuth(home: home) : nil
+        let outlookAuth = accounts.contains { $0.kind == .outlook } ? OutlookAccounts.makeAuth(home: home) : nil
+        let googleAuth = accounts.contains { $0.kind == .gmail } ? self.googleAuth(home: home) : nil
         return accounts.compactMap { account -> MailProvider? in
             switch account.kind {
-            case .gmail: return GmailGogProvider(account: account)
-            case .outlook: return auth.map { OutlookGraphProvider(account: account, auth: $0) }
+            case .gmail:
+                if let googleAuth, GmailAccounts.isNative(account.email, home: home) {
+                    return GmailAPIProvider(account: account, auth: googleAuth)
+                }
+                return GmailGogProvider(account: account)
+            case .outlook: return outlookAuth.map { OutlookGraphProvider(account: account, auth: $0) }
             case .imap:
                 // The password is read from the Keychain only when the provider connects.
                 return IMAPAccounts.load(home: home).first { $0.email.lowercased() == account.id }.map { entry in
@@ -278,8 +305,9 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
                       )
                       let engine = RoutingEngine(fallback: preferred, configStore: aiConfig, keyStore: aiKeys)
                       let todo = await TasksBackend.todoBridge()
+                      let calendarBridge = HybridCalendarBridge(auth: MailAccounts.googleAuth(home: home))
                       return LiveMailService(providers: providers, engine: engine, todo: todo,
-                                             calendar: GogCalendarBridge(), pages: EventPageReader(), storePath: MailHome.storePath(home: home))
+                                             calendar: calendarBridge, pages: EventPageReader(), storePath: MailHome.storePath(home: home))
                   })
     }
 
@@ -340,11 +368,9 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     }
 
     /// With no account there is nothing to sync, which must not read as "all caught up".
-    static let noAccountsKey = "gog"
+    static let noAccountsKey = "accounts"
     static var noAccountsMessage: String {
-        Tool.find("gog") == nil
-            ? "no mail account is connected: the gog tool isn't installed. The setup guide has the steps."
-            : "no mail account is connected yet. Add one in Woozy Mail > Mail Accounts…"
+        "No mail account is connected yet. Open Settings → Accounts to continue with Google or add another account."
     }
 
     static func markNoAccounts(_ snapshot: InboxSnapshot) -> InboxSnapshot {
@@ -371,6 +397,7 @@ final class LaunchingMailService: MailService, @unchecked Sendable {
     private var live: LiveMailService { get async { await ready.value } }
 
     func refreshNow() async { await live.refreshNow() }
+    func rebriefInbox() async { await live.rebriefInbox() }
     func draft(threadKey: String, direction: String) async throws -> String { try await live.draft(threadKey: threadKey, direction: direction) }
     func draft(threadKey: String, direction: String, facts: [String]) async throws -> String {
         try await live.draft(threadKey: threadKey, direction: direction, facts: facts)

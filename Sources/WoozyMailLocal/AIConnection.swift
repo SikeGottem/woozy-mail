@@ -8,6 +8,8 @@ import WoozyMailCore
 /// Any direct HTTP or local-server AI provider Woozy Mail can connect to (works on both macOS and Windows).
 public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
     case gemini
+    case groq
+    case jev
     case openAI
     case anthropic
     case openRouter
@@ -19,6 +21,8 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
     public var displayName: String {
         switch self {
         case .gemini: "Google Gemini"
+        case .groq: "Groq (Fast Free)"
+        case .jev: "Jev (TypeSafe AI)"
         case .openAI: "OpenAI"
         case .anthropic: "Anthropic API"
         case .openRouter: "OpenRouter"
@@ -29,19 +33,37 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
 
     public var tagline: String {
         switch self {
-        case .gemini: "Cheapest fast scanner · 1M context"
+        case .gemini: "Free tier · 1M context · great scanner"
+        case .groq: "Free tier · ~150ms Jev-like speed"
+        case .jev: "System 1 sorter · $0.042/1M · calibrated"
         case .openAI: "Fast nano/mini scanning & crisp replies"
         case .anthropic: "Direct Claude API · works on Windows"
-        case .openRouter: "One key for 100+ cheap & top models"
-        case .ollama: "100% private local models · $0 cost"
-        case .customOpenAI: "Antigravity proxy, LM Studio, LiteLLM, Groq"
+        case .openRouter: "One key for 100+ free & top models"
+        case .ollama: "100% private local models · $0 forever"
+        case .customOpenAI: "Antigravity proxy, LM Studio, LiteLLM"
         }
+    }
+
+    public var costBadge: String {
+        switch self {
+        case .gemini, .groq: "Free tier"
+        case .ollama: "$0 Local"
+        case .jev: "$0.04/1M"
+        case .openRouter: "Free + paid"
+        case .openAI, .anthropic: "API key"
+        case .customOpenAI: "Custom"
+        }
+    }
+
+    public var supportsWriting: Bool {
+        self != .jev
     }
 
     public var privacyBadge: String {
         switch self {
         case .ollama: "Localhost"
         case .customOpenAI: "Your endpoint"
+        case .jev: "Sorter only"
         default: "Your API key"
         }
     }
@@ -49,6 +71,8 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
     public var symbolName: String {
         switch self {
         case .gemini: "sparkles"
+        case .groq: "hare"
+        case .jev: "slider.horizontal.3"
         case .openAI: "bolt.circle"
         case .anthropic: "wand.and.stars"
         case .openRouter: "arrow.triangle.branch"
@@ -60,13 +84,15 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
     public var requiresAPIKey: Bool {
         switch self {
         case .ollama, .customOpenAI: false
-        case .gemini, .openAI, .anthropic, .openRouter: true
+        case .gemini, .groq, .jev, .openAI, .anthropic, .openRouter: true
         }
     }
 
     public var defaultBaseURL: String {
         switch self {
         case .gemini: "https://generativelanguage.googleapis.com/v1beta"
+        case .groq: "https://api.groq.com/openai/v1"
+        case .jev: "https://api.typesafe.ai/v1/systemone"
         case .openAI: "https://api.openai.com/v1"
         case .anthropic: "https://api.anthropic.com/v1"
         case .openRouter: "https://openrouter.ai/api/v1"
@@ -75,10 +101,12 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
         }
     }
 
-    /// Recommended ultra-cheap fast model for inbox scanning, smart labeling, and auto-sorting.
+    /// Recommended ultra-cheap/free fast model for inbox scanning, smart labeling, and auto-sorting.
     public var defaultScannerModel: String {
         switch self {
         case .gemini: "gemini-2.5-flash-lite"
+        case .groq: "llama-3.1-8b-instant"
+        case .jev: "jev-latest"
         case .openAI: "gpt-4.1-nano"
         case .anthropic: "claude-haiku-4-5"
         case .openRouter: "google/gemini-2.5-flash-lite"
@@ -91,6 +119,8 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
     public var defaultWriterModel: String {
         switch self {
         case .gemini: "gemini-2.5-flash"
+        case .groq: "llama-3.3-70b-versatile"
+        case .jev: "jev-latest"
         case .openAI: "gpt-4.1-mini"
         case .anthropic: "claude-sonnet-4-6"
         case .openRouter: "anthropic/claude-sonnet-4.6"
@@ -104,9 +134,19 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
         switch self {
         case .gemini:
             [
-                ("gemini-2.5-flash-lite", "2.5 Flash-Lite", "Cheapest scanner"),
+                ("gemini-2.5-flash-lite", "2.5 Flash-Lite", "Free tier scanner"),
                 ("gemini-2.5-flash", "2.5 Flash", "Fast + sharp"),
                 ("gemini-2.5-pro", "2.5 Pro", "Deep reasoning"),
+            ]
+        case .groq:
+            [
+                ("llama-3.1-8b-instant", "Llama 3.1 8B", "Free · ~150ms"),
+                ("llama-3.3-70b-versatile", "Llama 3.3 70B", "Free · sharp writer"),
+                ("qwen/qwen3-32b", "Qwen 3 32B", "Balanced"),
+            ]
+        case .jev:
+            [
+                ("jev-latest", "Jev Latest", "$0.04/1M · calibrated"),
             ]
         case .openAI:
             [
@@ -127,9 +167,9 @@ public enum AIProviderKind: String, Codable, CaseIterable, Hashable, Identifiabl
             ]
         case .ollama:
             [
-                ("qwen3:4b", "Qwen 3 4B", "Fast local"),
-                ("gemma3:4b", "Gemma 3 4B", "Light local"),
-                ("llama3.2", "Llama 3.2", "Classic local"),
+                ("qwen3:4b", "Qwen 3 4B", "$0 local fast"),
+                ("gemma3:4b", "Gemma 3 4B", "$0 local light"),
+                ("llama3.2", "Llama 3.2", "$0 classic"),
             ]
         case .customOpenAI:
             [
