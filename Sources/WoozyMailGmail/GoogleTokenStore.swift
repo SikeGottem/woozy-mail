@@ -55,6 +55,12 @@ public struct KeychainGoogleTokenStore: GoogleTokenStore {
         var status = SecItemAdd(add as CFDictionary, nil)
         if status == errSecDuplicateItem {
             status = SecItemUpdate(query(email) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            if status != errSecSuccess {
+                // Ad-hoc / rebuilt binaries have a new CDHash whose ACL can reject SecItemUpdate on an older item.
+                // Replacing the item refreshes its ACL and accessibility attributes under the current binary.
+                _ = SecItemDelete(query(email) as CFDictionary)
+                status = SecItemAdd(add as CFDictionary, nil)
+            }
         }
         guard status == errSecSuccess else { throw keychainError(status, "save") }
     }
@@ -74,7 +80,8 @@ public struct KeychainGoogleTokenStore: GoogleTokenStore {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &result)
         guard status == errSecSuccess, let items = result as? [[String: Any]] else { return [] }
-        return items.compactMap { ($0[kSecAttrAccount as String] as? String)?.lowercased() }.filter { $0.contains("@") }
+        let emails = items.compactMap { ($0[kSecAttrAccount as String] as? String)?.lowercased() }.filter { $0.contains("@") }
+        return Array(Set(emails)).sorted()
     }
 
     private func keychainError(_ status: OSStatus, _ verb: String) -> MailError {

@@ -169,12 +169,17 @@ extension MailAccountsModel {
 
     func keep() { confirmingRemoval = nil }
 
-    /// True when this Gmail account was connected via native "Continue with Google" (Keychain/OAuth) rather than legacy gog.
+    /// True when this Gmail account was connected via native "Continue with Google" (OAuth) rather than legacy gog.
+    /// Uses cached `listed` metadata first to avoid synchronous Keychain reads during SwiftUI rendering.
     func isNativeGmail(_ account: MailAccount) -> Bool {
-        account.kind == .gmail && GmailAccounts.isNative(account.email, home: home)
+        guard account.kind == .gmail else { return false }
+        if let entry = listed.first(where: { $0.account.id == account.id }) {
+            return entry.isNativeGmail
+        }
+        return GmailAccounts.isNative(account.email, home: home)
     }
 
-    /// Native Gmail: signs out and clears Keychain token + accounts.json. Legacy gog Gmail: hidden here. Outlook: tokens forgotten. IMAP: password removed.
+    /// Native Gmail: signs out and clears Keychain token + accounts.json (also hiding legacy gog if still signed in there). Legacy gog Gmail: hidden here. Outlook: tokens forgotten. IMAP: password removed.
     func remove(_ account: MailAccount) {
         confirmingRemoval = nil
         guard !services.isWaitingToSend(account.id) else {
@@ -184,15 +189,25 @@ extension MailAccountsModel {
         do {
             switch account.kind {
             case .gmail:
-                if GmailAccounts.isNative(account.email, home: home) {
+                if isNativeGmail(account) || GmailAccounts.isNative(account.email, home: home) {
                     try GmailAccounts.removeNative(account.email, home: home)
                     let auth = services.googleAuth
                     let email = account.email
+                    let accountID = account.id
+                    let home = home
                     removalNote = ("Removed \(account.email). Its Google sign-in has been cleared from this Mac and its mail has left your inbox.", nil)
                     status = nil
                     Task {
                         try? await auth.signOut(email)
-                        await changed(forget: [account.id])
+                        let detailed = await GmailAccounts.listDetailed(home: home)
+                        if detailed.gog?.contains(where: { $0.id == accountID }) == true {
+                            try? MailAccounts.setGmail(email, hidden: true, home: home)
+                            self.removalNote = (
+                                "Removed \(email) and cleared its native Google sign-in. gog still keeps a legacy sign-in for it, so it has been hidden from Woozy Mail. To remove it from gog too, run:",
+                                "gog auth remove '\(email)'"
+                            )
+                        }
+                        await changed(forget: [accountID])
                     }
                     return
                 }
@@ -322,7 +337,7 @@ struct AccountRow: View {
 
     private var removeHelp: String {
         switch account.kind {
-        case .gmail: model.isNativeGmail(account) ? "Removes this Gmail account and forgets its sign-in on this Mac" : "Hides it from Woozy Mail. gog keeps its sign-in"
+        case .gmail: entry.isNativeGmail ? "Removes this Gmail account and forgets its sign-in on this Mac" : "Hides it from Woozy Mail. gog keeps its sign-in"
         case .outlook: "Forgets its sign-in on this Mac"
         case .imap: "Removes it and its saved password from this Mac"
         }
@@ -366,7 +381,7 @@ struct AccountRow: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             Text(confirmWords).type(.note).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Space.l) {
-                TextButton(title: (account.kind == .gmail && !model.isNativeGmail(account)) ? "Hide it" : "Remove", tone: .destructive, help: removeHelp) { model.remove(account) }
+                TextButton(title: (account.kind == .gmail && !entry.isNativeGmail) ? "Hide it" : "Remove", tone: .destructive, help: removeHelp) { model.remove(account) }
                 TextButton(title: "Keep", tone: .quiet, help: "Leaves it as it is") { model.keep() }
                 Spacer(minLength: 0)
             }
@@ -376,7 +391,7 @@ struct AccountRow: View {
     private var confirmWords: String {
         switch account.kind {
         case .gmail:
-            if model.isNativeGmail(account) {
+            if entry.isNativeGmail {
                 return "Remove \(account.label)? Its mail leaves this Mac's inbox and its Google sign-in is forgotten here. Adding it back means clicking Continue with Google again."
             }
             return "Hide \(account.label) from Woozy Mail? Its mail leaves this Mac's inbox. gog keeps its sign-in, so Show again brings it back without signing in."

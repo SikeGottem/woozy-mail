@@ -29,6 +29,7 @@
 typedef HANDLE WOOZY_WSAEVENT;
 
 DWORD woozy_wsa_wait_event_0(void);
+int woozy_so_exclusiveaddruse(void);
 SECURITY_STATUS woozy_acquire_schannel_tls12_client_creds(CredHandle *outCredHandle, TimeStamp *outExpiry);
 #endif
 

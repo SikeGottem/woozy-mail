@@ -3094,26 +3094,70 @@ export class DemoBridgeAdapter {
   private handleAccountsGmailImportOAuthClient(
     params: Record<string, unknown>
   ): GmailImportOAuthClientResult {
-    const rawJson = typeof params.json === 'string' ? params.json.trim() : '';
+    if (params.reset === true) {
+      return {
+        imported: false,
+        reset: true,
+        clientId: '',
+        clientConfigured: this.googleOAuthClientConfigured,
+        hasUserOverride: false,
+      };
+    }
+    const rawJson = typeof params.json === 'string' ? params.json.replace(/^\uFEFF/, '').trim() : '';
     let clientId = '';
+    let clientSecret = '';
     if (rawJson) {
-      let parsed: Record<string, unknown>;
+      let parsedUnknown: unknown;
       try {
-        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        parsedUnknown = JSON.parse(rawJson);
       } catch {
         throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, 'Malformed OAuth client JSON.', {
           errorType: 'INVALID_PARAMS',
         });
       }
-      const installed = (parsed.installed ?? parsed.web ?? parsed) as Record<string, unknown>;
-      clientId = typeof installed.client_id === 'string' ? installed.client_id.trim() : '';
+      if (!parsedUnknown || typeof parsedUnknown !== 'object' || Array.isArray(parsedUnknown)) {
+        throw new BridgeRpcError(RPC_ERROR_CODE.INVALID_PARAMS, 'Malformed OAuth client JSON.', {
+          errorType: 'INVALID_PARAMS',
+        });
+      }
+      const parsed = parsedUnknown as Record<string, unknown>;
+      let body: Record<string, unknown>;
+      if (parsed.installed && typeof parsed.installed === 'object' && !Array.isArray(parsed.installed)) {
+        body = parsed.installed as Record<string, unknown>;
+      } else if (parsed.web && typeof parsed.web === 'object') {
+        throw new BridgeRpcError(
+          RPC_ERROR_CODE.INVALID_PARAMS,
+          'This is a Web application OAuth client JSON. Create a Desktop app OAuth 2.0 Client ID in Google Cloud Console instead (Web clients fail with redirect_uri_mismatch on local sign-in).',
+          { errorType: 'INVALID_PARAMS' }
+        );
+      } else {
+        body = parsed;
+      }
+      clientId = typeof body.client_id === 'string' ? body.client_id.trim() : '';
+      clientSecret = typeof body.client_secret === 'string' ? body.client_secret.trim() : '';
     } else if (typeof params.path === 'string' && params.path.trim()) {
       clientId = 'demo-imported.apps.googleusercontent.com';
+      clientSecret = 'demo-imported-secret';
     }
-    if (!clientId || !clientId.endsWith('.apps.googleusercontent.com')) {
+    const suffix = '.apps.googleusercontent.com';
+    const prefix = clientId.endsWith(suffix) ? clientId.slice(0, -suffix.length) : '';
+    if (
+      !prefix ||
+      !/^[A-Za-z0-9._-]+$/.test(prefix) ||
+      prefix.startsWith('.') ||
+      prefix.endsWith('.') ||
+      prefix.includes('..')
+    ) {
       throw new BridgeRpcError(
         RPC_ERROR_CODE.INVALID_PARAMS,
-        'OAuth client JSON must contain a valid *.apps.googleusercontent.com client_id.',
+        'OAuth client JSON must contain a valid Desktop *.apps.googleusercontent.com client_id.',
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    if (!clientSecret || /\s/.test(clientSecret)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        'OAuth client JSON is missing client_secret. Google requires both client_id and client_secret from a Desktop app OAuth client JSON.',
         { errorType: 'INVALID_PARAMS' }
       );
     }

@@ -592,9 +592,11 @@ export interface GmailListNativeResult {
 }
 
 export interface GmailImportOAuthClientResult {
-  imported: true;
-  clientId: string;
-  clientConfigured: true;
+  imported: boolean;
+  reset?: boolean;
+  clientId?: string;
+  clientConfigured: boolean;
+  hasUserOverride?: boolean;
 }
 
 // MARK: - Multi-Provider AI Connections, Routing, Health & Subscriptions (v0.14.3)

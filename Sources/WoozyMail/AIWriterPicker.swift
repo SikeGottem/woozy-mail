@@ -3,6 +3,7 @@
 // probing auth locally with zero tokens and pinning every provider to fast writing-tier models for drafts and inbox scanning.
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import WoozyMailClaude
 import WoozyMailCore
 import WoozyMailGmail
@@ -19,7 +20,8 @@ struct AIWriterPicker: View {
     @State private var copiedInstall: AISubscriptionProvider?
     @State private var geminiOAuthTask: Task<Void, Never>?
     @State private var geminiOAuthURL: URL?
-    @State private var geminiOAuthAttempt = 0
+    @State private var geminiAttemptID: UInt64 = 0
+    @State private var geminiNeedsClientConfig = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
@@ -233,41 +235,43 @@ struct AIWriterPicker: View {
         } else {
             switch status {
         case .connected(let detail):
-            HStack(spacing: Space.s) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(ink.green)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(shortConnectionLabel(detail))
-                        .type(.small, .medium)
-                        .foregroundStyle(ink.secondary)
-                        .lineLimit(1)
-                }
-                TextButton(title: "Reconnect", tone: .quiet, size: .compact,
-                           help: "Sign in again with \(provider.subscriptionLabel)") {
-                    signIn(provider)
+            if provider == .gemini && (launching == .gemini || geminiNeedsClientConfig) {
+                geminiSignInControl
+            } else {
+                HStack(spacing: Space.s) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(ink.green)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(shortConnectionLabel(detail))
+                            .type(.small, .medium)
+                            .foregroundStyle(ink.secondary)
+                            .lineLimit(1)
+                    }
+                    TextButton(title: "Reconnect", tone: .quiet, size: .compact,
+                               help: "Sign in again with \(provider.subscriptionLabel)") {
+                        signIn(provider)
+                    }
                 }
             }
         case .signedOut:
-            TextButton(
-                title: launching == provider ? "Waiting…" : (provider == .gemini ? "Continue with Google" : "Sign in"),
-                tone: .accent,
-                size: .compact,
-                help: provider == .gemini ? "Sign in with Google directly in your browser" : "Connect your \(provider.subscriptionLabel) subscription (\(provider.signInCommand))"
-            ) {
-                signIn(provider)
-            }
-        case .notInstalled:
             if provider == .gemini {
+                geminiSignInControl
+            } else {
                 TextButton(
-                    title: launching == provider ? "Waiting…" : "Continue with Google",
+                    title: launching == provider ? "Waiting…" : "Sign in",
                     tone: .accent,
                     size: .compact,
-                    help: "Sign in with Google directly in your browser — no CLI install needed"
+                    help: "Connect your \(provider.subscriptionLabel) subscription (\(provider.signInCommand))"
                 ) {
                     signIn(provider)
                 }
+                .disabled(launching == provider)
+            }
+        case .notInstalled:
+            if provider == .gemini {
+                geminiSignInControl
             } else {
                 HStack(spacing: Space.s) {
                     TextButton(
@@ -347,50 +351,128 @@ struct AIWriterPicker: View {
         }
     }
 
+    @ViewBuilder
+    private var geminiSignInControl: some View {
+        HStack(spacing: Space.s) {
+            if geminiNeedsClientConfig {
+                TextButton(
+                    title: "Import OAuth JSON…",
+                    tone: .accent,
+                    size: .compact,
+                    help: "Choose a Desktop app client_secret_*.json from Google Cloud Console"
+                ) {
+                    pickGeminiOAuthClientJSON()
+                }
+            } else if launching == .gemini {
+                if let url = geminiOAuthURL {
+                    TextButton(
+                        title: "Open Google sign-in",
+                        tone: .accent,
+                        leaves: true,
+                        size: .compact,
+                        help: "Open Google sign-in in your browser"
+                    ) {
+                        NSWorkspace.shared.open(url)
+                    }
+                } else {
+                    Text("Waiting…")
+                        .type(.small, .medium)
+                        .foregroundStyle(ink.secondary)
+                }
+                TextButton(title: "Cancel", tone: .quiet, size: .compact, help: "Stops waiting for Google sign-in") {
+                    cancelGeminiSignIn()
+                }
+            } else {
+                TextButton(
+                    title: "Continue with Google",
+                    tone: .accent,
+                    size: .compact,
+                    help: "Sign in with Google directly in your browser — no CLI install needed"
+                ) {
+                    signIn(.gemini)
+                }
+            }
+        }
+    }
+
     private func cancelGeminiSignIn() {
-        geminiOAuthAttempt += 1
+        geminiAttemptID &+= 1
         geminiOAuthTask?.cancel()
         geminiOAuthTask = nil
         geminiOAuthURL = nil
-        if launching == .gemini { launching = nil }
+        if launching == .gemini {
+            launching = nil
+        }
+    }
+
+    private func pickGeminiOAuthClientJSON() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Google OAuth Client JSON"
+        panel.message = "Select the Desktop app client_secret_*.json file downloaded from Google Cloud Console."
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            _ = try GoogleOAuthConfig.importFile(at: url, home: MailHome.url())
+            geminiNeedsClientConfig = false
+            model.showToast("Imported Google OAuth client. Click Continue with Google to sign in.")
+        } catch {
+            model.showToast(error.localizedDescription)
+        }
     }
 
     private func signInGeminiWithGoogle() {
         let auth = model.googleGeminiAuth
-        geminiOAuthAttempt += 1
-        let attempt = geminiOAuthAttempt
+        geminiNeedsClientConfig = false
+        geminiAttemptID &+= 1
+        let attempt = geminiAttemptID
         geminiOAuthTask?.cancel()
         geminiOAuthURL = nil
         geminiOAuthTask = Task {
             do {
-                let email = try await auth.signIn { progress in
+                let email = try await auth.signInSingleAccount { progress in
                     Task { @MainActor in
-                        guard geminiOAuthAttempt == attempt else { return }
-                        if case .openingBrowser(let url) = progress,
-                           url.scheme == "https", url.host == "accounts.google.com" {
-                            geminiOAuthURL = url
-                            NSWorkspace.shared.open(url)
+                        guard geminiAttemptID == attempt else { return }
+                        switch progress {
+                        case .openingBrowser(let url):
+                            if GoogleAuth.isAllowedAuthorizationURL(url) {
+                                geminiOAuthURL = url
+                                NSWorkspace.shared.open(url)
+                            }
+                        case .exchangingToken:
+                            NSApp?.activate(ignoringOtherApps: true)
                         }
                     }
                 }
                 await MainActor.run {
-                    guard geminiOAuthAttempt == attempt else { return }
+                    guard geminiAttemptID == attempt else { return }
                     if launching == .gemini { launching = nil }
                     geminiOAuthTask = nil
                     geminiOAuthURL = nil
                     statuses[.gemini] = .connected(detail: email)
+                    NSApp?.activate(ignoringOtherApps: true)
                     model.showToast("Connected Google Gemini (\(email)).")
                 }
             } catch is CancellationError, GoogleAuthError.cancelled {
                 await MainActor.run {
-                    guard geminiOAuthAttempt == attempt else { return }
+                    guard geminiAttemptID == attempt else { return }
                     if launching == .gemini { launching = nil }
                     geminiOAuthTask = nil
                     geminiOAuthURL = nil
                 }
+            } catch GoogleAuthError.missingClientConfig {
+                await MainActor.run {
+                    guard geminiAttemptID == attempt else { return }
+                    if launching == .gemini { launching = nil }
+                    geminiOAuthTask = nil
+                    geminiOAuthURL = nil
+                    geminiNeedsClientConfig = true
+                    model.showToast(GoogleAuthError.missingClientConfig.localizedDescription)
+                }
             } catch {
                 await MainActor.run {
-                    guard geminiOAuthAttempt == attempt else { return }
+                    guard geminiAttemptID == attempt else { return }
                     if launching == .gemini { launching = nil }
                     geminiOAuthTask = nil
                     geminiOAuthURL = nil

@@ -60,11 +60,15 @@ private final class GoogleSameOriginRedirectGuard: NSObject, URLSessionTaskDeleg
     }
 }
 
-/// Live Google HTTP transport: ephemeral (no cookies or disk cache), TLS 1.2+, same-origin redirect guard.
-public struct GoogleURLSessionHTTP: GoogleHTTPSending {
-    private let session: URLSession
+/// Owns a `URLSession` and invalidates it on deallocation so custom-timeout instances never leak their delegate or queues.
+private final class GoogleURLSessionBox: @unchecked Sendable {
+    let session: URLSession
+    private let ownsLifecycle: Bool
 
-    public init(timeout: TimeInterval = 30) {
+    static let sharedDefault: GoogleURLSessionBox = GoogleURLSessionBox(timeout: 30, ownsLifecycle: false)
+
+    init(timeout: TimeInterval, ownsLifecycle: Bool) {
+        self.ownsLifecycle = ownsLifecycle
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = max(timeout * 4, 120)
@@ -76,7 +80,27 @@ public struct GoogleURLSessionHTTP: GoogleHTTPSending {
         #if !canImport(FoundationNetworking)
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
         #endif
-        session = URLSession(configuration: config, delegate: GoogleSameOriginRedirectGuard(), delegateQueue: nil)
+        self.session = URLSession(configuration: config, delegate: GoogleSameOriginRedirectGuard(), delegateQueue: nil)
+    }
+
+    deinit {
+        if ownsLifecycle {
+            session.finishTasksAndInvalidate()
+        }
+    }
+}
+
+/// Live Google HTTP transport: ephemeral (no cookies or disk cache), TLS 1.2+, same-origin redirect guard.
+public struct GoogleURLSessionHTTP: GoogleHTTPSending {
+    private let sessionBox: GoogleURLSessionBox
+    var session: URLSession { sessionBox.session }
+
+    public init(timeout: TimeInterval = 30) {
+        if timeout == 30 {
+            self.sessionBox = .sharedDefault
+        } else {
+            self.sessionBox = GoogleURLSessionBox(timeout: timeout, ownsLifecycle: true)
+        }
     }
 
     public func send(_ request: GoogleHTTPRequest) async throws -> GoogleHTTPResponse {

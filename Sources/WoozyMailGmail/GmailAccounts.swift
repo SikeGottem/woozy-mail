@@ -157,13 +157,34 @@ public enum GmailAccounts {
         return accounts
     }
 
-    /// True when the account has a native Google OAuth refresh token in the OS credential store or is recorded as `"auth": "oauth"` in `accounts.json`.
+    /// True when the account is recorded as `"auth": "oauth"` in `accounts.json` or has a stored native Google OAuth
+    /// token in the OS credential store (checked via attribute-only enumeration so it never decrypts secrets or triggers
+    /// Keychain password prompts).
     public static func isNative(_ email: String, home: URL, tokenStore: GoogleTokenStore = PlatformGoogleTokenStore()) -> Bool {
         let key = email.lowercased()
-        if ((try? tokenStore.refreshToken(for: key)) ?? nil)?.isEmpty == false {
+        if nativeAccounts(home: home).contains(where: { $0.id == key }) {
             return true
         }
-        return nativeAccounts(home: home).contains { $0.id == key }
+        return tokenStore.signedInEmails().contains(key)
+    }
+
+    /// Reads emails explicitly marked `"hidden": true` in `accounts.json`.
+    static func hiddenEmails(home: URL) -> Set<String> {
+        let url = home.appendingPathComponent("accounts.json")
+        guard let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = (root["gmail"] as? [String: Any])?["accounts"] as? [[String: Any]] else {
+            return []
+        }
+        var hidden = Set<String>()
+        for entry in entries {
+            guard let email = (entry["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !email.isEmpty else { continue }
+            if GmailJSON.bool(entry["hidden"]) == true {
+                hidden.insert(email)
+            }
+        }
+        return hidden
     }
 
     /// Records a Gmail account signed in via native "Continue with Google" in `accounts.json`, clearing any previous `hidden` flag.
@@ -209,6 +230,71 @@ public enum GmailAccounts {
         try GmailAtomicFile.write(encoded, to: url, privatePermissions: true)
     }
 
+    /// Structured result separating native OAuth Gmail accounts from legacy `gog` accounts so callers can preserve
+    /// previously known `gog` accounts when `gog` transiently fails even if native accounts are also present.
+    public struct DiscoveryResult: Hashable, Sendable {
+        public var native: [MailAccount]
+        /// `nil` when `gog` could not be queried (failed/timed out or unavailable); non-nil when `gog auth list` succeeded.
+        public var gog: [MailAccount]?
+
+        public init(native: [MailAccount], gog: [MailAccount]?) {
+            self.native = native
+            self.gog = gog
+        }
+
+        /// Merges native accounts with either fresh `gog` accounts or previously known fallback Gmail accounts.
+        public func merged(fallbackGog: [MailAccount] = []) -> [MailAccount] {
+            var combined = native
+            var seen = Set(native.map(\.id))
+            let secondary = gog ?? fallbackGog.filter { $0.kind == .gmail }
+            for account in secondary {
+                guard seen.insert(account.id).inserted else { continue }
+                let index = combined.count
+                combined.append(MailAccount(
+                    email: account.email,
+                    kind: .gmail,
+                    label: account.label.isEmpty ? (index == 0 ? "Personal" : "Gmail \(index + 1)") : account.label,
+                    colorIndex: index
+                ))
+            }
+            return combined
+        }
+    }
+
+    /// Discovers native OAuth accounts (from `accounts.json` + attribute-only `tokenStore.signedInEmails()` when `home != nil`)
+    /// and legacy `gog` accounts separately.
+    public static func listDetailed(
+        home: URL? = nil,
+        tokenStore: GoogleTokenStore = PlatformGoogleTokenStore(),
+        runner: CommandRunning = ProcessRunner()
+    ) async -> DiscoveryResult {
+        var native: [MailAccount] = []
+        var seen = Set<String>()
+
+        if let home {
+            for account in nativeAccounts(home: home) {
+                if seen.insert(account.id).inserted {
+                    native.append(account)
+                }
+            }
+            let hidden = hiddenEmails(home: home)
+            for email in tokenStore.signedInEmails() {
+                let key = email.lowercased()
+                guard !hidden.contains(key), seen.insert(key).inserted else { continue }
+                let index = native.count
+                native.append(MailAccount(
+                    email: email,
+                    kind: .gmail,
+                    label: index == 0 ? "Personal" : "Gmail \(index + 1)",
+                    colorIndex: index
+                ))
+            }
+        }
+
+        let gogResult = await listGog(runner: runner)
+        return DiscoveryResult(native: native, gog: gogResult)
+    }
+
     /// Returns native OAuth accounts merged with any legacy `gog` accounts.
     /// Returns nil only when `home` has no native accounts AND `gog` could not be asked (preserving existing reload behavior).
     public static func list(
@@ -216,42 +302,21 @@ public enum GmailAccounts {
         tokenStore: GoogleTokenStore = PlatformGoogleTokenStore(),
         runner: CommandRunning = ProcessRunner()
     ) async -> [MailAccount]? {
-        var combined: [MailAccount] = []
-        var seen = Set<String>()
-
-        if let home {
-            for account in nativeAccounts(home: home) {
-                if seen.insert(account.id).inserted {
-                    combined.append(account)
-                }
-            }
+        let detailed = await listDetailed(home: home, tokenStore: tokenStore, runner: runner)
+        if detailed.gog != nil {
+            return detailed.merged()
         }
-
-        // Legacy gog accounts (only queried if gog is installed on this machine).
-        let gogResult = await listGog(runner: runner)
-        if let gogAccounts = gogResult {
-            for account in gogAccounts {
-                guard seen.insert(account.id).inserted else { continue }
-                let index = combined.count
-                combined.append(MailAccount(
-                    email: account.email,
-                    kind: .gmail,
-                    label: index == 0 ? "Personal" : "Gmail \(index + 1)",
-                    colorIndex: index
-                ))
-            }
-            return combined
-        }
-
         // gog isn't installed or failed: if we have native accounts (or home was provided and gog isn't installed), return native list.
-        if !combined.isEmpty { return combined }
+        if !detailed.native.isEmpty { return detailed.native }
         if home != nil, Self.resolveGogPath() == nil { return [] }
         return nil
     }
 
     private static func listGog(runner: CommandRunning) async -> [MailAccount]? {
         let found = Self.resolveGogPath()
-        if found == nil, runner is ProcessRunner { return nil }
+        // When `gog` is simply not installed on this machine, return an empty list (not `nil`) so callers do not
+        // confuse absence of `gog` with a transient `gog` failure and resurrect removed native Gmail accounts.
+        if found == nil, runner is ProcessRunner { return [] }
         let gog = found ?? Self.defaultGogPath
         guard let result = try? await runner.run(gog, ["auth", "list", "--no-input"], stdin: nil, environment: nil, timeout: 30),
               result.succeeded else { return nil }

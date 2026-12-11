@@ -59,6 +59,15 @@ extension BridgeServer {
         do {
             let calendars = try await source.calendars()
             let batch = try await source.fetchEvents(in: calendars, from: from, to: to)
+            guard !Task.isCancelled, self.calendarSource != nil else {
+                return .object([
+                    "refreshed": .bool(false),
+                    "loadedFrom": .string(BridgeDates.format(calendarLoadedFrom)),
+                    "loadedTo": .string(BridgeDates.format(calendarLoadedTo)),
+                    "eventCount": .int(0),
+                    "error": .null,
+                ])
+            }
             calendarsList = calendars
             calendarEvents = batch.events
             calendarLoadedFrom = from

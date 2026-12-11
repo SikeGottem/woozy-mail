@@ -1061,7 +1061,7 @@ export class BridgeClient {
         this.rpc<
           GmailOAuthStartResult | GmailOAuthStatusResult | { added: true; account: MailAccount }
         >('accounts.gmail.signIn', params ?? {}),
-      importOAuthClient: (params: { path?: string; json?: string }) =>
+      importOAuthClient: (params: { path?: string; json?: string; reset?: boolean }) =>
         this.rpc<GmailImportOAuthClientResult>('accounts.gmail.importOAuthClient', params),
     },
     outlookDeviceStart: (params?: {

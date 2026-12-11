@@ -17,6 +17,7 @@ import {
   hasSafeCliLoginLauncher,
   launchCliLoginSafe,
   openExternalSafe,
+  focusMainWindowSafe,
   rpcAIRoutingSet,
   rpcAISubscriptionsDetect,
   rpcAISubscriptionsLogin,
@@ -57,6 +58,8 @@ export function AIWriterPicker({
 
   // Active Gemini OAuth polling & unmount teardown (BUG-6)
   const geminiSessionRef = useRef<string | null>(null);
+  const geminiAttemptRef = useRef(0);
+  const geminiBrowserOpenedRef = useRef<string | null>(null);
   const geminiPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
 
@@ -92,6 +95,7 @@ export function AIWriterPicker({
     });
     return () => {
       unmountedRef.current = true;
+      geminiAttemptRef.current += 1;
       stopGeminiPoll();
       unsubDemo();
       unsubAny();
@@ -102,6 +106,27 @@ export function AIWriterPicker({
       }
     };
   }, [bridge, refresh, stopGeminiPoll]);
+
+  const openGeminiAuthUrlOnce = useCallback((sessionId: string, rawUrl?: string | null): boolean => {
+    const safeUrl = safeGoogleOAuthUrl(rawUrl);
+    if (!safeUrl) return false;
+    if (geminiBrowserOpenedRef.current !== sessionId) {
+      geminiBrowserOpenedRef.current = sessionId;
+      openExternalSafe(safeUrl);
+    }
+    return true;
+  }, []);
+
+  const handleCancelGemini = useCallback(async (): Promise<void> => {
+    geminiAttemptRef.current += 1;
+    stopGeminiPoll();
+    const sid = geminiSessionRef.current;
+    geminiSessionRef.current = null;
+    setBusyProvider((cur) => (cur === 'gemini' ? null : cur));
+    if (sid) {
+      await rpcGeminiOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
+    }
+  }, [bridge, stopGeminiPoll]);
 
   const pollGemini = useCallback(
     (sessionId: string) => {
@@ -115,6 +140,7 @@ export function AIWriterPicker({
             if (st.status === 'completed' || st.status === 'connected') {
               geminiSessionRef.current = null;
               setBusyProvider(null);
+              focusMainWindowSafe();
               pushToast({
                 text: st.email ? `Signed in to Gemini as ${st.email}` : 'Signed in to Google Gemini',
                 tone: 'done',
@@ -124,22 +150,29 @@ export function AIWriterPicker({
               return;
             }
             if (st.status === 'pending' || st.status === 'waitingBrowser' || st.status === 'exchangingToken') {
+              if (st.authUrl) {
+                openGeminiAuthUrlOnce(sessionId, st.authUrl);
+              }
+              if (st.status === 'exchangingToken') {
+                focusMainWindowSafe();
+              }
               pollGemini(sessionId);
               return;
             }
             geminiSessionRef.current = null;
             setBusyProvider(null);
-            if (st.error) {
+            if (st.status !== 'cancelled' && st.error) {
               pushToast({ text: st.error, tone: 'failed' });
             }
           } catch {
+            if (unmountedRef.current || geminiSessionRef.current !== sessionId) return;
             geminiSessionRef.current = null;
             setBusyProvider(null);
           }
         })();
       }, 650);
     },
-    [bridge, onChanged, pushToast, refresh, stopGeminiPoll]
+    [bridge, onChanged, openGeminiAuthUrlOnce, pushToast, refresh, stopGeminiPoll]
   );
 
   const handleSelectDraftWriter = async (next: V14DraftWriterChoice): Promise<void> => {
@@ -159,6 +192,11 @@ export function AIWriterPicker({
   };
 
   const handleLogin = async (item: AISubscriptionStatusItem): Promise<void> => {
+    if (busyProvider === item.provider) return;
+    if (item.provider === 'gemini') {
+      geminiAttemptRef.current += 1;
+    }
+    const myAttempt = geminiAttemptRef.current;
     setBusyProvider(item.provider);
     setCliGuidance(null);
     try {
@@ -169,16 +207,49 @@ export function AIWriterPicker({
       });
 
       if (res.mode === 'googleOAuth' && res.oauth) {
+        if (unmountedRef.current || geminiAttemptRef.current !== myAttempt) {
+          if (res.oauth.sessionId) {
+            void rpcGeminiOAuthStatus(bridge, { sessionId: res.oauth.sessionId, cancel: true }).catch(() => {});
+          }
+          return;
+        }
         if (res.oauth.status === 'needsClientConfig') {
           setBusyProvider(null);
           pushToast({
-            text: 'Import a Google Desktop OAuth JSON in Google Gemini settings first.',
+            text:
+              res.oauth.error ??
+              'Import a Google Desktop OAuth JSON in Google Gemini settings first.',
             tone: 'note',
           });
           return;
         }
+        if (
+          res.oauth.status === 'failed' ||
+          res.oauth.status === 'declined' ||
+          res.oauth.status === 'timedOut' ||
+          res.oauth.status === 'cancelled'
+        ) {
+          setBusyProvider(null);
+          if (res.oauth.status !== 'cancelled') {
+            pushToast({
+              text: res.oauth.error ?? 'Could not start Google Gemini sign-in.',
+              tone: 'failed',
+            });
+          }
+          return;
+        }
         const safeUrl = safeGoogleOAuthUrl(res.oauth.authUrl);
-        if (safeUrl) openExternalSafe(safeUrl);
+        if (safeUrl && res.oauth.sessionId) {
+          openGeminiAuthUrlOnce(res.oauth.sessionId, safeUrl);
+        } else if (res.oauth.authUrl && res.oauth.sessionId) {
+          await rpcGeminiOAuthStatus(bridge, { sessionId: res.oauth.sessionId, cancel: true }).catch(() => {});
+          setBusyProvider(null);
+          pushToast({
+            text: 'Refused untrusted OAuth URL (only https://accounts.google.com is allowed).',
+            tone: 'failed',
+          });
+          return;
+        }
         if (res.oauth.sessionId) {
           geminiSessionRef.current = res.oauth.sessionId;
           pollGemini(res.oauth.sessionId);
@@ -206,6 +277,9 @@ export function AIWriterPicker({
       await refresh();
       onChanged?.();
     } catch (err) {
+      if (unmountedRef.current || (item.provider === 'gemini' && geminiAttemptRef.current !== myAttempt)) {
+        return;
+      }
       setBusyProvider(null);
       pushToast({
         text: err instanceof Error ? err.message : `Could not start ${item.displayName} sign-in.`,
@@ -315,12 +389,22 @@ export function AIWriterPicker({
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, marginTop: 'auto', paddingTop: 4, flexWrap: 'wrap' }}>
                   {item.provider === 'gemini' ? (
-                    <MailButton
-                      title={isBusy ? 'Waiting for Google…' : connected ? 'Reconnect Google' : 'Continue with Google'}
-                      size="compact"
-                      busy={isBusy}
-                      onClick={() => void handleLogin(item)}
-                    />
+                    <>
+                      <MailButton
+                        title={isBusy ? 'Waiting for Google…' : connected ? 'Reconnect Google' : 'Continue with Google'}
+                        size="compact"
+                        busy={isBusy}
+                        disabled={isBusy}
+                        onClick={() => void handleLogin(item)}
+                      />
+                      {isBusy && (
+                        <TextButton
+                          title="Cancel"
+                          tone="quiet"
+                          onClick={() => void handleCancelGemini()}
+                        />
+                      )}
+                    </>
                   ) : (
                     <TextButton
                       title={

@@ -54,6 +54,7 @@ extension BridgeServer {
                 "status": "needsClientConfig",
                 "authUrl": .null,
                 "clientConfigured": .bool(false),
+                "hasUserOverride": .bool(GoogleOAuthConfig.hasUserOverride(home: config.homeDir)),
                 "error": .string(GoogleAuthError.missingClientConfig.localizedDescription),
             ])
         }
@@ -93,6 +94,7 @@ extension BridgeServer {
                     try? await server.applyCompletedNativeGmail(email: email, label: label, colorIndex: colorIndex)
                     session.transition(.completed(email: email))
                     await server.emitGoogleOAuthProgress(sessionId: sid, purpose: "gmail", stage: "completed", authUrl: nil, email: email, error: nil)
+                    await server.scheduleTerminalOAuthSessionCleanup(sessionId: sid)
                 } else {
                     session.transition(.completed(email: email))
                 }
@@ -105,30 +107,49 @@ extension BridgeServer {
                 case .timedOut: session.transition(.timedOut)
                 default: session.transition(.failed(msg))
                 }
-                await weakServer.get()?.emitGoogleOAuthProgress(sessionId: sid, purpose: "gmail", stage: session.state.wireName, authUrl: nil, email: nil, error: msg)
+                if let server = weakServer.get() {
+                    await server.emitGoogleOAuthProgress(sessionId: sid, purpose: "gmail", stage: session.state.wireName, authUrl: nil, email: nil, error: msg)
+                    await server.scheduleTerminalOAuthSessionCleanup(sessionId: sid)
+                }
             } catch is CancellationError {
                 session.transition(.cancelled)
-                await weakServer.get()?.emitGoogleOAuthProgress(sessionId: sid, purpose: "gmail", stage: "cancelled", authUrl: nil, email: nil, error: nil)
+                if let server = weakServer.get() {
+                    await server.emitGoogleOAuthProgress(sessionId: sid, purpose: "gmail", stage: "cancelled", authUrl: nil, email: nil, error: nil)
+                    await server.scheduleTerminalOAuthSessionCleanup(sessionId: sid)
+                }
             } catch {
                 let msg = BridgeScrub.message(error.localizedDescription)
                 session.transition(.failed(msg))
-                await weakServer.get()?.emitGoogleOAuthProgress(sessionId: sid, purpose: "gmail", stage: "failed", authUrl: nil, email: nil, error: msg)
+                if let server = weakServer.get() {
+                    await server.emitGoogleOAuthProgress(sessionId: sid, purpose: "gmail", stage: "failed", authUrl: nil, email: nil, error: msg)
+                    await server.scheduleTerminalOAuthSessionCleanup(sessionId: sid)
+                }
             }
         }
         session.attach(task: task)
 
         let authUrl = await session.waitForAuthUrl(timeoutSeconds: 2.0)
         let stateNow = session.state
+        let returnedSessionID: String?
+        if stateNow.isTerminal {
+            googleOAuthSessions.removeValue(forKey: sid)
+            returnedSessionID = nil
+        } else {
+            returnedSessionID = sid
+        }
         let errMsg: String? = {
             if case .failed(let m) = stateNow { return m }
             if case .needsClientConfig = stateNow { return GoogleAuthError.missingClientConfig.localizedDescription }
+            if case .declined = stateNow { return GoogleAuthError.declined.localizedDescription }
+            if case .timedOut = stateNow { return GoogleAuthError.timedOut(minutes: 5).localizedDescription }
             return nil
         }()
         return .object([
-            "sessionId": .string(sid),
+            "sessionId": .optString(returnedSessionID),
             "status": .string(stateNow.wireName),
             "authUrl": .optString(authUrl),
             "clientConfigured": .bool(stateNow.wireName != "needsClientConfig"),
+            "hasUserOverride": .bool(GoogleOAuthConfig.hasUserOverride(home: config.homeDir)),
             "error": .optString(errMsg),
         ])
     }
@@ -153,6 +174,7 @@ extension BridgeServer {
             gogInstalled = Tool.find("gog") != nil
         }
 
+        let hasUserOverride = !config.isDemo && GoogleOAuthConfig.hasUserOverride(home: config.homeDir)
         if let sessionID {
             guard let session = googleOAuthSessions[sessionID], session.purpose == "gmail" else {
                 throw BridgeRPCError.notFound("Google OAuth session '\(sessionID)' was not found.")
@@ -168,6 +190,7 @@ extension BridgeServer {
                     "account": .null,
                     "error": .null,
                     "clientConfigured": .bool(clientConfigured),
+                    "hasUserOverride": .bool(hasUserOverride),
                     "nativeEmails": .array(nativeEmails.map(AnyCodable.string)),
                     "gogInstalled": .bool(gogInstalled),
                 ])
@@ -213,6 +236,7 @@ extension BridgeServer {
                     "account": accountObj,
                     "error": .null,
                     "clientConfigured": .bool(clientConfigured),
+                    "hasUserOverride": .bool(hasUserOverride),
                     "nativeEmails": .array(updatedNative.map(AnyCodable.string)),
                     "gogInstalled": .bool(gogInstalled),
                 ])
@@ -226,6 +250,7 @@ extension BridgeServer {
                     "account": .null,
                     "error": .string(msg),
                     "clientConfigured": .bool(clientConfigured),
+                    "hasUserOverride": .bool(hasUserOverride),
                     "nativeEmails": .array(nativeEmails.map(AnyCodable.string)),
                     "gogInstalled": .bool(gogInstalled),
                 ])
@@ -245,6 +270,7 @@ extension BridgeServer {
                     "account": .null,
                     "error": .optString(errorText),
                     "clientConfigured": .bool(clientConfigured),
+                    "hasUserOverride": .bool(hasUserOverride),
                     "nativeEmails": .array(nativeEmails.map(AnyCodable.string)),
                     "gogInstalled": .bool(gogInstalled),
                 ])
@@ -257,13 +283,14 @@ extension BridgeServer {
                     "account": .null,
                     "error": .null,
                     "clientConfigured": .bool(clientConfigured),
+                    "hasUserOverride": .bool(hasUserOverride),
                     "nativeEmails": .array(nativeEmails.map(AnyCodable.string)),
                     "gogInstalled": .bool(gogInstalled),
                 ])
             }
         }
 
-        let active = googleOAuthSessions.values.first { $0.purpose == "gmail" }
+        let active = googleOAuthSessions.values.first { $0.purpose == "gmail" && !$0.state.isTerminal }
         return .object([
             "sessionId": .optString(active?.id),
             "status": .string(active?.state.wireName ?? "idle"),
@@ -272,6 +299,7 @@ extension BridgeServer {
             "account": .null,
             "error": .null,
             "clientConfigured": .bool(clientConfigured),
+            "hasUserOverride": .bool(!config.isDemo && GoogleOAuthConfig.hasUserOverride(home: config.homeDir)),
             "nativeEmails": .array(nativeEmails.map(AnyCodable.string)),
             "gogInstalled": .bool(gogInstalled),
         ])
@@ -410,7 +438,20 @@ extension BridgeServer {
         return try await handleAccountsGmailStartOAuth(params)
     }
 
-    func handleAccountsGmailImportOAuthClient(_ params: [String: AnyCodable]) throws -> AnyCodable {
+    func handleAccountsGmailImportOAuthClient(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        if params["reset"]?.boolValue == true {
+            if !config.isDemo {
+                try GoogleOAuthConfig.removeOverride(home: config.homeDir)
+            }
+            let configured = config.isDemo ? true : await liveGoogleAuth().hasClientConfig()
+            return .object([
+                "reset": .bool(true),
+                "imported": .bool(false),
+                "clientConfigured": .bool(configured),
+                "hasUserOverride": .bool(false),
+            ])
+        }
+
         let rawData: Data
         if let path = params["path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
             let url = URL(fileURLWithPath: path)
@@ -425,20 +466,35 @@ extension BridgeServer {
             throw BridgeRPCError.invalidParams("Provide either 'path' or 'json' containing a Google Desktop OAuth client.")
         }
 
-        guard let client = GoogleOAuthConfig.parse(rawData), client.isValid else {
-            throw BridgeRPCError.invalidParams("That file isn't a valid Google Desktop OAuth client JSON (missing .apps.googleusercontent.com client_id).")
+        let client: GoogleOAuthClient
+        do {
+            client = try GoogleOAuthConfig.parseStrict(rawData)
+        } catch {
+            throw BridgeRPCError.invalidParams(BridgeScrub.message(error.localizedDescription))
         }
         if !config.isDemo {
-            var payload: [String: String] = ["client_id": client.clientID]
-            if let secret = client.clientSecret { payload["client_secret"] = secret }
-            let encoded = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
-            try BridgeFiles.writePrivately(encoded, to: GoogleOAuthConfig.file(home: config.homeDir))
+            try GoogleOAuthConfig.save(client, home: config.homeDir)
         }
         return .object([
             "imported": .bool(true),
             "clientId": .string(client.clientID),
             "clientConfigured": .bool(true),
+            "hasUserOverride": .bool(!config.isDemo),
         ])
+    }
+
+    func scheduleTerminalOAuthSessionCleanup(sessionId: String, delaySeconds: TimeInterval = 30) {
+        let weakServer = WeakBridgeServer(self)
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(1, delaySeconds) * 1_000_000_000))
+            await weakServer.get()?.evictTerminalOAuthSession(sessionId: sessionId)
+        }
+    }
+
+    func evictTerminalOAuthSession(sessionId: String) {
+        if let session = googleOAuthSessions[sessionId], session.state.isTerminal {
+            googleOAuthSessions.removeValue(forKey: sessionId)
+        }
     }
 
     func emitGoogleOAuthProgress(
@@ -929,6 +985,7 @@ extension BridgeServer {
                 "status": "needsClientConfig",
                 "authUrl": .null,
                 "clientConfigured": .bool(false),
+                "hasUserOverride": .bool(GoogleOAuthConfig.hasUserOverride(home: config.homeDir)),
                 "error": .string(GoogleAuthError.missingClientConfig.localizedDescription),
             ])
         }
@@ -941,7 +998,7 @@ extension BridgeServer {
 
         let task = Task {
             do {
-                let email = try await auth.signIn(loginHint: hint) { progress in
+                let email = try await auth.signInSingleAccount(loginHint: hint) { progress in
                     switch progress {
                     case .openingBrowser(let url):
                         guard url.scheme?.lowercased() == "https", url.host?.lowercased() == "accounts.google.com" else {
@@ -963,6 +1020,7 @@ extension BridgeServer {
                     await server.applyCompletedGeminiOAuth(email: email, enableConnection: enableConnection)
                     session.transition(.completed(email: email))
                     await server.emitGoogleOAuthProgress(sessionId: sid, purpose: "gemini", stage: "completed", authUrl: nil, email: email, error: nil)
+                    await server.scheduleTerminalOAuthSessionCleanup(sessionId: sid)
                 } else {
                     session.transition(.completed(email: email))
                 }
@@ -975,30 +1033,49 @@ extension BridgeServer {
                 case .timedOut: session.transition(.timedOut)
                 default: session.transition(.failed(msg))
                 }
-                await weakServer.get()?.emitGoogleOAuthProgress(sessionId: sid, purpose: "gemini", stage: session.state.wireName, authUrl: nil, email: nil, error: msg)
+                if let server = weakServer.get() {
+                    await server.emitGoogleOAuthProgress(sessionId: sid, purpose: "gemini", stage: session.state.wireName, authUrl: nil, email: nil, error: msg)
+                    await server.scheduleTerminalOAuthSessionCleanup(sessionId: sid)
+                }
             } catch is CancellationError {
                 session.transition(.cancelled)
-                await weakServer.get()?.emitGoogleOAuthProgress(sessionId: sid, purpose: "gemini", stage: "cancelled", authUrl: nil, email: nil, error: nil)
+                if let server = weakServer.get() {
+                    await server.emitGoogleOAuthProgress(sessionId: sid, purpose: "gemini", stage: "cancelled", authUrl: nil, email: nil, error: nil)
+                    await server.scheduleTerminalOAuthSessionCleanup(sessionId: sid)
+                }
             } catch {
                 let msg = BridgeScrub.message(error.localizedDescription)
                 session.transition(.failed(msg))
-                await weakServer.get()?.emitGoogleOAuthProgress(sessionId: sid, purpose: "gemini", stage: "failed", authUrl: nil, email: nil, error: msg)
+                if let server = weakServer.get() {
+                    await server.emitGoogleOAuthProgress(sessionId: sid, purpose: "gemini", stage: "failed", authUrl: nil, email: nil, error: msg)
+                    await server.scheduleTerminalOAuthSessionCleanup(sessionId: sid)
+                }
             }
         }
         session.attach(task: task)
 
         let authUrl = await session.waitForAuthUrl(timeoutSeconds: 2.0)
         let stateNow = session.state
+        let returnedSessionID: String?
+        if stateNow.isTerminal {
+            googleOAuthSessions.removeValue(forKey: sid)
+            returnedSessionID = nil
+        } else {
+            returnedSessionID = sid
+        }
         let errMsg: String? = {
             if case .failed(let m) = stateNow { return m }
             if case .needsClientConfig = stateNow { return GoogleAuthError.missingClientConfig.localizedDescription }
+            if case .declined = stateNow { return GoogleAuthError.declined.localizedDescription }
+            if case .timedOut = stateNow { return GoogleAuthError.timedOut(minutes: 5).localizedDescription }
             return nil
         }()
         return .object([
-            "sessionId": .string(sid),
+            "sessionId": .optString(returnedSessionID),
             "status": .string(stateNow.wireName),
             "authUrl": .optString(authUrl),
             "clientConfigured": .bool(stateNow.wireName != "needsClientConfig"),
+            "hasUserOverride": .bool(GoogleOAuthConfig.hasUserOverride(home: config.homeDir)),
             "error": .optString(errMsg),
         ])
     }
@@ -1009,6 +1086,7 @@ extension BridgeServer {
         let clientConfigured = config.isDemo ? true : await liveGoogleGeminiAuth().hasClientConfig()
         let signedInEmail = await currentGeminiOAuthEmail()
 
+        let hasUserOverride = !config.isDemo && GoogleOAuthConfig.hasUserOverride(home: config.homeDir)
         if let sessionID {
             guard let session = googleOAuthSessions[sessionID], session.purpose == "gemini" else {
                 throw BridgeRPCError.notFound("Google Gemini OAuth session '\(sessionID)' was not found.")
@@ -1023,6 +1101,7 @@ extension BridgeServer {
                     "email": .optString(signedInEmail),
                     "signedIn": .bool(signedInEmail != nil),
                     "clientConfigured": .bool(clientConfigured),
+                    "hasUserOverride": .bool(hasUserOverride),
                     "error": .null,
                 ])
             }
@@ -1052,11 +1131,12 @@ extension BridgeServer {
                 "email": .optString(resolvedEmail),
                 "signedIn": .bool(resolvedEmail != nil),
                 "clientConfigured": .bool(clientConfigured),
+                "hasUserOverride": .bool(hasUserOverride),
                 "error": .optString(errMsg),
             ])
         }
 
-        let active = googleOAuthSessions.values.first { $0.purpose == "gemini" }
+        let active = googleOAuthSessions.values.first { $0.purpose == "gemini" && !$0.state.isTerminal }
         return .object([
             "sessionId": .optString(active?.id),
             "status": .string(active?.state.wireName ?? (signedInEmail != nil ? "connected" : "idle")),
@@ -1064,6 +1144,7 @@ extension BridgeServer {
             "email": .optString(signedInEmail),
             "signedIn": .bool(signedInEmail != nil),
             "clientConfigured": .bool(clientConfigured),
+            "hasUserOverride": .bool(!config.isDemo && GoogleOAuthConfig.hasUserOverride(home: config.homeDir)),
             "error": .null,
         ])
     }

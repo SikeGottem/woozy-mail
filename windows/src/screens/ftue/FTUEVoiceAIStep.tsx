@@ -24,6 +24,7 @@ import {
 import {
   applyDemoV14Preferences,
   openExternalSafe,
+  focusMainWindowSafe,
   readV14Preferences,
   rpcAIConnectionsList,
   rpcAIConnectionsSave,
@@ -186,13 +187,49 @@ export function FTUEVoiceAIStep({
 
   // Gemini OAuth session cleanup (BUG-6)
   const geminiSessionRef = useRef<string | null>(null);
+  const geminiAttemptRef = useRef(0);
+  const geminiBrowserOpenedRef = useRef<string | null>(null);
   const geminiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
+
+  const cancelActiveGeminiOAuth = useCallback(
+    (showCancelledStatus: boolean) => {
+      geminiAttemptRef.current += 1;
+      if (geminiTimerRef.current !== null) {
+        clearTimeout(geminiTimerRef.current);
+        geminiTimerRef.current = null;
+      }
+      const sid = geminiSessionRef.current;
+      geminiSessionRef.current = null;
+      setBusy(false);
+      setGeminiWaiting(false);
+      setGeminiAuthUrl(null);
+      if (showCancelledStatus) {
+        setAiStatus({ ok: false, text: 'Stopped. Nothing was added.' });
+      }
+      if (sid) {
+        void rpcGeminiOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
+      }
+    },
+    [bridge]
+  );
+
+  const openGeminiAuthUrlOnce = useCallback((sessionId: string, rawUrl?: string | null): boolean => {
+    const safe = safeGoogleOAuthUrl(rawUrl);
+    if (!safe) return false;
+    setGeminiAuthUrl(safe);
+    if (geminiBrowserOpenedRef.current !== sessionId) {
+      geminiBrowserOpenedRef.current = sessionId;
+      openExternalSafe(safe);
+    }
+    return true;
+  }, []);
 
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      geminiAttemptRef.current += 1;
       setApiKeyInput('');
       if (geminiTimerRef.current !== null) clearTimeout(geminiTimerRef.current);
       const sid = geminiSessionRef.current;
@@ -221,11 +258,18 @@ export function FTUEVoiceAIStep({
                 ok: true,
                 text: `Connected Google Gemini (${st.email ?? 'Google account'}) for fast scanning & reply writing.`,
               });
+              focusMainWindowSafe();
               void refreshConnectedAi();
               onAiConfigured?.();
               return;
             }
             if (st.status === 'waitingBrowser' || st.status === 'pending' || st.status === 'exchangingToken') {
+              if (st.authUrl) {
+                openGeminiAuthUrlOnce(sessionId, st.authUrl);
+              }
+              if (st.status === 'exchangingToken') {
+                focusMainWindowSafe();
+              }
               pollGemini(sessionId);
               return;
             }
@@ -235,6 +279,7 @@ export function FTUEVoiceAIStep({
             setGeminiAuthUrl(null);
             setAiStatus({ ok: false, text: st.error ?? 'Google sign-in did not complete.' });
           } catch (err) {
+            if (unmountedRef.current || geminiSessionRef.current !== sessionId) return;
             geminiSessionRef.current = null;
             setBusy(false);
             setGeminiWaiting(false);
@@ -247,37 +292,22 @@ export function FTUEVoiceAIStep({
         })();
       }, 650);
     },
-    [bridge, onAiConfigured, refreshConnectedAi]
+    [bridge, onAiConfigured, openGeminiAuthUrlOnce, refreshConnectedAi]
   );
 
-  const handleCancelGeminiOAuth = async (): Promise<void> => {
-    if (geminiTimerRef.current !== null) {
-      clearTimeout(geminiTimerRef.current);
-      geminiTimerRef.current = null;
-    }
-    const sid = geminiSessionRef.current;
-    geminiSessionRef.current = null;
-    setBusy(false);
-    setGeminiWaiting(false);
-    setGeminiAuthUrl(null);
-    setAiStatus({ ok: false, text: 'Google sign-in cancelled.' });
-    if (sid) {
-      await rpcGeminiOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
-    }
-  };
-
   const handleGeminiOAuth = async (): Promise<void> => {
+    if (busy) return;
+    geminiAttemptRef.current += 1;
+    const myAttempt = geminiAttemptRef.current;
     setBusy(true);
     setGeminiWaiting(false);
     setGeminiAuthUrl(null);
     setAiStatus(null);
     try {
       const start = await rpcGeminiStartOAuth(bridge, { enableConnection: true });
-      if (unmountedRef.current) {
+      if (unmountedRef.current || geminiAttemptRef.current !== myAttempt) {
         if (start.sessionId) {
-          void rpcGeminiOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(
-            () => {}
-          );
+          void rpcGeminiOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
         }
         return;
       }
@@ -285,25 +315,47 @@ export function FTUEVoiceAIStep({
         setBusy(false);
         setAiStatus({
           ok: false,
-          text: 'Google OAuth client JSON not bundled in this local build — you can import it in Settings → AI Connections.',
+          text:
+            start.error ??
+            'Google OAuth client JSON not bundled in this local build — you can import it in Settings → AI Connections.',
+        });
+        return;
+      }
+      if (
+        start.status === 'failed' ||
+        start.status === 'declined' ||
+        start.status === 'timedOut' ||
+        start.status === 'cancelled' ||
+        !start.sessionId
+      ) {
+        setBusy(false);
+        setAiStatus({
+          ok: false,
+          text:
+            start.status === 'cancelled'
+              ? 'Stopped. Nothing was added.'
+              : (start.error ?? 'Could not start Google Gemini OAuth.'),
         });
         return;
       }
       const safe = safeGoogleOAuthUrl(start.authUrl);
       if (safe) {
-        setGeminiAuthUrl(safe);
-        openExternalSafe(safe);
-      }
-      if (start.sessionId) {
-        geminiSessionRef.current = start.sessionId;
-        setGeminiWaiting(true);
-        setAiStatus({ ok: true, text: 'Finish signing in to Google in your browser…' });
-        pollGemini(start.sessionId);
-      } else {
+        openGeminiAuthUrlOnce(start.sessionId, safe);
+      } else if (start.authUrl) {
+        await rpcGeminiOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
         setBusy(false);
+        setAiStatus({
+          ok: false,
+          text: 'Refused untrusted OAuth URL (only https://accounts.google.com is allowed).',
+        });
+        return;
       }
+      geminiSessionRef.current = start.sessionId;
+      setGeminiWaiting(true);
+      setAiStatus({ ok: true, text: 'Finish signing in to Google in your browser…' });
+      pollGemini(start.sessionId);
     } catch (err) {
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || geminiAttemptRef.current !== myAttempt) return;
       setBusy(false);
       setGeminiWaiting(false);
       setGeminiAuthUrl(null);
@@ -466,6 +518,9 @@ export function FTUEVoiceAIStep({
                 data-testid={`ftue-ai-preset-${tile.id}`}
                 aria-pressed={selected}
                 onClick={() => {
+                  if (tile.id !== activePreset) {
+                    cancelActiveGeminiOAuth(false);
+                  }
                   setActivePreset(tile.id);
                   setApiKeyInput('');
                   setAiStatus(null);
@@ -521,36 +576,41 @@ export function FTUEVoiceAIStep({
           }}
         >
           {activePreset === 'gemini' && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE.s }}>
-              <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
-                Sign in with your Google account to enable Gemini 2.5 Flash-Lite (scanner) &amp; Flash (writer).
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, flexWrap: 'wrap' }}>
-                <MailButton
-                  data-testid="ftue-gemini-oauth-btn"
-                  title={busy ? 'Waiting for Google…' : 'Continue with Google for Gemini'}
-                  size="compact"
-                  busy={busy}
-                  disabled={busy}
-                  onClick={() => void handleGeminiOAuth()}
-                />
-                {geminiWaiting && geminiAuthUrl && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE.s }}>
+                <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
+                  Sign in with your Google account to enable Gemini 2.5 Flash-Lite (scanner) &amp; Flash (writer).
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, flexWrap: 'wrap' }}>
+                  <MailButton
+                    data-testid="ftue-gemini-oauth-btn"
+                    title={busy ? 'Waiting for Google…' : 'Continue with Google for Gemini'}
+                    size="compact"
+                    busy={busy}
+                    disabled={busy}
+                    onClick={() => void handleGeminiOAuth()}
+                  />
+                  {(busy || geminiWaiting) && (
+                    <TextButton
+                      data-testid="ftue-gemini-cancel-btn"
+                      title="Cancel"
+                      tone="quiet"
+                      onClick={() => cancelActiveGeminiOAuth(true)}
+                    />
+                  )}
+                </div>
+              </div>
+              {(busy || geminiWaiting) && geminiAuthUrl && (
+                <div>
                   <TextButton
                     data-testid="ftue-gemini-reopen-btn"
-                    title="Open Google sign-in"
+                    title="Browser didn't open? Open Google sign-in"
                     tone="accent"
+                    leaves
                     onClick={() => openExternalSafe(geminiAuthUrl)}
                   />
-                )}
-                {geminiWaiting && (
-                  <TextButton
-                    data-testid="ftue-gemini-cancel-btn"
-                    title="Cancel"
-                    tone="quiet"
-                    onClick={() => void handleCancelGeminiOAuth()}
-                  />
-                )}
-              </div>
+                </div>
+              )}
             </div>
           )}
 

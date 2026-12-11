@@ -17,6 +17,7 @@ import {
 import {
   AI_PROVIDER_CATALOG,
   openExternalSafe,
+  focusMainWindowSafe,
   rpcAIConnectionsDelete,
   rpcAIConnectionsList,
   rpcAIConnectionsSave,
@@ -98,7 +99,10 @@ export function SettingsAIConnectionsCard({
   >('idle');
   const [geminiAuthUrl, setGeminiAuthUrl] = useState<string | null>(null);
   const [geminiOAuthMessage, setGeminiOAuthMessage] = useState<string | null>(null);
+  const [geminiImportError, setGeminiImportError] = useState(false);
   const geminiSessionRef = useRef<string | null>(null);
+  const geminiAttemptRef = useRef(0);
+  const geminiBrowserOpenedRef = useRef<string | null>(null);
   const geminiPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clientFileInputRef = useRef<HTMLInputElement | null>(null);
   const unmountedRef = useRef(false);
@@ -108,6 +112,17 @@ export function SettingsAIConnectionsCard({
       clearTimeout(geminiPollRef.current);
       geminiPollRef.current = null;
     }
+  }, []);
+
+  const openGeminiAuthUrlOnce = useCallback((sessionId: string, rawUrl?: string | null): boolean => {
+    const verified = safeGoogleOAuthUrl(rawUrl);
+    if (!verified) return false;
+    setGeminiAuthUrl(verified);
+    if (geminiBrowserOpenedRef.current !== sessionId) {
+      geminiBrowserOpenedRef.current = sessionId;
+      openExternalSafe(verified);
+    }
+    return true;
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -134,15 +149,26 @@ export function SettingsAIConnectionsCard({
       const m = n.method as string;
       if (m === 'ai.configChanged' || m === 'ai.healthChanged' || m === 'ai.geminiOAuthProgress') {
         if (m === 'ai.geminiOAuthProgress' && n.params) {
-          const p = n.params as { stage?: string; authUrl?: string | null; error?: string | null };
-          if (p.stage === 'exchangingToken') setGeminiOAuthPhase('exchanging');
-          if (p.authUrl) {
-            const safe = safeGoogleOAuthUrl(p.authUrl);
-            if (safe) setGeminiAuthUrl(safe);
-          }
-          if (p.stage === 'failed' && p.error) {
-            setGeminiOAuthPhase('error');
-            setGeminiOAuthMessage(p.error);
+          const p = n.params as {
+            sessionId?: string;
+            stage?: string;
+            authUrl?: string | null;
+            error?: string | null;
+          };
+          if (geminiSessionRef.current && p.sessionId && p.sessionId === geminiSessionRef.current) {
+            if (p.authUrl) {
+              openGeminiAuthUrlOnce(geminiSessionRef.current, p.authUrl);
+            }
+            if (p.stage === 'exchangingToken') {
+              setGeminiOAuthPhase('exchanging');
+              focusMainWindowSafe();
+            }
+            if (p.stage === 'failed' && p.error) {
+              stopGeminiPoll();
+              geminiSessionRef.current = null;
+              setGeminiOAuthPhase('error');
+              setGeminiOAuthMessage(p.error);
+            }
           }
         }
         void loadAll();
@@ -150,6 +176,7 @@ export function SettingsAIConnectionsCard({
     });
     return () => {
       unmountedRef.current = true;
+      geminiAttemptRef.current += 1;
       setApiKeyDraft('');
       stopGeminiPoll();
       unsubDemo();
@@ -160,7 +187,7 @@ export function SettingsAIConnectionsCard({
         void rpcGeminiOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
       }
     };
-  }, [bridge, loadAll, stopGeminiPoll]);
+  }, [bridge, loadAll, openGeminiAuthUrlOnce, stopGeminiPoll]);
 
   // Merge built-in 8 slots + dedicated LM Studio preset card (8+1 grid)
   const providerCards = useMemo<AIConnection[]>(() => {
@@ -428,62 +455,96 @@ export function SettingsAIConnectionsCard({
               geminiSessionRef.current = null;
               setGeminiOAuthPhase('idle');
               setGeminiAuthUrl(null);
+              setGeminiImportError(false);
               setGeminiOAuthMessage(
                 st.email ? `Connected Google Gemini as ${st.email}.` : 'Connected Google Gemini.'
               );
+              focusMainWindowSafe();
               await loadAll();
               onHealthOrConfigChanged?.();
               return;
             }
             if (st.status === 'waitingBrowser' || st.status === 'pending' || st.status === 'exchangingToken') {
-              if (st.status === 'exchangingToken') setGeminiOAuthPhase('exchanging');
+              if (st.authUrl) {
+                openGeminiAuthUrlOnce(sessionId, st.authUrl);
+              }
+              if (st.status === 'exchangingToken') {
+                setGeminiOAuthPhase('exchanging');
+                focusMainWindowSafe();
+              }
               pollGeminiOAuth(sessionId);
               return;
             }
             geminiSessionRef.current = null;
+            setGeminiAuthUrl(null);
             if (st.status === 'needsClientConfig') {
               setGeminiOAuthPhase('needsClientConfig');
+              setGeminiImportError(false);
               setGeminiOAuthMessage(st.error ?? 'Import a Google Desktop OAuth JSON file once.');
+            } else if (st.status === 'cancelled') {
+              setGeminiOAuthPhase('idle');
+              setGeminiOAuthMessage('Sign-in cancelled.');
             } else {
               setGeminiOAuthPhase('error');
               setGeminiOAuthMessage(st.error ?? 'Google sign-in did not complete.');
             }
           } catch (err) {
+            if (unmountedRef.current || geminiSessionRef.current !== sessionId) return;
             geminiSessionRef.current = null;
+            setGeminiAuthUrl(null);
             setGeminiOAuthPhase('error');
             setGeminiOAuthMessage(err instanceof Error ? err.message : 'Google Gemini OAuth failed.');
           }
         })();
       }, 650);
     },
-    [bridge, loadAll, onHealthOrConfigChanged, stopGeminiPoll]
+    [bridge, loadAll, onHealthOrConfigChanged, openGeminiAuthUrlOnce, stopGeminiPoll]
   );
 
   const handleStartGeminiOAuth = async (): Promise<void> => {
+    if (geminiOAuthPhase === 'waiting' || geminiOAuthPhase === 'exchanging') return;
+    geminiAttemptRef.current += 1;
+    const myAttempt = geminiAttemptRef.current;
     setSelectedId('gemini');
     setGeminiOAuthPhase('waiting');
+    setGeminiImportError(false);
     setGeminiOAuthMessage('Opening Google sign-in in your browser…');
     setGeminiAuthUrl(null);
     try {
       const res = await rpcGeminiStartOAuth(bridge, { enableConnection: true });
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || geminiAttemptRef.current !== myAttempt) {
+        if (res.sessionId) {
+          void rpcGeminiOAuthStatus(bridge, { sessionId: res.sessionId, cancel: true }).catch(() => {});
+        }
+        return;
+      }
       if (res.status === 'needsClientConfig') {
         setGeminiOAuthPhase('needsClientConfig');
+        setGeminiImportError(false);
         setGeminiOAuthMessage(
           res.error ??
             'This local build needs a Google Cloud Desktop OAuth client JSON once before signing in.'
         );
         return;
       }
-      if (res.status === 'failed' || !res.sessionId) {
-        setGeminiOAuthPhase('error');
-        setGeminiOAuthMessage(res.error ?? 'Could not start Google Gemini sign-in.');
+      if (
+        res.status === 'failed' ||
+        res.status === 'declined' ||
+        res.status === 'timedOut' ||
+        res.status === 'cancelled' ||
+        !res.sessionId
+      ) {
+        setGeminiOAuthPhase(res.status === 'cancelled' ? 'idle' : 'error');
+        setGeminiOAuthMessage(
+          res.status === 'cancelled'
+            ? 'Sign-in cancelled.'
+            : (res.error ?? 'Could not start Google Gemini sign-in.')
+        );
         return;
       }
       const verifiedUrl = safeGoogleOAuthUrl(res.authUrl);
       if (verifiedUrl) {
-        setGeminiAuthUrl(verifiedUrl);
-        openExternalSafe(verifiedUrl);
+        openGeminiAuthUrlOnce(res.sessionId, verifiedUrl);
       } else if (res.authUrl) {
         // Reject untrusted non-accounts.google.com redirect!
         await rpcGeminiOAuthStatus(bridge, { sessionId: res.sessionId, cancel: true }).catch(() => {});
@@ -495,12 +556,14 @@ export function SettingsAIConnectionsCard({
       setGeminiOAuthMessage('Finish signing in to Google in your browser, then return here.');
       pollGeminiOAuth(res.sessionId);
     } catch (err) {
+      if (unmountedRef.current || geminiAttemptRef.current !== myAttempt) return;
       setGeminiOAuthPhase('error');
       setGeminiOAuthMessage(err instanceof Error ? err.message : 'Could not start Google sign-in.');
     }
   };
 
   const handleCancelGeminiOAuth = async (): Promise<void> => {
+    geminiAttemptRef.current += 1;
     stopGeminiPoll();
     const sid = geminiSessionRef.current;
     geminiSessionRef.current = null;
@@ -528,11 +591,14 @@ export function SettingsAIConnectionsCard({
     try {
       const jsonText = await file.text();
       await rpcGmailImportOAuthClient(bridge, jsonText);
+      setGeminiImportError(false);
       setGeminiOAuthPhase('idle');
       setGeminiOAuthMessage('Imported Google OAuth client. You can now click Continue with Google.');
       await loadAll();
     } catch (err) {
-      setGeminiOAuthPhase('error');
+      // Keep importer visible so user can select a valid Desktop app OAuth JSON immediately.
+      setGeminiImportError(true);
+      setGeminiOAuthPhase('needsClientConfig');
       setGeminiOAuthMessage(err instanceof Error ? err.message : 'Invalid Google OAuth client JSON.');
     }
   };
@@ -970,7 +1036,9 @@ export function SettingsAIConnectionsCard({
                       style={{
                         fontFamily: tinyTypo.fontFamily,
                         fontSize: tinyTypo.fontSizePx,
-                        color: rgbaToCss(geminiOAuthPhase === 'error' ? ink.red : ink.secondary),
+                        color: rgbaToCss(
+                          geminiOAuthPhase === 'error' || geminiImportError ? ink.red : ink.secondary
+                        ),
                       }}
                     >
                       {geminiOAuthMessage}

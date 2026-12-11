@@ -12,6 +12,10 @@ DWORD woozy_wsa_wait_event_0(void) {
     return (DWORD)WSA_WAIT_EVENT_0;
 }
 
+int woozy_so_exclusiveaddruse(void) {
+    return (int)SO_EXCLUSIVEADDRUSE;
+}
+
 SECURITY_STATUS woozy_acquire_schannel_tls12_client_creds(CredHandle *outCredHandle, TimeStamp *outExpiry) {
     SECURITY_STATUS status = SEC_E_UNSUPPORTED_FUNCTION;
     WCHAR pkg[] = UNISP_NAME_W;

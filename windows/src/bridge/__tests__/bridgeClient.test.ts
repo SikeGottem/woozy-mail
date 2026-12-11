@@ -707,7 +707,10 @@ describe('BridgeClient & Swift RPC Contract Reconciliation', () => {
 
     const imported = await client.accounts.gmail.importOAuthClient({
       json: JSON.stringify({
-        installed: { client_id: '1234567890.apps.googleusercontent.com' },
+        installed: {
+          client_id: '1234567890.apps.googleusercontent.com',
+          client_secret: 'demo-desktop-secret',
+        },
       }),
     });
     expect(imported.imported).toBe(true);

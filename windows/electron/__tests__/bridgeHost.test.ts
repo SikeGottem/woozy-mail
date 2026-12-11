@@ -12,7 +12,12 @@ import {
   BridgeRpcError,
   buildBridgeChildEnv,
   computeRestartBackoffMs,
+  DEFAULT_RPC_TIMEOUT_MS,
+  GOG_SIGNIN_RPC_TIMEOUT_MS,
+  LONG_RPC_TIMEOUT_MS,
   resolveBridgeBinary,
+  resolveBundledGoogleOAuthFile,
+  resolveRpcTimeoutMs,
   scrubLogLine,
 } from '../bridgeHost';
 import type { WoozyBridgeEvent } from '../ipcTypes';
@@ -650,4 +655,41 @@ rl.on('line', (line) => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('resolves bundled google-oauth.json beside WoozyMailBridge.exe or Electron resources and uses 5m10s timeout for accounts.addGmail', () => {
+    expect(resolveRpcTimeoutMs('accounts.addGmail')).toBe(GOG_SIGNIN_RPC_TIMEOUT_MS);
+    expect(resolveRpcTimeoutMs('accounts.addGmail')).toBeGreaterThanOrEqual(310_000);
+    expect(resolveRpcTimeoutMs('mail.refresh')).toBe(LONG_RPC_TIMEOUT_MS);
+    expect(resolveRpcTimeoutMs('mail.snapshot')).toBe(DEFAULT_RPC_TIMEOUT_MS);
+    expect(resolveRpcTimeoutMs('accounts.addGmail', 45_000)).toBe(45_000);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'woozy-oauth-bundle-'));
+    try {
+      const binDir = path.join(tmpRoot, 'resources', 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const fakeExe = path.join(binDir, 'WoozyMailBridge.exe');
+      fs.writeFileSync(fakeExe, '');
+
+      expect(
+        resolveBundledGoogleOAuthFile(fakeExe, {
+          resourcesPath: path.join(tmpRoot, 'resources'),
+          appRootDir: tmpRoot,
+        })
+      ).toBeNull();
+
+      const bundledPath = path.join(binDir, 'google-oauth.json');
+      fs.writeFileSync(
+        bundledPath,
+        JSON.stringify({ client_id: '123.apps.googleusercontent.com', client_secret: 'sec' })
+      );
+      expect(
+        resolveBundledGoogleOAuthFile(fakeExe, {
+          resourcesPath: path.join(tmpRoot, 'resources'),
+          appRootDir: tmpRoot,
+        })
+      ).toBe(path.normalize(bundledPath));
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

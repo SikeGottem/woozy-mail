@@ -37,9 +37,11 @@ import {
   VisualDisclosureCard,
 } from '../settings/SettingsVisualKit';
 import {
+  focusMainWindowSafe,
   rpcGmailImportOAuthClient,
   rpcGmailListNative,
   rpcGmailOAuthStatus,
+  rpcGmailResetOAuthClient,
   rpcGmailSignOut,
   rpcGmailStartOAuth,
   safeGoogleOAuthUrl,
@@ -470,7 +472,9 @@ interface AccountRowProps {
   readonly onRecolor: (account: MailAccount, colorIndex: number) => Promise<void>;
   readonly onUpdateSignature: (account: MailAccount, signature: string) => Promise<void>;
   readonly onShowAgain: (account: MailAccount) => Promise<void>;
+  readonly reconnecting?: boolean;
   readonly onReconnectGoogle?: (account: MailAccount) => Promise<void>;
+  readonly onCancelReconnectGoogle?: () => Promise<void>;
   readonly onAskRemove: (accountId: string) => void;
   readonly onConfirmRemove: (account: MailAccount, authMode: AccountAuthMode) => Promise<void>;
   readonly onCancelRemove: () => void;
@@ -486,7 +490,9 @@ function AccountRow({
   onRecolor,
   onUpdateSignature,
   onShowAgain,
+  reconnecting = false,
   onReconnectGoogle,
+  onCancelReconnectGoogle,
   onAskRemove,
   onConfirmRemove,
   onCancelRemove,
@@ -772,13 +778,24 @@ function AccountRow({
                 </div>
 
                 {isNativeGoogle && health.kind === 'error' && onReconnectGoogle && (
-                  <TextButton
-                    title="Sign in again"
-                    tone="accent"
-                    busy={busy}
-                    help="Reconnect Google OAuth for this account"
-                    onClick={() => void onReconnectGoogle(account)}
-                  />
+                  <>
+                    <TextButton
+                      title={reconnecting ? 'Waiting for Google…' : 'Sign in again'}
+                      tone="accent"
+                      busy={busy || reconnecting}
+                      disabled={busy || reconnecting}
+                      help="Reconnect Google OAuth for this account"
+                      onClick={() => void onReconnectGoogle(account)}
+                    />
+                    {reconnecting && onCancelReconnectGoogle && (
+                      <TextButton
+                        title="Cancel"
+                        tone="quiet"
+                        help="Stops waiting for Google reconnect"
+                        onClick={() => void onCancelReconnectGoogle()}
+                      />
+                    )}
+                  </>
                 )}
                 <TextButton
                   title="Rename"
@@ -861,19 +878,36 @@ function AddGmailForm({
   readonly onAdded?: () => void;
 }): React.ReactElement {
   const ink = useInk();
-  const { accountsMeta, bridge, addGmailAccount, updateAccountMeta, refreshAccountsList } =
-    useApp();
+  const {
+    accountsMeta,
+    bridge,
+    addGmailAccount,
+    updateAccountMeta,
+    refreshAccountsList,
+    refreshCalendar,
+  } = useApp();
 
   // Primary Native Google OAuth state
+  const readiness = accountsMeta?.gmailReadiness;
+  const nativeOAuthConfigured = (readiness as { nativeOAuthConfigured?: boolean } | undefined)
+    ?.nativeOAuthConfigured;
   const [oauthPhase, setOauthPhase] = useState<
     'idle' | 'waiting' | 'exchanging' | 'added' | 'needsClientConfig' | 'error'
-  >('idle');
+  >(nativeOAuthConfigured === false ? 'needsClientConfig' : 'idle');
   const [oauthLabel, setOauthLabel] = useState('');
   const [oauthUrl, setOauthUrl] = useState<string | null>(null);
-  const [oauthMessage, setOauthMessage] = useState<string | null>(null);
+  const [oauthMessage, setOauthMessage] = useState<string | null>(
+    nativeOAuthConfigured === false
+      ? 'This build has no bundled Google OAuth client yet. Import a Desktop app client_secret_*.json from Google Cloud Console once.'
+      : null
+  );
+  const [oauthImportError, setOauthImportError] = useState(false);
+  const [hasUserOverride, setHasUserOverride] = useState(false);
   const [pasteJsonOpen, setPasteJsonOpen] = useState(false);
   const [pasteJsonText, setPasteJsonText] = useState('');
   const activeOAuthSessionRef = useRef<string | null>(null);
+  const attemptIdRef = useRef(0);
+  const browserOpenedForSessionRef = useRef<string | null>(null);
   const oauthPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const unmountedRef = useRef(false);
@@ -889,7 +923,6 @@ function AddGmailForm({
   const [showSetupHelp, setShowSetupHelp] = useState(false);
   const cancelledRef = useRef(false);
 
-  const readiness = accountsMeta?.gmailReadiness;
   const gogMissing = readiness ? !readiness.gogInstalled : false;
   const credsMissing = readiness ? readiness.gogInstalled && !readiness.credentialsConfigured : false;
   const needsSetup = gogMissing || credsMissing;
@@ -905,11 +938,45 @@ function AddGmailForm({
     }
   }, []);
 
+  const openAuthUrlOnce = useCallback((sessionId: string, rawUrl?: string | null): boolean => {
+    const verified = safeGoogleOAuthUrl(rawUrl);
+    if (!verified) return false;
+    setOauthUrl(verified);
+    if (browserOpenedForSessionRef.current !== sessionId) {
+      browserOpenedForSessionRef.current = sessionId;
+      openExternalUrl(verified);
+    }
+    return true;
+  }, []);
+
+  // Sync needsClientConfig only when readiness actually changes (never clobber explicit needsClientConfig from startOAuth or Replace OAuth JSON)
+  const prevNativeConfiguredRef = useRef<boolean | undefined>(nativeOAuthConfigured);
+  useEffect(() => {
+    const prev = prevNativeConfiguredRef.current;
+    prevNativeConfiguredRef.current = nativeOAuthConfigured;
+    if (prev !== false && nativeOAuthConfigured === false && oauthPhase === 'idle') {
+      setOauthPhase('needsClientConfig');
+      setOauthImportError(false);
+      setOauthMessage(
+        'This build has no bundled Google OAuth client yet. Import a Desktop app client_secret_*.json from Google Cloud Console once.'
+      );
+    } else if (
+      prev === false &&
+      nativeOAuthConfigured === true &&
+      oauthPhase === 'needsClientConfig' &&
+      !oauthImportError
+    ) {
+      setOauthPhase('idle');
+      setOauthMessage(null);
+    }
+  }, [nativeOAuthConfigured, oauthImportError, oauthPhase]);
+
   // BUG-6 FIX: Always notify bridge to cancel active loopback OAuth listener on unmount!
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      attemptIdRef.current += 1;
       stopOAuthPoll();
       const sid = activeOAuthSessionRef.current;
       if (sid) {
@@ -919,7 +986,7 @@ function AddGmailForm({
     };
   }, [bridge, stopOAuthPoll]);
 
-  // Listen to native Google OAuth push progress events
+  // Listen to native Google OAuth push progress events strictly scoped to this form's active session
   useEffect(() => {
     const unsubAny = bridge.onAny((ev) => {
       if ((ev.method as string) !== 'accounts.gmailOAuthProgress' || !ev.params) return;
@@ -930,25 +997,32 @@ function AddGmailForm({
         email?: string | null;
         error?: string | null;
       };
-      if (activeOAuthSessionRef.current && p.sessionId && p.sessionId !== activeOAuthSessionRef.current) {
+      const activeSid = activeOAuthSessionRef.current;
+      if (!activeSid || !p.sessionId || p.sessionId !== activeSid) {
         return;
       }
       if (p.authUrl) {
-        const verified = safeGoogleOAuthUrl(p.authUrl);
-        if (verified) setOauthUrl(verified);
+        openAuthUrlOnce(activeSid, p.authUrl);
       }
       if (p.stage === 'exchangingToken') {
         setOauthPhase('exchanging');
         setOauthMessage('Finishing sign-in and saving refresh token to Windows Credential Manager…');
+        focusMainWindowSafe();
       } else if (p.stage === 'completed') {
         stopOAuthPoll();
         activeOAuthSessionRef.current = null;
         setOauthPhase('added');
         setOauthUrl(null);
+        setOauthLabel('');
+        setOauthImportError(false);
         setOauthMessage(
           `Connected ${p.email ?? 'Gmail'}. Your Gmail and Google Calendar are syncing now.`
         );
-        void refreshAccountsList().catch(() => {});
+        focusMainWindowSafe();
+        void Promise.all([
+          refreshAccountsList().catch(() => {}),
+          refreshCalendar().catch(() => {}),
+        ]);
         onAdded?.();
       } else if (p.stage === 'failed' || p.stage === 'declined' || p.stage === 'timedOut') {
         stopOAuthPoll();
@@ -959,7 +1033,7 @@ function AddGmailForm({
       }
     });
     return unsubAny;
-  }, [bridge, onAdded, refreshAccountsList, stopOAuthPoll]);
+  }, [bridge, onAdded, openAuthUrlOnce, refreshAccountsList, refreshCalendar, stopOAuthPoll]);
 
   // Legacy gog.exe progress events
   useEffect(() => {
@@ -982,16 +1056,24 @@ function AddGmailForm({
           try {
             const st = await rpcGmailOAuthStatus(bridge, { sessionId });
             if (unmountedRef.current || activeOAuthSessionRef.current !== sessionId) return;
+            if (typeof st.hasUserOverride === 'boolean') {
+              setHasUserOverride(st.hasUserOverride);
+            }
 
             if (st.status === 'completed') {
               activeOAuthSessionRef.current = null;
               setOauthPhase('added');
               setOauthUrl(null);
               setOauthLabel('');
+              setOauthImportError(false);
               setOauthMessage(
                 `Connected ${st.email ?? st.account?.email ?? 'Gmail'}. Your Gmail and Google Calendar are syncing now.`
               );
-              await refreshAccountsList().catch(() => {});
+              focusMainWindowSafe();
+              await Promise.all([
+                refreshAccountsList().catch(() => {}),
+                refreshCalendar().catch(() => {}),
+              ]);
               onAdded?.();
               return;
             }
@@ -1000,11 +1082,15 @@ function AddGmailForm({
               st.status === 'waitingBrowser' ||
               st.status === 'exchangingToken'
             ) {
+              if (st.authUrl) {
+                openAuthUrlOnce(sessionId, st.authUrl);
+              }
               if (st.status === 'exchangingToken') {
                 setOauthPhase('exchanging');
                 setOauthMessage(
                   'Finishing sign-in and saving refresh token to Windows Credential Manager…'
                 );
+                focusMainWindowSafe();
               }
               pollNativeOAuth(sessionId);
               return;
@@ -1013,6 +1099,7 @@ function AddGmailForm({
             setOauthUrl(null);
             if (st.status === 'needsClientConfig') {
               setOauthPhase('needsClientConfig');
+              setOauthImportError(false);
               setOauthMessage(st.error ?? 'Import a Google Cloud Desktop OAuth JSON file once.');
             } else if (st.status === 'cancelled') {
               setOauthPhase('idle');
@@ -1033,29 +1120,34 @@ function AddGmailForm({
         })();
       }, 650);
     },
-    [bridge, onAdded, refreshAccountsList, stopOAuthPoll]
+    [bridge, onAdded, openAuthUrlOnce, refreshAccountsList, refreshCalendar, stopOAuthPoll]
   );
 
   const handleContinueWithGoogle = async (): Promise<void> => {
     if (oauthPhase === 'waiting' || oauthPhase === 'exchanging') return;
+    attemptIdRef.current += 1;
+    const myAttempt = attemptIdRef.current;
     setOauthPhase('waiting');
+    setOauthImportError(false);
     setOauthUrl(null);
     setOauthMessage("Opening Google's sign-in page in your browser…");
     try {
       const res = await rpcGmailStartOAuth(bridge, {
         label: oauthLabel.trim() || undefined,
       });
-      if (unmountedRef.current) {
+      if (unmountedRef.current || attemptIdRef.current !== myAttempt) {
         if (res.sessionId) {
-          void rpcGmailOAuthStatus(bridge, { sessionId: res.sessionId, cancel: true }).catch(
-            () => {}
-          );
+          void rpcGmailOAuthStatus(bridge, { sessionId: res.sessionId, cancel: true }).catch(() => {});
         }
         return;
+      }
+      if (typeof res.hasUserOverride === 'boolean') {
+        setHasUserOverride(res.hasUserOverride);
       }
 
       if (res.status === 'needsClientConfig') {
         setOauthPhase('needsClientConfig');
+        setOauthImportError(false);
         setOauthMessage(
           res.error ??
             'This local build has no bundled Google OAuth client yet. Import a Desktop OAuth client_secret_*.json from Google Cloud Console once.'
@@ -1063,17 +1155,26 @@ function AddGmailForm({
         return;
       }
 
-      if (res.status === 'failed' || !res.sessionId) {
-        setOauthPhase('error');
-        setOauthMessage(res.error ?? 'Could not start Google sign-in.');
+      if (
+        res.status === 'failed' ||
+        res.status === 'declined' ||
+        res.status === 'timedOut' ||
+        res.status === 'cancelled' ||
+        !res.sessionId
+      ) {
+        setOauthPhase(res.status === 'cancelled' ? 'idle' : 'error');
+        setOauthMessage(
+          res.status === 'cancelled'
+            ? 'Stopped. Nothing was added.'
+            : (res.error ?? 'Could not start Google sign-in.')
+        );
         return;
       }
 
       // SECURITY INVARIANT: strictly verify https://accounts.google.com origin before opening browser
       const verified = safeGoogleOAuthUrl(res.authUrl);
       if (verified) {
-        setOauthUrl(verified);
-        openExternalUrl(verified);
+        openAuthUrlOnce(res.sessionId, verified);
       } else if (res.authUrl) {
         await rpcGmailOAuthStatus(bridge, { sessionId: res.sessionId, cancel: true }).catch(() => {});
         setOauthPhase('error');
@@ -1082,16 +1183,19 @@ function AddGmailForm({
       }
 
       activeOAuthSessionRef.current = res.sessionId;
-      setOauthMessage('Finish signing in to Google in your browser, then come back here.');
+      setOauthMessage(
+        'Finish signing in to Google in your browser, then come back here. If Google shows an "Access blocked" (403) screen, click Cancel and verify your account is listed under Test Users in Google Cloud Console.'
+      );
       pollNativeOAuth(res.sessionId);
     } catch (err) {
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || attemptIdRef.current !== myAttempt) return;
       setOauthPhase('error');
       setOauthMessage(err instanceof Error ? err.message : 'Could not start Google sign-in.');
     }
   };
 
   const handleCancelNativeOAuth = async (): Promise<void> => {
+    attemptIdRef.current += 1;
     stopOAuthPoll();
     const sid = activeOAuthSessionRef.current;
     activeOAuthSessionRef.current = null;
@@ -1105,16 +1209,39 @@ function AddGmailForm({
 
   const handleImportClientJsonString = async (rawJson: string): Promise<void> => {
     try {
-      await rpcGmailImportOAuthClient(bridge, rawJson);
+      const res = await rpcGmailImportOAuthClient(bridge, rawJson);
+      setOauthImportError(false);
+      setHasUserOverride(Boolean(res.hasUserOverride));
       setOauthPhase('idle');
       setPasteJsonOpen(false);
       setPasteJsonText('');
       setOauthMessage('Google OAuth client imported. Click Continue with Google to sign in.');
       await refreshAccountsList().catch(() => {});
     } catch (err) {
-      setOauthPhase('error');
+      // Keep the importer visible so the user can pick or paste a corrected Desktop OAuth JSON immediately.
+      setOauthImportError(true);
+      setOauthPhase('needsClientConfig');
       setOauthMessage(
         err instanceof Error ? err.message : 'Could not import Google OAuth client JSON.'
+      );
+    }
+  };
+
+  const handleResetOAuthClient = async (): Promise<void> => {
+    try {
+      const res = await rpcGmailResetOAuthClient(bridge);
+      setHasUserOverride(false);
+      setOauthImportError(false);
+      setOauthPhase(res.clientConfigured ? 'idle' : 'needsClientConfig');
+      setOauthMessage(
+        res.clientConfigured
+          ? 'Removed custom Google OAuth JSON override. Built-in credentials are active again.'
+          : 'Removed custom Google OAuth JSON override. Import a Desktop app OAuth JSON to sign in.'
+      );
+      await refreshAccountsList().catch(() => {});
+    } catch (err) {
+      setOauthMessage(
+        err instanceof Error ? err.message : 'Could not reset custom Google OAuth JSON.'
       );
     }
   };
@@ -1262,6 +1389,25 @@ function AddGmailForm({
                 tone="quiet"
                 onClick={() => setPasteJsonOpen((v) => !v)}
               />
+              {hasUserOverride && (
+                <TextButton
+                  title="Reset override"
+                  tone="quiet"
+                  onClick={() => void handleResetOAuthClient()}
+                />
+              )}
+              {nativeOAuthConfigured !== false && (
+                <TextButton
+                  title="Back"
+                  tone="quiet"
+                  onClick={() => {
+                    setOauthPhase('idle');
+                    setOauthImportError(false);
+                    setPasteJsonOpen(false);
+                    setOauthMessage(null);
+                  }}
+                />
+              )}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1279,7 +1425,7 @@ function AddGmailForm({
                   onChange={setPasteJsonText}
                   multiline
                   rows={3}
-                  placeholder='{"installed":{"client_id":"...apps.googleusercontent.com",...}}'
+                  placeholder='{"installed":{"client_id":"123456.apps.googleusercontent.com","client_secret":"GOCSPX-..."}}'
                 />
                 <div>
                   <MailButton
@@ -1328,11 +1474,36 @@ function AddGmailForm({
                 fontFamily: noteTypo.fontFamily,
                 fontSize: noteTypo.fontSizePx,
                 lineHeight: noteTypo.lineHeightCss,
-                color: rgbaToCss(oauthPhase === 'error' ? ink.red : ink.secondary),
+                color: rgbaToCss(
+                  oauthPhase === 'error' || oauthImportError ? ink.red : ink.secondary
+                ),
               }}
             >
               {oauthMessage}
             </span>
+            {oauthPhase === 'error' &&
+              (hasUserOverride ||
+                /oauth client|redirect_uri_mismatch|invalid_client|client_secret/i.test(
+                  oauthMessage
+                )) && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m, flexWrap: 'wrap' }}>
+                  <TextButton
+                    title="Replace OAuth JSON…"
+                    tone="accent"
+                    onClick={() => {
+                      setOauthPhase('needsClientConfig');
+                      setOauthImportError(false);
+                    }}
+                  />
+                  {hasUserOverride && (
+                    <TextButton
+                      title="Reset custom OAuth JSON"
+                      tone="quiet"
+                      onClick={() => void handleResetOAuthClient()}
+                    />
+                  )}
+                </div>
+              )}
             {oauthUrl && oauthPhase === 'waiting' && (
               <div>
                 <TextButton
@@ -2495,6 +2666,7 @@ export function MailAccountsPanel({
     pendingSends,
     status,
     refreshAccountsList,
+    refreshCalendar,
     updateAccountMeta,
     removeAccount,
     pushToast,
@@ -2510,24 +2682,31 @@ export function MailAccountsPanel({
   );
   const [reconnectingAccountId, setReconnectingAccountId] = useState<string | null>(null);
   const reconnectSessionRef = useRef<string | null>(null);
-  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectBrowserOpenedRef = useRef<string | null>(null);
   const panelUnmountedRef = useRef(false);
+
+  const stopReconnectPoll = useCallback(() => {
+    if (reconnectPollTimerRef.current !== null) {
+      clearTimeout(reconnectPollTimerRef.current);
+      reconnectPollTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     panelUnmountedRef.current = false;
     return () => {
       panelUnmountedRef.current = true;
-      if (reconnectTimerRef.current !== null) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
+      reconnectAttemptRef.current += 1;
+      stopReconnectPoll();
       const sid = reconnectSessionRef.current;
       if (sid) {
         reconnectSessionRef.current = null;
         void rpcGmailOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
       }
     };
-  }, [bridge]);
+  }, [bridge, stopReconnectPoll]);
 
   useEffect(() => {
     setAddTab(initialAddTab);
@@ -2641,11 +2820,9 @@ export function MailAccountsPanel({
     }
   };
 
-  const cancelReconnectGoogle = useCallback(async (): Promise<void> => {
-    if (reconnectTimerRef.current !== null) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
+  const handleCancelReconnectGoogle = useCallback(async (): Promise<void> => {
+    reconnectAttemptRef.current += 1;
+    stopReconnectPoll();
     const sid = reconnectSessionRef.current;
     reconnectSessionRef.current = null;
     setReconnectingAccountId(null);
@@ -2653,114 +2830,151 @@ export function MailAccountsPanel({
     if (sid) {
       await rpcGmailOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
     }
-  }, [bridge]);
+  }, [bridge, stopReconnectPoll]);
+
+  const pollReconnectGoogle = useCallback(
+    (sessionId: string, deadline: number) => {
+      stopReconnectPoll();
+      if (Date.now() > deadline) {
+        reconnectSessionRef.current = null;
+        setReconnectingAccountId(null);
+        setBusyAccountId(null);
+        setPanelError('Google sign-in timed out. Try signing in again.');
+        void rpcGmailOAuthStatus(bridge, { sessionId, cancel: true }).catch(() => {});
+        return;
+      }
+      reconnectPollTimerRef.current = setTimeout(() => {
+        void (async () => {
+          if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
+          try {
+            const st = await rpcGmailOAuthStatus(bridge, { sessionId });
+            if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
+            if (st.status === 'completed') {
+              reconnectSessionRef.current = null;
+              focusMainWindowSafe();
+              try {
+                await refreshAccountsList();
+                await Promise.all([
+                  refreshNativeEmails().catch(() => {}),
+                  refreshCalendar().catch(() => {}),
+                ]);
+              } catch (refreshErr) {
+                if (!panelUnmountedRef.current) {
+                  const msg =
+                    refreshErr instanceof Error
+                      ? refreshErr.message
+                      : 'Reconnected Google account, but could not refresh accounts.';
+                  setPanelError(msg);
+                  pushToast({ text: msg, tone: 'failed' });
+                }
+              } finally {
+                if (!panelUnmountedRef.current) {
+                  setReconnectingAccountId(null);
+                  setBusyAccountId(null);
+                }
+              }
+              return;
+            }
+            if (
+              st.status === 'pending' ||
+              st.status === 'waitingBrowser' ||
+              st.status === 'exchangingToken'
+            ) {
+              if (st.authUrl) {
+                const verified = safeGoogleOAuthUrl(st.authUrl);
+                if (verified && reconnectBrowserOpenedRef.current !== sessionId) {
+                  reconnectBrowserOpenedRef.current = sessionId;
+                  openExternalUrl(verified);
+                }
+              }
+              if (st.status === 'exchangingToken') {
+                focusMainWindowSafe();
+              }
+              pollReconnectGoogle(sessionId, deadline);
+              return;
+            }
+            reconnectSessionRef.current = null;
+            setReconnectingAccountId(null);
+            setBusyAccountId(null);
+            if (st.status === 'needsClientConfig') {
+              setPanelError(
+                st.error ??
+                  'Google OAuth client JSON is not configured. Import a Desktop app OAuth JSON under Add Gmail below.'
+              );
+            } else if (st.status !== 'cancelled') {
+              setPanelError(st.error ?? 'Could not reconnect Google account.');
+            }
+          } catch (err) {
+            if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
+            reconnectSessionRef.current = null;
+            setReconnectingAccountId(null);
+            setBusyAccountId(null);
+            setPanelError(
+              err instanceof Error ? err.message : 'Could not reconnect Google account.'
+            );
+          }
+        })();
+      }, 650);
+    },
+    [bridge, pushToast, refreshAccountsList, refreshCalendar, refreshNativeEmails, stopReconnectPoll]
+  );
 
   const handleReconnectGoogle = async (account: MailAccount): Promise<void> => {
+    if (reconnectingAccountId !== null) return;
     setPanelError(null);
-    await cancelReconnectGoogle();
+    reconnectAttemptRef.current += 1;
+    const myAttempt = reconnectAttemptRef.current;
     setBusyAccountId(account.id);
     setReconnectingAccountId(account.id);
     try {
       const start = await rpcGmailStartOAuth(bridge, { loginHint: account.email });
-      if (panelUnmountedRef.current) {
+      if (panelUnmountedRef.current || reconnectAttemptRef.current !== myAttempt) {
         if (start.sessionId) {
-          void rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(
-            () => {}
-          );
+          void rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
         }
         return;
       }
-      if (start.status === 'needsClientConfig' || start.status === 'failed' || !start.sessionId) {
-        setBusyAccountId(null);
+      if (start.status === 'needsClientConfig') {
         setReconnectingAccountId(null);
-        setPanelError(start.error ?? 'Could not start Google sign-in.');
+        setBusyAccountId(null);
+        setPanelError(
+          start.error ??
+            'Google OAuth client JSON is not configured. Import a Desktop app OAuth JSON under Add Gmail below.'
+        );
+        return;
+      }
+      if (
+        start.status === 'failed' ||
+        start.status === 'declined' ||
+        start.status === 'timedOut' ||
+        start.status === 'cancelled' ||
+        !start.sessionId
+      ) {
+        setReconnectingAccountId(null);
+        setBusyAccountId(null);
+        if (start.status !== 'cancelled') {
+          setPanelError(start.error ?? 'Could not start Google reconnect.');
+        }
         return;
       }
       const verified = safeGoogleOAuthUrl(start.authUrl);
       if (verified) {
+        reconnectBrowserOpenedRef.current = start.sessionId;
         openExternalUrl(verified);
       } else if (start.authUrl) {
         await rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
-        setBusyAccountId(null);
         setReconnectingAccountId(null);
+        setBusyAccountId(null);
         setPanelError('Refused untrusted OAuth URL (only https://accounts.google.com is allowed).');
         return;
       }
-
-      const sessionId = start.sessionId;
-      reconnectSessionRef.current = sessionId;
-      const deadline = Date.now() + 5 * 60_000;
-
-      const pollLoop = (): void => {
-        if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
-        if (Date.now() > deadline) {
-          reconnectSessionRef.current = null;
-          setBusyAccountId(null);
-          setReconnectingAccountId(null);
-          setPanelError('Google sign-in timed out. Try signing in again.');
-          void rpcGmailOAuthStatus(bridge, { sessionId, cancel: true }).catch(() => {});
-          return;
-        }
-        reconnectTimerRef.current = setTimeout(() => {
-          void (async () => {
-            if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
-            try {
-              const statusRes = await rpcGmailOAuthStatus(bridge, { sessionId });
-              if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
-              if (statusRes.status === 'completed') {
-                reconnectSessionRef.current = null;
-                try {
-                  await refreshAccountsList();
-                  await refreshNativeEmails();
-                } catch (refreshErr) {
-                  if (!panelUnmountedRef.current) {
-                    const msg =
-                      refreshErr instanceof Error
-                        ? refreshErr.message
-                        : 'Reconnected Google account, but could not refresh accounts.';
-                    setPanelError(msg);
-                    pushToast({ text: msg, tone: 'failed' });
-                  }
-                } finally {
-                  if (!panelUnmountedRef.current) {
-                    setBusyAccountId(null);
-                    setReconnectingAccountId(null);
-                  }
-                }
-                return;
-              }
-              if (
-                statusRes.status === 'pending' ||
-                statusRes.status === 'waitingBrowser' ||
-                statusRes.status === 'exchangingToken'
-              ) {
-                pollLoop();
-                return;
-              }
-              reconnectSessionRef.current = null;
-              setBusyAccountId(null);
-              setReconnectingAccountId(null);
-              setPanelError(statusRes.error ?? 'Google sign-in did not complete.');
-            } catch (err) {
-              if (panelUnmountedRef.current || reconnectSessionRef.current !== sessionId) return;
-              reconnectSessionRef.current = null;
-              setBusyAccountId(null);
-              setReconnectingAccountId(null);
-              setPanelError(
-                err instanceof Error ? err.message : 'Could not reconnect Google account.'
-              );
-            }
-          })();
-        }, 700);
-      };
-
-      pollLoop();
+      reconnectSessionRef.current = start.sessionId;
+      pollReconnectGoogle(start.sessionId, Date.now() + 5 * 60_000);
     } catch (err) {
-      if (!panelUnmountedRef.current) {
-        setBusyAccountId(null);
-        setReconnectingAccountId(null);
-        setPanelError(err instanceof Error ? err.message : 'Could not reconnect Google account.');
-      }
+      if (panelUnmountedRef.current || reconnectAttemptRef.current !== myAttempt) return;
+      setReconnectingAccountId(null);
+      setBusyAccountId(null);
+      setPanelError(err instanceof Error ? err.message : 'Could not reconnect Google account.');
     }
   };
 
@@ -2883,11 +3097,13 @@ export function MailAccountsPanel({
                   health={resolveHealth(entry)}
                   confirmingRemoval={confirmingId === entry.account.id}
                   busy={busyAccountId === entry.account.id}
+                  reconnecting={reconnectingAccountId === entry.account.id}
                   onRename={handleRename}
                   onRecolor={handleRecolor}
                   onUpdateSignature={handleUpdateSignature}
                   onShowAgain={handleShowAgain}
                   onReconnectGoogle={handleReconnectGoogle}
+                  onCancelReconnectGoogle={handleCancelReconnectGoogle}
                   onAskRemove={(id) => {
                     setRemovalNote(null);
                     setConfirmingId(id);
@@ -2914,7 +3130,7 @@ export function MailAccountsPanel({
               <TextButton
                 title="Cancel sign-in"
                 tone="quiet"
-                onClick={() => void cancelReconnectGoogle()}
+                onClick={() => void handleCancelReconnectGoogle()}
               />
             </div>
           )}

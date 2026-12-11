@@ -233,40 +233,104 @@ PLIST
 if [[ "${WOOZY_SKIP_GOOGLE_OAUTH:-0}" != "1" ]]; then
     GOOGLE_CLIENT_ID="${WOOZY_GOOGLE_CLIENT_ID:-}"
     GOOGLE_CLIENT_SECRET="${WOOZY_GOOGLE_CLIENT_SECRET:-}"
-    if [[ -z "$GOOGLE_CLIENT_ID" ]]; then
-        OAUTH_CANDIDATE=""
+
+    validate_google_oauth_pair() {
+        python3 - "$1" "$2" <<'PY'
+import re, sys
+cid = (sys.argv[1] or "").strip()
+sec = (sys.argv[2] or "").strip()
+suffix = ".apps.googleusercontent.com"
+if not cid.endswith(suffix) or len(cid) <= len(suffix):
+    sys.stderr.write("error: Google OAuth client_id must end with .apps.googleusercontent.com\n")
+    sys.exit(1)
+prefix = cid[:-len(suffix)]
+if not re.fullmatch(r"[A-Za-z0-9._-]+", prefix) or prefix.startswith(".") or prefix.endswith(".") or ".." in prefix:
+    sys.stderr.write("error: Google OAuth client_id has invalid characters\n")
+    sys.exit(1)
+lower = prefix.lower()
+if any(lower.startswith(p) for p in ("your_", "your-", "replace", "example", "placeholder", "client_id", "client-id")):
+    sys.stderr.write("error: Google OAuth client_id looks like a placeholder\n")
+    sys.exit(1)
+if not sec or any(ch.isspace() for ch in sec) or sec.lower() in ("...", "your_client_secret", "client_secret", "placeholder") or sec.lower().startswith(("your_", "replace")):
+    sys.stderr.write("error: Google Desktop OAuth client_secret is missing or invalid (Google requires client_secret even with PKCE)\n")
+    sys.exit(1)
+PY
+    }
+
+    parse_google_oauth_file() {
+        python3 - "$1" <<'PY'
+import json, re, sys
+path = sys.argv[1]
+try:
+    with open(path, "r", encoding="utf-8-sig") as f:
+        data = json.load(f)
+except Exception as exc:
+    sys.stderr.write(f"error: failed to read/parse {path}: {exc}\n")
+    sys.exit(1)
+if not isinstance(data, dict):
+    sys.stderr.write(f"error: {path} must contain a JSON object\n")
+    sys.exit(1)
+if isinstance(data.get("installed"), dict):
+    body = data["installed"]
+elif isinstance(data.get("web"), dict):
+    sys.stderr.write(f"error: {path} is a Web application OAuth client JSON; create a Desktop app ('installed') OAuth client in Google Cloud Console instead\n")
+    sys.exit(1)
+else:
+    body = data
+cid = (body.get("client_id") or "").strip() if isinstance(body.get("client_id"), str) else ""
+sec = (body.get("client_secret") or "").strip() if isinstance(body.get("client_secret"), str) else ""
+suffix = ".apps.googleusercontent.com"
+if not cid.endswith(suffix) or len(cid) <= len(suffix):
+    sys.stderr.write(f"error: {path} is missing a valid .apps.googleusercontent.com client_id\n")
+    sys.exit(1)
+prefix = cid[:-len(suffix)]
+if not re.fullmatch(r"[A-Za-z0-9._-]+", prefix) or prefix.startswith(".") or prefix.endswith(".") or ".." in prefix:
+    sys.stderr.write(f"error: {path} has an invalid client_id format\n")
+    sys.exit(1)
+if not sec or any(ch.isspace() for ch in sec):
+    sys.stderr.write(f"error: {path} is missing client_secret (required by Google for Desktop OAuth clients)\n")
+    sys.exit(1)
+print(cid)
+print(sec)
+PY
+    }
+
+    if [[ -n "$GOOGLE_CLIENT_ID" || -n "$GOOGLE_CLIENT_SECRET" ]]; then
+        validate_google_oauth_pair "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET"
+    elif [[ -n "${WOOZY_GOOGLE_OAUTH_FILE:-}" ]]; then
+        if [[ ! -f "$WOOZY_GOOGLE_OAUTH_FILE" ]]; then
+            echo "error: WOOZY_GOOGLE_OAUTH_FILE does not exist: $WOOZY_GOOGLE_OAUTH_FILE" >&2
+            exit 1
+        fi
+        PARSED_OAUTH="$(parse_google_oauth_file "$WOOZY_GOOGLE_OAUTH_FILE")"
+        GOOGLE_CLIENT_ID="$(sed -n '1p' <<<"$PARSED_OAUTH")"
+        GOOGLE_CLIENT_SECRET="$(sed -n '2p' <<<"$PARSED_OAUTH")"
+        validate_google_oauth_pair "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET"
+    else
         for candidate in \
-            "${WOOZY_GOOGLE_OAUTH_FILE:-}" \
             "$ROOT/Scripts/google-oauth.local.json" \
             "$HOME/Library/Application Support/gogcli/credentials.json"; do
-            if [[ -n "$candidate" && -f "$candidate" ]]; then
-                OAUTH_CANDIDATE="$candidate"
-                break
+            if [[ -f "$candidate" ]]; then
+                if PARSED_OAUTH="$(parse_google_oauth_file "$candidate")"; then
+                    GOOGLE_CLIENT_ID="$(sed -n '1p' <<<"$PARSED_OAUTH")"
+                    GOOGLE_CLIENT_SECRET="$(sed -n '2p' <<<"$PARSED_OAUTH")"
+                    if validate_google_oauth_pair "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET"; then
+                        break
+                    fi
+                    GOOGLE_CLIENT_ID=""
+                    GOOGLE_CLIENT_SECRET=""
+                else
+                    echo "warning: ignoring invalid Google OAuth JSON at $candidate" >&2
+                fi
             fi
         done
-        if [[ -n "$OAUTH_CANDIDATE" ]]; then
-            PARSED_OAUTH="$(python3 -c '
-import json, sys
-data = json.load(open(sys.argv[1]))
-body = data.get("installed") or data.get("web") or data
-cid = (body.get("client_id") or "").strip()
-sec = (body.get("client_secret") or "").strip()
-if cid:
-    print(cid)
-    print(sec)
-' "$OAUTH_CANDIDATE" 2>/dev/null || true)"
-            GOOGLE_CLIENT_ID="$(sed -n '1p' <<<"$PARSED_OAUTH")"
-            GOOGLE_CLIENT_SECRET="$(sed -n '2p' <<<"$PARSED_OAUTH")"
-        fi
     fi
-    if [[ -n "$GOOGLE_CLIENT_ID" ]]; then
+    if [[ -n "$GOOGLE_CLIENT_ID" && -n "$GOOGLE_CLIENT_SECRET" ]]; then
         plutil -replace GoogleOAuthClientID -string "$GOOGLE_CLIENT_ID" "$APP/Contents/Info.plist"
-        if [[ -n "$GOOGLE_CLIENT_SECRET" ]]; then
-            plutil -replace GoogleOAuthClientSecret -string "$GOOGLE_CLIENT_SECRET" "$APP/Contents/Info.plist"
-        fi
+        plutil -replace GoogleOAuthClientSecret -string "$GOOGLE_CLIENT_SECRET" "$APP/Contents/Info.plist"
         echo "Embedded Google OAuth client (${GOOGLE_CLIENT_ID:0:12}…) into Info.plist"
     else
-        echo "Note: no Google OAuth client found; users on a fresh Mac will be prompted to import a client JSON (set WOOZY_GOOGLE_OAUTH_FILE or Scripts/google-oauth.local.json)."
+        echo "Note: no valid Google Desktop OAuth client found; users on a fresh Mac will be prompted to import a client JSON (set WOOZY_GOOGLE_OAUTH_FILE or Scripts/google-oauth.local.json)."
     fi
 fi
 

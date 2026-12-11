@@ -345,6 +345,55 @@ private func writeOutlook(_ home: URL, accounts: [OutlookSettings.Account] = [],
         await settle { !model.gmailAdd.isRunning }
         #expect(model.gmailAdd.state == .failed(GoogleAuthError.declined.localizedDescription))
     }
+
+    @Test func invalidWebOAuthJSONImportKeepsPickerVisibleWithInlineError() async throws {
+        let home = tempHome()
+        let missing = MailAccountsModel(home: home, passwords: InMemoryPasswordStore(), tester: { _, _ in })
+        await missing.gmailAdd.check()
+        #expect(missing.gmailAdd.state == .needsClientConfig)
+
+        let webFile = home.appendingPathComponent("web_client.json")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try Data(#"{"web":{"client_id":"999-web.apps.googleusercontent.com","client_secret":"sec"}}"#.utf8).write(to: webFile)
+        missing.gmailAdd.importClientJSON(from: webFile)
+        #expect(missing.gmailAdd.state == .needsClientConfig)
+        #expect(missing.gmailAdd.configError?.contains("Desktop app") == true)
+    }
+
+    @Test func cancelDuringGoogleSignInNeverDeadlocksOrOpensBrowserLate() async throws {
+        let home = tempHome()
+        var opened: [URL] = []
+        var refocused = 0
+        final class DelayedFailCallback: GoogleCallbackSession, @unchecked Sendable {
+            let redirectURI = "http://127.0.0.1:49991/callback"
+            func waitForCallback(expectedState: String) async throws -> GoogleOAuthCallback {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                return GoogleOAuthCallback(code: "LATE", state: expectedState)
+            }
+            func cancel() {}
+        }
+        let auth = GoogleAuth(
+            client: GoogleOAuthClient(clientID: "123456-test.apps.googleusercontent.com", clientSecret: "sec"),
+            http: FakeGoogleHTTP(),
+            store: InMemoryGoogleTokenStore(),
+            callbackFactory: { DelayedFailCallback() }
+        )
+        let add = AddGmailModel(
+            googleAuth: auth,
+            home: home,
+            open: { opened.append($0) },
+            refocus: { refocused += 1 }
+        )
+        await add.check()
+        #expect(add.state == .ready)
+        add.continueWithGoogle()
+        add.cancel()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(!add.isRunning)
+        #expect(add.canConnect)
+        #expect(opened.isEmpty)
+        #expect(refocused == 0)
+    }
 }
 
 @MainActor @Suite struct AddOutlookTests {

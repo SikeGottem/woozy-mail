@@ -130,6 +130,7 @@ enum MailAccounts {
     struct Listed: Hashable, Sendable {
         var account: MailAccount
         var hidden: Bool
+        var isNativeGmail: Bool = false
     }
 
     /// The accounts mail is read from. When gog can't be asked, `whenGogFails` stands in for its list (a reload passes the Gmail
@@ -177,19 +178,26 @@ enum MailAccounts {
     }
 
     static func listed(home: URL = MailHome.url(), runner: CommandRunning = ProcessRunner(), whenGogFails: [MailAccount] = []) async -> [Listed] {
-        let gmail = await GmailAccounts.list(home: home, runner: runner) ?? whenGogFails.filter { $0.kind == .gmail }
-        return listed(gmail: gmail, home: home)
+        let detailed = await GmailAccounts.listDetailed(home: home, runner: runner)
+        let gmail = detailed.merged(fallbackGog: whenGogFails)
+        let nativeIDs = Set(detailed.native.map(\.id))
+        return listed(gmail: gmail, home: home, nativeGmailIDs: nativeIDs)
     }
 
     /// Everything from a known Gmail list: Gmail (with its labels, colours and hidden marks), then Outlook, then IMAP.
-    static func listed(gmail found: [MailAccount], home: URL) -> [Listed] {
+    static func listed(gmail found: [MailAccount], home: URL, nativeGmailIDs: Set<String>? = nil) -> [Listed] {
         let overrides = gmailOverrides(home: home)
+        let resolvedNativeIDs = nativeGmailIDs ?? Set(GmailAccounts.nativeAccounts(home: home).map(\.id))
         let gmail = found.map { account -> Listed in
             var changed = account
             let entry = overrides[account.id]
             if let label = entry?.label { changed.label = label }
             if let color = entry?.colorIndex { changed.colorIndex = color }
-            return Listed(account: changed, hidden: entry?.hidden ?? false)
+            return Listed(
+                account: changed,
+                hidden: entry?.hidden ?? false,
+                isNativeGmail: resolvedNativeIDs.contains(account.id)
+            )
         }
         let settings = try? OutlookAccounts.load(home: home)
         let outlook = OutlookAccounts.configured(home: home).enumerated().map { index, account -> MailAccount in
@@ -409,7 +417,7 @@ final class LaunchingMailService: DueWakingMailService, @unchecked Sendable {
     func reloadAccounts(renewing: Set<String>, forgetting: Set<String>) async {
         await reloads.run { [self] in
             let live = await ready.value
-            let current = await live.accounts()
+            let current = await live.accounts().filter { !forgetting.contains($0.id) }
             let accounts = await discover(current)
             let providers = makeProviders(accounts)
             noAccounts.set(providers.isEmpty)

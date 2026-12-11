@@ -380,6 +380,18 @@ else
         "$ROOT/Scripts/make-dmg.sh" --require-developer-id
 fi
 
+# 2b. Verify bundled Google Desktop OAuth credentials in release builds so we never ship a broken "Continue with Google".
+if [[ "$ALLOW_ADHOC" != "1" && "${WOOZY_SKIP_GOOGLE_OAUTH:-0}" != "1" ]]; then
+    BUNDLED_GOOGLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :GoogleOAuthClientID' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+    BUNDLED_GOOGLE_SECRET="$(/usr/libexec/PlistBuddy -c 'Print :GoogleOAuthClientSecret' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+    if [[ -z "$BUNDLED_GOOGLE_ID" || "$BUNDLED_GOOGLE_ID" != *.apps.googleusercontent.com || -z "$BUNDLED_GOOGLE_SECRET" ]]; then
+        echo "error: release $APP/Contents/Info.plist is missing GoogleOAuthClientID or GoogleOAuthClientSecret." >&2
+        echo "Place your Desktop app OAuth JSON at Scripts/google-oauth.local.json (or set WOOZY_GOOGLE_OAUTH_FILE / WOOZY_GOOGLE_CLIENT_ID + WOOZY_GOOGLE_CLIENT_SECRET)." >&2
+        echo "To intentionally build without bundled Google OAuth, pass --allow-adhoc or set WOOZY_SKIP_GOOGLE_OAUTH=1." >&2
+        exit 1
+    fi
+fi
+
 # 3. Create the Sparkle zip. ditto preserves framework symlinks, Developer ID signatures, and stapled notarization ticket.
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
