@@ -134,11 +134,18 @@ final class SampleMailService: MailService, @unchecked Sendable {
         publish()
     }
 
+    private func findThread(_ key: String) -> MailThread? {
+        threads.first { $0.key == key }
+            ?? archivedThreads.first { $0.key == key }
+            ?? olderThreads.first { $0.key == key }
+            ?? sentThreads.first { $0.key == key }
+    }
+
     func draft(threadKey: String, direction: String) async throws -> String {
         if draftDelay > .zero { try await Task.sleep(for: draftDelay) }
         return try lock.withLock {
             if let failure = _draftFailure { throw MailError(failure) }
-            guard let thread = threads.first(where: { $0.key == threadKey }) else { throw MailError("That email is no longer in the inbox.") }
+            guard let thread = findThread(threadKey) else { throw MailError("That email is no longer in the inbox.") }
             if let canned = cannedDrafts[threadKey]?[direction] { return canned }
             return lineDraft(thread: thread, line: direction)
         }
@@ -179,10 +186,9 @@ final class SampleMailService: MailService, @unchecked Sendable {
         if let failure = sendFailure { throw SendFailure.notSent(failure) }
         if let outcome = sendOutcome { throw outcome }
         try lock.withLock {
-            // A reminder that came back can bring an archived or sent thread here; a reply on it goes like any other.
             let pool: ReferenceWritableKeyPath<SampleMailService, [MailThread]>? = threads.contains { $0.key == reply.threadKey } ? \.threads
-                : followUps[reply.threadKey] == nil ? nil
                 : archivedThreads.contains { $0.key == reply.threadKey } ? \.archivedThreads
+                : olderThreads.contains { $0.key == reply.threadKey } ? \.olderThreads
                 : sentThreads.contains { $0.key == reply.threadKey } ? \.sentThreads : nil
             guard let pool, let index = self[keyPath: pool].firstIndex(where: { $0.key == reply.threadKey }) else { throw MailError("That email is no longer in the inbox.") }
             var thread = self[keyPath: pool][index]
@@ -205,7 +211,7 @@ final class SampleMailService: MailService, @unchecked Sendable {
 
     func makeTask(threadKey: String, task: NewTask) async throws -> TaskLink {
         let link: TaskLink = try lock.withLock {
-            guard threads.contains(where: { $0.key == threadKey }) else { throw MailError("That email is no longer in the inbox.") }
+            guard findThread(threadKey) != nil else { throw MailError("That email is no longer in the inbox.") }
             if let existing = links[threadKey] { return existing }
             let link = TaskLink(threadKey: threadKey, taskID: nextTaskID, title: task.title, project: task.project,
                                 dueDate: task.deadline?.date, done: false, createdAt: clock(), changeID: "sample-\(nextTaskID)")
@@ -297,9 +303,11 @@ final class SampleMailService: MailService, @unchecked Sendable {
         let changed: Bool = lock.withLock {
             var changed = false
             if snoozes[threadKey]?.woke == true { snoozes[threadKey] = nil; changed = true }
-            guard let index = threads.firstIndex(where: { $0.key == threadKey }), threads[index].isUnread else { return changed }
-            threads[index].isUnread = false
-            return true
+            if let i = threads.firstIndex(where: { $0.key == threadKey }), threads[i].isUnread { threads[i].isUnread = false; return true }
+            if let i = archivedThreads.firstIndex(where: { $0.key == threadKey }), archivedThreads[i].isUnread { archivedThreads[i].isUnread = false; return true }
+            if let i = olderThreads.firstIndex(where: { $0.key == threadKey }), olderThreads[i].isUnread { olderThreads[i].isUnread = false; return true }
+            if let i = sentThreads.firstIndex(where: { $0.key == threadKey }), sentThreads[i].isUnread { sentThreads[i].isUnread = false; return true }
+            return changed
         }
         if changed { publish() }
     }
@@ -374,7 +382,18 @@ final class SampleMailService: MailService, @unchecked Sendable {
             try Data(invite.utf8).write(to: ics)
             return ics
         }
-        if !FileManager.default.fileExists(atPath: file.path) { try Data(Self.samplePDF.utf8).write(to: file) }
+        let ext = file.pathExtension.lowercased()
+        let data: Data
+        if ext == "jpg" || ext == "jpeg" {
+            data = Self.sampleJPEG
+        } else if ext == "png" {
+            data = Self.samplePNG
+        } else {
+            data = Data(Self.samplePDF.utf8)
+        }
+        if (try? Data(contentsOf: file)) != data {
+            try data.write(to: file)
+        }
         return file
     }
 
@@ -417,6 +436,12 @@ final class SampleMailService: MailService, @unchecked Sendable {
     trailer << /Root 1 0 R >>
     %%EOF
     """
+
+    /// A valid 1×1 JPEG image for sample `.jpg`/`.jpeg` attachments (e.g. `Front elevation.jpg`).
+    static let sampleJPEG = Data(base64Encoded: "/9j/4AAQSkZJRgABAQAASABIAAD/4QBARXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMABgYGBgYGCgYGCg4KCgoOEg4ODg4SFxISEhISFxwXFxcXFxccHBwcHBwcHCIiIiIiIicnJycnLCwsLCwsLCwsLP/bAEMBBwcHCwoLEwoKEy4fGh8uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLv/dAAQAAf/aAAwDAQACEQMRAD8A+qaKKKAP/9k=")!
+
+    /// A valid 1×1 PNG image for sample `.png` attachments.
+    static let samplePNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAADa6r/EAAAAC0lEQVQIHWNgAAIAAAUAAY27m/MAAAAASUVORK5CYII=")!
 
     fileprivate func setRule(_ rule: SenderRule?, _ address: String) {
         lock.withLock { senderRules[address] = rule }
@@ -758,7 +783,7 @@ extension SampleMailService {
 
     func addEvent(threadKey: String, event: BriefEvent) async throws -> EventLink {
         let link: EventLink = try lock.withLock {
-            guard let thread = threads.first(where: { $0.key == threadKey }) else { throw MailError("That email is no longer in the inbox.") }
+            guard let thread = findThread(threadKey) else { throw MailError("That email is no longer in the inbox.") }
             if let existing = events[threadKey] { return existing }
             let account = accounts[thread.accountID]?.kind == .gmail ? thread.accountID : Self.personal.id
             let link = EventLink(threadKey: threadKey, created: CreatedEvent(id: "sample-\(events.count + 1)", calendarID: "primary", accountEmail: account),
@@ -777,7 +802,7 @@ extension SampleMailService {
 
     /// The same order as the live service: the brief's event, the linked page, then the due day as an all-day entry.
     func findEvent(threadKey: String) async throws -> BriefEvent? {
-        let (thread, brief) = lock.withLock { (threads.first { $0.key == threadKey }, briefs[threadKey]) }
+        let (thread, brief) = lock.withLock { (findThread(threadKey), briefs[threadKey]) }
         guard let thread else { throw MailError("That email is no longer in the inbox.") }
         if let event = brief?.event { return event }
         if let candidate = EventLinks.candidate(in: thread), let found = try await readEventPage(threadKey: threadKey, url: candidate.url) { return found }

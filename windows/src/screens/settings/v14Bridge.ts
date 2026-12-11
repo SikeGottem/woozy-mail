@@ -500,7 +500,7 @@ export const FTUE_STEP_DESCRIPTORS: readonly FTUEStepDescriptor[] = [
     index: 6,
     number: 7,
     id: 'ready',
-    title: 'All Set',
+    title: 'Ready',
     shortTitle: 'Ready',
     icon: 'checkmark.seal',
     subtitle: 'Review your setup at a glance, learn Windows shortcuts, and open Woozy Mail.',
@@ -2128,6 +2128,44 @@ export function readV14Preferences(
 }
 
 /**
+ * Synchronizes a v0.14.3 preference patch into the local `DemoV14Store` cache without
+ * issuing a duplicate RPC when callers already persist via `AppContext.updatePreferences`.
+ */
+export function applyDemoV14Preferences(
+  bridge: BridgeClient,
+  patch: Partial<V14ExtendedPreferences>
+): void {
+  const demo = getDemoV14Store(bridge);
+  if (patch.smartAutoSort !== undefined) demo.smartAutoSort = patch.smartAutoSort;
+  if (patch.promoAutoFold !== undefined) demo.promoAutoFold = patch.promoAutoFold;
+  if (patch.customAutoSortLabels !== undefined) {
+    demo.customAutoSortLabels = [...patch.customAutoSortLabels];
+  }
+  if (patch.writingTonePreset !== undefined) demo.writingTonePreset = patch.writingTonePreset;
+  if (patch.sentMailVoiceMatching !== undefined) {
+    demo.sentMailVoiceMatching = patch.sentMailVoiceMatching;
+  }
+  if (patch.voiceSampleCount !== undefined) demo.voiceSampleCount = patch.voiceSampleCount;
+  if (patch.includeCrossThreadContext !== undefined) {
+    demo.includeCrossThreadContext = patch.includeCrossThreadContext;
+  }
+  if (patch.draftWriter !== undefined) demo.draftWriter = patch.draftWriter;
+  if (patch.aiScannerRole !== undefined) {
+    demo.scanner =
+      patch.aiScannerRole === 'automatic' || !patch.aiScannerRole
+        ? { kind: 'automatic', connectionId: null }
+        : { kind: 'connection', connectionId: patch.aiScannerRole };
+  }
+  if (patch.aiWriterRole !== undefined) {
+    demo.writer =
+      patch.aiWriterRole === 'automatic' || !patch.aiWriterRole
+        ? { kind: 'automatic', connectionId: null }
+        : { kind: 'connection', connectionId: patch.aiWriterRole };
+  }
+  notifyDemoStore(demo);
+}
+
+/**
  * Updates any v0.14.3 preference key via `settings.update` (and falls back cleanly to
  * `DemoV14Store` if v0.12 `DemoBridgeAdapter` rejects the new key with `-32602`).
  */
@@ -2135,43 +2173,12 @@ export async function updateV14Preferences(
   bridge: BridgeClient,
   patch: Partial<V14ExtendedPreferences>
 ): Promise<V14ExtendedPreferences> {
-  const demo = getDemoV14Store(bridge);
-  const applyDemo = (): void => {
-    if (patch.smartAutoSort !== undefined) demo.smartAutoSort = patch.smartAutoSort;
-    if (patch.promoAutoFold !== undefined) demo.promoAutoFold = patch.promoAutoFold;
-    if (patch.customAutoSortLabels !== undefined) {
-      demo.customAutoSortLabels = [...patch.customAutoSortLabels];
-    }
-    if (patch.writingTonePreset !== undefined) demo.writingTonePreset = patch.writingTonePreset;
-    if (patch.sentMailVoiceMatching !== undefined) {
-      demo.sentMailVoiceMatching = patch.sentMailVoiceMatching;
-    }
-    if (patch.voiceSampleCount !== undefined) demo.voiceSampleCount = patch.voiceSampleCount;
-    if (patch.includeCrossThreadContext !== undefined) {
-      demo.includeCrossThreadContext = patch.includeCrossThreadContext;
-    }
-    if (patch.draftWriter !== undefined) demo.draftWriter = patch.draftWriter;
-    if (patch.aiScannerRole !== undefined) {
-      demo.scanner =
-        patch.aiScannerRole === 'automatic' || !patch.aiScannerRole
-          ? { kind: 'automatic', connectionId: null }
-          : { kind: 'connection', connectionId: patch.aiScannerRole };
-    }
-    if (patch.aiWriterRole !== undefined) {
-      demo.writer =
-        patch.aiWriterRole === 'automatic' || !patch.aiWriterRole
-          ? { kind: 'automatic', connectionId: null }
-          : { kind: 'connection', connectionId: patch.aiWriterRole };
-    }
-    notifyDemoStore(demo);
-  };
-
   try {
     await bridge.rpc('settings.update', { preferences: patch as Record<string, unknown> });
-    applyDemo();
+    applyDemoV14Preferences(bridge, patch);
   } catch (err) {
     if (!isUnknownPrefError(err) && !isMethodMissingError(err)) throw err;
-    applyDemo();
+    applyDemoV14Preferences(bridge, patch);
   }
   return readV14Preferences(bridge, patch);
 }

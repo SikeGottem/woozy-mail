@@ -69,7 +69,7 @@ extension AppModel {
     /// File > New Event, from either side: the calendar comes forward with the form open on the focused day. A form already
     /// being filled in is shown as it was, never replaced.
     func newEvent() {
-        guard calendarIsOn else { return }
+        guard setup == nil, calendarIsOn else { return }
         // An email open that states an event gives the form its words, whichever side is on show.
         let stated = openSuggestion.flatMap { event in openRow.flatMap { prefill(for: event, row: $0) } }
         let key = openKey
@@ -170,14 +170,16 @@ extension AppModel {
         calendar.open(event, toggle: false)
     }
 
-    /// The network came back: the calendar is fetched again, whichever side is on show, and scheduled emails that waited go.
+    /// The network came back: mail and calendar are fetched again, predrafts resume, and scheduled emails that waited go.
     func networkCameBack() {
         calendar.networkCameBack()
+        Task { await service.refreshNow() }
+        schedulePredrafts()
         Task { await checkScheduled() }
     }
 
-    /// Once a minute while the app runs: the now line moves, and every ten minutes the calendar is fetched again while the app is
-    /// active, whichever side is on show. Only the live app starts this; tests and pictures never do.
+    /// Once a minute while the app runs: the now line moves, due snoozes/follow-ups wake, and every ten minutes the calendar
+    /// is fetched again while the app is active, whichever side is on show. Only the live app starts this; tests and pictures never do.
     func runCalendarClock() async {
         var minutes = 0
         while !Task.isCancelled {
@@ -188,6 +190,7 @@ extension AppModel {
             }
             guard !Task.isCancelled else { break }
             calendar.tick()
+            await (service as? DueWakingMailService)?.wakeDue()
             minutes += 1
             if minutes % 10 == 0, appActive {
                 Task { @MainActor [weak self] in

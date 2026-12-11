@@ -97,12 +97,18 @@ import { normalizeFlowLayoutResult } from '../utils/flowLayout';
 import { DemoBridgeAdapter, type DemoScenarioName } from './demoFallback';
 
 export type BridgeConnectionMode = 'electron' | 'demo';
-export type BridgeClientConnectionState = 'connecting' | 'electron' | 'demo' | 'reconnecting';
+export type BridgeClientConnectionState =
+  | 'connecting'
+  | 'electron'
+  | 'demo'
+  | 'reconnecting'
+  | 'crashed';
 
 export interface BridgeConnectionSnapshot {
   readonly mode: BridgeConnectionMode;
   readonly state: BridgeClientConnectionState;
   readonly bridgeStatus: BridgeStatusInfo | null;
+  readonly bridgePid: number | null;
 }
 
 export interface BridgeClientOptions {
@@ -316,6 +322,7 @@ export class BridgeClient {
   private activeMode: BridgeConnectionMode;
   private connState: BridgeClientConnectionState;
   private lastBridgeStatus: BridgeStatusInfo | null = null;
+  private lastBridgePid: number | null = null;
   private fallbackReason: 'explicit' | 'startup-failed' | 'no-preload' | null = null;
   private demoAdapter: DemoBridgeAdapter | null = null;
   private initialized = false;
@@ -363,11 +370,20 @@ export class BridgeClient {
     return this.lastBridgeStatus;
   }
 
+  get bridgePid(): number | null {
+    return this.lastBridgePid;
+  }
+
+  get canReconnectLive(): boolean {
+    return Boolean(this.resolvePreload()) && this.preferredMode !== 'demo';
+  }
+
   get connectionSnapshot(): BridgeConnectionSnapshot {
     return {
       mode: this.activeMode,
       state: this.connState,
       bridgeStatus: this.lastBridgeStatus,
+      bridgePid: this.lastBridgePid,
     };
   }
 
@@ -436,10 +452,19 @@ export class BridgeClient {
         if (notification.method === 'bridge.status' && notification.params) {
           const info = notification.params as unknown as BridgeStatusInfo;
           this.lastBridgeStatus = info;
-          if (info.state === 'starting' && this.activeMode === 'electron') {
-            this.connState = 'reconnecting';
-          } else if (info.state === 'ready' && this.activeMode === 'electron') {
-            this.connState = 'electron';
+          if (this.activeMode === 'electron') {
+            if (info.state === 'starting') {
+              this.connState = 'reconnecting';
+            } else if (info.state === 'crashed') {
+              this.connState = info.nextRestartMs != null ? 'reconnecting' : 'crashed';
+            } else if (info.state === 'ready') {
+              this.connState = 'electron';
+              if (typeof info.pid === 'number') {
+                this.lastBridgePid = info.pid;
+              }
+            }
+          } else if (info.state === 'ready' && typeof info.pid === 'number') {
+            this.lastBridgePid = info.pid;
           }
           this.emitConnectionChange();
 
@@ -578,10 +603,13 @@ export class BridgeClient {
 
     this.initPromise = (async () => {
       const preload = this.resolvePreload();
-      if (this.preferredMode === 'demo' || !preload) {
+      if (this.preferredMode === 'demo' || this.fallbackReason === 'explicit' || !preload) {
         this.activeMode = 'demo';
         this.connState = 'demo';
-        this.fallbackReason = this.preferredMode === 'demo' ? 'explicit' : 'no-preload';
+        this.fallbackReason =
+          this.preferredMode === 'demo' || this.fallbackReason === 'explicit'
+            ? 'explicit'
+            : 'no-preload';
         this.initialized = true;
         this.emitConnectionChange();
         return this.ensureDemoAdapter().rpc<SystemHelloResult>('system.hello', {
@@ -663,9 +691,44 @@ export class BridgeClient {
     this.activeMode = 'demo';
     this.connState = 'demo';
     this.fallbackReason = 'explicit';
-    this.initialized = true;
+    this.initPromise = null;
+    this.initialized = false;
     this.ensureDemoAdapter();
     this.emitConnectionChange();
+  }
+
+  /** Exits interactive Demo Mode and reconnects to the live Electron Swift bridge. */
+  async reconnectLive(): Promise<SystemHelloResult> {
+    const preload = this.resolvePreload();
+    if (!preload) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.STORE_UNAVAILABLE,
+        'Electron bridge is unavailable.',
+        { errorType: 'STORE_UNAVAILABLE' }
+      );
+    }
+    this.connState = 'reconnecting';
+    this.emitConnectionChange();
+    try {
+      const hello = await this.attemptElectronHandshake(preload);
+      this.unsubscribeDemo?.();
+      this.unsubscribeDemo = null;
+      this.demoAdapter?.dispose();
+      this.demoAdapter = null;
+      this.activeMode = 'electron';
+      this.connState = 'electron';
+      this.fallbackReason = null;
+      this.initialized = true;
+      this.initPromise = Promise.resolve(hello);
+      this.wirePreloadNotifications(preload);
+      this.emitConnectionChange();
+      return hello;
+    } catch (err) {
+      const normalized = normalizeBridgeError(err);
+      this.connState = this.activeMode === 'electron' ? 'electron' : 'demo';
+      this.emitConnectionChange();
+      throw normalized;
+    }
   }
 
   /** Low-level JSON-RPC 2.0 invocation with safety checks and automatic fallback. */

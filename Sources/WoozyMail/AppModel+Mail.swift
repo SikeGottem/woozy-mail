@@ -292,6 +292,9 @@ extension AppModel {
             guard let self else { return }
             defer {
                 if self.labelGenerations[list] == generation {
+                    if Task.isCancelled && self.labelState(list) == .looking {
+                        self.setLabelState(list, .failed("Couldn't refresh \(list.name). Timed out."))
+                    }
                     self.labelAppending.remove(list)
                     self.labelTasks[list] = nil
                 }
@@ -323,12 +326,35 @@ extension AppModel {
                 self.labelLoadedAt[list] = self.now
                 self.setLabelState(list, .done)
             } catch {
-                guard !Task.isCancelled, !(error is CancellationError), self.labelGenerations[list] == generation else { return }
+                guard self.labelGenerations[list] == generation else { return }
+                if Task.isCancelled || error is CancellationError {
+                    self.setLabelState(list, .failed("Couldn't refresh \(list.name). Timed out."))
+                    return
+                }
                 self.setLabelState(list, .failed("Couldn't load \(list.name). \(error.localizedDescription)"))
             }
         }
         labelTasks[list] = task
-        await task.value
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Cancels in-flight label fetches and invalidates cached label timestamps when accounts change.
+    func invalidateLabelCachesForAccountChange() {
+        for list in LabelList.allCases {
+            labelGenerations[list] = (labelGenerations[list] ?? 0) + 1
+            labelTasks[list]?.cancel()
+            labelTasks[list] = nil
+            labelAppending.remove(list)
+            if labelState(list) == .looking {
+                setLabelState(list, .idle)
+            }
+        }
+        labelLoadedAt.removeAll()
+        importantPreloaded = false
     }
 
     private static func normalizedSubject(_ subject: String) -> String {

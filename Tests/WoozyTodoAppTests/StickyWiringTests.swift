@@ -240,4 +240,36 @@ final class StickyWiringTests: XCTestCase {
             }
         }
     }
+
+    func testKeyRouterRecognizesTaskStickyTextField() async throws {
+        _ = NSApplication.shared
+        let (model, database) = try await model()
+        let beforeIDs = try database.loadSnapshot().openTaskIDs
+        model.draft = "Should not submit while editing task sticky"
+
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        let field = TaskStickyTextField(string: "left off at slide 4")
+        field.isEditable = true
+        field.frame = NSRect(x: 10, y: 10, width: 280, height: 24)
+        panel.contentView?.addSubview(field)
+        panel.makeFirstResponder(field)
+        XCTAssertTrue(panel.firstResponder is NSTextView, "field editor must be first responder")
+        XCTAssertTrue(((panel.firstResponder as? NSTextView)?.delegate as AnyObject) is TaskStickyTextField)
+
+        var left = false
+        let router = KeyRouter(model: model, panel: panel) { left = true }
+        // Plain Return in a single-line TaskStickyTextField must pass through to the field (not submit `model.draft` as a capture task).
+        let returnEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        XCTAssertFalse(router.handle(returnEvent), "Return in TaskStickyTextField must pass through via routeStickyKey instead of triggering capture submit")
+        XCTAssertFalse(left)
+        XCTAssertEqual(model.draft, "Should not submit while editing task sticky", "panel capture draft must stay untouched")
+        XCTAssertEqual(try database.loadSnapshot().openTaskIDs, beforeIDs)
+        panel.close()
+    }
 }

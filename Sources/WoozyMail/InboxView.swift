@@ -537,6 +537,7 @@ struct StatusBanner: View {
         switch action {
         case .copy: "Copy sign-in command"
         case .retry: Verb.tryAgain
+        case .openAccounts: "Add account"
         }
     }
 
@@ -548,6 +549,8 @@ struct StatusBanner: View {
             model.showToast("Copied. Paste it into Terminal.")
         case .retry:
             Task { await model.refresh() }
+        case .openAccounts:
+            model.openSetup(page: .accounts)
         }
     }
 }

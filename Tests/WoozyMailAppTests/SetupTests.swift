@@ -3,6 +3,7 @@ import Foundation
 import Testing
 @testable import WoozyMail
 import WoozyMailCore
+import WoozyMailIMAP
 
 private func tempFile() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-setup-tests-\(UUID().uuidString)", isDirectory: true).appendingPathComponent("profile.json")
@@ -347,5 +348,175 @@ private func tempFile() -> URL {
         #expect(withOptional.readyCount == 4)
         #expect(withOptional.items.first(where: { $0.id == "focus" })?.status == .optional)
         #expect(withOptional.headline == "4 of 5 areas ready")
+    }
+
+    @Test func ftuePersistsAndResumesStepVisitedVoiceDraftAndAccountsModelAcrossRelaunch() throws {
+        let file = tempFile()
+        let suite = "woozy-mail-ftue-resume-\(UUID().uuidString)"
+        let accountsHome = file.deletingLastPathComponent()
+        defer {
+            try? FileManager.default.removeItem(at: accountsHome)
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+
+        let (first, _, defaults) = makeModel(saved: file, suiteName: suite)
+        first.loadProfile(macUserName: "Priya Raman")
+        first.ftueNext() // -> .accounts
+        #expect(first.setup?.step == .accounts)
+        #expect(defaults?.object(forKey: "ftue.step") as? Int == FTUEStep.accounts.rawValue)
+
+        // Relaunch while on `.accounts` restores step, visited, and initializes `accountsSettingsModel()`.
+        let (resumedAccounts, _, _) = makeModel(saved: file, suiteName: nil)
+        let reusedDefaults = try #require(UserDefaults(suiteName: suite))
+        let resumedAtAccounts = AppModel(service: SampleMailService(now: snapshotNow, draftDelay: .zero), clock: { snapshotNow }, defaults: reusedDefaults)
+        resumedAtAccounts.profileURL = file
+        var madeAccountsModel = false
+        resumedAtAccounts.makeAccountsSettings = {
+            madeAccountsModel = true
+            return MailAccountsModel(home: accountsHome, passwords: InMemoryPasswordStore(), services: .offline(home: accountsHome))
+        }
+        resumedAtAccounts.loadProfile(macUserName: "Ignored")
+        #expect(resumedAtAccounts.setup?.step == .accounts)
+        #expect(resumedAtAccounts.setup?.visitedSteps == [.welcome, .accounts])
+        #expect(madeAccountsModel, "resuming on .accounts initializes accountsSettingsModel")
+        _ = resumedAccounts
+
+        // Edit voice fields on Step 3 and advance to Step 4; relaunch preserves edited voice draft.
+        resumedAtAccounts.ftueGo(to: .voice)
+        resumedAtAccounts.setup?.fullName = "Nadia Okafor"
+        resumedAtAccounts.setup?.casual = "Best, Nad"
+        resumedAtAccounts.setup?.casualTouched = true
+        resumedAtAccounts.setup?.formal = "Warm regards, Nadia"
+        resumedAtAccounts.setup?.formalTouched = true
+        resumedAtAccounts.setup?.style = "Crisp and warm."
+        resumedAtAccounts.ftueNext() // -> .look
+        #expect(resumedAtAccounts.setup?.step == .look)
+
+        let relaunched = AppModel(service: SampleMailService(now: snapshotNow, draftDelay: .zero), clock: { snapshotNow }, defaults: reusedDefaults)
+        relaunched.profileURL = file
+        relaunched.loadProfile(macUserName: "Other Name")
+        #expect(relaunched.setup?.step == .look)
+        #expect(relaunched.setup?.visitedSteps.contains(.voice) == true)
+        #expect(relaunched.setup?.visitedSteps.contains(.look) == true)
+        #expect(relaunched.setup?.fullName == "Nadia Okafor")
+        #expect(relaunched.setup?.casual == "Best, Nad")
+        #expect(relaunched.setup?.formal == "Warm regards, Nadia")
+        #expect(relaunched.setup?.style == "Crisp and warm.")
+
+        // Completing FTUE clears in-progress step, visited, and draft keys.
+        relaunched.completeFTUE()
+        #expect(relaunched.setup == nil)
+        #expect(reusedDefaults.object(forKey: "ftue.step") == nil)
+        #expect(reusedDefaults.object(forKey: "ftue.visited") == nil)
+        #expect(reusedDefaults.object(forKey: "ftue.draft.fullName") == nil)
+        #expect(reusedDefaults.bool(forKey: "ftue.completed") == true)
+    }
+
+    @Test func skipFTUEOnWelcomeSavesProfileAndClosesOrRedirectsWhenEmpty() throws {
+        let file = tempFile()
+        let suite = "woozy-mail-ftue-skip-\(UUID().uuidString)"
+        defer {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+
+        // Empty mac user name -> skipFTUE jumps to .voice with validation toast and stays open.
+        let (emptyModel, emptyUsed, defaults) = makeModel(saved: file, suiteName: suite)
+        emptyModel.loadProfile(macUserName: "")
+        emptyModel.skipFTUE()
+        #expect(emptyModel.isFTUEOpen)
+        #expect(emptyModel.setup?.step == .voice)
+        #expect(emptyModel.toast?.text.contains("name") == true)
+        #expect(emptyUsed() == nil)
+        #expect(VoiceProfile.load(from: file) == nil)
+
+        // Valid suggested profile -> skipFTUE saves, marks completed, clears progress keys, closes FTUE, and shows toast.
+        let (model, used, _) = makeModel(saved: file, suiteName: suite)
+        model.loadProfile(macUserName: "Priya Raman")
+        model.ftueNext()
+        model.ftueBack()
+        model.skipFTUE()
+        #expect(model.setup == nil)
+        #expect(used()?.fullName == "Priya Raman")
+        #expect(VoiceProfile.load(from: file)?.fullName == "Priya Raman")
+        #expect(defaults?.bool(forKey: "ftue.completed") == true)
+        #expect(defaults?.object(forKey: "ftue.step") == nil)
+        #expect(model.toast?.text == "Setup skipped — you can customize anytime in Settings.")
+    }
+
+    @Test func restartFTUEDuringRequiredFirstLaunchStaysNonCancellableAtWelcome() {
+        let file = tempFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let (model, _, _) = makeModel(saved: file)
+        model.loadProfile(macUserName: "Priya Raman")
+        model.ftueGo(to: .workspace)
+        model.setup?.fullName = "Priya Edited"
+
+        model.restartFTUE()
+        #expect(model.isFTUEOpen)
+        #expect(model.setup?.step == .welcome)
+        #expect(model.setup?.canCancel == false, "required first-launch setup must never become cancellable")
+        #expect(model.setup?.isRestarted == false, "must not downgrade into replay mode")
+        #expect(model.setup?.fullName == "Priya Edited", "must not overwrite in-progress name with sample fallback")
+    }
+
+    @Test func replayModeValidatesClearedVoiceFieldsInsteadOfSilentlyClaimingUpdated() throws {
+        let file = tempFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+
+        let saved = VoiceProfile.suggested(fullName: "Priya Raman")
+        try saved.save(to: file)
+
+        let (model, used, _) = makeModel(saved: file)
+        model.loadProfile(macUserName: "Ignored")
+        model.restartFTUE()
+        #expect(model.setup?.isRestarted == true)
+
+        model.ftueGo(to: .voice)
+        model.setup?.fullName = "   "
+        model.ftueGo(to: .ready)
+        model.completeFTUE()
+
+        #expect(model.isFTUEOpen, "FTUE must stay open when required voice fields were cleared in replay mode")
+        #expect(model.setup?.step == .voice)
+        #expect(model.toast?.text.contains("name") == true)
+        #expect(VoiceProfile.load(from: file) == saved)
+        #expect(used() == saved)
+    }
+
+    @Test func diskWriteFailureKeepsSetupOpenAndShowsToast() throws {
+        // Place a regular file where the parent directory would be so `profile.save(to:)` deterministically fails with ENOTDIR.
+        let blockingFile = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-mail-setup-blocker-\(UUID().uuidString)")
+        try Data("not a directory".utf8).write(to: blockingFile)
+        defer { try? FileManager.default.removeItem(at: blockingFile) }
+        let unwritableProfile = blockingFile.appendingPathComponent("profile.json")
+
+        let (model, used, _) = makeModel(saved: unwritableProfile)
+        model.loadProfile(macUserName: "Priya Raman")
+        model.saveSetup()
+        #expect(model.setup != nil, "saveSetup must keep modal open when disk write fails")
+        #expect(model.toast?.text.hasPrefix("Couldn't save that:") == true)
+        #expect(used() == nil)
+
+        model.ftueGo(to: .ready)
+        model.completeFTUE()
+        #expect(model.setup != nil, "completeFTUE must keep modal open when disk write fails")
+        #expect(model.toast?.text.hasPrefix("Couldn't save that:") == true)
+        #expect(used() == nil)
+    }
+
+    @Test func corruptProfileJSONRecoversIntoFirstLaunchFTUE() throws {
+        let file = tempFile()
+        let folder = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        try Data("{not valid json!!!".utf8).write(to: file)
+        let (model, used, _) = makeModel(saved: file)
+        model.loadProfile(macUserName: "Priya Raman")
+        #expect(model.isFTUEOpen)
+        #expect(model.setup?.canCancel == false)
+        #expect(model.setup?.fullName == "Priya Raman")
+        #expect(used() == nil)
     }
 }

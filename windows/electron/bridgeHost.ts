@@ -13,6 +13,7 @@ import {
 } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type {
   BridgeStatusInfo,
   JsonRpcErrorObject,
@@ -22,6 +23,7 @@ import type {
 } from './ipcTypes';
 
 export const MAX_JSONRPC_FRAME_BYTES = 16 * 1024 * 1024; // 16 MiB (matches Transport.swift)
+export const MAX_STDERR_CARRY_BYTES = 64 * 1024; // 64 KiB cap for newline-less stderr bursts
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export const LONG_RPC_TIMEOUT_MS = 120_000;
 export const MAX_STDERR_LOG_LINES = 500;
@@ -380,6 +382,7 @@ export class BridgeHost {
   private stdoutBuffer: Buffer = Buffer.alloc(0);
   private discardingOversizedStdout = false;
   private stderrCarry = '';
+  private stderrDecoder = new StringDecoder('utf8');
   private shuttingDown = false;
   private restartTimer: NodeJS.Timeout | null = null;
   private healthyResetTimer: NodeJS.Timeout | null = null;
@@ -488,6 +491,7 @@ export class BridgeHost {
     this.stdoutBuffer = Buffer.alloc(0);
     this.discardingOversizedStdout = false;
     this.stderrCarry = '';
+    this.stderrDecoder = new StringDecoder('utf8');
     this.lastSpawnAt = Date.now();
 
     this.updateStatus({
@@ -528,6 +532,10 @@ export class BridgeHost {
     this.updateStatus({
       ...this.status,
       pid: spawned.pid ?? null,
+    });
+
+    spawned.stdin.on('error', (err: Error) => {
+      this.pushLog(`[BridgeHost] stdin error: ${scrubLogLine(err.message)}`);
     });
 
     spawned.stdout.on('data', (chunk: Buffer) => {
@@ -813,7 +821,7 @@ export class BridgeHost {
       params: { id: wireId },
     })}\n`;
     try {
-      this.child.stdin.write(line, 'utf8');
+      this.child.stdin.write(line, 'utf8', () => {});
     } catch {
       // Ignore write failures during teardown
     }
@@ -831,6 +839,7 @@ export class BridgeHost {
     }
     this.clearHealthyResetTimer();
 
+    const inflightStart = this.startPromise;
     this.rejectAllPending(
       new BridgeRpcError(-32800, 'WoozyMailBridge is shutting down.', {
         errorType: 'REQUEST_CANCELLED',
@@ -840,6 +849,9 @@ export class BridgeHost {
     const proc = this.child;
     if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
       this.child = null;
+      if (inflightStart) {
+        await inflightStart.catch(() => {});
+      }
       this.updateStatus({
         ...this.status,
         state: 'stopped',
@@ -911,6 +923,10 @@ export class BridgeHost {
         }
       }, graceTimeoutMs + 1_500);
     });
+
+    if (inflightStart) {
+      await inflightStart.catch(() => {});
+    }
 
     this.child = null;
     this.updateStatus({
@@ -998,7 +1014,12 @@ export class BridgeHost {
     while (true) {
       const nlIndex = this.stdoutBuffer.indexOf(0x0a);
       if (nlIndex === -1) {
+        if (this.discardingOversizedStdout) {
+          this.stdoutBuffer = Buffer.alloc(0);
+          break;
+        }
         if (this.stdoutBuffer.length > MAX_JSONRPC_FRAME_BYTES) {
+          this.rejectOversizedFrame(this.stdoutBuffer, false);
           this.stdoutBuffer = Buffer.alloc(0);
           this.discardingOversizedStdout = true;
           this.pushLog(
@@ -1023,6 +1044,7 @@ export class BridgeHost {
 
       if (lineBytes.length === 0) continue;
       if (lineBytes.length > MAX_JSONRPC_FRAME_BYTES) {
+        this.rejectOversizedFrame(lineBytes, true);
         this.pushLog(
           '[BridgeHost] Ignored oversized stdout JSON-RPC line (>16 MiB).'
         );
@@ -1030,6 +1052,37 @@ export class BridgeHost {
       }
 
       this.handleStdoutLine(lineBytes.toString('utf8'));
+    }
+  }
+
+  private rejectOversizedFrame(frameBytes: Buffer, hasFullLine: boolean): void {
+    const error = new BridgeRpcError(
+      -32603,
+      'WoozyMailBridge response exceeded the 16 MiB JSON-RPC frame limit.',
+      { errorType: 'INTERNAL_ERROR', oversizedFrame: true }
+    );
+    const idRe = /"id"\s*:\s*(?:(\d+)|"((?:[^"\\]|\\.)*)")/;
+    const prefix = frameBytes.subarray(0, Math.min(frameBytes.length, 512)).toString('utf8');
+    let match = idRe.exec(prefix);
+    if (!match && hasFullLine && frameBytes.length > 512) {
+      const suffix = frameBytes.subarray(frameBytes.length - 512).toString('utf8');
+      match = idRe.exec(suffix);
+    }
+    if (match) {
+      const parsedId: JsonRpcId = match[1] !== undefined ? Number(match[1]) : match[2];
+      const entry = this.pending.get(parsedId);
+      if (entry) {
+        clearTimeout(entry.timer);
+        this.pending.delete(parsedId);
+        if (entry.clientRequestId !== undefined) {
+          this.clientRequestIds.delete(entry.clientRequestId);
+        }
+        entry.reject(error);
+        return;
+      }
+    }
+    if (this.pending.size > 0) {
+      this.rejectAllPending(error);
     }
   }
 
@@ -1099,14 +1152,24 @@ export class BridgeHost {
   }
 
   private handleStderrChunk(chunk: Buffer): void {
-    const text = this.stderrCarry + chunk.toString('utf8');
+    const text = this.stderrCarry + this.stderrDecoder.write(chunk);
     const lines = text.split(/\r?\n/);
-    this.stderrCarry = lines.pop() ?? '';
+    let carry = lines.pop() ?? '';
     for (const line of lines) {
       if (line.trim().length > 0) {
         this.pushLog(line);
       }
     }
+    if (Buffer.byteLength(carry, 'utf8') > MAX_STDERR_CARRY_BYTES) {
+      const truncated = Buffer.from(carry, 'utf8')
+        .subarray(0, MAX_STDERR_CARRY_BYTES)
+        .toString('utf8');
+      if (truncated.trim().length > 0) {
+        this.pushLog(`${truncated} [truncated]`);
+      }
+      carry = '';
+    }
+    this.stderrCarry = carry;
   }
 
   private handleProcessExit(
@@ -1115,9 +1178,10 @@ export class BridgeHost {
     signal: NodeJS.Signals | null,
     errorMessage?: string
   ): void {
-    if (this.stderrCarry.trim().length > 0) {
-      this.pushLog(this.stderrCarry);
-      this.stderrCarry = '';
+    const trailingStderr = this.stderrCarry + this.stderrDecoder.end();
+    this.stderrCarry = '';
+    if (trailingStderr.trim().length > 0) {
+      this.pushLog(trailingStderr);
     }
     this.clearHealthyResetTimer();
     if (this.child === proc) {

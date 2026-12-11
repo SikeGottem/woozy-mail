@@ -6,7 +6,6 @@ import { boxEdge, boxEdgeWidth, rgbaToCss, withAlpha } from '../../theme/contras
 import { resolveRoleTypography, shadowsToCss } from '../../theme/themes';
 import { useInk } from '../../theme/ThemeProvider';
 import { EDGE, SPACE, STROKE } from '../../theme/types';
-import { FTUEModal } from '../ftue/FTUEModal';
 import {
   countCustomizedPreferences,
   evaluateSetupHealth,
@@ -141,6 +140,7 @@ export function SettingsModal({
     settingsTab,
     closeSettings,
     setSettingsTab,
+    openFtue,
   } = useApp();
 
   const isOpen = controlledOpen ?? settingsOpen;
@@ -151,7 +151,6 @@ export function SettingsModal({
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [compactShell, setCompactShell] = useState(false);
-  const [ftueReplayOpen, setFtueReplayOpen] = useState(false);
   const [aiReadyCount, setAiReadyCount] = useState(1);
   const [aiBrokenCount, setAiBrokenCount] = useState(0);
   const [v14Tick, setV14Tick] = useState(0);
@@ -230,11 +229,10 @@ export function SettingsModal({
       onReplayFtue();
       return;
     }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('woozy:open-ftue', { detail: { replay: true } }));
-    }
-    setFtueReplayOpen(true);
-  }, [onReplayFtue]);
+    if (onClose) onClose();
+    else closeSettings();
+    openFtue(true);
+  }, [onReplayFtue, onClose, closeSettings, openFtue]);
 
   // Capture & restore focus cleanly on open/close
   useEffect(() => {
@@ -263,7 +261,7 @@ export function SettingsModal({
 
   // Keyboard handling: Ctrl+F focuses Settings search, Esc clears search BEFORE closing modal!
   useEffect(() => {
-    if (!isOpen || ftueReplayOpen) return;
+    if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
@@ -289,7 +287,7 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, ftueReplayOpen, searchQuery, handleClose]);
+  }, [isOpen, searchQuery, handleClose]);
 
   // Reset scroll to top on tab switch (or jump to Accent row when requested)
   useEffect(() => {
@@ -341,14 +339,7 @@ export function SettingsModal({
   );
 
   if (!isOpen) {
-    return ftueReplayOpen ? (
-      <FTUEModal
-        open
-        replay
-        onClose={() => setFtueReplayOpen(false)}
-        onComplete={() => setFtueReplayOpen(false)}
-      />
-    ) : null;
+    return null;
   }
 
   const titleTypo = resolveRoleTypography(ink, 'title', 700, 'display');
@@ -484,9 +475,8 @@ export function SettingsModal({
   );
 
   return (
-    <>
-      <div
-        data-testid="settings-veil"
+    <div
+      data-testid="settings-veil"
         role="presentation"
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) handleClose();
@@ -825,19 +815,8 @@ export function SettingsModal({
                 />
               )}
             </div>
-          </div>
         </div>
       </div>
-
-      {/* Built-in Replay Setup Wizard mount when triggered from Settings */}
-      {ftueReplayOpen && (
-        <FTUEModal
-          open
-          replay
-          onClose={() => setFtueReplayOpen(false)}
-          onComplete={() => setFtueReplayOpen(false)}
-        />
-      )}
-    </>
+    </div>
   );
 }

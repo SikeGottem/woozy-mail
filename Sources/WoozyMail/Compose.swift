@@ -430,6 +430,16 @@ final class ComposeModel {
     /// Sends the email to the provider: the one call that sends a new email, reached only from Send (at once, or when its hold
     /// ends, or when the app quits during the hold).
     private func deliver(_ email: OutgoingEmail, held fields: SavedDrafts.NewEmail?) async {
+        let id = UUID()
+        let task = Task { @MainActor in
+            defer { self.inFlightDeliveryTasks[id] = nil }
+            await self.performDeliver(email, held: fields)
+        }
+        inFlightDeliveryTasks[id] = task
+        await task.value
+    }
+
+    private func performDeliver(_ email: OutgoingEmail, held fields: SavedDrafts.NewEmail?) async {
         do {
             try await service.sendNew(email)
             if fields == nil { sending = false }
@@ -511,22 +521,29 @@ final class ComposeModel {
     }
 
     /// Sends a held email now: its time is up, or the app is quitting or sleeping. Its fields stay kept (for the drafts file)
-    /// until the provider has it.
+    /// until the provider has it. Also awaits any delivery already in flight.
     func flushHeld() async {
-        guard let current = held else { return }
-        current.task.cancel()
-        dropToast(current.toast)
-        let fields = heldFields
-        held = nil
-        delivering = fields
-        heldFields = nil
-        // In a task of its own: the cancel above can land on the task that is running this, and a send must not be called off by it.
-        await Task { await deliver(current.email, held: fields) }.value
-        delivering = nil
+        if let current = held {
+            current.task.cancel()
+            dropToast(current.toast)
+            let fields = heldFields
+            held = nil
+            delivering = fields
+            heldFields = nil
+            // In a task of its own: the cancel above can land on the task that is running this, and a send must not be called off by it.
+            await Task { await deliver(current.email, held: fields) }.value
+            delivering = nil
+        }
+        while !inFlightDeliveryTasks.isEmpty {
+            let active = Array(inFlightDeliveryTasks.values)
+            for task in active { await task.value }
+        }
     }
 
     /// A held email on its way to the provider, kept for the drafts file until it has gone.
     private(set) var delivering: SavedDrafts.NewEmail?
+    /// Active `sendNew` deliveries so quit waits cleanly for in-flight sends up to `flushCap`.
+    @ObservationIgnored private var inFlightDeliveryTasks: [UUID: Task<Void, Never>] = [:]
 }
 
 /// The new-email pane on the white sheet, in the same column as an open email: its title and the close circle, then From,

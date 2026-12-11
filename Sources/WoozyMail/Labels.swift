@@ -409,6 +409,8 @@ enum StatusAction: Equatable, Sendable {
     case copy(String)
     /// Checks for mail again.
     case retry
+    /// Opens Settings → Accounts to connect a mail account.
+    case openAccounts
 }
 
 struct StatusItem: Equatable, Sendable {
@@ -485,6 +487,7 @@ enum Badge {
 /// the on-device model is never called Claude.
 func statusItems(_ snapshot: InboxSnapshot, now: Date, reader: Reader = .onDevice) -> [StatusItem] {
     var items: [StatusItem] = []
+    let hasNoAccounts = snapshot.accountErrors[LaunchingMailService.noAccountsKey] != nil
     let unread = groupRows(snapshot.rows).awaitingBrief
     switch snapshot.engine {
     case .ready:
@@ -493,7 +496,9 @@ func statusItems(_ snapshot: InboxSnapshot, now: Date, reader: Reader = .onDevic
         } else if let upTo = snapshot.readUpTo {
             items.append(StatusItem(text: "Sorted up to \(readUpToWords(upTo, now: now))", tone: .live, routine: true))
         } else if snapshot.lastSync == nil {
-            items.append(StatusItem(text: "Fetching mail", tone: .live))
+            if !hasNoAccounts {
+                items.append(StatusItem(text: "Fetching mail", tone: .live))
+            }
         } else {
             items.append(StatusItem(text: "Nothing to sort yet", tone: .live, routine: true))
         }
@@ -510,6 +515,12 @@ func statusItems(_ snapshot: InboxSnapshot, now: Date, reader: Reader = .onDevic
     let labels = Dictionary(snapshot.rows.map { ($0.account.id, $0.account.label) }, uniquingKeysWith: { first, _ in first })
     let failing = snapshot.accountErrors.keys.sorted()
     for id in failing {
+        if id == LaunchingMailService.noAccountsKey {
+            let msg = (snapshot.accountErrors[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            items.append(StatusItem(text: msg.isEmpty ? LaunchingMailService.noAccountsMessage : msg,
+                                    tone: .warn, action: .openAccounts))
+            continue
+        }
         // The address only when two failing accounts would otherwise read the same.
         let name: String
         if let label = labels[id] {

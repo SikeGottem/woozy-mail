@@ -257,6 +257,11 @@ struct AccountRow: View {
                         .textFieldStyle(.plain).type(.body, .semibold)
                         .focused($nameFocus)
                         .onSubmit { finishRename() }
+                        .onKeyPress(.escape) {
+                            renaming = false
+                            nameFocus = false
+                            return .handled
+                        }
                         .onChange(of: nameFocus) { _, focused in if !focused { finishRename() } }
                         .frame(maxWidth: 200)
                 } else {

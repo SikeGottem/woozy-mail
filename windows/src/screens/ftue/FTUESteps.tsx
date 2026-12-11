@@ -1,6 +1,7 @@
 // FTUE Steps 0 (Welcome & Privacy Promises), 1 (Connect Mail + Demo Mode), 4 (Workspace), 5 (Focus & Safety), and 6 (Ready Summary + Windows Ctrl/Alt Shortcuts).
-import React from 'react';
-import { KeyCap, MenuWord, TextButton } from '../../components/ui';
+import React, { useEffect, useState } from 'react';
+import type { TodoBarState } from '../../../electron/ipcTypes';
+import { KeyCap, MenuWord, SwitchToggle, TextButton } from '../../components/ui';
 import { useApp } from '../../state/AppContext';
 import { rgbaToCss, withAlpha } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
@@ -25,8 +26,8 @@ import {
   type KitIconName,
 } from '../settings/SettingsVisualKit';
 import {
+  applyDemoV14Preferences,
   readV14Preferences,
-  updateV14Preferences,
   type FTUEStepId,
 } from '../settings/v14Bridge';
 
@@ -195,8 +196,89 @@ export function FTUEAccountsStep({
 // ---------------------------------------------------------------------------
 
 export function FTUEWorkspaceStep(): React.ReactElement {
+  const ink = useInk();
   const { bridge, preferences, uiSettings, updatePreferences, updateUiSettings } = useApp();
   const v14Prefs = readV14Preferences(bridge, preferences);
+  const [todoBarState, setTodoBarState] = useState<TodoBarState | null>(null);
+  const [todoBarFallbackOn, setTodoBarFallbackOn] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage?.getItem('woozy.todoBarVisible') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const tb = typeof window !== 'undefined' ? window.woozy?.todoBar : undefined;
+    if (!tb) return undefined;
+    void tb
+      .getState()
+      .then((s) => setTodoBarState(s))
+      .catch(() => {});
+    const unsub = tb.onStateChange?.((s) => setTodoBarState(s));
+    return () => unsub?.();
+  }, []);
+
+  const todoBarOn = todoBarState ? todoBarState.visible : todoBarFallbackOn;
+  const todoBarShortcut = todoBarState?.shortcut ?? 'Alt+Space';
+
+  const handleToggleTodoBar = async (checked: boolean): Promise<void> => {
+    setTodoBarFallbackOn(checked);
+    try {
+      window.localStorage?.setItem('woozy.todoBarVisible', String(checked));
+    } catch {
+      // Ignore storage failures
+    }
+    const tb = typeof window !== 'undefined' ? window.woozy?.todoBar : undefined;
+    if (tb) {
+      try {
+        const next = checked ? await tb.show() : await tb.hide();
+        setTodoBarState(next);
+      } catch {
+        // Keep local toggle
+      }
+    }
+  };
+
+  const opensOnOptions = [
+    ...(uiSettings.homeShown ? [{ value: 'home' as const, label: 'Home' }] : []),
+    { value: 'mail' as const, label: 'Mail' },
+    ...(preferences.showsCalendar ? [{ value: 'calendar' as const, label: 'Calendar' }] : []),
+    ...(preferences.showsTasks ? [{ value: 'tasks' as const, label: 'Tasks' }] : []),
+    { value: 'lastUsed' as const, label: 'Last place' },
+  ];
+
+  const effectiveOpensOn: Preferences['opensOn'] = opensOnOptions.some(
+    (o) => o.value === preferences.opensOn
+  )
+    ? preferences.opensOn
+    : 'mail';
+
+  const handleToggleHome = (checked: boolean): void => {
+    void updateUiSettings({ homeShown: checked });
+    if (!checked && preferences.opensOn === 'home') {
+      void updatePreferences({ opensOn: 'mail' });
+    }
+  };
+
+  const handleToggleCalendar = (checked: boolean): void => {
+    void updatePreferences({
+      showsCalendar: checked,
+      ...(!checked && preferences.opensOn === 'calendar' ? { opensOn: 'mail' } : {}),
+    });
+  };
+
+  const handleToggleTasks = (checked: boolean): void => {
+    void updatePreferences({
+      showsTasks: checked,
+      ...(!checked && preferences.opensOn === 'tasks' ? { opensOn: 'mail' } : {}),
+    });
+  };
+
+  const handleToggleSmartAutoSort = (checked: boolean): void => {
+    applyDemoV14Preferences(bridge, { smartAutoSort: checked });
+    void updatePreferences({ smartAutoSort: checked });
+  };
 
   return (
     <div data-testid="ftue-step-content-workspace" style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}>
@@ -211,45 +293,46 @@ export function FTUEWorkspaceStep(): React.ReactElement {
             title="Home overview"
             switchTitle="FTUE Show Home"
             checked={uiSettings.homeShown}
-            onChange={(c) => void updateUiSettings({ homeShown: c })}
+            onChange={handleToggleHome}
           />
           <VisualToggleRow
             icon="calendar"
             title="Calendar"
             switchTitle="FTUE Show Calendar"
             checked={preferences.showsCalendar}
-            onChange={(c) => void updatePreferences({ showsCalendar: c })}
+            onChange={handleToggleCalendar}
           />
           <VisualToggleRow
             icon="tasks"
             title="Tasks & Projects"
             switchTitle="FTUE Show Tasks"
             checked={preferences.showsTasks}
-            onChange={(c) => void updatePreferences({ showsTasks: c })}
+            onChange={handleToggleTasks}
           />
           <VisualToggleRow
             icon="tag"
             title="Smart Auto-Sort"
             switchTitle="FTUE Smart Auto-Sort"
             checked={v14Prefs.smartAutoSort}
-            onChange={(c) => void updateV14Preferences(bridge, { smartAutoSort: c })}
+            onChange={handleToggleSmartAutoSort}
           />
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE.s }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE.m }}>
           <VisualPillBar<Preferences['opensOn']>
             label="Opens on"
-            value={preferences.opensOn}
-            options={[
-              { value: 'home', label: 'Home' },
-              { value: 'mail', label: 'Mail' },
-              { value: 'calendar', label: 'Calendar' },
-              { value: 'tasks', label: 'Tasks' },
-              { value: 'lastUsed', label: 'Last place' },
-            ]}
+            value={effectiveOpensOn}
+            options={opensOnOptions}
             onChange={(v) => void updatePreferences({ opensOn: v })}
           />
-          <TodoBarMiniIllustration shortcut="Alt+Space" />
+          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s }}>
+            <TodoBarMiniIllustration shortcut={todoBarShortcut} />
+            <SwitchToggle
+              title={`FTUE Floating To-Do Bar (${todoBarShortcut})`}
+              checked={todoBarOn}
+              onChange={(checked) => void handleToggleTodoBar(checked)}
+            />
+          </div>
         </div>
       </SettingsCardSection>
 
@@ -272,7 +355,19 @@ export function FTUEWorkspaceStep(): React.ReactElement {
         <div style={{ display: 'flex', gap: SPACE.m, flexWrap: 'wrap', alignItems: 'center' }}>
           <SecondLineWireframe enabled={preferences.secondLine} />
           <TodayBesideMailWireframe enabled={preferences.todayBesideMail} />
-          <ReceiptsFoldDiagram mode={preferences.receiptsStartOpen} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
+            <ReceiptsFoldDiagram mode={preferences.receiptsStartOpen} />
+            <VisualPillBar<Preferences['receiptsStartOpen']>
+              label="FTUE Receipts fold"
+              value={preferences.receiptsStartOpen}
+              options={[
+                { value: 'folded', label: 'Folded' },
+                { value: 'open', label: 'Open' },
+                { value: 'lastUsed', label: 'Remember' },
+              ]}
+              onChange={(v) => void updatePreferences({ receiptsStartOpen: v })}
+            />
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, flexWrap: 'wrap' }}>
@@ -295,6 +390,9 @@ export function FTUEWorkspaceStep(): React.ReactElement {
             onChange={(v) => void updatePreferences({ clock: v })}
           />
         </div>
+        <span style={{ fontSize: 11.5, color: rgbaToCss(ink.secondary) }}>
+          Press {todoBarShortcut} anytime to summon the Floating To-Do Bar.
+        </span>
       </SettingsCardSection>
     </div>
   );
@@ -308,6 +406,7 @@ export function FTUEFocusStep(): React.ReactElement {
   const ink = useInk();
   const { preferences, updatePreferences } = useApp();
   const morningHours = buildHourOptions(5, 12, preferences.clock);
+  const allHours = buildHourOptions(0, 23, preferences.clock);
 
   return (
     <div data-testid="ftue-step-content-focus" style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m }}>
@@ -353,12 +452,51 @@ export function FTUEFocusStep(): React.ReactElement {
         />
 
         {preferences.quietHours && preferences.notifications !== 'off' && (
-          <QuietHoursBar
-            fromHour={preferences.quietFrom}
-            toHour={preferences.quietTo}
-            clock={preferences.clock}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
+            <QuietHoursBar
+              fromHour={preferences.quietFrom}
+              toHour={preferences.quietTo}
+              clock={preferences.clock}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.xs }}>
+                <span style={{ fontSize: 12, color: rgbaToCss(ink.secondary) }}>From:</span>
+                <MenuWord
+                  label="FTUE Quiet hours start"
+                  value={String(preferences.quietFrom)}
+                  options={allHours}
+                  onChange={(val) => void updatePreferences({ quietFrom: Number(val) })}
+                />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.xs }}>
+                <span style={{ fontSize: 12, color: rgbaToCss(ink.secondary) }}>Until:</span>
+                <MenuWord
+                  label="FTUE Quiet hours end"
+                  value={String(preferences.quietTo)}
+                  options={allHours}
+                  onChange={(val) => void updatePreferences({ quietTo: Number(val) })}
+                />
+              </div>
+            </div>
+          </div>
         )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: SPACE.s }}>
+          <VisualToggleRow
+            icon="calendar"
+            title="Calendar event alerts"
+            switchTitle="FTUE Calendar event alerts"
+            checked={preferences.eventAlerts}
+            onChange={(c) => void updatePreferences({ eventAlerts: c })}
+          />
+          <VisualToggleRow
+            icon="tasks"
+            title="Task due reminders"
+            switchTitle="FTUE Task reminders"
+            checked={preferences.taskReminders}
+            onChange={(c) => void updatePreferences({ taskReminders: c })}
+          />
+        </div>
       </SettingsCardSection>
 
       <SettingsCardSection
@@ -385,6 +523,15 @@ export function FTUEFocusStep(): React.ReactElement {
             },
           ]}
           onChange={(val) => void updatePreferences({ remoteImages: val })}
+        />
+
+        <VisualToggleRow
+          icon="shieldCheck"
+          title="Block email trackers"
+          switchTitle="FTUE Block trackers"
+          subtitle="Strips known tracking pixels and beacon URLs before rendering."
+          checked={preferences.blockTrackers}
+          onChange={(c) => void updatePreferences({ blockTrackers: c })}
         />
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE.m }}>
@@ -441,6 +588,22 @@ export function FTUEReadyStep({
   const noteSemi = resolveRoleTypography(ink, 'note', 600, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
 
+  const appearanceLabel =
+    preferences.appearance === 'dark'
+      ? 'Dark'
+      : preferences.appearance === 'light'
+        ? 'Light'
+        : 'System';
+  const opensOnLabel: Record<Preferences['opensOn'], string> = {
+    home: 'Home',
+    mail: 'Mail',
+    calendar: 'Calendar',
+    tasks: 'Tasks',
+    lastUsed: 'Last place',
+  };
+  const undoSendLabel =
+    preferences.undoSendSeconds > 0 ? `${preferences.undoSendSeconds}s` : 'Off';
+
   const summaryCards: ReadonlyArray<{
     stepId: FTUEStepId;
     icon: KitIconName;
@@ -476,21 +639,21 @@ export function FTUEReadyStep({
       stepId: 'look',
       icon: 'appearance',
       title: 'Look & Theme',
-      detail: `${themeName} · ${preferences.appearance}`,
+      detail: `${themeName} · ${appearanceLabel}`,
       ready: true,
     },
     {
       stepId: 'workspace',
       icon: 'layoutGrid',
       title: 'Workspace',
-      detail: `Opens on ${preferences.opensOn} · ${preferences.clock === 'twentyFourHour' ? '24h' : '12h'}`,
+      detail: `Opens on ${opensOnLabel[preferences.opensOn] ?? 'Home'} · ${preferences.clock === 'twentyFourHour' ? '24h' : '12h'}`,
       ready: true,
     },
     {
       stepId: 'focus',
       icon: 'shieldCheck',
       title: 'Focus & Safety',
-      detail: `Undo send ${preferences.undoSendSeconds}s · Images ${preferences.remoteImages === 'block' ? 'blocked' : 'shown'}`,
+      detail: `Undo send ${undoSendLabel} · Images ${preferences.remoteImages === 'block' ? 'blocked' : 'shown'}`,
       ready: true,
     },
   ];

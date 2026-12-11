@@ -19,11 +19,16 @@ extension AppModel {
     }
 
     /// After Mail Accounts added, removed or changed an account: the service finds them again and reads them without a relaunch,
-    /// then the filter, the From menu and the calendar catch up.
+    /// then the filter, open email, caches, From menu and calendar catch up.
     func reloadAccounts(renewing: Set<String> = [], forgetting: Set<String> = []) async {
+        let previousIDs = Set(accounts.map(\.id))
         await service.reloadAccounts(renewing: renewing, forgetting: forgetting)
         await loadAccounts()
-        if let picked = accountFilter, !accounts.contains(where: { $0.id == picked }) { accountFilter = nil }
+        let activeIDs = Set(accounts.map(\.id))
+        let removedIDs = forgetting.union(previousIDs.subtracting(activeIDs))
+        let accountsChanged = activeIDs != previousIDs || !renewing.isEmpty || !forgetting.isEmpty
+        if let picked = accountFilter, !activeIDs.contains(picked) { accountFilter = nil }
+        pruneAccountState(activeIDs: activeIDs, removedIDs: removedIDs, accountsChanged: accountsChanged)
         compose.accountsChanged(accounts)
         await calendar.accountsChanged()
     }

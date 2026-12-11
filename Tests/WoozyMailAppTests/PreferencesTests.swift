@@ -315,12 +315,12 @@ private final class FakeUpdater: UpdateChecking {
         #expect(model.setup == nil)
     }
 
-    @Test func theCommandBarsAccentColourOpensAppearance() async {
+    @Test func theCommandBarsAccentColourOpensAppearance() async throws {
         let (model, _) = await makeModel()
         model.openCommandBar()
         model.commandQuery = "accent"
-        let item = try? #require(model.commandItems.first { $0.id == "accent-colour" })
-        if let item { await model.run(item) }
+        let item = try #require(model.commandItems.first { $0.id == "accent-colour" })
+        await model.run(item)
         #expect(model.setup?.showsThemes == true && model.settingsPage == .appearance && model.setup?.atAccent == true)
     }
 

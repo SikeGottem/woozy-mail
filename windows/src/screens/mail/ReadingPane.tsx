@@ -202,6 +202,7 @@ export function ReadingPane({
     engineStatus,
     isBootstrapping,
     setAccountsModalOpen,
+    openFtue,
     linkWarning,
     setLinkWarning,
     pushToast,
@@ -850,11 +851,18 @@ export function ReadingPane({
                     >
                       Connect Gmail, Outlook, or any IMAP mailbox to start reading your mail here.
                     </div>
-                    <MailButton
-                      title="Connect account"
-                      role="primary"
-                      onClick={() => setAccountsModalOpen(true)}
-                    />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.m, flexWrap: 'wrap' }}>
+                      <MailButton
+                        title="Connect account"
+                        role="primary"
+                        onClick={() => setAccountsModalOpen(true)}
+                      />
+                      <TextButton
+                        title="Run setup guide"
+                        tone="accent"
+                        onClick={() => openFtue(false)}
+                      />
+                    </div>
                   </div>
                 </InfoCard>
               </div>

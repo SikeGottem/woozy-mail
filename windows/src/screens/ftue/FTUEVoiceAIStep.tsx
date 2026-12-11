@@ -22,18 +22,21 @@ import {
   type KitIconName,
 } from '../settings/SettingsVisualKit';
 import {
+  applyDemoV14Preferences,
   openExternalSafe,
   readV14Preferences,
+  rpcAIConnectionsList,
   rpcAIConnectionsSave,
   rpcAIConnectionsTest,
   rpcAIRoutingSet,
+  rpcAISubscriptionsDetect,
   rpcGeminiOAuthStatus,
   rpcGeminiStartOAuth,
   safeGoogleOAuthUrl,
-  updateV14Preferences,
   validateAIBaseUrl,
   WRITING_TONE_STARTERS,
   type AIProviderKind,
+  type WritingTonePreset,
   type WritingToneStarter,
 } from '../settings/v14Bridge';
 
@@ -118,7 +121,8 @@ export interface FTUEVoiceAIStepProps {
   readonly fullName: string;
   readonly casualSignOff: string;
   readonly formalSignOff: string;
-  readonly selectedToneId: WritingToneStarter['id'];
+  readonly selectedToneId: WritingTonePreset;
+  readonly validationNotice?: string | null;
   readonly onFullNameChange: (val: string) => void;
   readonly onCasualSignOffChange: (val: string) => void;
   readonly onFormalSignOffChange: (val: string) => void;
@@ -131,6 +135,7 @@ export function FTUEVoiceAIStep({
   casualSignOff,
   formalSignOff,
   selectedToneId,
+  validationNotice,
   onFullNameChange,
   onCasualSignOffChange,
   onFormalSignOffChange,
@@ -138,15 +143,46 @@ export function FTUEVoiceAIStep({
   onAiConfigured,
 }: FTUEVoiceAIStepProps): React.ReactElement {
   const ink = useInk();
-  const { bridge, preferences, pushToast } = useApp();
+  const { bridge, preferences, updatePreferences, pushToast } = useApp();
   const v14Prefs = readV14Preferences(bridge, preferences);
 
   const [activePreset, setActivePreset] = useState<QuickAIPresetId>('gemini');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [localRuntime, setLocalRuntime] = useState<'ollama' | 'lm-studio'>('ollama');
   const [busy, setBusy] = useState(false);
+  const [geminiWaiting, setGeminiWaiting] = useState(false);
+  const [geminiAuthUrl, setGeminiAuthUrl] = useState<string | null>(null);
+  const [connectedAiNames, setConnectedAiNames] = useState<string[]>([]);
   const [aiStatus, setAiStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [voiceMatching, setVoiceMatching] = useState(v14Prefs.sentMailVoiceMatching);
+
+  // Sync local voiceMatching toggle if preferences update externally
+  useEffect(() => {
+    setVoiceMatching(v14Prefs.sentMailVoiceMatching);
+  }, [v14Prefs.sentMailVoiceMatching]);
+
+  // Query currently connected AI providers & CLI subscriptions cleanly when visiting Step 3 (FTUE-09)
+  const refreshConnectedAi = useCallback(async () => {
+    try {
+      const [list, subs] = await Promise.all([
+        rpcAIConnectionsList(bridge),
+        rpcAISubscriptionsDetect(bridge).catch(() => null),
+      ]);
+      const names = [
+        ...list.connections.filter((c) => c.enabled).map((c) => c.name),
+        ...(subs?.subscriptions ?? [])
+          .filter((s) => s.status === 'connected')
+          .map((s) => s.displayName),
+      ];
+      setConnectedAiNames(Array.from(new Set(names)));
+    } catch {
+      // Ignore refresh failures
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    void refreshConnectedAi();
+  }, [refreshConnectedAi]);
 
   // Gemini OAuth session cleanup (BUG-6)
   const geminiSessionRef = useRef<string | null>(null);
@@ -179,10 +215,13 @@ export function FTUEVoiceAIStep({
             if (st.status === 'completed' || st.status === 'connected') {
               geminiSessionRef.current = null;
               setBusy(false);
+              setGeminiWaiting(false);
+              setGeminiAuthUrl(null);
               setAiStatus({
                 ok: true,
                 text: `Connected Google Gemini (${st.email ?? 'Google account'}) for fast scanning & reply writing.`,
               });
+              void refreshConnectedAi();
               onAiConfigured?.();
               return;
             }
@@ -192,10 +231,14 @@ export function FTUEVoiceAIStep({
             }
             geminiSessionRef.current = null;
             setBusy(false);
+            setGeminiWaiting(false);
+            setGeminiAuthUrl(null);
             setAiStatus({ ok: false, text: st.error ?? 'Google sign-in did not complete.' });
           } catch (err) {
             geminiSessionRef.current = null;
             setBusy(false);
+            setGeminiWaiting(false);
+            setGeminiAuthUrl(null);
             setAiStatus({
               ok: false,
               text: err instanceof Error ? err.message : 'Google Gemini sign-in failed.',
@@ -204,15 +247,40 @@ export function FTUEVoiceAIStep({
         })();
       }, 650);
     },
-    [bridge, onAiConfigured]
+    [bridge, onAiConfigured, refreshConnectedAi]
   );
+
+  const handleCancelGeminiOAuth = async (): Promise<void> => {
+    if (geminiTimerRef.current !== null) {
+      clearTimeout(geminiTimerRef.current);
+      geminiTimerRef.current = null;
+    }
+    const sid = geminiSessionRef.current;
+    geminiSessionRef.current = null;
+    setBusy(false);
+    setGeminiWaiting(false);
+    setGeminiAuthUrl(null);
+    setAiStatus({ ok: false, text: 'Google sign-in cancelled.' });
+    if (sid) {
+      await rpcGeminiOAuthStatus(bridge, { sessionId: sid, cancel: true }).catch(() => {});
+    }
+  };
 
   const handleGeminiOAuth = async (): Promise<void> => {
     setBusy(true);
+    setGeminiWaiting(false);
+    setGeminiAuthUrl(null);
     setAiStatus(null);
     try {
       const start = await rpcGeminiStartOAuth(bridge, { enableConnection: true });
-      if (unmountedRef.current) return;
+      if (unmountedRef.current) {
+        if (start.sessionId) {
+          void rpcGeminiOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(
+            () => {}
+          );
+        }
+        return;
+      }
       if (start.status === 'needsClientConfig') {
         setBusy(false);
         setAiStatus({
@@ -222,16 +290,23 @@ export function FTUEVoiceAIStep({
         return;
       }
       const safe = safeGoogleOAuthUrl(start.authUrl);
-      if (safe) openExternalSafe(safe);
+      if (safe) {
+        setGeminiAuthUrl(safe);
+        openExternalSafe(safe);
+      }
       if (start.sessionId) {
         geminiSessionRef.current = start.sessionId;
+        setGeminiWaiting(true);
         setAiStatus({ ok: true, text: 'Finish signing in to Google in your browser…' });
         pollGemini(start.sessionId);
       } else {
         setBusy(false);
       }
     } catch (err) {
+      if (unmountedRef.current) return;
       setBusy(false);
+      setGeminiWaiting(false);
+      setGeminiAuthUrl(null);
       setAiStatus({
         ok: false,
         text: err instanceof Error ? err.message : 'Could not start Google Gemini OAuth.',
@@ -248,26 +323,35 @@ export function FTUEVoiceAIStep({
     setBusy(true);
     setAiStatus(null);
     try {
+      // Save key in Windows Credential Manager with enabled: false until test succeeds (FTUE-09).
       await rpcAIConnectionsSave(bridge, {
         id: kind,
         kind,
-        enabled: true,
+        enabled: false,
         apiKey: key,
       });
       setApiKeyInput(''); // SECURITY.md: wipe transient key immediately!
-      await rpcAIRoutingSet(bridge, {
-        scanner: kind,
-        ...(kind !== 'jev' ? { writer: kind } : {}),
-      });
       const test = await rpcAIConnectionsTest(bridge, { id: kind, kind });
       if (test.ok) {
+        await rpcAIConnectionsSave(bridge, {
+          id: kind,
+          kind,
+          enabled: true,
+        });
+        await rpcAIRoutingSet(bridge, {
+          scanner: kind,
+          ...(kind !== 'jev' ? { writer: kind } : {}),
+        });
         setAiStatus({
           ok: true,
           text: `Connected ${kind.toUpperCase()} in ${test.latencyMs ?? 120} ms${kind === 'jev' ? ' (assigned as Fast Scanner — pair a writer anytime)' : ' (Scanner + Writer ready)'}.`,
         });
+        void refreshConnectedAi();
         onAiConfigured?.();
       } else {
         setAiStatus({ ok: false, text: test.error ?? 'Connection test failed.' });
+        void refreshConnectedAi();
+        onAiConfigured?.();
       }
     } catch (err) {
       setAiStatus({
@@ -292,21 +376,35 @@ export function FTUEVoiceAIStep({
         id,
         kind: isLm ? 'lm-studio' : 'ollama',
         baseUrl,
-        enabled: true,
+        enabled: false,
       });
-      await rpcAIRoutingSet(bridge, { scanner: id, writer: id });
       const test = await rpcAIConnectionsTest(bridge, {
         id,
         kind: isLm ? 'customOpenAI' : 'ollama',
         baseUrl,
       });
-      setAiStatus({
-        ok: test.ok,
-        text: test.ok
-          ? `Connected ${isLm ? 'LM Studio' : 'Ollama'} locally in ${test.latencyMs ?? 90} ms ($0 Local).`
-          : (test.error ?? 'Could not reach local server. Start Ollama or LM Studio and test again.'),
-      });
-      if (test.ok) onAiConfigured?.();
+      if (test.ok) {
+        await rpcAIConnectionsSave(bridge, {
+          id,
+          kind: isLm ? 'lm-studio' : 'ollama',
+          baseUrl,
+          enabled: true,
+        });
+        await rpcAIRoutingSet(bridge, { scanner: id, writer: id });
+        setAiStatus({
+          ok: true,
+          text: `Connected ${isLm ? 'LM Studio' : 'Ollama'} locally in ${test.latencyMs ?? 90} ms ($0 Local).`,
+        });
+        void refreshConnectedAi();
+        onAiConfigured?.();
+      } else {
+        setAiStatus({
+          ok: false,
+          text: test.error ?? 'Could not reach local server. Start Ollama or LM Studio and test again.',
+        });
+        void refreshConnectedAi();
+        onAiConfigured?.();
+      }
     } catch (err) {
       setAiStatus({
         ok: false,
@@ -319,8 +417,9 @@ export function FTUEVoiceAIStep({
 
   const handleToggleVoiceMatching = async (checked: boolean): Promise<void> => {
     setVoiceMatching(checked);
+    applyDemoV14Preferences(bridge, { sentMailVoiceMatching: checked });
     try {
-      await updateV14Preferences(bridge, { sentMailVoiceMatching: checked });
+      await updatePreferences({ sentMailVoiceMatching: checked });
       void rpcAIRoutingSet(bridge, { sentMailVoiceMatching: checked }).catch(() => {});
     } catch {
       pushToast({ text: 'Could not update voice matching.', tone: 'failed' });
@@ -340,6 +439,15 @@ export function FTUEVoiceAIStep({
         icon="ai"
         title="Step A · Set up AI (one-click presets)"
         subtitle="Pick a free cloud model, ultra-cheap Jev sorter, CLI subscription, or $0 local model on Windows."
+        trailing={
+          connectedAiNames.length > 0 ? (
+            <SettingsBadgePill
+              label={`Connected: ${connectedAiNames.slice(0, 2).join(', ')}`}
+              icon="checkCircle"
+              tone="green"
+            />
+          ) : undefined
+        }
       >
         <div
           data-testid="ftue-ai-presets"
@@ -417,13 +525,32 @@ export function FTUEVoiceAIStep({
               <span style={{ fontFamily: smallTypo.fontFamily, fontSize: smallTypo.fontSizePx, color: rgbaToCss(ink.secondary) }}>
                 Sign in with your Google account to enable Gemini 2.5 Flash-Lite (scanner) &amp; Flash (writer).
               </span>
-              <MailButton
-                data-testid="ftue-gemini-oauth-btn"
-                title={busy ? 'Waiting for Google…' : 'Continue with Google for Gemini'}
-                size="compact"
-                busy={busy}
-                onClick={() => void handleGeminiOAuth()}
-              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, flexWrap: 'wrap' }}>
+                <MailButton
+                  data-testid="ftue-gemini-oauth-btn"
+                  title={busy ? 'Waiting for Google…' : 'Continue with Google for Gemini'}
+                  size="compact"
+                  busy={busy}
+                  disabled={busy}
+                  onClick={() => void handleGeminiOAuth()}
+                />
+                {geminiWaiting && geminiAuthUrl && (
+                  <TextButton
+                    data-testid="ftue-gemini-reopen-btn"
+                    title="Open Google sign-in"
+                    tone="accent"
+                    onClick={() => openExternalSafe(geminiAuthUrl)}
+                  />
+                )}
+                {geminiWaiting && (
+                  <TextButton
+                    data-testid="ftue-gemini-cancel-btn"
+                    title="Cancel"
+                    tone="quiet"
+                    onClick={() => void handleCancelGeminiOAuth()}
+                  />
+                )}
+              </div>
             </div>
           )}
 
@@ -445,6 +572,19 @@ export function FTUEVoiceAIStep({
                   aria-label="Provider API key"
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === 'Enter' &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229 &&
+                      !busy &&
+                      apiKeyInput.trim()
+                    ) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void handleSaveApiKeyPreset(activePreset);
+                    }
+                  }}
                   placeholder={`Paste ${activePreset.toUpperCase()} API key…`}
                   style={{
                     flex: 1,
@@ -470,7 +610,13 @@ export function FTUEVoiceAIStep({
           )}
 
           {activePreset === 'cli' && (
-            <AIWriterPicker compact onChanged={onAiConfigured} />
+            <AIWriterPicker
+              compact
+              onChanged={() => {
+                void refreshConnectedAi();
+                onAiConfigured?.();
+              }}
+            />
           )}
 
           {activePreset === 'local' && (
@@ -522,7 +668,29 @@ export function FTUEVoiceAIStep({
         icon="writing"
         title="Step B · Your writing voice & tone"
         subtitle="Set how drafts sign off and sound — live preview updates as you type."
+        trailing={
+          selectedToneId === 'custom' ? (
+            <SettingsBadgePill label="Custom style preserved" tone="accent" />
+          ) : undefined
+        }
       >
+        {validationNotice && (
+          <div
+            role="alert"
+            data-testid="ftue-voice-validation"
+            style={{
+              padding: `${SPACE.xs + 2}px ${SPACE.m}px`,
+              borderRadius: ink.style.squareShapes ? 0 : 8,
+              backgroundColor: rgbaToCss(withAlpha(ink.amber, ink.isDark ? 0.18 : 0.14)),
+              border: `1px solid ${rgbaToCss(withAlpha(ink.amber, 0.4))}`,
+              fontFamily: smallTypo.fontFamily,
+              fontSize: smallTypo.fontSizePx,
+              color: rgbaToCss(ink.primary),
+            }}
+          >
+            {validationNotice}
+          </div>
+        )}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: SPACE.m }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <label style={{ fontFamily: tinyTypo.fontFamily, fontSize: tinyTypo.fontSizePx, fontWeight: 600, color: rgbaToCss(ink.secondary) }}>

@@ -1,7 +1,8 @@
 // FTUE Step 4 (index 3: Look & Theme) reusing AppearanceLivePreview, MoodPresetStrip, Light/Dark/System, Surface, AccentPickerSection, and 20-theme gallery with live updates.
 import React from 'react';
 import { useApp } from '../../state/AppContext';
-import { useTheme } from '../../theme/ThemeProvider';
+import { fixesLookPart } from '../../theme/themes';
+import { useInk, useTheme } from '../../theme/ThemeProvider';
 import { SPACE, type AppearanceMood, type LookAppearance, type LookSurface } from '../../theme/types';
 import type { ThemeId } from '../../types/models';
 import {
@@ -13,6 +14,7 @@ import {
 import { SettingsCardSection, VisualPillBar } from '../settings/SettingsVisualKit';
 
 export function FTUELookStep(): React.ReactElement {
+  const ink = useInk();
   const { updateAppearance, updatePreferences } = useApp();
   const {
     theme,
@@ -22,6 +24,7 @@ export function FTUELookStep(): React.ReactElement {
     updateLook,
     applyMood,
   } = useTheme();
+  const surfaceLocked = fixesLookPart(ink, 'surface');
 
   const handleApplyMood = (mood: AppearanceMood): void => {
     applyMood(mood);
@@ -80,7 +83,8 @@ export function FTUELookStep(): React.ReactElement {
           />
           <VisualPillBar<LookSurface>
             label="Surface style"
-            value={look.surface}
+            value={surfaceLocked ? 'theme' : look.surface}
+            disabled={surfaceLocked}
             options={[
               { value: 'theme', label: 'Theme' },
               { value: 'solid', label: 'Clean' },
