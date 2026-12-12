@@ -407,6 +407,25 @@ DEDUP_COUNT="$(awk '
 ' <<<"$DUP_SAMPLE" | awk 'NF { c++ } END { print c+0 }')"
 assert_eq "1" "$DEDUP_COUNT" "SHA-1 identity parser collapses duplicate keychain entries to 1"
 
+# Guard against macOS bash 3.2 set -u unbound-variable bug when unbraced $var precedes non-ASCII bytes (e.g. ellipsis)
+UTF8_VAR_HITS="$(python3 - "$ROOT" <<'PY'
+import glob, os, re, sys
+root = sys.argv[1]
+hits = []
+for p in sorted(glob.glob(os.path.join(root, "Scripts", "*.sh"))):
+    with open(p, "rb") as f:
+        for i, line in enumerate(f, 1):
+            if re.search(rb"\$[A-Za-z_][A-Za-z0-9_]*[\x80-\xff]", line):
+                hits.append(f"{os.path.relpath(p, root)}:{i}")
+print("\n".join(hits))
+PY
+)"
+if [[ -z "$UTF8_VAR_HITS" ]]; then
+    pass "no Scripts/*.sh has unbraced \$var before non-ASCII UTF-8 bytes (bash 3.2 safe)"
+else
+    fail "unbraced \$var before non-ASCII UTF-8 bytes in: $UTF8_VAR_HITS"
+fi
+
 # 9. Optional --verify-dist checks
 if [[ "$VERIFY_DIST" == "1" ]]; then
     echo "--- 9. Dist Artifact Verification ($DIST) ---"

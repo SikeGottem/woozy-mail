@@ -121,7 +121,7 @@ quit_running_apps() {
         app_name="${pair%%:*}"
         proc_name="${pair#*:}"
         if pgrep -x "$proc_name" >/dev/null 2>&1; then
-            echo "Stopping running $app_name…"
+            echo "Stopping running ${app_name}…"
             osascript -e "tell application \"$app_name\" to quit" >/dev/null 2>&1 || true
             local i
             for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -131,7 +131,7 @@ quit_running_apps() {
                 sleep 0.5
             done
             if pgrep -x "$proc_name" >/dev/null 2>&1; then
-                echo "Note: $app_name is still closing; sending polite SIGTERM to $proc_name…"
+                echo "Note: ${app_name} is still closing; sending polite SIGTERM to ${proc_name}…"
                 pkill -TERM -x "$proc_name" >/dev/null 2>&1 || true
                 sleep 1
             fi
@@ -155,7 +155,7 @@ install_bundle_atomically() {
 
     STAGE_PARENT="$(mktemp -d "$DEST_DIR/.woozy-mail-install.XXXXXX")"
     local staged_app="$STAGE_PARENT/Woozy Mail.app"
-    echo "Copying Woozy Mail.app into $DEST_DIR…"
+    echo "Copying Woozy Mail.app into ${DEST_DIR}…"
     ditto "$src_app" "$staged_app"
     codesign --verify --deep --strict "$staged_app"
 
