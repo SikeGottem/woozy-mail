@@ -69,8 +69,7 @@ extension AppModel {
         projects.setAppActive(appActive)
         if watchesProjects {
             guard projectsWatch == nil else { return }
-            let projects = projects
-            projectsWatch = Task { await projects.run() }
+            projectsWatch = Task { [weak projects] in await projects?.run() }
         } else if projects.status == .idle {
             let projects = projects
             Task { await projects.refresh() }

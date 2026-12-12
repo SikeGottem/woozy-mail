@@ -180,6 +180,7 @@ public actor LiveMailService: MailService {
     /// briefs and snoozes taken out of the cache on this Mac; others keep it there, unseen, until they come back. Then a fresh
     /// pass runs, after any pass already out, so a new account is read now rather than at the next poll.
     public func replaceProviders(_ next: [MailProvider], renewing: Set<String> = [], forgetting: Set<String> = []) async {
+        let hadNoProviders = providers.isEmpty
         var unique: [String: MailProvider] = [:]
         var ordered: [MailProvider] = []
         var labels: [String: MailAccount] = [:]
@@ -194,6 +195,9 @@ public actor LiveMailService: MailService {
         providerList = ordered
         providers = unique
         accounts = labels
+        if ordered.isEmpty || hadNoProviders {
+            meta.lastSync = nil
+        }
         for gone in forgetting where unique[gone] == nil {
             Log.attempt("store", "forgetAccount") { try store.forgetAccount(gone) }
             meta.accountErrors[gone] = nil
@@ -601,6 +605,8 @@ public actor LiveMailService: MailService {
     }
 
     public func unsnooze(threadKey: String) async {
+        noteEdit(threadKey)
+        Log.attempt("store", "promoteOlderSnoozeToInbox") { try store.promoteOlderSnoozeToInbox(threadKey: threadKey) }
         Log.attempt("store", "deleteSnooze") { try store.deleteSnooze(threadKey: threadKey) }
         publish()
     }
@@ -955,10 +961,12 @@ public actor LiveMailService: MailService {
                     thread.accountID = accountID
                     return thread
                 }
-            case .failure(let error): firstError = firstError ?? error
+            case .failure(let error):
+                Log.failure("search", "\(accounts[accountID]?.label ?? "an account") search failed", error)
+                firstError = firstError ?? error
             }
         }
-        if found.isEmpty, local.isEmpty, let firstError { throw MailError("Couldn't search: \(Self.short(firstError))") }
+        if found.isEmpty, let firstError { throw MailError("Couldn't search: \(Self.short(firstError))") }
         // What the mailboxes sent is fresher than the cached copy of the same thread.
         let fetched = rows(kept: found)
         let keys = Set(fetched.map(\.id))
@@ -1056,7 +1064,10 @@ public actor LiveMailService: MailService {
                             guard !kept.isEmpty, !Task.isCancelled else { continue }
                             let rows = await keptRows(kept)
                             if !rows.isEmpty, !Task.isCancelled { delivered += rows.count; continuation.yield(Self.sorted(rows)) }
-                        case .failure(let error): firstError = firstError ?? error
+                        case .failure(let error):
+                            let label = await self.accountLabel(for: accountID)
+                            Log.failure("search", "\(label) search failed", error)
+                            firstError = firstError ?? error
                         }
                     }
                     group.cancelAll()
@@ -1070,6 +1081,10 @@ public actor LiveMailService: MailService {
     }
 
     private func keptRows(_ found: [MailThread]) -> [InboxRow] { rows(kept: found) }
+
+    private func accountLabel(for accountID: String) -> String {
+        accounts[accountID]?.label ?? "an account"
+    }
 
     /// Files fetched this launch, by thread, message and attachment, so a second click opens the same file.
     private var fetchedFiles: [String: URL] = [:]
@@ -1109,6 +1124,8 @@ public actor LiveMailService: MailService {
         guard let (thread, provider) = try? lookup(threadKey) else { return }
         // Opening a row that came back from snooze is the end of that snooze.
         if store.snooze(threadKey: threadKey)?.woke == true {
+            noteEdit(threadKey)
+            Log.attempt("store", "promoteOlderSnoozeToInbox") { try store.promoteOlderSnoozeToInbox(threadKey: threadKey) }
             Log.attempt("store", "deleteSnooze") { try store.deleteSnooze(threadKey: threadKey) }
             if !thread.isUnread { publish() }
         }
@@ -1236,7 +1253,7 @@ public actor LiveMailService: MailService {
             }
         }
         meta.engine = status
-        if everyoneOK { meta.lastSync = now() }
+        if !providers.isEmpty && everyoneOK { meta.lastSync = now() }
         Log.attempt("store", "saveSyncMeta") { try store.saveSyncMeta(meta) }
         publish()
 
@@ -1615,7 +1632,7 @@ public actor LiveMailService: MailService {
             readUpTo: rows.compactMap { $0.brief?.generatedAt }.max(),
             accountErrors: meta.accountErrors.filter { accounts[$0.key] != nil },
             snoozed: split.snoozed,
-            olderNotFetched: try store.olderInboxCountThrowing(),
+            olderNotFetched: try store.olderInboxCountThrowing(accounts: Set(accounts.keys)),
             labels: activeLabels,
             labelCounts: labelCounts,
             labelUnreadCounts: labelUnreadCounts

@@ -46,6 +46,7 @@ import { resolveLabelSwatchColor, resolveLabelsForRow } from './labelPalette';
 import { MailLabelPill } from './MailLabelPill';
 import { MailLabelsSection } from './MailLabelsSection';
 import {
+  buildAccountStatusBanners,
   computeFollowUpPresets,
   computeSnoozePresets,
   formatCheckedTooltip,
@@ -791,7 +792,16 @@ export function InboxPane({
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
 
-  const accountErrorEntries = Object.entries(accountErrors);
+  const accountBanners = useMemo(
+    () =>
+      buildAccountStatusBanners({
+        accountErrors,
+        accounts,
+        isBootstrapping,
+        statusMode: status.mode,
+      }),
+    [accountErrors, accounts, isBootstrapping, status.mode]
+  );
   const partialSearchErrorEntries = Object.entries(searchPartialErrors);
   const engineWarnInfo = useMemo(() => {
     if (engineStatus.state === 'signedOut') {
@@ -1316,15 +1326,24 @@ export function InboxPane({
           {status.isOffline && (
             <Banner tone="amber" text="Offline. Showing saved mail." inMargin />
           )}
-          {accountErrorEntries.map(([accId, msg]) => (
-            <Banner
-              key={accId}
-              tone="red"
-              text={`${accId}: ${msg}`}
-              actionTitle="Accounts"
-              onAction={() => openSettings('accounts')}
-              inMargin
-            />
+          {accountBanners.map((item) => (
+            <div
+              key={item.key}
+              data-testid={
+                item.key === 'accounts'
+                  ? 'no-account-banner'
+                  : `account-error-banner-${item.key}`
+              }
+              data-tone={item.tone}
+            >
+              <Banner
+                tone={item.tone}
+                text={item.text}
+                actionTitle={item.actionTitle}
+                onAction={() => openSettings('accounts')}
+                inMargin
+              />
+            </div>
           ))}
           {engineWarnInfo && (
             <Banner

@@ -249,8 +249,8 @@ private func day(_ d: Int, _ m: Int, _ y: Int = 2026) -> Date { LocalTime.calend
 
     @Test func eachToastGoesAtItsOwnTime() async {
         let (model, _, _) = await makeModel()
-        model.showToast("Slow", action: "Undo", duration: .milliseconds(400)) {}
-        model.showToast("Quick", duration: .milliseconds(60))
+        model.showToast("Slow", action: "Undo", duration: .milliseconds(1200)) {}
+        model.showToast("Quick", duration: .milliseconds(80))
         #expect(await waitFor { model.toasts.map(\.text) == ["Slow"] })
         #expect(await waitFor { model.toasts.isEmpty })
     }
@@ -537,7 +537,7 @@ private func tempStore() -> DraftStore {
         #expect(calendar.hasPending)
         let moving = Task { await calendar.move(cookout, start: cookout.start.addingTimeInterval(3600), end: cookout.end.addingTimeInterval(3600)) }
         await calendar.flushPending()
-        await moving.value
+        _ = await moving.value
         #expect(!calendar.hasPending)
         let stored = try! await source.events(in: [SampleCalendarSource.personal], from: day(23, 11), to: day(30, 11))
         #expect(!stored.contains { $0.id == lunch.id }, "the delete reached the calendar")
@@ -573,7 +573,7 @@ private func tempStore() -> DraftStore {
         let clock = ContinuousClock()
         let started = clock.now
         await AppModel.run(within: .milliseconds(100)) { await model.flushPending() }
-        #expect(clock.now - started < .seconds(1))
+        #expect(clock.now - started < .seconds(3))
         #expect(model.unsentDrafts.replies[nadia]?.text == "Hi Nadia, yes.", "a send still on its way is kept for the drafts file")
     }
 

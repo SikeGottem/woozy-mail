@@ -85,7 +85,7 @@ import WoozyMailCore
         #expect(SetupState(.sample, canCancel: true).showsThemes == false)
     }
 
-    @Test func theCommandBarOffersThemesOnlyOnceSomethingIsTyped() async {
+    @Test func theCommandBarOffersThemesOnlyOnceSomethingIsTyped() async throws {
         let model = model()
         model.openCommandBar()
         #expect(!model.commandItems.contains { $0.id.hasPrefix("theme-") }, "the bar's first list stays as it was")
@@ -95,8 +95,8 @@ import WoozyMailCore
         #expect(items.first { $0.id == "theme-classic" }?.hint == "In use")
         #expect(items.last.map { if case .searchAll = $0.action { true } else { false } } == true, "Search all mail stays last")
         model.commandQuery = "bento"
-        let bento = try? #require(model.commandItems.first { $0.id == "theme-bento" })
-        if let bento { await model.run(bento) }
+        let bento = try #require(model.commandItems.first { $0.id == "theme-bento" })
+        await model.run(bento)
         #expect(model.themeID == "bento")
         #expect(!model.commandOpen)
     }

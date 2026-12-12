@@ -7,12 +7,16 @@ import WoozyMailCore
 
 @MainActor
 @Suite struct FormCloseTests {
+    private func pumpRunLoop(_ duration: TimeInterval) {
+        RunLoop.main.run(until: Date().addingTimeInterval(duration))
+    }
+
     /// Lets the window's run loop turn for about `seconds`, in short slices with a real pause between them, so other tests
     /// that share the main actor are not held up.
     private func spin(_ seconds: Double, until done: () -> Bool = { false }) async {
         let slices = Int(seconds / 0.02)
         for _ in 0..<max(slices, 1) where !done() {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.004))
+            pumpRunLoop(0.004)
             try? await Task.sleep(for: .milliseconds(16))
         }
     }

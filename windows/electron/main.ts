@@ -243,7 +243,36 @@ function saveWindowState(statePath: string, win: BrowserWindow): void {
     };
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
     fs.writeFileSync(tempPath, JSON.stringify(payload, null, 2), 'utf8');
-    fs.renameSync(tempPath, statePath);
+    let renamed = false;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        fs.renameSync(tempPath, statePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') {
+          throw err;
+        }
+        const delayMs = 15 * (attempt + 1);
+        try {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+        } catch {
+          const until = Date.now() + delayMs;
+          while (Date.now() < until) {
+            // Bounded fallback wait when SharedArrayBuffer is unavailable
+          }
+        }
+      }
+    }
+    if (!renamed) {
+      fs.copyFileSync(tempPath, statePath);
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+        // Ignore temp cleanup failure
+      }
+    }
   } catch {
     try {
       fs.unlinkSync(tempPath);
@@ -726,6 +755,39 @@ if (!gotSingleInstanceLock) {
       if (mainWindow === win) {
         mainWindow = null;
         mainWindowReadyForCommands = false;
+      }
+    });
+
+    let rendererCrashTimestamps: number[] = [];
+
+    win.webContents.on('did-start-loading', () => {
+      mainWindowReadyForCommands = false;
+    });
+
+    win.webContents.on('render-process-gone', (_event, details) => {
+      mainWindowReadyForCommands = false;
+      if (isQuitting || details.reason === 'clean-exit') return;
+      const now = Date.now();
+      rendererCrashTimestamps = rendererCrashTimestamps.filter((ts) => now - ts < 60_000);
+      console.error(
+        `[Woozy Mail] Main renderer process gone (reason=${details.reason}, exitCode=${details.exitCode}).`
+      );
+      if (rendererCrashTimestamps.length < 2 && !win.isDestroyed()) {
+        rendererCrashTimestamps.push(now);
+        try {
+          win.webContents.reloadIgnoringCache();
+        } catch {
+          if (devServerUrl) {
+            const base = devServerUrl.replace(/\/$/, '');
+            void win.loadURL(`${base}/index.html`).catch(() => {});
+          } else {
+            void win.loadFile(mainHtmlPath).catch(() => {});
+          }
+        }
+      } else {
+        console.error(
+          '[Woozy Mail] Main renderer crashed repeatedly within 60s; halting auto-reload.'
+        );
       }
     });
 

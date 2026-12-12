@@ -78,6 +78,9 @@ struct WoozyMailApp: App {
         model.watchesProjects = true
         // Home is off until it is switched on in Settings: the app opens on Mail.
         model.showsHome = model.stateDefaults?.object(forKey: "home.shown") as? Bool ?? false
+        // One Mail Accounts model for the window and Settings' Accounts page, made when first wanted.
+        // Wired before `loadProfile()` so resuming FTUE on `.accounts` initializes it on launch.
+        model.makeAccountsSettings = { [unowned model] in Self.accountsModel(app: model) }
         // Whose mail this is. The first launch asks; the demo is always the sample person.
         if !demo {
             model.profileURL = MailHome.url().appendingPathComponent("profile.json")
@@ -88,8 +91,6 @@ struct WoozyMailApp: App {
         }
         // Settings' clock choice is worn by every time word in the app (the demo's choice lasts until it quits).
         model.applyClockEverywhere()
-        // One Mail Accounts model for the window and Settings' Accounts page, made when first wanted.
-        model.makeAccountsSettings = { [unowned model] in Self.accountsModel(app: model) }
         _model = State(initialValue: model)
         let updates = Updates.start(checks: model.preferences.checksForUpdates)
         updates?.onOffer = { [weak model] version in model?.updateOffer = version }
@@ -150,7 +151,15 @@ struct WoozyMailApp: App {
                     model.calendar.tick()
                     model.rescheduleAlerts()
                     model.calendar.refreshIfStale(after: 300)
-                    Task { await model.checkScheduled() }
+                    let mailStale = model.snapshot.lastSync.map { Date().timeIntervalSince($0) > 300 } ?? true
+                    let hasErrors = !model.snapshot.accountErrors.isEmpty
+                    Task {
+                        await (model.service as? DueWakingMailService)?.wakeDue()
+                        if mailStale || hasErrors {
+                            await model.service.refreshNow()
+                        }
+                        await model.checkScheduled()
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     model.appActive = true
@@ -164,42 +173,51 @@ struct WoozyMailApp: App {
         .defaultSize(width: 1320, height: 860)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            let modalBlocked = model.setup != nil || model.commandOpen || model.keysOpen
+            let requiredFTUE = model.isFTUEOpen && model.setup?.canCancel == false
             UpdateCommands(updates: updates)
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { model.openSetup() }.keyboardShortcut(",", modifiers: .command)
+                Button("Settings…") { model.openSetup() }
+                    .keyboardShortcut(",", modifiers: .command)
+                    .disabled(requiredFTUE)
                 MailAccountsCommand()
                 Divider()
                 Button("Restart First-Time Setup…") { model.restartFTUE() }
+                    .disabled(requiredFTUE || model.commandOpen || model.keysOpen)
             }
             CommandGroup(replacing: .newItem) {
                 // Command-N makes whatever the side on show makes; Command-Shift-N the other one.
                 if model.mode == .calendar {
                     Button("New Event") { model.newEvent() }
                         .keyboardShortcut("n", modifiers: .command)
-                        .disabled(!model.calendarIsOn)
+                        .disabled(modalBlocked || !model.calendarIsOn)
                     Button("New Email") { model.startCompose() }
                         .keyboardShortcut("n", modifiers: [.command, .shift])
+                        .disabled(modalBlocked)
                 } else {
                     Button("New Email") { model.startCompose() }
                         .keyboardShortcut("n", modifiers: .command)
+                        .disabled(modalBlocked)
                     Button("New Event") { model.newEvent() }
                         .keyboardShortcut("n", modifiers: [.command, .shift])
-                        .disabled(!model.calendarIsOn)
+                        .disabled(modalBlocked || !model.calendarIsOn)
                 }
             }
             CommandGroup(replacing: .printItem) {
                 Button("Print…") { model.printOpenEmail() }
                     .keyboardShortcut("p", modifiers: .command)
-                    .disabled(!model.canPrint)
+                    .disabled(modalBlocked || !model.canPrint)
                 Button("Save as PDF…") { model.saveOpenEmailAsPDF() }
-                    .disabled(!model.canPrint)
+                    .disabled(modalBlocked || !model.canPrint)
             }
             CommandMenu("Mail") {
                 // The key monitor answers these keys first; the menu shows them and works by click.
                 Button("Command Bar") { model.toggleCommandBar() }
                     .keyboardShortcut("k", modifiers: .command)
+                    .disabled(modalBlocked)
                 Button(model.mode == .calendar ? "Find an Event" : model.mode == .tasks ? "Find a Project" : "Find") { model.find() }
                     .keyboardShortcut("f", modifiers: .command)
+                    .disabled(modalBlocked)
                 Button("Refresh") {
                     Task {
                         switch model.mode {
@@ -211,18 +229,20 @@ struct WoozyMailApp: App {
                     }
                 }
                     .keyboardShortcut("r", modifiers: .command)
+                    .disabled(modalBlocked)
                 Divider()
                 Button("Show Home") { model.show(.home) }
                     .keyboardShortcut("0", modifiers: .command)
-                    .disabled(!model.showsHome)
+                    .disabled(modalBlocked || !model.showsHome)
                 Button("Show Mail") { model.show(.mail) }
                     .keyboardShortcut("1", modifiers: .command)
+                    .disabled(modalBlocked)
                 Button("Show Calendar") { model.show(.calendar) }
                     .keyboardShortcut("2", modifiers: .command)
-                    .disabled(!model.calendarIsOn)
+                    .disabled(modalBlocked || !model.calendarIsOn)
                 Button("Show Tasks") { model.show(.tasks) }
                     .keyboardShortcut("3", modifiers: .command)
-                    .disabled(!model.tasksIsOn)
+                    .disabled(modalBlocked || !model.tasksIsOn)
             }
             // Only Command shortcuts go on menu items: a plain letter there would fire while typing in a field. The letter keys
             // are in the key sheet and the command bar.
@@ -286,26 +306,28 @@ struct WoozyMailApp: App {
                 Divider()
             }
             CommandMenu("Calendar") {
-                Button("New Event") { model.newEvent() }.disabled(!model.calendarIsOn)
-                Button("Today") { model.show(.calendar); model.calendar.showToday() }.disabled(!model.calendarIsOn)
+                Button("New Event") { model.newEvent() }.disabled(modalBlocked || !model.calendarIsOn)
+                Button("Today") { model.show(.calendar); model.calendar.showToday() }.disabled(modalBlocked || !model.calendarIsOn)
                 Button("Previous") { model.show(.calendar); model.calendar.step(-1) }
                     .keyboardShortcut("[", modifiers: .command)
-                    .disabled(!model.calendarIsOn)
+                    .disabled(modalBlocked || !model.calendarIsOn)
                 Button("Next") { model.show(.calendar); model.calendar.step(1) }
                     .keyboardShortcut("]", modifiers: .command)
-                    .disabled(!model.calendarIsOn)
+                    .disabled(modalBlocked || !model.calendarIsOn)
                 Divider()
                 Menu("Calendars") {
                     ForEach(model.calendar.calendars) { info in
                         Toggle(info.title, isOn: Binding(get: { !model.calendar.isHidden(info) }, set: { _ in model.calendar.toggle(info) }))
                     }
                 }
-                .disabled(model.calendar.calendars.isEmpty)
+                .disabled(modalBlocked || model.calendar.calendars.isEmpty)
             }
             CommandGroup(replacing: .help) {
                 Button("Keyboard Shortcuts") { if !model.keysOpen { model.toggleKeys() } }
+                    .disabled(model.setup != nil)
                 Divider()
                 Button("Restart First-Time Setup…") { model.restartFTUE() }
+                    .disabled(requiredFTUE || model.commandOpen || model.keysOpen)
             }
         }
         // Every account: list, rename, colour, remove, and add Gmail, Outlook or IMAP. Its own small window; what changes here reaches
@@ -401,12 +423,26 @@ final class KeyMonitor {
     private var token: Any?
     private weak var model: AppModel?
 
+    /// True when the event targets the visible key main window rather than a sheet, NSPanel (Quick Look / Open / Save / Print),
+    /// popover, child window, or secondary window such as Mail Accounts.
+    static func isMainWindow(_ window: NSWindow) -> Bool {
+        guard window.isVisible, window.isKeyWindow else { return false }
+        if window.isSheet || window is NSPanel { return false }
+        if NSStringFromClass(type(of: window)).contains("Popover") { return false }
+        if window.parent != nil { return false }
+        if window.frameAutosaveName == "WoozyMailMain" { return true }
+        if NSApp.windows.contains(where: { $0.frameAutosaveName == "WoozyMailMain" }) { return false }
+        return window.canBecomeMain && window.title != "Mail Accounts"
+    }
+
     func install(model: AppModel) {
         self.model = model
         guard token == nil else { return }
         token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, let model = self.model, let key = Self.key(for: event) else { return event }
-            let typing = (event.window?.firstResponder ?? NSApp.keyWindow?.firstResponder) is NSText
+            guard let self, let model = self.model,
+                  let window = event.window, Self.isMainWindow(window),
+                  let key = Self.key(for: event) else { return event }
+            let typing = window.firstResponder is NSText
             return model.handle(key, typing: typing) ? nil : event
         }
     }

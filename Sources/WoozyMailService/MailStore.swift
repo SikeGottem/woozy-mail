@@ -343,9 +343,11 @@ final class MailStore {
     /// Writes one account's fresh inbox and marks the account's other threads as having left it. Rows are kept.
     /// Keys in `protecting` were changed by the user after this fetch began, so the fetch is older than they are: left as they are.
     ///
-    /// `in_inbox` has three values. 1 is in the inbox. 0 has left it (archived). 2 is not known: the fetch only reads the newest
-    /// so many threads, and when it came back full (`windowFull`) an inbox thread older than the oldest one fetched was simply
-    /// not asked about. Such a thread is not shown as inbox mail and is not passed off as archived either.
+    /// `in_inbox` has four values. 1 is in the inbox (inside the fetched window). 0 has left it (archived). 2 is not known:
+    /// the fetch only reads the newest so many threads, and when it came back full (`windowFull`) an inbox thread older than the
+    /// oldest one fetched was simply not asked about. Such a thread is not shown as inbox mail and is not passed off as archived either.
+    /// 3 is an older-than-window snoozed thread promoted back to the inbox (via unsnooze or opening after wake): shown as in-inbox
+    /// and preserved across `windowFull` passes until it re-enters the fetched window (reset to 1), `!windowFull` omits it (0), or it is archived (0).
     func replaceInbox(accountID: String, with threads: [MailThread], protecting: Set<String> = [], windowFull: Bool = false) throws {
         do {
             try db.transaction {
@@ -366,7 +368,11 @@ final class MailStore {
                     if incomingKeys.contains(row.key) || protecting.contains(row.key) { continue }
                     let desired: Int64
                     if let oldest {
-                        desired = (row.flag == 1 || row.flag == 2) && row.lastDate < oldest ? 2 : 0
+                        if row.flag == 3 && row.lastDate < oldest {
+                            desired = 3
+                        } else {
+                            desired = (row.flag == 1 || row.flag == 2) && row.lastDate < oldest ? 2 : 0
+                        }
                     } else {
                         desired = 0
                     }
@@ -408,11 +414,11 @@ final class MailStore {
                     )
                 }
 
-                // HTML is only kept for threads actively in the inbox or referenced by a snooze/follow-up, so `in_inbox = 2` threads don't leak blobs forever.
+                // HTML is only kept for threads actively in the inbox (1 or promoted 3) or referenced by a snooze/follow-up, so `in_inbox = 2` threads don't leak blobs forever.
                 try db.run("""
                 DELETE FROM html_bodies
                 WHERE account_id = ?
-                  AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.key = html_bodies.thread_key AND t.in_inbox = 1)
+                  AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.key = html_bodies.thread_key AND t.in_inbox IN (1, 3))
                   AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.thread_key = html_bodies.thread_key)
                   AND NOT EXISTS (SELECT 1 FROM follow_ups f WHERE f.thread_key = html_bodies.thread_key)
                 """, [.text(accountID)])
@@ -483,7 +489,8 @@ final class MailStore {
 
     func isInInbox(key: String) -> Bool {
         read("read isInInbox", default: false) {
-            (try db.rows("SELECT in_inbox FROM threads WHERE key = ?", [.text(key)]) { $0.int(0) }.first ?? 0) == 1
+            let flag = try db.rows("SELECT in_inbox FROM threads WHERE key = ?", [.text(key)]) { $0.int(0) }.first ?? 0
+            return flag == 1 || flag == 3
         }
     }
 
@@ -499,10 +506,19 @@ final class MailStore {
         storedInboxThreads.removeValue(forKey: key)
     }
 
+    /// Promotes an older-than-window (`in_inbox = 2`) thread to `in_inbox = 3` when its snooze is cleared,
+    /// so unsnoozing or opening a woken older thread keeps it visible in the inbox across full-window refreshes.
+    func promoteOlderSnoozeToInbox(threadKey: String) throws {
+        try db.run("UPDATE threads SET in_inbox = 3 WHERE key = ? AND in_inbox = 2", [.text(threadKey)])
+        if db.changes > 0 {
+            storedInboxThreads.removeValue(forKey: threadKey)
+        }
+    }
+
     /// In-inbox threads, newest first. `withOlder` adds the threads with these keys that are older than the fetch reaches
     /// (see `replaceInbox`): a snoozed thread stays findable so it can wake, however much mail has come since.
     func inboxThreadsThrowing(withOlder keys: Set<String> = []) throws -> [MailThread] {
-        let rows = try db.rows("SELECT json FROM threads WHERE in_inbox = 1 ORDER BY last_date DESC") { $0.text(0) }
+        let rows = try db.rows("SELECT json FROM threads WHERE in_inbox IN (1, 3) ORDER BY last_date DESC") { $0.text(0) }
         var threads = rows.compactMap { decode(MailThread.self, $0) }
         guard !keys.isEmpty else { return threads }
         for chunk in Self.chunked(keys.sorted()) {
@@ -522,7 +538,7 @@ final class MailStore {
     /// Keys of in-inbox threads (plus any `withOlder` keys with `in_inbox = 2`) without decoding thread JSON.
     func inboxThreadKeys(withOlder keys: Set<String> = []) -> Set<String> {
         read("read inboxThreadKeys", default: []) {
-            var result = Set(try db.rows("SELECT key FROM threads WHERE in_inbox = 1") { $0.text(0) ?? "" })
+            var result = Set(try db.rows("SELECT key FROM threads WHERE in_inbox IN (1, 3)") { $0.text(0) ?? "" })
             guard !keys.isEmpty else { return result }
             for chunk in Self.chunked(keys.sorted()) {
                 let placeholders = Self.placeholders(chunk.count)
@@ -536,12 +552,26 @@ final class MailStore {
     }
 
     /// How many inbox threads are older than the fetch reaches, so the list can say they exist.
-    func olderInboxCountThrowing() throws -> Int {
-        Int(try db.rows("SELECT COUNT(*) FROM threads WHERE in_inbox = 2") { $0.int(0) }.first ?? 0)
+    /// When `accounts` is provided, only counts threads belonging to those active accounts so hidden/removed accounts do not leak phantom counts.
+    func olderInboxCountThrowing(accounts: Set<String>? = nil) throws -> Int {
+        guard let accounts else {
+            return Int(try db.rows("SELECT COUNT(*) FROM threads WHERE in_inbox = 2") { $0.int(0) }.first ?? 0)
+        }
+        guard !accounts.isEmpty else { return 0 }
+        var total = 0
+        for chunk in Self.chunked(accounts.sorted()) {
+            let placeholders = Self.placeholders(chunk.count)
+            let count = try db.rows(
+                "SELECT COUNT(*) FROM threads WHERE in_inbox = 2 AND account_id IN (\(placeholders))",
+                chunk.map(SQLValue.text)
+            ) { $0.int(0) }.first ?? 0
+            total += Int(count)
+        }
+        return total
     }
 
-    func olderInboxCount() -> Int {
-        read("read olderInboxCount", default: 0) { try olderInboxCountThrowing() }
+    func olderInboxCount(accounts: Set<String>? = nil) -> Int {
+        read("read olderInboxCount", default: 0) { try olderInboxCountThrowing(accounts: accounts) }
     }
 
     /// Threads that have left the inbox and are still kept, newest first.
@@ -631,7 +661,7 @@ final class MailStore {
 
     /// Removes cached briefs for current inbox threads so the active AI scanner can freshly sort and label them.
     func clearInboxBriefs() throws {
-        try db.run("DELETE FROM briefs WHERE thread_key IN (SELECT key FROM threads WHERE in_inbox = 1)")
+        try db.run("DELETE FROM briefs WHERE thread_key IN (SELECT key FROM threads WHERE in_inbox IN (1, 3))")
     }
 
     // MARK: Search index (FTS5)
@@ -733,7 +763,7 @@ final class MailStore {
             }
             let rows = try db.rows(sql, values) { ($0.text(0), $0.int(1)) }
             // 2 is a thread older than the fetch reaches: whether it is still in the inbox is not known.
-            return rows.compactMap { json, inInbox in decode(MailThread.self, json).map { ($0, inInbox == 2 ? nil : inInbox == 1) } }
+            return rows.compactMap { json, inInbox in decode(MailThread.self, json).map { ($0, inInbox == 2 ? nil : (inInbox == 1 || inInbox == 3)) } }
         }
     }
 

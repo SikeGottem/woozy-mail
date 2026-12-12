@@ -1344,6 +1344,7 @@ extension BridgeServer {
         let ftue = params["ftue"]?.objectValue
         let outcome = try settings.updateSettings(preferences: prefs, appearance: appearance, ui: ui, ftue: ftue)
         await applySettingsSideEffects(changedKeys: outcome.changedKeys)
+        emitSettingsUpdated(changedKeys: Array(outcome.changedKeys))
         return outcome.settings
     }
 
@@ -1354,6 +1355,7 @@ extension BridgeServer {
         }
         let outcome = try settings.resetTab(tab)
         await applySettingsSideEffects(changedKeys: outcome.changedKeys)
+        emitSettingsUpdated(changedKeys: Array(outcome.changedKeys))
         return outcome.settings
     }
 

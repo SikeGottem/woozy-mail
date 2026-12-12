@@ -1133,7 +1133,10 @@ extension BridgeServer {
 
         let id = UUID().uuidString
         var keptFiles: [BridgeComposeFile] = []
-        if !files.isEmpty, let service = mailService {
+        if !files.isEmpty {
+            guard let service = mailService else {
+                throw BridgeRPCError.storeUnavailable("Mail service is still starting; please try scheduling with attachments again in a moment.")
+            }
             let resolvedURLs = try await resolveAttachments(files, using: service)
             let pairs = zip(files, resolvedURLs).map { (name: $0.0.name, url: $0.1) }
             keptFiles = try settings.copyScheduledFiles(pairs, id: id)

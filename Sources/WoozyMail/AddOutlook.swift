@@ -268,7 +268,7 @@ struct AddOutlookView: View {
                 note("Woozy Mail waits here and adds the account when you're done. It never sees your password.", problem: false)
             }
         case .added(let email):
-            note("Added \(email). Its mail is being read now. Outlook has not been tried on a real mailbox yet; if something looks wrong, the line at the top of the inbox says what Microsoft answered.", problem: false)
+            note("Added \(email). Its mail is being read now.", problem: false)
         case .failed(let words):
             note(words, problem: true)
         case .ready:

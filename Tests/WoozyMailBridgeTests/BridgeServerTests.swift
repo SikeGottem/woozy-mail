@@ -1640,4 +1640,200 @@ struct BridgeV14ParityTests {
         #expect(store2.listSnippets().count == 1)
         #expect(store2.listCalendarSets().count == 1)
     }
+
+    @Test func settingsUpdateResetAndFtueEmitSettingsUpdatedAndRecordUiChangedKeys() async throws {
+        let collector = NotificationCollector()
+        let server = await makeDemoServer(collector: collector)
+        defer { Task { await server.shutdown() } }
+
+        // FTUE step titles align cleanly across all 7 steps.
+        let ftueInitial = await rpc(server, "ftue.get")
+        let steps = try #require(ftueInitial.result?["steps"]?.arrayValue)
+        let titles = steps.compactMap { $0["title"]?.stringValue }
+        #expect(titles == ["Welcome", "Connect Mail", "AI & Your Voice", "Look & Theme", "Workspace", "Focus & Safety", "Ready"])
+
+        // 1. settings.update with UI keys records all 4 UI keys in changedKeys and emits settings.updated.
+        let uiUpdate = await rpc(server, "settings.update", [
+            "ui": .object([
+                "homeShown": false,
+                "homeWallpaper": false,
+                "calendarHidden": .array([.string("uni")]),
+                "treeDirections": .object(["1": "vertical"]),
+            ]),
+        ])
+        #expect(uiUpdate.error == nil)
+
+        // 2. settings.resetTab emits settings.updated.
+        let resetResp = await rpc(server, "settings.resetTab", ["tab": "general"])
+        #expect(resetResp.error == nil)
+
+        // 3. ftue.reset, ftue.update, and ftue.complete all emit settings.updated.
+        _ = await rpc(server, "ftue.reset")
+        _ = await rpc(server, "ftue.update", ["currentStep": "look"])
+        _ = await rpc(server, "ftue.complete")
+
+        try await Task.sleep(nanoseconds: 80_000_000)
+        let notes = await collector.all().filter { $0.method == "settings.updated" }
+        #expect(notes.count >= 5)
+
+        let firstNote = try #require(notes.first)
+        let firstChanged = Set(firstNote.params?["changedKeys"]?.stringArrayValue ?? [])
+        #expect(firstChanged.isSuperset(of: ["homeShown", "homeWallpaper", "calendarHidden", "treeDirections"]))
+        #expect(firstNote.params?["bundle"]?["ui"]?["homeShown"]?.boolValue == false)
+
+        let lastNote = try #require(notes.last)
+        #expect(lastNote.params?["bundle"]?["ftue"]?["completed"]?.boolValue == true)
+        let lastChanged = Set(lastNote.params?["changedKeys"]?.stringArrayValue ?? [])
+        #expect(lastChanged.contains("ftue"))
+    }
+
+    @Test func settingsStoreChangedKeysAndRollbackOnDiskWriteFailure() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("woozy-bridge-rollback-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = SettingsStore(homeDir: dir, syncGlobalVoiceProfile: false)
+        let (_, uiChanged) = try store.updateSettings(
+            preferences: nil,
+            appearance: nil,
+            ui: [
+                "homeShown": false,
+                "homeWallpaper": false,
+                "calendarHidden": .array([.string("uni")]),
+                "treeDirections": .object(["42": "vertical"]),
+            ]
+        )
+        #expect(uiChanged == Set(["homeShown", "homeWallpaper", "calendarHidden", "treeDirections"]))
+
+        // Seed initial persisted state before inducing disk-write errors.
+        try store.setTreeDirection("horizontal", forProject: 7)
+        try store.saveReplyDraft(threadKey: "t1", reply: BridgeSavedDrafts.Reply(text: "Initial reply"))
+        try store.saveNewEmailDraft(BridgeSavedDrafts.NewEmail(accountId: "a@example.com", to: "b@example.com", subject: "Initial", body: "Body"))
+        try store.setHandled(threadKey: "t1", messageID: "m1")
+        _ = try store.setStepLabel("Initial", for: [10])
+        try store.setGmailMeta("a@example.com", label: "Work", colorIndex: 2, hidden: false)
+        try store.setSignature("Cheers,\nTest", for: "a@example.com")
+        #expect(store.gmailOverrides()["a@example.com"]?.label == "Work")
+        #expect(store.allSignatures()["a@example.com"] == "Cheers,\nTest")
+
+        // Replace homeDir with a regular file so every atomic disk write fails cross-platform.
+        try FileManager.default.removeItem(at: dir)
+        try Data("blocker".utf8).write(to: dir)
+
+        #expect(throws: (any Error).self) { try store.setTreeDirection("vertical", forProject: 7) }
+        #expect(store.treeDirections()["7"] == "horizontal")
+
+        #expect(throws: (any Error).self) { try store.saveReplyDraft(threadKey: "t1", reply: BridgeSavedDrafts.Reply(text: "Mutated")) }
+        #expect(store.getDrafts().replies["t1"]?.text == "Initial reply")
+
+        #expect(throws: (any Error).self) {
+            try store.saveNewEmailDraft(BridgeSavedDrafts.NewEmail(accountId: "a@example.com", to: "b@example.com", subject: "Mutated", body: "Mutated"))
+        }
+        #expect(store.getDrafts().newEmail?.subject == "Initial")
+
+        #expect(throws: (any Error).self) { try store.deleteReplyDraft(threadKey: "t1") }
+        #expect(store.getDrafts().replies["t1"]?.text == "Initial reply")
+
+        #expect(throws: (any Error).self) { try store.deleteNewEmailDraft() }
+        #expect(store.getDrafts().newEmail?.subject == "Initial")
+
+        #expect(throws: (any Error).self) { try store.setHandled(threadKey: "t1", messageID: "m2") }
+        #expect(store.handledMessageID(for: "t1") == "m1")
+
+        #expect(throws: (any Error).self) { _ = try store.setStepLabel("Mutated", for: [10]) }
+        #expect(store.allStepLabels()[10] == "Initial")
+    }
+
+    @Test func scheduledCreateWithFilesFailsWhenMailServiceNotYetStarted() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("woozy-bridge-sched-cold-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let attachment = dir.appendingPathComponent("brief.txt")
+        try Data("hello attachment".utf8).write(to: attachment)
+
+        // Live server before start(): mailService is nil (simulates cold-start before bootstrap finishes).
+        let server = BridgeServer(config: BridgeConfig(
+            isDemo: false,
+            homeDir: dir,
+            todoDBPath: dir.appendingPathComponent("woozy.db"),
+            todoHomeDir: dir,
+            environment: ["WOOZY_LOCAL_AI_URL": "off"]
+        ))
+        let sendAt = BridgeDates.format(Date().addingTimeInterval(3600))
+        let resp = await rpc(server, "mail.scheduled.create", [
+            "accountId": "ethan@example.com",
+            "to": .array([.string("friend@example.com")]),
+            "subject": "With file",
+            "body": "See attached file.",
+            "sendAt": .string(sendAt),
+            "files": .array([
+                .object([
+                    "id": .string(attachment.nativeFilePath),
+                    "name": "brief.txt",
+                    "size": 16,
+                    "source": .object([
+                        "kind": "local",
+                        "path": .string(attachment.nativeFilePath),
+                    ]),
+                ]),
+            ]),
+        ])
+        #expect(resp.error?.code == RPCErrorCode.storeUnavailable)
+        let listed = await rpc(server, "mail.scheduled.list")
+        let scheduledItems = try #require(listed.result?["items"]?.arrayValue)
+        #expect(scheduledItems.isEmpty, "must never persist a scheduled email with silently stripped attachments")
+        await server.shutdown()
+    }
+
+    @Test func editAccountsJSONRefusesToOverwriteUnreadableOrCorruptAccountsJSON() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("woozy-bridge-accounts-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = SettingsStore(homeDir: dir, syncGlobalVoiceProfile: false)
+        let accountsURL = dir.appendingPathComponent("accounts.json")
+
+        // 1. Corrupt JSON must fail instead of wiping accounts.json.
+        let corrupt = "{not valid json"
+        try Data(corrupt.utf8).write(to: accountsURL)
+        #expect(throws: (any Error).self) {
+            try store.setGmailMeta("alex@example.com", label: "Work", colorIndex: 1, hidden: false)
+        }
+        #expect(try String(contentsOf: accountsURL, encoding: .utf8) == corrupt,
+                "corrupt accounts.json must remain intact rather than being overwritten")
+
+        // 2. Non-object JSON must also fail without overwriting.
+        let nonObject = "[\"unexpected-array\"]"
+        try Data(nonObject.utf8).write(to: accountsURL)
+        #expect(throws: (any Error).self) {
+            try store.setSignature("Cheers,\nAlex", for: "alex@example.com")
+        }
+        #expect(try String(contentsOf: accountsURL, encoding: .utf8) == nonObject,
+                "non-object accounts.json must remain intact rather than being overwritten")
+
+        // 3. Unreadable accounts.json must abort rather than silently truncating existing Outlook/IMAP accounts.
+        let original = #"{"outlook":{"clientID":"11111111-2222-3333-4444-555555555555","accounts":[{"email":"student@uni.edu","label":"Uni"}]}}"#
+        try Data(original.utf8).write(to: accountsURL)
+        #if !os(Windows)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: accountsURL.nativeFilePath)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: accountsURL.nativeFilePath)
+        }
+        if (try? Data(contentsOf: accountsURL)) == nil {
+            #expect(throws: (any Error).self) {
+                try store.setGmailMeta("alex@example.com", label: "Work", colorIndex: 1, hidden: false)
+            }
+            #expect(throws: (any Error).self) {
+                try store.setSignature("Cheers,\nAlex", for: "alex@example.com")
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: accountsURL.nativeFilePath)
+            #expect(try String(contentsOf: accountsURL, encoding: .utf8) == original,
+                    "existing Outlook/IMAP accounts must remain intact when accounts.json is unreadable")
+        }
+        #endif
+    }
 }

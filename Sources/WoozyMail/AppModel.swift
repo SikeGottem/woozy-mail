@@ -266,6 +266,7 @@ final class AppModel {
 
     /// Command-F: the list's search on the mail side, the command bar (which finds events) on the calendar side.
     func find() {
+        guard setup == nil else { return }
         if mode != .mail {
             if !commandOpen { openCommandBar() }
             return
@@ -701,7 +702,7 @@ final class AppModel {
     /// The words the results are for. Typing something else hides them until the next search.
     var searchedQuery = "" { didSet { if searchedQuery != oldValue { groupsVersion += 1 } } }
     /// The search running now. A new one cancels it.
-    var searchTask: Task<Void, Never>?
+    @ObservationIgnored var searchTask: Task<Void, Never>?
     /// Mail the user wrote lately, for the Sent filter.
     var sentRows: [InboxRow] = [] { didSet { sentRowsByID = Self.indexRows(sentRows); groupsVersion += 1 } }
     var sentState: SearchState = .idle
@@ -796,7 +797,7 @@ final class AppModel {
     /// The toast offering to take back the last star, so the next star replaces it.
     var starToast: Int?
     private var toastCounter = 0
-    private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var streamTask: Task<Void, Never>?
     /// Archives whose answer hasn't come back yet, including one waiting out its Undo time.
     private var archivingKeys: Set<String> = []
     /// Threads currently inside `archive(_:)` (including awaiting `sendHeld`), guarding async re-entrancy.
@@ -841,6 +842,10 @@ final class AppModel {
     private(set) var heldSends: [HeldSend] = []
     /// Held replies on their way to the provider, kept for the drafts file until it has them, so a quit mid-send loses nothing.
     private var deliveringSends: [String: ParkedDraft] = [:]
+    /// Active send delivery tasks so quit waits cleanly for in-flight sends up to `flushCap`.
+    @ObservationIgnored private var inFlightDeliveryTasks: [UUID: Task<Void, Never>] = [:]
+    /// Active archive commit tasks so quit waits cleanly for in-flight archives up to `flushCap`.
+    @ObservationIgnored private var inFlightArchiveTasks: [UUID: Task<Void, Never>] = [:]
     /// The threads whose reply is past its Undo time and on its way to the provider.
     var deliveringKeys: [String] { Array(deliveringSends.keys) }
     private var holdCounter = 0
@@ -1027,7 +1032,7 @@ final class AppModel {
             self?.showToast(text, action: action, duration: duration, run: run)
         }
         self.compose.actionToast = { [weak self] text, action, duration, countdown, run in
-            self?.showToast(text, action: action, duration: duration, countdown: countdown, run: run) ?? 0
+            self?.showToast(text, action: action, duration: duration, countdown: countdown, offer: !countdown, run: run) ?? 0
         }
         self.compose.dropToast = { [weak self] id in self?.dropToast(id) }
         self.compose.isOffline = { [weak self] in self?.isOffline ?? false }
@@ -1059,6 +1064,18 @@ final class AppModel {
         if let aiHealthObserver {
             NotificationCenter.default.removeObserver(aiHealthObserver)
         }
+        pathMonitor?.cancel()
+        streamTask?.cancel()
+        openThreadTask?.cancel()
+        loadPagesTask?.cancel()
+        preparing?.cancel()
+        predraftTask?.cancel()
+        searchTask?.cancel()
+        autoSearchTask?.cancel()
+        wallpaperTask?.cancel()
+        draftSaveTask?.cancel()
+        projectsWatch?.cancel()
+        for task in labelTasks.values { task.cancel() }
     }
 
     /// Mail, Calendar or Tasks. Whatever is open on the other side (a new event's form, a reply) stays as it was.
@@ -1087,7 +1104,7 @@ final class AppModel {
 
     /// New email: opens the compose pane on the sheet, over whatever was open. Closing it shows that again.
     func startCompose() {
-        guard sendingKey == nil else { return }
+        guard setup == nil, sendingKey == nil else { return }
         show(.mail)
         commandOpen = false
         compose.open()
@@ -1147,6 +1164,136 @@ final class AppModel {
     func stop() {
         streamTask?.cancel()
         streamTask = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        openThreadTask?.cancel()
+        openThreadTask = nil
+        loadPagesTask?.cancel()
+        loadPagesTask = nil
+        preparing?.cancel()
+        preparing = nil
+        predraftGeneration += 1
+        predraftTask?.cancel()
+        predraftTask = nil
+        predraftingKey = nil
+        searchTask?.cancel()
+        searchTask = nil
+        autoSearchTask?.cancel()
+        autoSearchTask = nil
+        wallpaperTask?.cancel()
+        wallpaperTask = nil
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        stopProjects()
+        scheduled.clock?.cancel()
+        scheduled.clock = nil
+        for task in labelTasks.values { task.cancel() }
+        labelTasks.removeAll()
+    }
+
+    /// Prunes stale open-email, draft, cache, and label state after accounts are added, removed, or reloaded.
+    /// Keeps durable user-written drafts for accounts merely absent from discovery (e.g. unreadable accounts.json),
+    /// discarding them only for accounts explicitly passed in `forgetting`.
+    func pruneAccountState(activeIDs: Set<String>, forgetting: Set<String>, accountsChanged: Bool) {
+        func accountID(forKey key: String) -> String {
+            key.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+        }
+        func keepsAccount(_ id: String) -> Bool {
+            activeIDs.contains(id) && !forgetting.contains(id)
+        }
+        func keepsKey(_ key: String) -> Bool {
+            keepsAccount(accountID(forKey: key))
+        }
+        func isForgottenKey(_ key: String) -> Bool {
+            forgetting.contains(accountID(forKey: key))
+        }
+
+        if let key = openKey {
+            let openAccount = openRow?.account.id ?? openedRow?.account.id ?? accountID(forKey: key)
+            if !keepsAccount(openAccount) {
+                if !forgetting.contains(openAccount) {
+                    // Temporarily absent from discovery: preserve any in-progress reply before closing its pane.
+                    parkDraft()
+                }
+                pane = .none
+                openDraftAccountID = nil
+                taskForm = nil
+                taskError = nil
+                draft = DraftState()
+                cancelDraftWork?()
+                cancelDraftWork = nil
+                draftGeneration += 1
+                openedRow = nil
+                snoozeMenuKey = nil
+                closeFollowUpMenu()
+                nextPromptKey = nil
+                back()
+            }
+        } else if let opened = openedRow, !keepsAccount(opened.account.id) {
+            openedRow = nil
+        }
+
+        if !inboxOverride.isEmpty {
+            let filtered = inboxOverride.filter { keepsAccount($0.value.account.id) }
+            if filtered.count != inboxOverride.count { inboxOverride = filtered }
+        }
+        if !parkedDrafts.isEmpty, !forgetting.isEmpty {
+            let filtered = parkedDrafts.filter { !isForgottenKey($0.key) }
+            if filtered.count != parkedDrafts.count { parkedDrafts = filtered }
+        }
+        if !predrafts.isEmpty {
+            let filtered = predrafts.filter { keepsKey($0.key) }
+            if filtered.count != predrafts.count { predrafts = filtered }
+        }
+        if !recentLinks.isEmpty {
+            let filtered = recentLinks.filter { keepsKey($0.key) }
+            if filtered.count != recentLinks.count { recentLinks = filtered }
+        }
+        if !recentEvents.isEmpty {
+            let filtered = recentEvents.filter { keepsKey($0.key) }
+            if filtered.count != recentEvents.count { recentEvents = filtered }
+        }
+        if !pageEvents.isEmpty {
+            let filtered = pageEvents.filter { keepsKey($0.key) }
+            if filtered.count != pageEvents.count {
+                pageEvents = filtered
+                pageEventsOrder.removeAll { !keepsKey($0) }
+            }
+        }
+        if !archivedRows.isEmpty {
+            let filtered = archivedRows.filter { keepsAccount($0.account.id) }
+            if filtered.count != archivedRows.count { archivedRows = filtered }
+        }
+        if !searchResults.isEmpty {
+            let filtered = searchResults.filter { keepsAccount($0.account.id) }
+            if filtered.count != searchResults.count { searchResults = filtered }
+        }
+        if !sentRows.isEmpty {
+            let filtered = sentRows.filter { keepsAccount($0.account.id) }
+            if filtered.count != sentRows.count { sentRows = filtered }
+        }
+        if !starredRows.isEmpty {
+            let filtered = starredRows.filter { keepsAccount($0.account.id) }
+            if filtered.count != starredRows.count { starredRows = filtered }
+        }
+        if !importantRows.isEmpty {
+            let filtered = importantRows.filter { keepsAccount($0.account.id) }
+            if filtered.count != importantRows.count { importantRows = filtered }
+        }
+        if !archivedMailRows.isEmpty {
+            let filtered = archivedMailRows.filter { keepsAccount($0.account.id) }
+            if filtered.count != archivedMailRows.count { archivedMailRows = filtered }
+        }
+
+        if accountsChanged {
+            invalidateLabelCachesForAccountChange()
+            if filter == .archived || filter == .starred || filter == .important {
+                Task { await loadArchived() }
+            }
+            if let list = filter.list {
+                Task { await loadLabel(list, force: true) }
+            }
+        }
     }
 
     /// Takes a new snapshot. Never triggers an action: it only redraws.
@@ -1518,6 +1665,7 @@ final class AppModel {
         if row.thread.isUnread, preferences.marksReadOnOpen {
             unreadKeys.remove(key)
             readKeys.insert(key)
+            update(key) { $0.thread.isUnread = false }
             let service = self.service
             Task { await service.markRead(threadKey: key) }
         }
@@ -1691,14 +1839,16 @@ final class AppModel {
     func loadPages(for row: InboxRow) {
         let wanted = row.thread.messages.filter { !$0.isFromMe && !pagesChecked.contains($0.id) }.map(\.id)
         guard !wanted.isEmpty else { return }
-        pagesChecked.formUnion(wanted)
         let service = self.service
         let key = row.id
         loadPagesTask?.cancel()
         loadPagesTask = Task { [weak self] in
             for id in wanted {
+                guard !Task.isCancelled, let self else { return }
+                guard !self.pagesChecked.contains(id) else { continue }
+                await self.preparePage(threadKey: key, messageID: id, service: service)
                 guard !Task.isCancelled else { return }
-                await self?.preparePage(threadKey: key, messageID: id, service: service)
+                self.pagesChecked.insert(id)
             }
         }
     }
@@ -1719,11 +1869,12 @@ final class AppModel {
         let service = self.service
         preparing = Task { [weak self] in
             for item in wanted {
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 // Opened meanwhile: `loadPages` already has it.
                 guard !self.pagesChecked.contains(item.id) else { continue }
-                self.pagesChecked.insert(item.id)
                 await self.preparePage(threadKey: item.key, messageID: item.id, service: service)
+                guard !Task.isCancelled else { return }
+                self.pagesChecked.insert(item.id)
             }
             self?.preparing = nil
         }
@@ -2182,7 +2333,8 @@ final class AppModel {
     var predraftSkipped: Set<String> = []
     /// Messages whose reply could not be written ahead: how many tries so far and when the next one may start.
     @ObservationIgnored var predraftFailures: [String: (tries: Int, retryAt: Date)] = [:]
-    var predraftTask: Task<Void, Never>?
+    @ObservationIgnored var predraftGeneration = 0
+    @ObservationIgnored var predraftTask: Task<Void, Never>?
 
     /// Bumped by Reply while the reply is already open, so its box takes the caret back.
     private(set) var replyFocusTick = 0
@@ -2234,6 +2386,7 @@ final class AppModel {
         if autoDraft, !draftHasWords, let targetRow, let first = Self.autoDirection(targetRow) {
             // Cancel an overlapping background predraft for the same thread so it doesn't hold the local model gate.
             if predraftingKey == targetRow.id {
+                predraftGeneration += 1
                 predraftTask?.cancel()
                 predraftTask = nil
                 predraftingKey = nil
@@ -2406,7 +2559,18 @@ final class AppModel {
         draft.sending = true
         draft.error = nil
         draftGeneration += 1
-        await deliverReply(reply, held: nil)
+        await runTrackedDelivery(reply, held: nil)
+    }
+
+    @discardableResult
+    private func runTrackedDelivery(_ reply: OutgoingReply, held: HeldSend?) async -> Bool {
+        let id = UUID()
+        let task = Task<Bool, Never> { @MainActor in
+            defer { self.inFlightDeliveryTasks[id] = nil }
+            return await self.deliverReply(reply, held: held)
+        }
+        inFlightDeliveryTasks[id] = Task { _ = await task.value }
+        return await task.value
     }
 
     /// Hands the reply to the provider: the one place a reply is sent, reached only from Send (at once, when its hold ends, or
@@ -2463,7 +2627,7 @@ final class AppModel {
                     draft.newerSince = false
                     if case .unknown(let why) = failure { draft.error = why } else { draft.error = message }
                 } else {
-                    showToast("\(message) Your reply is kept.", action: "Open", duration: .seconds(8)) { [weak self] in self?.resumeReply(key) }
+                    showToast("\(message) Your reply is kept.", action: "Open", duration: .seconds(8), offer: true) { [weak self] in self?.resumeReply(key) }
                 }
                 return false
             }
@@ -2521,7 +2685,7 @@ final class AppModel {
         deliveringSends[held.key] = held.kept
         // In a task of its own. When the hold's timer brings the reply here, the cancel above lands on the very task that is
         // running, and a send made inside a cancelled task is called off by anything that honours cancellation (a network call).
-        let sent = await Task { await deliverReply(held.reply, held: held) }.value
+        let sent = await runTrackedDelivery(held.reply, held: held)
         deliveringSends[held.key] = nil
         return sent
     }
@@ -2546,13 +2710,14 @@ final class AppModel {
 
     // MARK: Quit and sleep
 
-    /// True while something is waiting to reach the provider: a held or in-flight send, an archive or batch in its Undo time,
-    /// a calendar delete or write, or a scheduled send currently delivering.
+    /// True while something is waiting to reach the provider: a held or in-flight send, an archive or batch in its Undo time
+    /// or committing, a calendar delete or write, or a scheduled send currently delivering.
     var hasPending: Bool {
-        !heldSends.isEmpty || sendingKey != nil || !deliveringKeys.isEmpty
+        !heldSends.isEmpty || sendingKey != nil || !deliveringKeys.isEmpty || !inFlightDeliveryTasks.isEmpty
             || compose.isHolding || compose.sending || compose.delivering != nil
             || scheduled.items.contains { $0.state == .sending }
-            || pendingArchive != nil || pendingBatch != nil || calendar.hasPending
+            || pendingArchive != nil || pendingBatch != nil || !archivingKeys.isEmpty || !inFlightArchiveTasks.isEmpty
+            || calendar.hasPending
     }
 
     /// Runs `work`, returning when it is done or when `cap` has passed, whichever is first. Cancels the sleep timer as soon
@@ -2590,10 +2755,14 @@ final class AppModel {
         await compose.flushHeld()
     }
 
-    /// On quit: sends first, then the archive and the Archive all batch waiting out their Undo, then the calendar's deletes and
-    /// writes. A send that fails is kept in the drafts file.
+    /// On quit: sends first, then the archive and the Archive all batch waiting out their Undo (and any already committing),
+    /// then the calendar's deletes and writes. A send that fails is kept in the drafts file.
     func flushPending() async {
         await flushSends()
+        while !inFlightDeliveryTasks.isEmpty {
+            let active = Array(inFlightDeliveryTasks.values)
+            for task in active { await task.value }
+        }
         if let pending = pendingArchive {
             pending.task.cancel()
             dropToast(pending.toast)
@@ -2605,6 +2774,10 @@ final class AppModel {
             dropToast(pending.toast)
             pendingBatch = nil
             await commitBatch(pending.keys)
+        }
+        while !inFlightArchiveTasks.isEmpty {
+            let active = Array(inFlightArchiveTasks.values)
+            for task in active { await task.value }
         }
         await calendar.flushPending()
         saveDraftsNow()
@@ -2709,15 +2882,21 @@ final class AppModel {
 
     /// Sends the archive to the provider. If it refuses, the row comes back and the failure is stated.
     private func commitArchive(_ key: String) async {
-        do {
-            try await service.archive(threadKey: key)
-        } catch {
-            hiddenKeys.remove(key)
-            actionError = "Not archived: \(error.localizedDescription)"
-            showToast("Couldn't archive. It's back in your inbox.")
+        let id = UUID()
+        let task = Task { @MainActor in
+            defer { self.inFlightArchiveTasks[id] = nil }
+            do {
+                try await self.service.archive(threadKey: key)
+            } catch {
+                self.hiddenKeys.remove(key)
+                self.actionError = "Not archived: \(error.localizedDescription)"
+                self.showToast("Couldn't archive. It's back in your inbox.")
+            }
+            self.archivingKeys.remove(key)
+            self.archiving = !self.archivingKeys.isEmpty
         }
-        archivingKeys.remove(key)
-        archiving = !archivingKeys.isEmpty
+        inFlightArchiveTasks[id] = task
+        await task.value
     }
 
     /// Takes back every archive still waiting out its grace time: the rows return, the last one selected, and the email that was
@@ -2770,8 +2949,8 @@ final class AppModel {
         if let selected = selectedKey, keys.contains(selected) { selectedKey = navigable.first?.id }
         let words = keys.count == 1 ? "Archived 1 receipt or newsletter" : "Archived \(keys.count) receipts and newsletters"
         guard archiveGrace != .zero else {
-            showToast(words)
-            await commitBatch(keys)
+            let failed = await commitBatch(keys)
+            if failed == 0 { showToast(words) }
             return
         }
         let grace = undoTime
@@ -2786,21 +2965,29 @@ final class AppModel {
     }
 
     /// Sends each archive to the provider, one after another. Any it refuses come back, and the count is stated.
-    private func commitBatch(_ keys: [String]) async {
-        var failed = 0
-        for key in keys {
-            do {
-                try await service.archive(threadKey: key)
-            } catch {
-                failed += 1
-                hiddenKeys.remove(key)
+    @discardableResult
+    private func commitBatch(_ keys: [String]) async -> Int {
+        let id = UUID()
+        let task = Task<Int, Never> { @MainActor in
+            defer { self.inFlightArchiveTasks[id] = nil }
+            var failed = 0
+            for key in keys {
+                do {
+                    try await self.service.archive(threadKey: key)
+                } catch {
+                    failed += 1
+                    self.hiddenKeys.remove(key)
+                }
+                self.archivingKeys.remove(key)
             }
-            archivingKeys.remove(key)
+            self.archiving = !self.archivingKeys.isEmpty
+            if failed > 0 {
+                self.showToast(failed == 1 ? "1 couldn't be archived and is back in your inbox." : "\(failed) couldn't be archived and are back in your inbox.", duration: .seconds(4))
+            }
+            return failed
         }
-        archiving = !archivingKeys.isEmpty
-        if failed > 0 {
-            showToast(failed == 1 ? "1 couldn't be archived and is back in your inbox." : "\(failed) couldn't be archived and are back in your inbox.", duration: .seconds(4))
-        }
+        inFlightArchiveTasks[id] = Task { _ = await task.value }
+        return await task.value
     }
 
     /// Takes back a batch still waiting out its Undo time: every row returns.
@@ -2850,6 +3037,7 @@ final class AppModel {
     func refresh() async {
         guard !refreshing else { return }
         refreshing = true
+        defer { refreshing = false }
         refreshGeneration += 1
         let generation = refreshGeneration
         var finished = false
@@ -2871,7 +3059,6 @@ final class AppModel {
         if let labelKey = selectedLabelKey {
             await loadUserLabel(labelKey, force: true)
         }
-        refreshing = false
     }
 
     var webLabel: String? {
@@ -2923,6 +3110,7 @@ final class AppModel {
     // MARK: Command bar
 
     func openCommandBar() {
+        guard setup == nil else { return }
         commandQuery = ""
         commandSelection = 0
         commandOpen = true
@@ -2934,6 +3122,7 @@ final class AppModel {
     }
 
     func toggleCommandBar() {
+        guard setup == nil else { return }
         commandOpen ? closeCommandBar() : openCommandBar()
     }
 
@@ -3163,16 +3352,20 @@ final class AppModel {
         if setup != nil { return false }
         // A link's warning answers Esc first: it cancels the click.
         if key == .escape, LinkStatus.shared.pending != nil { LinkStatus.shared.cancel(); return true }
-        // The key sheet answers first: Esc or ? closes it.
-        if keysOpen, key == .escape || (key == .question && !typing) { keysOpen = false; return true }
-        // The command bar owns the window while open: no background shortcut (⌘F, ⌘R, ⌘D, Home keys) may leak behind it.
+        // The key sheet answers first: Esc or ? closes it, and all other keys are consumed so nothing leaks behind it.
+        if keysOpen {
+            if key == .escape || (key == .question && !typing) { keysOpen = false }
+            return true
+        }
+        // The command bar owns the window while open: no background shortcut (⌘F, ⌘R, ⌘D, ⌘[, ⌘], ⌘Return, Home keys) may leak behind it.
         if commandOpen {
             switch key {
-            case .commandK: closeCommandBar(); return true
+            case .commandK, .escape: closeCommandBar(); return true
             case .up: moveCommand(by: -1); return true
             case .down: moveCommand(by: 1); return true
             case .returnKey: Task { await runSelectedCommand() }; return true
-            case .escape: closeCommandBar(); return true
+            case .commandF, .commandR, .commandD, .commandLeftBracket, .commandRightBracket, .commandReturn, .commandShiftReturn:
+                return true
             default: return !typing
             }
         }
@@ -3225,8 +3418,12 @@ final class AppModel {
             return true
         }
         if key == .escape {
-            // An empty search field folds away on Esc, so J, K and E go back to the list.
-            if typing, pane == .none, !searching { searchLeaveTick += 1 }
+            // While typing in the search field (with no reply/task pane open), Esc clears/folds search without closing the open email.
+            if typing, pane == .none {
+                searchLeaveTick += 1
+                if searching { clearSearch() }
+                return true
+            }
             escape()
             return true
         }

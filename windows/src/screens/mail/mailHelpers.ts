@@ -7,6 +7,7 @@ import type {
   FollowUp,
   InboxRow,
   Invitation,
+  MailAccount,
   MailAddress,
   MailFilter,
   Preferences,
@@ -867,4 +868,93 @@ export function groupInboxRows(
     everythingElse,
     handled,
   };
+}
+
+// MARK: - Account Status & No-Account Banners (Labels.swift / InboxView.swift parity)
+
+export const NO_ACCOUNTS_ERROR_KEY = 'accounts';
+export const DEFAULT_NO_ACCOUNTS_MESSAGE =
+  'No mail account is connected yet. Open Settings → Accounts to continue with Google or add another account.';
+
+export interface AccountStatusBannerItem {
+  readonly key: string;
+  readonly tone: 'amber' | 'red';
+  readonly text: string;
+  readonly actionTitle: string;
+}
+
+/**
+ * Builds the top-level account status / error banner list for InboxPane matching macOS `Labels.swift`:
+ * (a) Special-cases `accId === 'accounts'` with amber tone, clean message without an `"accounts: "` prefix,
+ *     and `actionTitle: 'Add account'`.
+ * (b) Formats other `accountErrors` using each account's human-readable `label` (disambiguating duplicate
+ *     labels with `(accId)`) instead of raw `accId`.
+ * (c) Emits the amber no-account banner whenever `!isBootstrapping && statusMode === 'live' && accounts.length === 0
+ *     && !accountErrors['accounts']` so it stays visible across all filter tabs (not just `'all'`).
+ */
+export function buildAccountStatusBanners(params: {
+  accountErrors: Readonly<Record<string, string>>;
+  accounts: readonly Pick<MailAccount, 'id' | 'label'>[];
+  isBootstrapping: boolean;
+  statusMode: 'live' | 'demo' | 'fallback';
+}): AccountStatusBannerItem[] {
+  const { accountErrors, accounts, isBootstrapping, statusMode } = params;
+  const items: AccountStatusBannerItem[] = [];
+  const labelById = new Map<string, string>();
+  for (const acc of accounts) {
+    const trimmedLabel = acc.label?.trim();
+    if (trimmedLabel) {
+      labelById.set(acc.id, trimmedLabel);
+    }
+  }
+
+  const entries = Object.entries(accountErrors);
+  const failingIds = entries
+    .map(([id]) => id)
+    .filter((id) => id !== NO_ACCOUNTS_ERROR_KEY);
+
+  for (const [accId, rawMsg] of entries) {
+    const trimmed = (rawMsg ?? '').trim();
+    if (accId === NO_ACCOUNTS_ERROR_KEY) {
+      items.push({
+        key: accId,
+        tone: 'amber',
+        text: trimmed || DEFAULT_NO_ACCOUNTS_MESSAGE,
+        actionTitle: 'Add account',
+      });
+      continue;
+    }
+
+    const label = labelById.get(accId);
+    let displayName: string;
+    if (label) {
+      const shared = failingIds.filter((id) => labelById.get(id) === label).length > 1;
+      displayName = shared ? `${label} (${accId})` : label;
+    } else {
+      displayName = accId;
+    }
+
+    items.push({
+      key: accId,
+      tone: 'red',
+      text: trimmed ? `${displayName}: ${trimmed}` : `Couldn't get new ${displayName} mail.`,
+      actionTitle: 'Accounts',
+    });
+  }
+
+  if (
+    !isBootstrapping &&
+    statusMode === 'live' &&
+    accounts.length === 0 &&
+    !accountErrors[NO_ACCOUNTS_ERROR_KEY]
+  ) {
+    items.push({
+      key: NO_ACCOUNTS_ERROR_KEY,
+      tone: 'amber',
+      text: DEFAULT_NO_ACCOUNTS_MESSAGE,
+      actionTitle: 'Add account',
+    });
+  }
+
+  return items;
 }

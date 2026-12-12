@@ -18,6 +18,8 @@ struct AIWriterPicker: View {
     @State private var launching: AISubscriptionProvider?
     @State private var copiedInstall: AISubscriptionProvider?
     @State private var geminiOAuthTask: Task<Void, Never>?
+    @State private var geminiOAuthURL: URL?
+    @State private var geminiOAuthAttempt = 0
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous)
@@ -96,8 +98,7 @@ struct AIWriterPicker: View {
             Task { await probeAll() }
         }
         .onDisappear {
-            geminiOAuthTask?.cancel()
-            geminiOAuthTask = nil
+            cancelGeminiSignIn()
         }
     }
 
@@ -203,7 +204,34 @@ struct AIWriterPicker: View {
 
     @ViewBuilder
     private func statusControl(for provider: AISubscriptionProvider, status: AISubscriptionStatus?) -> some View {
-        switch status {
+        if provider == .gemini && launching == .gemini {
+            HStack(spacing: Space.s) {
+                if let url = geminiOAuthURL {
+                    TextButton(
+                        title: "Open Google sign-in",
+                        tone: .accent,
+                        leaves: true,
+                        size: .compact,
+                        help: "Open Google sign-in in your browser"
+                    ) {
+                        NSWorkspace.shared.open(url)
+                    }
+                } else {
+                    Text("Waiting…")
+                        .type(.small)
+                        .foregroundStyle(ink.secondary)
+                }
+                TextButton(
+                    title: "Cancel",
+                    tone: .quiet,
+                    size: .compact,
+                    help: "Stop waiting for Google sign-in"
+                ) {
+                    cancelGeminiSignIn()
+                }
+            }
+        } else {
+            switch status {
         case .connected(let detail):
             HStack(spacing: Space.s) {
                 HStack(spacing: 5) {
@@ -268,6 +296,7 @@ struct AIWriterPicker: View {
                 .type(.small)
                 .foregroundStyle(ink.secondary)
         }
+        }
     }
 
     private func shortConnectionLabel(_ detail: String?) -> String {
@@ -318,34 +347,53 @@ struct AIWriterPicker: View {
         }
     }
 
+    private func cancelGeminiSignIn() {
+        geminiOAuthAttempt += 1
+        geminiOAuthTask?.cancel()
+        geminiOAuthTask = nil
+        geminiOAuthURL = nil
+        if launching == .gemini { launching = nil }
+    }
+
     private func signInGeminiWithGoogle() {
         let auth = model.googleGeminiAuth
+        geminiOAuthAttempt += 1
+        let attempt = geminiOAuthAttempt
         geminiOAuthTask?.cancel()
+        geminiOAuthURL = nil
         geminiOAuthTask = Task {
             do {
                 let email = try await auth.signIn { progress in
                     Task { @MainActor in
+                        guard geminiOAuthAttempt == attempt else { return }
                         if case .openingBrowser(let url) = progress,
                            url.scheme == "https", url.host == "accounts.google.com" {
+                            geminiOAuthURL = url
                             NSWorkspace.shared.open(url)
                         }
                     }
                 }
                 await MainActor.run {
-                    launching = nil
+                    guard geminiOAuthAttempt == attempt else { return }
+                    if launching == .gemini { launching = nil }
                     geminiOAuthTask = nil
+                    geminiOAuthURL = nil
                     statuses[.gemini] = .connected(detail: email)
                     model.showToast("Connected Google Gemini (\(email)).")
                 }
-            } catch is CancellationError {
+            } catch is CancellationError, GoogleAuthError.cancelled {
                 await MainActor.run {
-                    launching = nil
+                    guard geminiOAuthAttempt == attempt else { return }
+                    if launching == .gemini { launching = nil }
                     geminiOAuthTask = nil
+                    geminiOAuthURL = nil
                 }
             } catch {
                 await MainActor.run {
-                    launching = nil
+                    guard geminiOAuthAttempt == attempt else { return }
+                    if launching == .gemini { launching = nil }
                     geminiOAuthTask = nil
+                    geminiOAuthURL = nil
                     model.showToast("Couldn't connect Google Gemini: \(error.localizedDescription)")
                 }
             }

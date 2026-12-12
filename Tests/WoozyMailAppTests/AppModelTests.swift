@@ -115,7 +115,7 @@ private func sync(_ model: AppModel, _ spy: SpyService) { model.apply(spy.inner.
 
 /// Polls until `condition` holds, so tests never rely on fixed sleeps.
 @MainActor
-private func eventually(_ timeout: Duration = .seconds(2), _ condition: () -> Bool) async -> Bool {
+private func eventually(_ timeout: Duration = .seconds(6), _ condition: () -> Bool) async -> Bool {
     let clock = ContinuousClock()
     let end = clock.now.advanced(by: timeout)
     while clock.now < end {

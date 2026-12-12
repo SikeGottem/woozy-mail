@@ -88,8 +88,15 @@ rl.on('line', (line) => {
       host.onStatusChange((s) => states.push(s.state));
 
       await host.start();
-      // Wait for crash + auto-restart + healthy reset
-      await new Promise((r) => setTimeout(r, 260));
+      // Poll up to 2s for crash -> auto-restart -> healthy reset (immune to parallel test CPU jitter)
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline) {
+        const st = host.getStatus();
+        if (states.includes('crashed') && st.state === 'ready' && st.restartCount === 0) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 30));
+      }
       expect(states).toContain('crashed');
       expect(host.getStatus().state).toBe('ready');
       expect(host.getStatus().restartCount).toBe(0);
@@ -480,4 +487,238 @@ rl.on('line', (line) => {
     );
     expect(env.OTHER).toBe('1');
   });
+
+  it('handles stdin EPIPE errors gracefully without crashing main and cleanly awaits in-flight start() during shutdown/restart (WIN-01 / WIN-10)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'woozy-epipe-bridge-'));
+    const slowHelloScript = path.join(tmpDir, 'slow-hello-bridge.js');
+    fs.writeFileSync(
+      slowHelloScript,
+      `#!/usr/bin/env node
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'system.hello') {
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { bridgeVersion: '0.14.3', mode: 'demo' } }) + '\\n');
+    }, 150);
+    return;
+  }
+  if (msg.method === 'test.exitNow') {
+    process.exit(0);
+  }
+  if (msg.method === 'test.ping') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n');
+  }
+});
+`,
+      'utf8'
+    );
+
+    const uncaughtErrors: Error[] = [];
+    const onUncaught = (err: Error) => {
+      uncaughtErrors.push(err);
+    };
+    process.on('uncaughtException', onUncaught);
+
+    try {
+      const host = new BridgeHost({
+        binaryPath: process.execPath,
+        spawnArgsPrefix: [slowHelloScript],
+        demo: true,
+        autoRestart: false,
+      });
+
+      // 1. Call restart() while an initial start() handshake is still in-flight (WIN-10)
+      const inflightStart = host.start();
+      await new Promise((r) => setTimeout(r, 25));
+      const restartedStatus = await host.restart();
+      await inflightStart.catch(() => {});
+
+      expect(restartedStatus.state).toBe('ready');
+      expect(await host.call<{ ok: boolean }>('test.ping')).toEqual({ ok: true });
+
+      // 2. Force child exit and immediately fire sendCancelNotification / write to broken pipe (WIN-01)
+      const dyingCall = host.call('test.exitNow').catch(() => {});
+      host.sendCancelNotification(99999);
+      await dyingCall;
+      host.sendCancelNotification(99998);
+      await new Promise((r) => setTimeout(r, 50));
+
+      expect(uncaughtErrors).toHaveLength(0);
+      await host.shutdown();
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('discards >32 MiB multi-chunk oversized stdout frames once without killing unrelated pending RPCs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'woozy-oversized-bridge-'));
+    const scriptPath = path.join(tmpDir, 'oversized-bridge.js');
+    fs.writeFileSync(
+      scriptPath,
+      `#!/usr/bin/env node
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let pendingOkId = null;
+
+function writeAll(buf, cb) {
+  if (process.stdout.write(buf)) {
+    setImmediate(cb);
+  } else {
+    process.stdout.once('drain', cb);
+  }
+}
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'system.hello') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { bridgeVersion: '0.14.3', mode: 'demo' } }) + '\\n');
+    return;
+  }
+  if (msg.method === 'test.keepAlive') {
+    pendingOkId = msg.id;
+    return;
+  }
+  if (msg.method === 'test.oversized') {
+    // Stream ~34 MiB (> 2 * 16 MiB) in 2 MiB chunks without a newline until the end.
+    const prefix = Buffer.from('{"jsonrpc":"2.0","id":' + JSON.stringify(msg.id) + ',"result":{"blob":"', 'utf8');
+    const chunk = Buffer.alloc(2 * 1024 * 1024, 0x61); // 2 MiB of 'a'
+    let remainingChunks = 17; // 34 MiB total
+    const step = () => {
+      if (remainingChunks > 0) {
+        remainingChunks -= 1;
+        writeAll(chunk, step);
+      } else {
+        writeAll(Buffer.from('"}}\\n', 'utf8'), () => {
+          if (pendingOkId !== null) {
+            const id = pendingOkId;
+            pendingOkId = null;
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { survived: true } }) + '\\n');
+          }
+        });
+      }
+    };
+    writeAll(prefix, step);
+    return;
+  }
+  if (msg.method === 'test.ping') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { pong: true } }) + '\\n');
+  }
+});
+`,
+      'utf8'
+    );
+
+    try {
+      const host = new BridgeHost({
+        binaryPath: process.execPath,
+        spawnArgsPrefix: [scriptPath],
+        demo: true,
+        autoRestart: false,
+      });
+
+      const status = await host.start();
+      expect(status.state).toBe('ready');
+
+      // Start an unrelated pending RPC first, then trigger the >32 MiB oversized frame.
+      const unrelatedPromise = host.call<{ survived: boolean }>('test.keepAlive', {}, { timeoutMs: 10_000 });
+      const oversizedPromise = host.call('test.oversized', {}, { timeoutMs: 10_000 });
+
+      await expect(oversizedPromise).rejects.toMatchObject({
+        code: -32603,
+        data: { oversizedFrame: true },
+      });
+
+      // Unrelated pending RPC must NOT be killed by a second rejectOversizedFrame() on chunk >32 MiB.
+      await expect(unrelatedPromise).resolves.toEqual({ survived: true });
+
+      // Subsequent normal RPCs continue working cleanly after discard finishes.
+      await expect(host.call<{ pong: boolean }>('test.ping')).resolves.toEqual({ pong: true });
+
+      // Only one oversized-frame discard log entry should be recorded for the single >32 MiB frame.
+      const discardLogs = host
+        .getStderrLogs()
+        .filter((l) => l.includes('Discarded oversized stdout JSON-RPC frame'));
+      expect(discardLogs).toHaveLength(1);
+
+      await host.shutdown();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('discards oversized notifications with nested payload ids without rejecting unrelated pending RPCs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'woozy-oversized-notif-'));
+    const scriptPath = path.join(tmpDir, 'mock-oversized-notif-bridge.cjs');
+    fs.writeFileSync(
+      scriptPath,
+      `
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let sendId = null;
+
+function writeAll(buf, cb) {
+  if (process.stdout.write(buf)) {
+    setImmediate(cb);
+  } else {
+    process.stdout.once('drain', cb);
+  }
+}
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'system.hello') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { bridgeVersion: '0.14.3', mode: 'demo' } }) + '\\n');
+    return;
+  }
+  if (msg.method === 'mail.send') {
+    sendId = msg.id;
+    // Emit an oversized mail.updated notification whose nested payload contains an "id" matching sendId!
+    const prefix = Buffer.from(
+      '{"jsonrpc":"2.0","method":"mail.updated","params":{"rows":[{"id":' + JSON.stringify(sendId) + ',"body":"',
+      'utf8'
+    );
+    const chunk = Buffer.alloc(2 * 1024 * 1024, 0x62); // 2 MiB of 'b'
+    let remaining = 9; // 18 MiB total (>16 MiB)
+    const step = () => {
+      if (remaining > 0) {
+        remaining -= 1;
+        writeAll(chunk, step);
+      } else {
+        writeAll(Buffer.from('"}]}}\\n', 'utf8'), () => {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: sendId, result: { sent: true } }) + '\\n');
+        });
+      }
+    };
+    writeAll(prefix, step);
+  }
+});
+`,
+      'utf8'
+    );
+
+    try {
+      const host = new BridgeHost({
+        binaryPath: process.execPath,
+        spawnArgsPrefix: [scriptPath],
+        demo: true,
+        autoRestart: false,
+      });
+      await host.start();
+
+      // Oversized notification with nested "id" must NOT reject the unrelated in-flight mail.send RPC.
+      await expect(
+        host.call<{ sent: boolean }>('mail.send', {}, { timeoutMs: 10_000 })
+      ).resolves.toEqual({ sent: true });
+
+      await host.shutdown();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

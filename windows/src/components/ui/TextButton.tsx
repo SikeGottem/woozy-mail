@@ -27,6 +27,7 @@ export interface TextButtonProps {
   readonly onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   readonly className?: string;
   readonly style?: CSSProperties;
+  readonly 'data-testid'?: string;
 }
 
 export function TextButton({
@@ -43,6 +44,7 @@ export function TextButton({
   onClick,
   className,
   style,
+  'data-testid': dataTestId,
 }: TextButtonProps): React.ReactElement {
   const ink = useInk();
   const [hovering, setHovering] = useState(false);
@@ -79,6 +81,7 @@ export function TextButton({
   return (
     <button
       type={type}
+      data-testid={dataTestId}
       disabled={disabled}
       aria-busy={busy || undefined}
       aria-label={ink.style.label.uppercase ? title : undefined}
