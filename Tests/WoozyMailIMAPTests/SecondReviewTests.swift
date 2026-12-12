@@ -100,8 +100,8 @@ private func site(_ threads: [MailThread]) -> MailThread? { threads.first { $0.s
         let h = try Harness { _, smtp in smtp.dataReadDelay = 0.03 }
         let writeTimeout: TimeInterval = 4
         let client = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: writeTimeout, trust: .test)
-        // 16 MB read 64 KB at a time with a pause between: far longer than one write timeout, but always moving.
-        let body = Data(String(repeating: String(repeating: "x", count: 76) + "\r\n", count: 16_000_000 / 78).utf8)
+        // A 16 MB message with legal SMTP lines and 244 deliberate pauses. Keep line parsing cheap on a busy runner.
+        let body = Data(String(repeating: String(repeating: "x", count: 998) + "\r\n", count: 16_000).utf8)
         let clock = ContinuousClock()
         let started = clock.now
         try await client.send(from: "alex@mail.example.com", recipients: ["jo@example.org"], message: Data("Subject: big\r\n\r\n".utf8) + body)

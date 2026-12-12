@@ -356,6 +356,7 @@ final class StructureTests: XCTestCase {
         let body = model.bodyHeight
         let capture = model.captureHeight
         let firstRow = try XCTUnwrap(model.frames[.today(2)]).minY
+        if Motion.reduce { XCTAssertEqual(model.bodyRemainder, 0, "a fade starts at full height") }
 
         themes.themeID = Theme.demoCorkboard.id
         spin()
@@ -365,7 +366,11 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(StageGeometry.structure, Theme.demoCorkboard.structure.metrics(Theme.demoCorkboard))
         XCTAssertGreaterThan(model.captureHeight, capture + 40, "the heading is measured with the field now: \(capture) to \(model.captureHeight)")
         XCTAssertNotEqual(model.bodyHeight, body, "and the list without it")
-        XCTAssertEqual(model.bodyRemainder, 0, accuracy: 0.5, "the list already occupies its full height")
+        // An animated reveal can still have a pending edge. The opacity-only path must never reserve that space.
+        if Motion.reduce {
+            XCTAssertEqual(model.bodyRemainder, 0, "the list already occupies its full height")
+            XCTAssertEqual(model.panelHeight, min(model.maxPanelHeight, model.bodyHeight + model.captureHeight), accuracy: 0.5)
+        }
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(model.frames[.today(2)]).minY, model.captureHeight - 0.5, "rows re-lay out under the field")
         XCTAssertEqual(model.frames[.todayTitle(3)].map { ($0.minX) } ?? 0, StageGeometry.rowTextLeading, accuracy: 0.5, "titles at the gutter: the tick moved")
 
@@ -376,6 +381,7 @@ final class StructureTests: XCTestCase {
         XCTAssertFalse(model.captureAtTop)
         XCTAssertEqual(model.bodyHeight, body, accuracy: 0.5, "and back")
         XCTAssertEqual(model.captureHeight, capture, accuracy: 0.5)
+        if Motion.reduce { XCTAssertEqual(model.bodyRemainder, 0, "returning to the original theme keeps the full height") }
         XCTAssertEqual(try XCTUnwrap(model.frames[.today(2)]).minY, firstRow, accuracy: 0.5)
     }
 

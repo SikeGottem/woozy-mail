@@ -61,7 +61,8 @@ final class WelcomeViewTests: XCTestCase {
         model.draft = "Buy milk"
         model.submitFromReturn()
         await waitFor(model.tutorialStep == .tick, "adding moves to the tick step")
-        await waitFor(!model.captureBusy, "the add finishes")
+        // The write releases the field before the asynchronous refresh puts the new row into the snapshot.
+        await waitFor(!model.captureBusy && !model.snapshot.isBrandNew, "the first add reaches the list")
         XCTAssertFalse(model.snapshot.isBrandNew)
         let milk = model.content.today.first { $0.task.title == "Buy milk" }
         XCTAssertNotNil(milk)
@@ -206,7 +207,8 @@ final class WelcomeViewTests: XCTestCase {
         let name = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][day - 1]
         model.draft = "essay \(name)"
         model.submitFromReturn()
-        await waitFor(model.tutorialStep == .tick && !model.captureBusy, "a dated first task finishes step 1 only")
+        await waitFor(model.tutorialStep == .tick && !model.captureBusy && !model.snapshot.later.isEmpty,
+                      "a dated first task finishes step 1 and reaches Later")
         let essay = model.snapshot.later.first { $0.title.lowercased() == "essay" }
         XCTAssertNotNil(essay, "it lands outside Today")
         XCTAssertTrue(model.displayToday.isEmpty)

@@ -25,7 +25,17 @@ final class FakeLink {
     var isSecure: Bool { secure }
     /// Stop reading from the client (it then stalls once the buffers fill), or read slowly.
     var paused = false
+    /// Delay per 64 KiB of payload. Network.framework can split a single write into many small reads.
     var receiveDelay: TimeInterval = 0
+    private var unthrottledBytes = 0
+
+    func delayAfterReading(_ count: Int) -> TimeInterval {
+        guard receiveDelay > 0 else { return 0 }
+        unthrottledBytes += count
+        let chunks = unthrottledBytes / 65_536
+        unthrottledBytes %= 65_536
+        return Double(chunks) * receiveDelay
+    }
 
     func send(_ text: String) { send(Data(text.utf8)) }
     func send(_ data: Data) { connection.send(content: data, completion: .contentProcessed { _ in }) }
@@ -144,12 +154,12 @@ final class FakeServer: @unchecked Sendable {
                 receive(connection, session: session, secure: secure)
                 return
             }
+            let delay = session.link.delayAfterReading(data?.count ?? 0)
             if let data, !data.isEmpty {
                 if secure { _secure.append(data) } else { _clear.append(data) }
                 session.received(data)
             }
             if done || error != nil || session.link.paused { return }
-            let delay = session.link.receiveDelay
             if delay > 0 {
                 queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.receive(connection, session: session, secure: secure) }
             } else {

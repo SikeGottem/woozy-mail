@@ -23,7 +23,7 @@ final class FakeSMTPState: @unchecked Sendable {
     var received: [ReceivedMail] = []
     /// Stops reading once DATA starts, so a big message never finishes going.
     var stallInData = false
-    /// Reads slowly once DATA starts: this long between reads.
+    /// Extra time per 64 KiB read during DATA, regardless of how TLS groups the bytes.
     var dataReadDelay: TimeInterval = 0
     var authUser: String?
 }
@@ -51,6 +51,7 @@ final class FakeSMTPSession: FakeSession {
             if inData {
                 if raw == Data(".".utf8) {
                     inData = false
+                    link.receiveDelay = 0
                     state.received.append(ReceivedMail(from: from, recipients: recipients, data: data))
                     if state.vanishAfterData { link.close(); return }
                     link.send("250 2.0.0 queued\r\n")
