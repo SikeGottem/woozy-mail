@@ -97,18 +97,21 @@ private func site(_ threads: [MailThread]) -> MailThread? { threads.first { $0.s
     // MARK: N5
 
     @Test func aBigMessageOnASlowLinkStillGoes() async throws {
-        let h = try Harness { _, smtp in smtp.dataReadDelay = 0.03 }
-        let writeTimeout: TimeInterval = 4
+        // Ten seconds of backpressure over the first 8 MiB. Let the tail drain normally so the
+        // test measures continued write progress independently of the wait for the final SMTP reply.
+        let h = try Harness { _, smtp in smtp.dataPacing = .init(pauses: 8, secondsPerMiB: 1.25) }
+        let writeTimeout: TimeInterval = 8
         let client = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: writeTimeout, trust: .test)
-        // A 16 MB message with legal SMTP lines and 244 deliberate pauses. Keep line parsing cheap on a busy runner.
         let body = Data(String(repeating: String(repeating: "x", count: 998) + "\r\n", count: 16_000).utf8)
+        let message = Data("Subject: big\r\n\r\n".utf8) + body
         let clock = ContinuousClock()
         let started = clock.now
-        try await client.send(from: "alex@mail.example.com", recipients: ["jo@example.org"], message: Data("Subject: big\r\n\r\n".utf8) + body)
+        try await client.send(from: "alex@mail.example.com", recipients: ["jo@example.org"], message: message)
         let elapsed = clock.now - started
         await client.quit()
         #expect(elapsed > .seconds(writeTimeout), "the complete transfer outlives one write deadline because steady progress resets it")
         #expect(h.smtpSync { $0.received.count } == 1)
+        #expect(h.smtpSync { $0.received.first?.data == message }, "the entire message arrived intact")
     }
 
     @Test func aDataWriteCutOffBeforeTheEndIsNotSent() async throws {

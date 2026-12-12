@@ -23,8 +23,8 @@ final class FakeSMTPState: @unchecked Sendable {
     var received: [ReceivedMail] = []
     /// Stops reading once DATA starts, so a big message never finishes going.
     var stallInData = false
-    /// Extra time per 64 KiB read during DATA, regardless of how TLS groups the bytes.
-    var dataReadDelay: TimeInterval = 0
+    /// Simulate slow progress during DATA, leaving the final acknowledgement unthrottled.
+    var dataPacing: FakeLink.Pacing?
     var authUser: String?
 }
 
@@ -51,7 +51,7 @@ final class FakeSMTPSession: FakeSession {
             if inData {
                 if raw == Data(".".utf8) {
                     inData = false
-                    link.receiveDelay = 0
+                    link.pacing = nil
                     state.received.append(ReceivedMail(from: from, recipients: recipients, data: data))
                     if state.vanishAfterData { link.close(); return }
                     link.send("250 2.0.0 queued\r\n")
@@ -104,7 +104,7 @@ final class FakeSMTPSession: FakeSession {
                 data = Data()
                 link.send("354 go on\r\n")
                 if state.stallInData { link.paused = true }
-                link.receiveDelay = state.dataReadDelay
+                link.pacing = state.dataPacing
             } else if upper == "RSET" {
                 recipients = []
                 link.send("250 ok\r\n")
