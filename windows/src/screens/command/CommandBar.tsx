@@ -1350,10 +1350,11 @@ export function CommandBar({
   const modalRadius = ink.style.squareShapes ? 0 : ink.radius.modal;
   const edgeColor = boxEdge(ink, ink.isDark || ink.increaseContrast ? ink.rule : ink.rim);
   const edgeWidth = boxEdgeWidth(ink, STROKE.edge(ink));
-  const placeholder =
-    app.activePlace === 'calendar'
-      ? 'Search events or do something'
-      : 'Search mail, projects, or actions';
+  const placeholder = app.activePlace === 'calendar'
+    ? 'Search events or run a command'
+    : app.activePlace === 'tasks'
+      ? 'Find a project or run a command'
+      : 'Search mail or run a command';
 
   const activeItemId = filteredItems[selectedIndex]?.id;
 
@@ -1373,9 +1374,11 @@ export function CommandBar({
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'flex-start',
-        paddingTop: '14vh',
+        paddingTop: 'clamp(16px, 14vh, 96px)',
         paddingLeft: SPACE.l,
         paddingRight: SPACE.l,
+        paddingBottom: SPACE.l,
+        boxSizing: 'border-box',
         backgroundColor:
           !ink.isDark && ink.style.loud === null
             ? 'rgba(15, 23, 42, 0.22)'
@@ -1396,6 +1399,7 @@ export function CommandBar({
           maxWidth: 560,
           display: 'flex',
           flexDirection: 'column',
+          maxHeight: '100%',
           borderRadius: modalRadius,
           backgroundColor: rgbaToCss(ink.raised),
           border: `${edgeWidth}px solid ${rgbaToCss(edgeColor)}`,
@@ -1465,8 +1469,6 @@ export function CommandBar({
               lineHeight: inputTypo.lineHeightCss,
             }}
           />
-
-          <KeyCap text="Esc" variant="badge" />
         </div>
 
         {/* Hairline Divider */}
@@ -1485,15 +1487,19 @@ export function CommandBar({
           role="listbox"
           aria-label="Command results"
           style={{
-            maxHeight: '46vh',
-            minHeight: 120,
+            flex: 1,
+            maxHeight: 'min(46vh, calc(100vh - 150px))',
+            minHeight: 0,
             overflowY: 'auto',
             padding: SPACE.s,
           }}
         >
           {filteredItems.length === 0 ? (
             <div style={{ padding: SPACE.m }}>
-              <EmptyState title="No match" />
+              <EmptyState
+                title={query.trim() ? `No results for “${query.trim()}”` : 'Nothing to show'}
+                detail="Try a different name or a shorter command."
+              />
             </div>
           ) : (
             filteredItems.map((item, index) => {
@@ -1533,6 +1539,7 @@ export function CommandBar({
                     type="button"
                     role="option"
                     aria-selected={isSelected}
+                    title={item.label}
                     data-testid={`command-item-${item.id}`}
                     onClick={() => executeItem(item)}
                     onMouseEnter={() => {
@@ -1628,7 +1635,51 @@ export function CommandBar({
             })
           )}
         </div>
+        <CommandBarFooter hasResults={filteredItems.length > 0} />
       </div>
+    </div>
+  );
+}
+
+function CommandBarFooter({ hasResults }: { readonly hasResults: boolean }): React.ReactElement {
+  const ink = useInk();
+  const hintTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+  const hint = (key: string, label: string): React.ReactElement => (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: SPACE.xs, whiteSpace: 'nowrap' }}>
+      <KeyCap text={key} variant="badge" />
+      <span
+        style={{
+          fontFamily: hintTypo.fontFamily,
+          fontSize: hintTypo.fontSizePx,
+          fontWeight: hintTypo.fontWeight,
+          lineHeight: hintTypo.lineHeightCss,
+          color: rgbaToCss(ink.secondary),
+        }}
+      >
+        {label}
+      </span>
+    </span>
+  );
+
+  const label = hasResults
+    ? 'Use Up and Down to move, Enter to select, Escape to close'
+    : 'Escape to close';
+  return (
+    <div
+      aria-label={label}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: SPACE.m,
+        padding: `${SPACE.s}px ${SPACE.l}px`,
+        borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
+        flexShrink: 0,
+      }}
+    >
+      {hasResults && hint('↑ ↓', 'move')}
+      {hasResults && hint('Enter', 'select')}
+      <span style={{ flex: 1 }} />
+      {hint('Esc', 'close')}
     </div>
   );
 }

@@ -18,17 +18,21 @@ struct CommandBar: View {
                     .contentShape(Rectangle())
                     .onTapGesture { model.closeCommandBar() }
                     .accessibilityHidden(true)
-                card(maxListHeight: max(160, geometry.size.height * 0.46))
+                card(maxListHeight: min(max(96, geometry.size.height * 0.46), max(96, geometry.size.height - 150)))
                     .frame(maxWidth: 560)
                     .padding(.horizontal, 16)
-                    .padding(.top, geometry.size.height * 0.14)
+                    .padding(.top, min(64, geometry.size.height * 0.14))
             }
         }
     }
 
     private func card(maxListHeight: CGFloat) -> some View {
         let items = model.commandItems
-        let prompt = model.mode == .calendar ? "Search events or do something" : "Search mail or do something"
+        let prompt = switch model.mode {
+        case .calendar: "Search events or run a command"
+        case .tasks: "Find a project or run a command"
+        case .mail, .home: "Search mail or run a command"
+        }
         return VStack(spacing: 0) {
             HStack(spacing: Space.m) {
                 Image(systemName: "magnifyingglass").icon(IconSize.control, .semibold).foregroundStyle(ink.secondary)
@@ -53,6 +57,7 @@ struct CommandBar: View {
             .padding(.vertical, Space.l)
             Rectangle().fill(ink.rule).frame(height: ink.hairline)
             list(items, maxHeight: maxListHeight)
+            CommandBarFooter(hasResults: !items.isEmpty)
         }
         .clipShape(RoundedRectangle(cornerRadius: ink.radius.modal, style: .continuous))
         // Solid, at modal depth: the veil is light, so the card lifts itself off the window.
@@ -97,7 +102,10 @@ struct CommandBar: View {
 
     @ViewBuilder private func rowContents(_ items: [AppModel.CommandItem]) -> some View {
         if items.isEmpty {
-            EmptyState(title: "No match")
+            EmptyState(
+                title: model.commandQuery.isEmpty ? "Nothing to show" : "No results for “\(model.commandQuery)”",
+                detail: "Try a different name or a shorter command."
+            )
                 .padding(.horizontal, Space.m)
                 .padding(.vertical, Space.m)
         }
@@ -149,6 +157,36 @@ private struct CommandRow: View {
         .accessibilityLabel(item.label)
         .accessibilityValue(item.hint)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .help(item.label)
+    }
+}
+
+/// The bar's keyboard map, shown once below results so it stays useful without competing with command-specific hints.
+private struct CommandBarFooter: View {
+    var hasResults: Bool
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            if hasResults {
+                hint("↑ ↓", "move")
+                hint("Return", "select")
+            }
+            Spacer(minLength: 0)
+            hint("Esc", "close")
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.s)
+        .overlay(alignment: .top) { Rectangle().fill(ink.rule).frame(height: ink.hairline) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(hasResults ? "Use Up and Down to move, Return to select, Escape to close" : "Escape to close")
+    }
+
+    private func hint(_ key: String, _ words: String) -> some View {
+        HStack(spacing: Space.xs) {
+            KeyCap(text: key)
+            Text(words).type(.small).foregroundStyle(ink.secondary)
+        }
     }
 }
 

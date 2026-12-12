@@ -83,6 +83,11 @@ describe('CommandBar', () => {
     });
 
     const input = screen.getByTestId('command-bar-input');
+    expect(input.getAttribute('placeholder')).toBe('Search mail or run a command');
+    expect(screen.getByText('move')).toBeTruthy();
+    expect(screen.getByText('select')).toBeTruthy();
+    expect(screen.getByText('close')).toBeTruthy();
+    expect(screen.getAllByText('Esc')).toHaveLength(1);
 
     // Verify key actions exist (including contextual Archive & Snooze) & NO "Delete" mail action exists (CONTRACT.md)
     expect(screen.getByText('Compose new email')).toBeTruthy();
