@@ -7,6 +7,13 @@ import XCTest
 
 @MainActor
 final class RoundThreeViewTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        let reduceMotion = Motion.reduce
+        Motion.reduce = false
+        addTeardownBlock { @MainActor in Motion.reduce = reduceMotion }
+    }
+
     /// Daytime whenever these run: late at night the pill drops its trailing words, which these tests are about.
     private let now = Date().addingTimeInterval(isLateNight(Date()) ? -6 * 3600 : 0)
 

@@ -95,7 +95,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          swift test
+          swift test --no-parallel
           swift build --product WoozyMailBridge
           swift build --product WoozyMailCheck
           BIN_DIR="$(swift build --show-bin-path)"

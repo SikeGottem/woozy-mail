@@ -12,6 +12,9 @@ final class RoundTwoViewTests: XCTestCase {
     private var url: URL!
 
     override func setUpWithError() throws {
+        let reduceMotion = Motion.reduce
+        Motion.reduce = false
+        addTeardownBlock { @MainActor in Motion.reduce = reduceMotion }
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("woozy-round2-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         url = folder.appendingPathComponent("woozy.db")

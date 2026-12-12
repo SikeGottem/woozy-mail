@@ -7,6 +7,13 @@ import XCTest
 
 @MainActor
 final class PanelViewTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        let reduceMotion = Motion.reduce
+        Motion.reduce = false
+        addTeardownBlock { @MainActor in Motion.reduce = reduceMotion }
+    }
+
     private let now = Date()
 
     private func task(_ id: Int64, _ title: String = "Task", section: String = "today", estimate: Int? = nil) -> TodoTask {
