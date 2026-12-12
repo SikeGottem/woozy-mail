@@ -317,6 +317,36 @@ else
     pass "doctor-release.sh output contains no leaked OAuth client secret"
 fi
 
+# Reproduce Sparkle's stdout and exit status without changing the developer's Keychain.
+KEY_PROBE_BIN="$TMP_DIR/key-probe/artifacts/sparkle/Sparkle/bin"
+mkdir -p "$KEY_PROBE_BIN"
+ln -s /usr/bin/false "$KEY_PROBE_BIN/sign_update"
+cat >"$KEY_PROBE_BIN/generate_keys" <<'SH'
+#!/bin/bash
+# Simulate the public-key query on a clean CI runner or a misconfigured signing Mac.
+case "$TEST_KEY_QUERY" in
+    missing) echo 'ERROR: No existing signing key found!'; exit 1 ;;
+    mismatch) echo 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' ;;
+    *) exit 2 ;;
+esac
+SH
+chmod +x "$KEY_PROBE_BIN/generate_keys"
+check_key_query() {
+    local scenario="$1" expected="$2" message="$3" output rc=0
+    shift 3
+    output="$(TEST_KEY_QUERY="$scenario" WOOZY_MAIL_SCRATCH="$TMP_DIR/key-probe" \
+        "$ROOT/Scripts/doctor-release.sh" "$@" 2>&1)" || rc=$?
+    if [[ "$rc" == "$expected" ]] && grep -Fq "$message" <<<"$output"; then
+        pass "Sparkle key query: $message"
+    else
+        fail "Unexpected Sparkle diagnostic for $scenario (exit $rc, expected $expected and $message)"
+    fi
+}
+check_key_query missing 0 "[WARN] No Sparkle EdDSA key found" --allow-adhoc
+check_key_query missing 1 "[FAIL] No Sparkle EdDSA key found"
+check_key_query mismatch 1 "[FAIL] Sparkle EdDSA key MISMATCH" --allow-adhoc
+check_key_query unreadable 1 "[FAIL] Could not read the Sparkle public key" --allow-adhoc
+
 # 8b. Regression tests for Sparkle EdDSA env derivation, install.sh pre-install refusal, and SHA-1 deduplication
 echo "--- 8b. Regression Tests (Sparkle Key Derivation, Pre-Install Guard, SHA-1 Dedup) ---"
 if grep -q 'FileHandle.standardInput' "$ROOT/Scripts/release.sh" "$ROOT/Scripts/doctor-release.sh"; then

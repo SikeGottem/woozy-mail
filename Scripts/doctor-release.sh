@@ -345,8 +345,11 @@ SWIFT
                 "Set secret SPARKLE_ED_PRIVATE_KEY in GitHub Actions to enable Sparkle auto-update feed generation."
         fi
     else
-        KEYCHAIN_PUBKEY="$("$GENERATE_KEYS" --account woozy-mail -p 2>/dev/null || true)"
-        if [[ -z "$KEYCHAIN_PUBKEY" ]]; then
+        # Sparkle 2.10 writes its missing-key diagnostic to stdout and exits 1 on a clean runner.
+        KEY_QUERY_RC=0
+        KEYCHAIN_PUBKEY="$("$GENERATE_KEYS" --account woozy-mail -p 2>/dev/null)" || KEY_QUERY_RC=$?
+        if [[ "$KEY_QUERY_RC" == "1" && "$KEYCHAIN_PUBKEY" == "ERROR: No existing signing key found!" ]] ||
+           [[ "$KEY_QUERY_RC" == "0" && -z "$KEYCHAIN_PUBKEY" ]]; then
             if [[ "$ALLOW_ADHOC" == "1" ]]; then
                 warn "No Sparkle EdDSA key found in login Keychain under account 'woozy-mail' (--allow-adhoc)" \
                     "Import your backup key: $GENERATE_KEYS --account woozy-mail -f <private-key-file>"
@@ -354,6 +357,9 @@ SWIFT
                 fail "No Sparkle EdDSA key found in login Keychain under account 'woozy-mail'" \
                     "Import your backup key: $GENERATE_KEYS --account woozy-mail -f <private-key-file>"
             fi
+        elif [[ "$KEY_QUERY_RC" != "0" ]]; then
+            fail "Could not read the Sparkle public key from the login Keychain (exit $KEY_QUERY_RC)" \
+                "Check Keychain access for the woozy-mail signing account."
         elif [[ "$KEYCHAIN_PUBKEY" == "$EXPECTED_PUBKEY" ]]; then
             pass "Keychain Sparkle EdDSA key ('woozy-mail') matches SUPublicEDKey"
         else
