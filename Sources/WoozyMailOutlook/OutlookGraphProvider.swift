@@ -87,22 +87,25 @@ final class OutlookSyncState: @unchecked Sendable {
 
     /// Stable fingerprint of a conversation's inbox messages from lightweight listing fields.
     static func fingerprint(of messages: [GraphMessage]) -> String {
-        messages
-            .sorted { $0.id < $1.id }
-            .map { m in
-                [
-                    m.id,
-                    m.changeKey ?? "",
-                    m.lastModifiedDateTime ?? "",
-                    m.receivedDateTime ?? "",
-                    m.sentDateTime ?? "",
-                    m.isRead.map { $0 ? "1" : "0" } ?? "",
-                    m.isDraft.map { $0 ? "1" : "0" } ?? "",
-                    m.flag?.flagStatus ?? "",
-                    (m.categories ?? []).sorted().joined(separator: "\u{1D}"),
-                ].joined(separator: "\u{1F}")
-            }
-            .joined(separator: "\u{1E}")
+        let sortedMessages = messages.sorted { $0.id < $1.id }
+        let entries: [String] = sortedMessages.map { m in
+            let readFlag: String = m.isRead.map { $0 ? "1" : "0" } ?? ""
+            let draftFlag: String = m.isDraft.map { $0 ? "1" : "0" } ?? ""
+            let categories: String = (m.categories ?? []).sorted().joined(separator: "\u{1D}")
+            let fields: [String] = [
+                m.id,
+                m.changeKey ?? "",
+                m.lastModifiedDateTime ?? "",
+                m.receivedDateTime ?? "",
+                m.sentDateTime ?? "",
+                readFlag,
+                draftFlag,
+                m.flag?.flagStatus ?? "",
+                categories,
+            ]
+            return fields.joined(separator: "\u{1F}")
+        }
+        return entries.joined(separator: "\u{1E}")
     }
 }
 
