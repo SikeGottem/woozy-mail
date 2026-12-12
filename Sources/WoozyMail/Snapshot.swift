@@ -1029,6 +1029,7 @@ func stageCases() -> [StageCase] {
         // Just under the width for both: one side at a time, as before.
         StageCase(name: "one-screen-not-yet", width: 1040, liveOnly: true) { model, _ in model.open(maren) },
         // Home: the dashboard at two widths, light and dark, in every theme, with a picked accent, all clear, narrow, and on a picture.
+        StageCase(name: "home-laptop", height: 600, width: 820, drive: { model, _ in await showHome(model) }),
         StageCase(name: "home-1180", height: 820) { model, _ in await showHome(model) },
         StageCase(name: "home-1180-dark", dark: true, height: 820) { model, _ in await showHome(model) },
         StageCase(name: "home-1500", height: 940, width: 1500) { model, _ in await showHome(model) },

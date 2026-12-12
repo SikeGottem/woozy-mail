@@ -1,4 +1,4 @@
-// The Home screen: one rounded panel in one flat, deep colour from the theme (or the owner's darkened picture under a flat veil of it), in three columns split by hairlines: the date, a sentence and the next event at the left; the emails that need him as cards in the middle; today's schedule and the projects' next steps as quiet lists at the right. In a narrow window the three stack and scroll.
+// Home puts the daily summary above mail and the schedule on smaller panels, with all three side by side on wide screens.
 import AppKit
 import SwiftUI
 import WoozyMailCore
@@ -27,10 +27,7 @@ struct HomeScreen: View {
         let shape = RoundedRectangle(cornerRadius: ink.radius.sheet, style: .continuous)
         ZStack {
             HomeBackdrop(look: look, picture: model.homeBackdrop)
-            Group {
-                if compact { narrow(content) } else { wide(content) }
-            }
-            .environment(\.homeLook, look)
+            dashboard(content).environment(\.homeLook, look)
         }
         .clipShape(shape)
         .overlay(shape.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
@@ -41,58 +38,83 @@ struct HomeScreen: View {
         .ignoresSafeArea(edges: .top)
     }
 
-    // MARK: Wide: three columns
-
-    private func wide(_ content: HomeContent) -> some View {
+    /// Keep a single scroll surface at every size. In a short window the last project and to-do stay reachable.
+    private func dashboard(_ content: HomeContent) -> some View {
         GeometryReader { proxy in
-            let inner = proxy.size.width - HomeSpace.panel * 2
-            HStack(alignment: .top, spacing: 0) {
-                leftColumn(content, narrow: false)
-                    .frame(width: inner * 0.22, alignment: .leading)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.trailing, HomeSpace.panel / 2)
-                HomeHairline(vertical: true)
-                NeedsColumn(model: model, content: content)
-                    .padding(.horizontal, HomeSpace.panel / 2)
-                    .frame(width: inner * 0.5, alignment: .leading)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                HomeHairline(vertical: true)
-                SideLists(model: model, content: content)
-                    .padding(.leading, HomeSpace.panel / 2)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            let summaryAbove = compact || proxy.size.width < 1000
+            let inset = summaryAbove ? Space.xl : HomeSpace.panel
+            let inner = max(0, proxy.size.width - 2 * inset)
+            let panel = Group {
+                if summaryAbove {
+                    VStack(alignment: .leading, spacing: Space.xl) {
+                        HStack(alignment: .top, spacing: Space.xl) {
+                            dateSummary(content, inline: true)
+                                .frame(width: inner * 0.6, alignment: .leading)
+                            nextBlock(content.next, inline: true)
+                        }
+                        HomeHairline(vertical: false)
+                        if compact {
+                            NeedsColumn(model: model, content: content)
+                            HomeHairline(vertical: false)
+                            SideLists(model: model, content: content)
+                        } else {
+                            workColumns(content, width: inner, mailWidth: inner * 0.6, leading: 0)
+                        }
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            dateSummary(content, inline: false)
+                            Spacer(minLength: Space.xl)
+                            nextBlock(content.next, inline: false)
+                        }
+                        .padding(.trailing, HomeSpace.panel / 2)
+                        .frame(width: inner * 0.22, alignment: .leading)
+                        HomeHairline(vertical: true)
+                        workColumns(content, width: inner * 0.78 - 0.5, mailWidth: inner * 0.5, leading: HomeSpace.panel / 2)
+                    }
+                }
             }
-            .padding(HomeSpace.panel)
+            .padding(inset)
+            .frame(minHeight: proxy.size.height, alignment: .topLeading)
+            if isSnapshot {
+                panel.frame(maxHeight: .infinity, alignment: .topLeading).clipped()
+            } else {
+                ScrollView(.vertical) { panel }.scrollBounceBehavior(.basedOnSize)
+            }
         }
     }
 
-    // MARK: Narrow: stacked, scrolling
-
-    @ViewBuilder private func narrow(_ content: HomeContent) -> some View {
-        let stack = VStack(alignment: .leading, spacing: Space.xxl) {
-            leftColumn(content, narrow: true)
-            HomeHairline(vertical: false)
+    private func workColumns(_ content: HomeContent, width: CGFloat, mailWidth: CGFloat, leading: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 0) {
             NeedsColumn(model: model, content: content)
-            HomeHairline(vertical: false)
+                .padding(.leading, leading)
+                .padding(.trailing, HomeSpace.panel / 2)
+                .frame(width: mailWidth, alignment: .leading)
+            HomeHairline(vertical: true)
             SideLists(model: model, content: content)
+                .padding(.leading, HomeSpace.panel / 2)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(Space.xl)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if isSnapshot {
-            stack.frame(maxHeight: .infinity, alignment: .top).clipped()
-        } else {
-            ScrollView(.vertical) { stack }.scrollIndicators(.automatic)
-        }
+        .frame(width: width, alignment: .leading)
     }
 
-    // MARK: The left column
+    // MARK: Today
 
-    @ViewBuilder private func leftColumn(_ content: HomeContent, narrow: Bool) -> some View {
-        let size = narrow ? HomeType.dateNarrow : HomeType.date
-        VStack(alignment: .leading, spacing: 0) {
+    private func dateSummary(_ content: HomeContent, inline: Bool) -> some View {
+        // The date stays emphatic without overpowering the daily sentence and mail work.
+        let size = inline ? min(HomeType.dateNarrow, 34) : min(HomeType.date, 56)
+        return VStack(alignment: .leading, spacing: 0) {
             HomeLabel(text: "Today")
-            VStack(alignment: .leading, spacing: size * HomeSpace.dateLeading) {
-                Text(content.month)
-                Text(content.day)
+            Group {
+                if inline {
+                    Text("\(content.month) \(content.day)")
+                } else {
+                    VStack(alignment: .leading, spacing: size * HomeSpace.dateLeading) {
+                        Text(content.month)
+                        Text(content.day)
+                    }
+                }
             }
             .font(ink.displayFont(size: size, weight: .heavy))
             .tracking(ink.style.display.tracking.map { $0 * size * ink.style.display.scale } ?? -1)
@@ -100,7 +122,7 @@ struct HomeScreen: View {
             .foregroundStyle(look.loudWords)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
-            .padding(.top, Space.l)
+            .padding(.top, inline ? Space.s : Space.l)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(content.month) \(content.day)")
             Text(content.dateLine)
@@ -111,29 +133,24 @@ struct HomeScreen: View {
                 .type(.body)
                 .foregroundStyle(look.loudWords)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, Space.xl)
-            if narrow {
-                nextBlock(content.next).padding(.top, Space.xl)
-            } else {
-                Spacer(minLength: Space.xl)
-                nextBlock(content.next)
-            }
+                .padding(.top, inline ? Space.m : Space.xl)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Today")
     }
 
     /// The label, the figure and the title, each saying something the others don't.
-    private func nextBlock(_ next: HomeContent.Next) -> some View {
-        Button {
+    private func nextBlock(_ next: HomeContent.Next, inline: Bool) -> some View {
+        let figure = inline ? min(HomeType.figure, 30) : HomeType.figure
+        return Button {
             model.show(.calendar)
             model.calendar.showToday()
         } label: {
             VStack(alignment: .leading, spacing: Space.xs) {
-                HomeLabel(text: next.label)
+                HomeLabel(text: next.label == "Today" ? "Calendar" : next.label)
                 Text(next.figure)
-                    .font(ink.displayFont(size: HomeType.figure, weight: .heavy))
-                    .tracking(ink.style.display.tracking.map { $0 * HomeType.figure * ink.style.display.scale } ?? -0.5)
+                    .font(ink.displayFont(size: figure, weight: .heavy))
+                    .tracking(ink.style.display.tracking.map { $0 * figure * ink.style.display.scale } ?? -0.5)
                     .roleCase(.display)
                     .foregroundStyle(look.loudWords)
                     .lineLimit(1)
@@ -296,11 +313,13 @@ private struct HomeCard: View {
                     Text(card.title)
                         .type(.body, .medium)
                         .foregroundStyle(ink.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(card.meta)
                         .type(.note)
                         .foregroundStyle(ink.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let pill = card.pill { HomeCardPill(pill: pill) }

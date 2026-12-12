@@ -1,4 +1,4 @@
-// Home dashboard screen: exact 3-column layout (22% / 50% / 28%, stacking <760px) on a HomeContrast-enforced deep-colour, custom-picture, or Windows-wallpaper panel.
+// Home dashboard with a top summary on smaller panels and three columns when there is room.
 import React, {
   useCallback,
   useEffect,
@@ -404,6 +404,7 @@ function HomeLabel({
         whiteSpace: 'nowrap',
         overflow: 'hidden',
         textOverflow: 'ellipsis',
+        flexShrink: 0,
         ...style,
       }}
     >
@@ -654,9 +655,10 @@ function HomeCardView({
               fontWeight: titleTypo.fontWeight,
               lineHeight: titleTypo.lineHeightCss,
               color: rgbaToCss(isRuled ? ruledTitleColor : ink.primary),
-              whiteSpace: 'nowrap',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
               overflow: 'hidden',
-              textOverflow: 'ellipsis',
             }}
           >
             {title}
@@ -669,9 +671,10 @@ function HomeCardView({
             fontWeight: metaTypo.fontWeight,
             lineHeight: metaTypo.lineHeightCss,
             color: rgbaToCss(isRuled ? ruledMetaColor : ink.secondary),
-            whiteSpace: 'nowrap',
+            display: '-webkit-box',
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: 'vertical',
             overflow: 'hidden',
-            textOverflow: 'ellipsis',
           }}
         >
           {meta}
@@ -893,9 +896,6 @@ export function HomeScreen({
   const [measuredWidth, setMeasuredWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1320
   );
-  const [measuredHeight, setMeasuredHeight] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerHeight : 860
-  );
   const [liveNow, setLiveNow] = useState<Date>(() => controlledNow ?? new Date());
   const [wallpaper, setWallpaper] = useState<HomeBackdropPicture | null>(null);
   const [customExtremes, setCustomExtremes] = useState<HomePictureExtremes | null>(
@@ -913,7 +913,7 @@ export function HomeScreen({
     return () => clearInterval(id);
   }, [controlledNow]);
 
-  // Track panel dimensions for automatic <760px stacking and vertical To-Do room check.
+  // Measure the panel after the navigation rail has taken its space.
   useEffect(() => {
     const el = panelRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -921,7 +921,6 @@ export function HomeScreen({
       const entry = entries[0];
       if (!entry) return;
       if (entry.contentRect.width > 0) setMeasuredWidth(entry.contentRect.width);
-      if (entry.contentRect.height > 0) setMeasuredHeight(entry.contentRect.height);
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -1163,10 +1162,12 @@ export function HomeScreen({
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const noteSemiboldTypo = resolveRoleTypography(ink, 'note', 600, 'body');
   const displayFont = resolveFontStack(ink, 'display');
-  const dateSize = compact ? HOME_TYPE.dateNarrow : HOME_TYPE.date;
+  // At laptop widths move the date above the requests to give them more room.
+  const summaryAbove = compact || measuredWidth < 1000;
+  const dateSize = summaryAbove ? Math.min(HOME_TYPE.dateNarrow, 34) : Math.min(HOME_TYPE.date, 56);
   const innerPanelWidth = Math.max(320, measuredWidth - HOME_SPACE.panel * 2);
-  const leftColAvailWidth = compact
-    ? Math.max(240, measuredWidth - SPACE.xl * 2)
+  const leftColAvailWidth = summaryAbove
+    ? Math.max(180, (measuredWidth - SPACE.xl * 2) * 0.6)
     : Math.max(140, innerPanelWidth * 0.22 - HOME_SPACE.panel / 2);
   const displayScale = Math.max(0.9, ink.style.display.scale * ink.face.sizeScale);
   const monthCharWidthFactor = ink.style.display.uppercase ? 0.8 : 0.68;
@@ -1301,10 +1302,7 @@ export function HomeScreen({
     app.setActivePlace('mail');
   }, [app]);
 
-  const showTodosSection =
-    app.preferences.showsTasks &&
-    todoRows.length > 0 &&
-    (compact || measuredHeight >= 560);
+  const showTodosSection = app.preferences.showsTasks && todoRows.length > 0;
 
   const uiToasts = useMemo<UiToastItem[]>(
     () =>
@@ -1329,104 +1327,107 @@ export function HomeScreen({
       data-testid="home-column-left"
       style={{
         display: 'flex',
-        flexDirection: 'column',
+        flexDirection: summaryAbove ? 'row' : 'column',
         alignItems: 'flex-start',
-        width: compact ? '100%' : '22%',
-        paddingRight: compact ? 0 : HOME_SPACE.panel / 2,
-        height: compact ? 'auto' : '100%',
+        width: summaryAbove ? '100%' : '22%',
+        paddingRight: summaryAbove ? 0 : HOME_SPACE.panel / 2,
+        gap: summaryAbove ? SPACE.xl : 0,
         flexShrink: 0,
+        boxSizing: 'border-box',
       }}
     >
-      <HomeLabel text="Today" quietCss={quietCss} />
+      <div style={{ minWidth: 0, width: summaryAbove ? '60%' : '100%' }}>
+        <HomeLabel text="Today" quietCss={quietCss} />
 
-      <div
-        aria-label={`${content.month} ${content.day}`}
-        className="woozy-role-display woozy-crt-glow"
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          marginTop: SPACE.l,
-          fontFamily: displayFont,
-          fontSize: dateSize,
-          fontWeight: 800,
-          lineHeight: 0.96,
-          letterSpacing: dateTracking,
-          color: loudCss,
-          maxWidth: '100%',
-        }}
-      >
-        <span
-          data-testid="home-month-heading"
+        <div
+          aria-label={`${content.month} ${content.day}`}
+          className="woozy-role-display woozy-crt-glow"
           style={{
-            fontSize: monthSize,
-            lineHeight: 1.02,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
+            display: 'flex',
+            flexDirection: summaryAbove ? 'row' : 'column',
+            gap: summaryAbove ? SPACE.s : 0,
+            marginTop: summaryAbove ? SPACE.s : SPACE.l,
+            fontFamily: displayFont,
+            fontSize: dateSize,
+            fontWeight: 800,
+            lineHeight: 0.96,
+            letterSpacing: dateTracking,
+            color: loudCss,
+            maxWidth: '100%',
           }}
         >
-          {content.month}
-        </span>
-        <span className="woozy-tabular-nums">{content.day}</span>
-      </div>
+          <span
+            data-testid="home-month-heading"
+            style={{
+              fontSize: monthSize,
+              lineHeight: 1.02,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {content.month}
+          </span>
+          <span className="woozy-tabular-nums">{content.day}</span>
+        </div>
 
-      <p
-        style={{
-          margin: 0,
-          marginTop: SPACE.s,
-          fontFamily: bodyTypo.fontFamily,
-          fontSize: bodyTypo.fontSizePx,
-          fontWeight: bodyTypo.fontWeight,
-          lineHeight: bodyTypo.lineHeightCss,
-          color: quietCss,
-        }}
-      >
-        {content.dateLine}
-      </p>
-
-      <p
-        data-testid="home-summary-sentence"
-        style={{
-          margin: 0,
-          marginTop: SPACE.xl,
-          fontFamily: bodyTypo.fontFamily,
-          fontSize: bodyTypo.fontSizePx,
-          fontWeight: bodyTypo.fontWeight,
-          lineHeight: bodyTypo.lineHeightCss,
-          color: loudCss,
-        }}
-      >
-        {content.sentence}
-      </p>
-
-      {(app.status.isOffline || accountErrorEntries.length > 0) && (
-        <button
-          type="button"
-          data-testid="home-sync-cue"
-          onClick={() => app.setAccountsModalOpen(true)}
-          className="home-focus-ring"
+        <p
           style={{
-            marginTop: SPACE.m,
-            padding: 0,
-            border: 'none',
-            background: 'transparent',
-            textAlign: 'left',
-            cursor: 'pointer',
-            fontFamily: noteTypo.fontFamily,
-            fontSize: noteTypo.fontSizePx,
-            lineHeight: noteTypo.lineHeightCss,
+            margin: 0,
+            marginTop: SPACE.s,
+            fontFamily: bodyTypo.fontFamily,
+            fontSize: bodyTypo.fontSizePx,
+            fontWeight: bodyTypo.fontWeight,
+            lineHeight: bodyTypo.lineHeightCss,
             color: quietCss,
-            textDecoration: accountErrorEntries.length > 0 ? 'underline' : 'none',
-            textUnderlineOffset: 3,
           }}
         >
-          {app.status.isOffline
-            ? 'Offline — showing saved mail.'
-            : `${accountErrorEntries.length === 1 ? '1 account needs attention.' : `${accountErrorEntries.length} accounts need attention.`}`}
-        </button>
-      )}
+          {content.dateLine}
+        </p>
 
-      <div style={{ flex: compact ? undefined : 1, minHeight: SPACE.xl }} />
+        <p
+          data-testid="home-summary-sentence"
+          style={{
+            margin: 0,
+            marginTop: summaryAbove ? SPACE.m : SPACE.xl,
+            fontFamily: bodyTypo.fontFamily,
+            fontSize: bodyTypo.fontSizePx,
+            fontWeight: bodyTypo.fontWeight,
+            lineHeight: bodyTypo.lineHeightCss,
+            color: loudCss,
+          }}
+        >
+          {content.sentence}
+        </p>
+
+        {(app.status.isOffline || accountErrorEntries.length > 0) && (
+          <button
+            type="button"
+            data-testid="home-sync-cue"
+            onClick={() => app.setAccountsModalOpen(true)}
+            className="home-focus-ring"
+            style={{
+              marginTop: SPACE.m,
+              padding: 0,
+              border: 'none',
+              background: 'transparent',
+              textAlign: 'left',
+              cursor: 'pointer',
+              fontFamily: noteTypo.fontFamily,
+              fontSize: noteTypo.fontSizePx,
+              lineHeight: noteTypo.lineHeightCss,
+              color: quietCss,
+              textDecoration: accountErrorEntries.length > 0 ? 'underline' : 'none',
+              textUnderlineOffset: 3,
+            }}
+          >
+            {app.status.isOffline
+              ? 'Offline — showing saved mail.'
+              : `${accountErrorEntries.length === 1 ? '1 account needs attention.' : `${accountErrorEntries.length} accounts need attention.`}`}
+          </button>
+        )}
+      </div>
+      {!summaryAbove && <div style={{ flex: 1, minHeight: SPACE.xl }} />}
 
       {/* Anchored bottom Next / On now / Clear event block clickable to Calendar */}
       <button
@@ -1450,12 +1451,12 @@ export function HomeScreen({
           maxWidth: '100%',
         }}
       >
-        <HomeLabel text={nextEvent.label} quietCss={quietCss} />
+        <HomeLabel text={nextEvent.label === 'Today' ? 'Calendar' : nextEvent.label} quietCss={quietCss} />
         <span
           className="woozy-role-display woozy-tabular-nums woozy-crt-glow"
           style={{
             fontFamily: displayFont,
-            fontSize: HOME_TYPE.figure,
+            fontSize: summaryAbove ? 30 : HOME_TYPE.figure,
             fontWeight: 800,
             lineHeight: 1.05,
             letterSpacing: figureTracking,
@@ -1493,11 +1494,12 @@ export function HomeScreen({
         flexDirection: 'column',
         alignItems: 'flex-start',
         gap: HOME_SPACE.cardGap,
-        width: compact ? '100%' : '50%',
-        paddingLeft: compact ? 0 : HOME_SPACE.panel / 2,
+        width: compact ? '100%' : summaryAbove ? '60%' : '50%',
+        paddingLeft: summaryAbove ? 0 : HOME_SPACE.panel / 2,
         paddingRight: compact ? 0 : HOME_SPACE.panel / 2,
         minWidth: 0,
         flexShrink: 0,
+        boxSizing: 'border-box',
       }}
     >
       {/* No count pill here: count is stated once in the left summary sentence (DESIGN.md:183). */}
@@ -1687,10 +1689,11 @@ export function HomeScreen({
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'stretch',
-        width: compact ? '100%' : '28%',
-        flex: compact ? undefined : 1,
+        width: compact ? '100%' : summaryAbove ? '40%' : '28%',
+        flex: compact ? '0 0 auto' : 1,
         paddingLeft: compact ? 0 : HOME_SPACE.panel / 2,
         minWidth: 0,
+        boxSizing: 'border-box',
       }}
     >
       {/* Calendar today */}
@@ -1864,48 +1867,33 @@ export function HomeScreen({
           </div>
         )}
 
-        {/* Foreground content */}
-        {compact ? (
-          <div
-            style={{
-              position: 'relative',
-              zIndex: 2,
-              flex: 1,
-              minHeight: 0,
-              overflowY: 'auto',
-              padding: SPACE.xl,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: SPACE.xxl,
-            }}
-          >
+        {/* One scroll surface keeps the calendar, projects and to-dos reachable at every height. */}
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 2,
+            flex: 1,
+            minHeight: 0,
+            padding: summaryAbove ? SPACE.xl : HOME_SPACE.panel,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+          }}
+        >
+          <div style={{
+            display: 'flex', flexDirection: summaryAbove ? 'column' : 'row',
+            minHeight: '100%', gap: summaryAbove ? SPACE.xl : 0,
+          }}>
             {leftColumn}
-            <HomeHairline vertical={false} colorCss={hairlineCss} />
-            {middleColumn}
-            <HomeHairline vertical={false} colorCss={hairlineCss} />
-            {rightColumn}
+            <HomeHairline vertical={!summaryAbove} colorCss={hairlineCss} />
+            <div style={summaryAbove ? {
+              display: 'flex', flexDirection: compact ? 'column' : 'row', gap: compact ? SPACE.xl : 0,
+            } : { display: 'contents' }}>
+              {middleColumn}
+              <HomeHairline vertical={!compact} colorCss={hairlineCss} />
+              {rightColumn}
+            </div>
           </div>
-        ) : (
-          <div
-            style={{
-              position: 'relative',
-              zIndex: 2,
-              flex: 1,
-              minHeight: 0,
-              padding: HOME_SPACE.panel,
-              display: 'flex',
-              flexDirection: 'row',
-              alignItems: 'stretch',
-              overflow: 'hidden',
-            }}
-          >
-            {leftColumn}
-            <HomeHairline vertical colorCss={hairlineCss} />
-            {middleColumn}
-            <HomeHairline vertical colorCss={hairlineCss} />
-            {rightColumn}
-          </div>
-        )}
+        </div>
 
         {/* Active toast stack anchored bottom-center inside Home panel (hidden while a modal overlay is open) */}
         {!app.ftueOpen &&
