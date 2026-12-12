@@ -939,7 +939,7 @@ export function ComposeModal({
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
-        maxWidth: presentation === 'modal' ? 680 : 720,
+        maxWidth: 720,
         maxHeight: presentation === 'modal' ? 'calc(100vh - 48px)' : '100%',
         backgroundColor: rgbaToCss(ink.paper),
         borderRadius: presentation === 'modal' ? ink.radius.modal : ink.radius.sheet,
@@ -1188,72 +1188,49 @@ export function ComposeModal({
           />
         )}
 
-        {/* Optional explicit AI assist sentence (NEVER runs automatically; provider-agnostic copy) */}
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: SPACE.s,
-            paddingTop: SPACE.s,
-          }}
-        >
-          <span
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              color: rgbaToCss(ink.secondary),
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Email{' '}
-            <span
-              style={{
-                color: rgbaToCss(composeDraft.to.trim() ? ink.primary : ink.secondary),
-              }}
-            >
-              {recipientPreviewName}
+        {/* Drafting is optional. The action sits above its prompt so typed instructions keep their full width. */}
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.s }}>
+            <span className="woozy-type-note" style={{ fontWeight: 600, color: rgbaToCss(ink.secondary) }}>
+              Draft with AI (optional)
             </span>
-            , saying
-          </span>
-          <div style={{ flex: '1 1 220px', minWidth: 180 }}>
-            <LineField
-              label="Say what this email should say"
-              value={aiLine}
-              onChange={(val) => {
-                setAiLine(val);
-                updateComposeDraft({ line: val });
-              }}
-              placeholder="what you want to say…"
-              typeStyle="note"
-              disabled={!engineReady || isAiBusy || scheduling}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-                  if (aiLine.trim()) {
-                    e.preventDefault();
-                    void handleWriteAiDraft();
-                  }
-                }
-              }}
-            />
+            {generating ? (
+              <TextButton
+                title="Stop"
+                tone="accent"
+                help="Stop drafting. Your own words stay."
+                onClick={stopAiWork}
+              />
+            ) : (
+              <TextButton
+                title="Write draft"
+                tone="accent"
+                disabled={!engineReady || !aiLine.trim() || isAiBusy || scheduling}
+                help="Ask AI to write an editable draft from your prompt"
+                onClick={() => void handleWriteAiDraft()}
+              />
+            )}
           </div>
-          {generating ? (
-            <TextButton
-              title="Stop"
-              tone="accent"
-              help="Stop drafting. Your own words stay."
-              onClick={stopAiWork}
-            />
-          ) : (
-            <TextButton
-              title="Write draft"
-              tone="accent"
-              disabled={!engineReady || !aiLine.trim() || isAiBusy || scheduling}
-              help="Ask AI to write an editable draft from your prompt"
-              onClick={() => void handleWriteAiDraft()}
-            />
-          )}
+          <LineField
+            label="Say what this email should say"
+            value={aiLine}
+            onChange={(val) => {
+              setAiLine(val);
+              updateComposeDraft({ line: val });
+            }}
+            placeholder={composeDraft.to.trim() ? `Email ${recipientPreviewName}, saying…` : 'What should the email say?'}
+            typeStyle="note"
+            disabled={!engineReady || isAiBusy || scheduling}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                if (aiLine.trim()) {
+                  e.preventDefault();
+                  void handleWriteAiDraft();
+                }
+              }
+            }}
+          />
         </div>
 
         {/* Body BoxField + Portalled Slash Snippets Picker + Voice Profile sign-off preview */}
@@ -1445,7 +1422,8 @@ export function ComposeModal({
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
-          gap: SPACE.m,
+          columnGap: SPACE.s,
+          rowGap: SPACE.xs,
           padding: `${SPACE.m}px ${EDGE.gutter}px ${SPACE.l}px`,
           borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
           flexShrink: 0,
@@ -1509,9 +1487,11 @@ export function ComposeModal({
             )}
         </div>
 
-        <IconButton
+        <TextButton
+          title="Attach"
+          tone="quiet"
+          size="regular"
           icon="paperclip"
-          label="Attach files"
           help="Attach files (or drop files here)"
           disabled={scheduling}
           onClick={() => void openFilePicker()}
@@ -1531,38 +1511,38 @@ export function ComposeModal({
           />
         )}
 
-        <div style={{ flex: 1, minWidth: SPACE.s }} />
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: SPACE.m }}>
+          {autoSavedHint && (
+            <span
+              data-testid="compose-autosave-hint"
+              style={{
+                fontFamily: smallTypo.fontFamily,
+                fontSize: smallTypo.fontSizePx,
+                color: rgbaToCss(ink.secondary),
+              }}
+            >
+              {autoSavedHint}
+            </span>
+          )}
 
-        {autoSavedHint && (
-          <span
-            data-testid="compose-autosave-hint"
-            style={{
-              fontFamily: smallTypo.fontFamily,
-              fontSize: smallTypo.fontSizePx,
-              color: rgbaToCss(ink.secondary),
-            }}
-          >
-            {autoSavedHint}
-          </span>
-        )}
+          <TextButton
+            title="Save draft"
+            tone="quiet"
+            size="regular"
+            disabled={scheduling}
+            help="Save this draft and close"
+            onClick={() => void handleSaveDraft()}
+          />
 
-        <TextButton
-          title="Save draft"
-          tone="quiet"
-          size="regular"
-          disabled={scheduling}
-          help="Save this draft and close"
-          onClick={() => void handleSaveDraft()}
-        />
-
-        <TextButton
-          title="Discard"
-          tone="destructive"
-          size="regular"
-          disabled={scheduling}
-          help="Discard this draft"
-          onClick={() => void closeCompose(true)}
-        />
+          <TextButton
+            title="Discard"
+            tone="destructive"
+            size="regular"
+            disabled={scheduling}
+            help="Discard this draft"
+            onClick={() => void closeCompose(true)}
+          />
+        </div>
       </div>
     </div>
   );

@@ -698,8 +698,9 @@ struct ComposeView: View {
             .animation(Moves.snappy(reduce: reduceMotion), value: compose.showsBcc)
             .animation(Moves.snappy(reduce: reduceMotion), value: compose.suggesting)
 
-            // The same sentence as the reply's: optional, and it only ever fills the box below.
-            DraftSentence(label: "Say what the email should say", line: $compose.line, placeholder: "what you want to say",
+            // Keep the optional prompt separate from the text that will be sent.
+            DraftSentence(label: "Say what the email should say", line: $compose.line,
+                          placeholder: compose.to.isEmpty ? "What should the email say?" : "Email \(sentenceNames), saying…",
                           focus: $focus, field: .line,
                           ready: !compose.line.trimmingCharacters(in: .whitespaces).isEmpty && !compose.writing && !compose.lineIsDrafted,
                           writing: compose.writing, disabled: compose.sending,
@@ -707,14 +708,8 @@ struct ComposeView: View {
                               // An empty line, or one the body was already drafted from, goes on to the words instead.
                               if compose.line.trimmingCharacters(in: .whitespaces).isEmpty || compose.lineIsDrafted { focus = .body } else { Task { await compose.write() } }
                           },
-                          draft: { Task { await compose.write() } }) {
-                HStack(spacing: 0) {
-                    Text("Email ").type(.body).foregroundStyle(ink.secondary)
-                    Text(sentenceNames).type(.body).foregroundStyle(compose.to.isEmpty ? ink.secondary : ink.primary)
-                    Text(", saying").type(.body).foregroundStyle(ink.secondary)
-                }
-            }
-            .padding(.top, Space.xl)
+                          draft: { Task { await compose.write() } }) { EmptyView() }
+            .padding(.top, Space.l)
 
             WritingBox(label: "Email text", text: $compose.body, placeholder: "Or write it yourself", writing: compose.writing,
                        disabled: compose.sending, focus: $focus, field: .body, minHeight: 220,

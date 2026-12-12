@@ -12,7 +12,6 @@ import { Layers } from 'lucide-react';
 import {
   BoxField,
   Chip,
-  IconButton,
   InfoCard,
   LineField,
   MailButton,
@@ -940,7 +939,7 @@ export function ReplyPane({
         />
       </div>
 
-      {/* Direction chips (Chip(.choice)) + unified editable DraftSentence prompt */}
+      {/* Direction chips + optional AI draft instruction, clearly distinct from writing below. */}
       <div
         style={{
           display: 'flex',
@@ -980,51 +979,47 @@ export function ReplyPane({
           </div>
         )}
 
-        {/* Unified editable instruction LineField (provider-agnostic — never hardcoded "Claude") */}
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: SPACE.m,
-          }}
-        >
-          <div style={{ flex: '1 1 240px', minWidth: 0 }}>
-            <LineField
-              label="Say what the reply should say"
-              value={customInstruction}
-              onChange={setCustomInstruction}
-              placeholder={`Reply to ${recipients.senderName}, saying…`}
-              typeStyle="body"
-              disabled={!engineReady || isGenerating || scheduling}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-                  if (customInstruction.trim()) {
-                    e.preventDefault();
-                    void runV14Draft(customInstruction, false);
-                  }
-                }
-              }}
-            />
+        {/* An explicit action above the field keeps the full prompt readable in narrow replies. */}
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.s }}>
+            <span className="woozy-type-note" style={{ fontWeight: 600, color: rgbaToCss(ink.secondary) }}>
+              Draft with AI (optional)
+            </span>
+            {isGenerating ? (
+              <TextButton
+                title="Stop"
+                tone="accent"
+                help="Stop drafting. Your own words stay."
+                onClick={stopAiWork}
+              />
+            ) : (
+              <TextButton
+                title={isCustomDrafting ? 'Writing…' : 'Write reply'}
+                tone="accent"
+                busy={isCustomDrafting}
+                disabled={!engineReady || !customInstruction.trim() || isGenerating || scheduling}
+                help="Ask AI to write a reply from your instruction, Enter"
+                onClick={() => void runV14Draft(customInstruction, false)}
+              />
+            )}
           </div>
-          {isGenerating ? (
-            <TextButton
-              title="Stop"
-              tone="accent"
-              help="Stop drafting. Your own words stay."
-              onClick={stopAiWork}
-            />
-          ) : (
-            <TextButton
-              title={isCustomDrafting ? 'Writing…' : 'Write reply'}
-              tone="accent"
-              busy={isCustomDrafting}
-              disabled={!engineReady || !customInstruction.trim() || isGenerating || scheduling}
-              help="Ask AI to write a reply from your instruction, Enter"
-              onClick={() => void runV14Draft(customInstruction, false)}
-            />
-          )}
+          <LineField
+            label="Say what the reply should say"
+            value={customInstruction}
+            onChange={setCustomInstruction}
+            placeholder={`Reply to ${recipients.senderName}, saying…`}
+            typeStyle="body"
+            disabled={!engineReady || isGenerating || scheduling}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                if (customInstruction.trim()) {
+                  e.preventDefault();
+                  void runV14Draft(customInstruction, false);
+                }
+              }
+            }}
+          />
         </div>
 
         {!engineReady && (
@@ -1247,7 +1242,8 @@ export function ReplyPane({
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
-          gap: SPACE.m,
+          columnGap: SPACE.s,
+          rowGap: SPACE.xs,
           paddingTop: SPACE.xs,
         }}
       >
@@ -1309,9 +1305,11 @@ export function ReplyPane({
             )}
         </div>
 
-        <IconButton
+        <TextButton
+          title="Attach"
+          tone="quiet"
+          size="regular"
           icon="paperclip"
-          label="Attach files"
           help="Attach files (or drop files onto the reply)"
           disabled={scheduling}
           onClick={() => void openFilePicker()}
@@ -1331,10 +1329,9 @@ export function ReplyPane({
           />
         )}
 
-        <div style={{ flex: 1, minWidth: SPACE.s }} />
-
         <TextButton
           title="Discard draft"
+          style={{ marginLeft: 'auto' }}
           tone="destructive"
           size="regular"
           disabled={scheduling}

@@ -10,7 +10,6 @@ import { createPortal } from 'react-dom';
 import {
   Chip,
   FloatingCard,
-  IconButton,
   InfoCard,
   MailIcon,
   ProgressDot,
@@ -606,11 +605,12 @@ export function SnippetsMenuButton({
 
   return (
     <div ref={wrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
-      <IconButton
+      <TextButton
+        title="Snippets"
+        tone="quiet"
+        size="regular"
         icon="text.alignleft"
-        label="Snippets"
         help="Insert a reply snippet (or type / or ;shortcut)"
-        on={open}
         disabled={disabled}
         onClick={() => setOpen((prev) => !prev)}
       />
@@ -995,11 +995,12 @@ export function FreeTimesMenuButton({
 
   return (
     <div ref={wrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
-      <IconButton
+      <TextButton
+        title="Free times"
+        tone="quiet"
+        size="regular"
         icon="calendar"
-        label="Insert free times"
         help="Insert free times from your calendar"
-        on={open}
         busy={busy}
         disabled={disabled}
         onClick={() => setOpen((prev) => !prev)}

@@ -91,9 +91,7 @@ struct TaskStrip: View {
 
 // MARK: - Writing, shared by the reply and a new email
 
-/// The sentence the AI drafts from: quiet words before a blank ("Reply to Nadia, saying ____"), the blank as a `LineField`
-/// that runs the width, and Draft it on the blank's line at its end once there is something to draft from. When the words
-/// before it and the blank can't share a line, the blank drops under them.
+/// Explicit AI drafting, separate from the message body. The field keeps its full width when Draft it appears.
 struct DraftSentence<Prefix: View, F: Hashable>: View {
     var label: String
     @Binding var line: String
@@ -108,38 +106,27 @@ struct DraftSentence<Prefix: View, F: Hashable>: View {
     var submit: () -> Void
     var draft: () -> Void
     @ViewBuilder var prefix: Prefix
-
-    /// Draft it's width, kept clear at the end of the blank while it shows.
-    private static var draftWidth: CGFloat { 72 }
+    @Environment(\.ink) private var ink
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                prefix.fixedSize()
-                // The ideal width is pinned, so the words typed never make the sentence fold onto two lines.
-                blank.frame(minWidth: 250, idealWidth: 250, maxWidth: .infinity)
-            }
-            VStack(alignment: .leading, spacing: Space.xs) {
-                prefix.fixedSize()
-                blank.frame(maxWidth: .infinity)
-            }
-        }
-    }
-
-    private var blank: some View {
-        LineField(label: label, text: $line, placeholder: placeholder, focus: focus, field: field, width: nil, style: .body,
-                  trailingInset: ready ? Self.draftWidth : 0)
-            .onSubmit(submit)
-            // Not greyed while a draft is written from it: the words asked for stay as they were typed.
-            .disabled(disabled)
-            .allowsHitTesting(!writing)
-            .overlay(alignment: .trailing) {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.s) {
+                Text("Draft with AI (optional)")
+                    .type(.note, .semibold)
+                    .foregroundStyle(ink.secondary)
+                Spacer(minLength: 0)
                 TextButton(title: Verb.draftIt, tone: .accent, help: Verb.help(Verb.draftIt, key: "Return"), action: draft)
                     .opacity(ready ? 1 : 0)
-                    .allowsHitTesting(ready)
-                    .disabled(!ready || disabled)
+                    .allowsHitTesting(ready && !writing)
+                    .disabled(!ready || disabled || writing)
                     .accessibilityHidden(!ready)
             }
+            prefix.fixedSize(horizontal: false, vertical: true)
+            LineField(label: label, text: $line, placeholder: placeholder, focus: focus, field: field, width: nil, style: .body)
+                .onSubmit(submit)
+                .disabled(disabled)
+                .allowsHitTesting(!writing)
+        }
     }
 }
 
@@ -216,7 +203,7 @@ struct WritingBox<F: Hashable>: View {
     }
 }
 
-/// The bottom of a reply or a new email: the one primary Send, the paperclip beside it, then on the far side what is left
+/// The bottom of a reply or a new email: the one primary Send, clearly named writing tools, then on the far side what is left
 /// (a quiet note, or Discard draft).
 struct SendRow<Trailing: View>: View {
     /// "Send", "Sending…", "Getting files…".
@@ -238,29 +225,43 @@ struct SendRow<Trailing: View>: View {
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        HStack(spacing: Space.s) {
-            MailButton(title: title, icon: "paperplane", role: .primary, busy: busy, help: Verb.help(Verb.send, key: "⌘Return"), action: send)
-                .disabled(!enabled && !busy)
-                .accessibilityLabel(sendLabel ?? title)
-                .accessibilityHint(sendHint)
-            if let later {
-                SendLaterButton(on: laterOn, action: later).disabled(!enabled || busy)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s) {
+                actions
+                Spacer(minLength: Space.s)
+                trailing
             }
-            IconButton(icon: "paperclip", label: "Attach files", help: attachHelp, action: attach)
-                .disabled(attachDisabled)
-            if let toolsModel {
-                WritingToolMenus(model: toolsModel, disabled: attachDisabled)
+            VStack(alignment: .leading, spacing: Space.s) {
+                Flow(spacing: Space.s, lineSpacing: Space.s) { actions }
+                HStack {
+                    Spacer(minLength: 0)
+                    trailing
+                }
             }
-            Spacer(minLength: Space.s)
-            trailing
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        MailButton(title: title, icon: "paperplane", role: .primary, busy: busy, help: Verb.help(Verb.send, key: "⌘Return"), action: send)
+            .disabled(!enabled && !busy)
+            .accessibilityLabel(sendLabel ?? title)
+            .accessibilityHint(sendHint)
+        if let later {
+            SendLaterButton(on: laterOn, action: later).disabled(!enabled || busy)
+        }
+        TextButton(title: "Attach", tone: .quiet, size: .regular, icon: "paperclip", help: attachHelp, action: attach)
+            .disabled(attachDisabled)
+        if let toolsModel {
+            WritingToolMenus(model: toolsModel, disabled: attachDisabled)
         }
     }
 }
 
-/// Quiet toolbar menus beside Attach in Reply and Compose: Share free times (from your live calendar) and Reply snippets.
+/// Clearly labelled writing-tool menus beside Attach in Reply and Compose.
 struct WritingToolMenus: View {
     @Bindable var model: AppModel
     var disabled: Bool
+    @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
 
     var body: some View {
@@ -271,7 +272,10 @@ struct WritingToolMenus: View {
                         Button(choice.title) { _ = model.shareFreeTimes(choice) }
                     }
                 } label: {
-                    IconFace(icon: "calendar.badge.clock", size: .compact)
+                    Label("Free times", systemImage: "calendar.badge.clock")
+                        .type(.body)
+                        .foregroundStyle(ink.secondary)
+                        .frame(minHeight: Height.regular)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -293,7 +297,10 @@ struct WritingToolMenus: View {
                 Divider()
                 Button("Manage snippets…") { model.openSetup(page: .writing) }
             } label: {
-                IconFace(icon: "text.quote", size: .compact)
+                Label("Snippets", systemImage: "text.quote")
+                    .type(.body)
+                    .foregroundStyle(ink.secondary)
+                    .frame(minHeight: Height.regular)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
