@@ -627,6 +627,17 @@ select {
   animation: none;
 }
 
+/* Keep only the To-Do Bar's reflows in final geometry: hit targets always
+   match visible rows after a theme or size change. */
+[data-todobar-reduce-motion="true"] .woozy-todobar-surface,
+[data-todobar-reduce-motion="true"] .woozy-todobar-surface *,
+[data-todobar-reduce-motion="true"] .woozy-todobar-surface *::before,
+[data-todobar-reduce-motion="true"] .woozy-todobar-surface *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .woozy-sheet,
   .woozy-sheet-fill {

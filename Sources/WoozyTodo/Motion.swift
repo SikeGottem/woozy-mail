@@ -204,10 +204,15 @@ private struct ClosingBlock: ViewModifier, Animatable {
 extension View {
     /// A block that opens with its own edge, with the part the edge hasn't reached yet told to the model. The shape's height counts that
     /// part, so the shape heads for where it's going from the first frame and the rows under the block never run ahead of it.
-    func blockTransition(_ transition: AnyTransition, id: String, model: PanelModel) -> some View {
-        onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { model.noteBlockFull(id, $0) })
-            .onDisappear { model.forgetBlock(id) }
-            .transition(transition)
+    @ViewBuilder func blockTransition(_ transition: AnyTransition, id: String, model: PanelModel) -> some View {
+        // An opacity-only transition already occupies its full height and has no OpeningBlock to report progress.
+        if Motion.reduce {
+            self.transition(transition)
+        } else {
+            onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { model.noteBlockFull(id, $0) })
+                .onDisappear { model.forgetBlock(id) }
+                .transition(transition)
+        }
     }
 }
 

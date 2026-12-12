@@ -147,6 +147,15 @@ final class RoundTwoViewTests: XCTestCase {
         return (model, row)
     }
 
+    // Landing runs in three main-actor steps that can resume late on a busy runner.
+    private func waitForLanding(_ model: PanelModel) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while !model.flights.isEmpty, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     func testWithTheListOpenTheChipLandsOnTheArrivingRow() async {
         let (model, row) = await panelModel()
         model.setMore(open: true)
@@ -165,7 +174,7 @@ final class RoundTwoViewTests: XCTestCase {
         XCTAssertEqual(landing?.minX, arriving.minX + StageGeometry.rowTextLeading, "on the row's own words, not on a label's count")
         XCTAssertEqual(landing?.minY, arriving.minY + StageGeometry.rowTitleInset)
         XCTAssertNotNil(model.ghosts[.today(row.id)], "the row it left is its strip by now")
-        try? await Task.sleep(for: .milliseconds(400))
+        await waitForLanding(model)
         XCTAssertTrue(model.flights.isEmpty)
         XCTAssertEqual(model.counts.later, 2, "and the count ticks as it lands")
     }
@@ -185,7 +194,7 @@ final class RoundTwoViewTests: XCTestCase {
         for _ in 0..<40 where model.flights.first?.to == nil { try? await Task.sleep(for: .milliseconds(5)) }
         XCTAssertNotNil(model.flights.first?.to)
         XCTAssertEqual(model.counts.later, 1, "the count waits for the chip")
-        try? await Task.sleep(for: .milliseconds(400))
+        await waitForLanding(model)
         XCTAssertTrue(model.flights.isEmpty)
         XCTAssertFalse(model.flightHolds(.today(row.id)))
         XCTAssertEqual(model.counts.later, 2)

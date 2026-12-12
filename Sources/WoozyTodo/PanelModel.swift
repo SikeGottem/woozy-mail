@@ -2010,22 +2010,26 @@ final class PanelModel {
 
     static let moreBlockID = "more"
 
-    func noteFrame(_ id: RowID, _ frame: CGRect, owner: UUID? = nil) {
+    // During a theme crossfade both layouts can still report geometry. A late callback from the
+    // outgoing row must neither move the new row's hit target nor erase it when the old row leaves.
+    @ObservationIgnored private var frameReports: [RowID: [(owner: UUID, frame: CGRect)]] = [:]
+
+    func noteFrame(_ id: RowID, _ frame: CGRect, owner: UUID) {
         FrameProbe.count("w.frame")
-        frames[id] = frame
-        frameOwners[id] = owner
+        if let index = frameReports[id]?.firstIndex(where: { $0.owner == owner }) {
+            frameReports[id]?[index].frame = frame
+        } else {
+            frameReports[id, default: []].append((owner, frame))
+        }
+        frames[id] = frameReports[id]?.last?.frame
     }
 
-    /// A view that reported this frame has gone. When another view has reported the same row since (a theme switched the skeleton, so the
-    /// row was drawn again in its new place before the old one went), the newer frame stays.
-    func forgetFrame(_ id: RowID, owner: UUID? = nil) {
-        guard owner == nil || frameOwners[id] == nil || frameOwners[id] == owner else { return }
-        frames[id] = nil
-        frameOwners[id] = nil
+    func forgetFrame(_ id: RowID, owner: UUID) {
+        guard let index = frameReports[id]?.firstIndex(where: { $0.owner == owner }) else { return }
+        frameReports[id]?.remove(at: index)
+        frames[id] = frameReports[id]?.last?.frame
+        if frameReports[id]?.isEmpty == true { frameReports[id] = nil }
     }
-
-    /// Which reporting view last gave each frame.
-    @ObservationIgnored private var frameOwners: [RowID: UUID] = [:]
 
     func scrollChanged(_ metrics: ScrollMetrics) {
         scrollOffset = metrics.offset

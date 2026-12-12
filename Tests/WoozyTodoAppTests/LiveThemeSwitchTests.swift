@@ -64,7 +64,7 @@ final class LiveThemeSwitchTests: XCTestCase {
 
     /// What the view draws right now, read back as pixels.
     private struct Capture {
-        /// Distinct colours on a coarse grid: a blank capture has one.
+        /// Distinct colours on a coarse grid, capped at 11 for the nonblank check.
         var colours: Int
         /// The mean brightness of the drawn (non-clear) pixels, 0 to 1.
         var brightness: Double
@@ -79,13 +79,27 @@ final class LiveThemeSwitchTests: XCTestCase {
         for x in stride(from: 0, to: rep.pixelsWide, by: 5) {
             for y in stride(from: 0, to: rep.pixelsHigh, by: 5) {
                 guard let colour = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                seen.insert(colour.description)
+                if seen.count <= 10 { seen.insert(colour.description) }
                 guard colour.alphaComponent > 0.9 else { continue }
                 total += (colour.redComponent + colour.greenComponent + colour.blueComponent) / 3
                 count += 1
             }
         }
         return Capture(colours: seen.count, brightness: count > 0 ? total / Double(count) : 0)
+    }
+
+    private func waitForCapture(_ view: NSView, timeout: Duration = .seconds(8), until ready: (Capture) -> Bool) throws -> Capture {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        // Let the preference observer and SwiftUI run before reading pixels. On a busy Mac,
+        // sampling the previous frame alone can take longer than the crossfade.
+        while true {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            view.layoutSubtreeIfNeeded()
+            let current = try capture(view)
+            if current.colours > 10 && ready(current) { return current }
+            if clock.now >= deadline { return current }
+        }
     }
 
     func testChangingTheStoredIdRestylesTheViewTreeAlreadyShowingWithTheSameModel() throws {
@@ -96,8 +110,7 @@ final class LiveThemeSwitchTests: XCTestCase {
         let model = panelModel()
         let view = host(model, themes: themes)
         view.appearance = NSAppearance(named: .aqua)
-        spin()
-        let classic = try capture(view)
+        let classic = try waitForCapture(view) { $0.brightness > 0.8 }
         XCTAssertGreaterThan(classic.colours, 10, "the capture really holds the drawn panel, not a blank")
         XCTAssertGreaterThan(classic.brightness, 0.8, "Classic's light sheet")
         var told = 0
@@ -106,17 +119,18 @@ final class LiveThemeSwitchTests: XCTestCase {
 
         // As the settings window or `defaults write` would: only the stored value changes. No new model, no new view.
         defaults.set(Theme.terminal.id, forKey: ThemeStore.key)
-        spin()
+        let terminal = try waitForCapture(view) { $0.brightness < 0.25 }
         XCTAssertEqual(themes.theme, .terminal)
         XCTAssertEqual(Theme.active, .terminal, "measuring follows")
         XCTAssertEqual(told, 1)
-        let terminal = try capture(view)
+        XCTAssertGreaterThan(terminal.colours, 10, "the Terminal capture really holds the drawn panel, not a blank")
         XCTAssertLessThan(terminal.brightness, 0.25, "the same hosting view, holding the same model, now draws Terminal's dark sheet")
 
         defaults.set(Theme.classic.id, forKey: ThemeStore.key)
-        spin()
+        let restored = try waitForCapture(view) { abs($0.brightness - classic.brightness) <= 0.05 }
         XCTAssertEqual(themes.theme, .classic)
-        XCTAssertEqual(try capture(view).brightness, classic.brightness, accuracy: 0.05, "and back again, live")
+        XCTAssertGreaterThan(restored.colours, 10, "the restored capture really holds the drawn panel, not a blank")
+        XCTAssertEqual(restored.brightness, classic.brightness, accuracy: 0.05, "and back again, live")
     }
 
     func testThePanelReMeasuresWhenTheNewThemesTypeIsBigger() throws {

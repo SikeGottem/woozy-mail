@@ -317,7 +317,36 @@ final class StructureTests: XCTestCase {
 
     // MARK: Live switching
 
+    func testAnOutgoingRowsLastMeasurementCannotReplaceItsLiveHitTarget() {
+        let model = model(theme: .demoNewsroom)
+        let first = UUID(), second = UUID()
+        let old = CGRect(x: 0, y: 30, width: 240, height: 44)
+        let new = CGRect(x: 10, y: 160, width: 220, height: 44)
+        model.noteFrame(.today(2), old, owner: first)
+        model.noteFrame(.today(2), new, owner: second)
+        model.noteFrame(.today(2), old.offsetBy(dx: 0, dy: 1), owner: first)
+        XCTAssertEqual(model.frames[.today(2)], new)
+        model.forgetFrame(.today(2), owner: first)
+        XCTAssertEqual(model.frames[.today(2)], new)
+        model.forgetFrame(.today(2), owner: second)
+        XCTAssertNil(model.frames[.today(2)])
+    }
+
+    func testReducedMotionSwitchUsesTheFullListHeightAndKeepsItsRows() throws {
+        let original = Motion.reduce
+        Motion.reduce = true
+        addTeardownBlock { @MainActor in Motion.reduce = original }
+        try checkLiveThemeSwitch()
+    }
+
     func testALiveSwitchBetweenTwoSkeletonsReMeasuresAndMovesTheField() throws {
+        let original = Motion.reduce
+        Motion.reduce = false
+        addTeardownBlock { @MainActor in Motion.reduce = original }
+        try checkLiveThemeSwitch()
+    }
+
+    private func checkLiveThemeSwitch() throws {
         let themes = store([.demoNewsroom, .demoCorkboard], current: .demoNewsroom)
         Theme.active = themes.theme
         let model = model(theme: themes.theme)
@@ -336,6 +365,7 @@ final class StructureTests: XCTestCase {
         XCTAssertEqual(StageGeometry.structure, Theme.demoCorkboard.structure.metrics(Theme.demoCorkboard))
         XCTAssertGreaterThan(model.captureHeight, capture + 40, "the heading is measured with the field now: \(capture) to \(model.captureHeight)")
         XCTAssertNotEqual(model.bodyHeight, body, "and the list without it")
+        XCTAssertEqual(model.bodyRemainder, 0, accuracy: 0.5, "the list already occupies its full height")
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(model.frames[.today(2)]).minY, model.captureHeight - 0.5, "rows re-lay out under the field")
         XCTAssertEqual(model.frames[.todayTitle(3)].map { ($0.minX) } ?? 0, StageGeometry.rowTextLeading, accuracy: 0.5, "titles at the gutter: the tick moved")
 

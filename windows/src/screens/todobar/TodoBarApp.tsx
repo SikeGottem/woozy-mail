@@ -1494,7 +1494,7 @@ export function TodoBarContent({
     const raf = requestAnimationFrame(() => {
       const target = inlineStickyRef.current;
       if (target && typeof target.scrollIntoView === 'function') {
-        target.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'end' });
       }
       if (tasksScrollRef.current) {
         tasksScrollRef.current.scrollTop = tasksScrollRef.current.scrollHeight;
@@ -1502,7 +1502,7 @@ export function TodoBarContent({
       syncScrollEdges();
     });
     return () => cancelAnimationFrame(raf);
-  }, [inlineStickyOpen, syncScrollEdges]);
+  }, [inlineStickyOpen, reduceMotion, syncScrollEdges]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(syncScrollEdges);
@@ -2502,6 +2502,7 @@ export function TodoBarContent({
     return (
       <div
         data-testid="todobar-pill-container"
+        className="woozy-todobar-surface"
         style={{
           width: '100%',
           height: '100%',
@@ -2675,6 +2676,7 @@ export function TodoBarContent({
   return (
     <div
       data-testid="todobar-expanded-container"
+      className="woozy-todobar-surface"
       style={{
         width: '100%',
         height: '100%',

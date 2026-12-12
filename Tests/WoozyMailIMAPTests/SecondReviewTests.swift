@@ -98,11 +98,16 @@ private func site(_ threads: [MailThread]) -> MailThread? { threads.first { $0.s
 
     @Test func aBigMessageOnASlowLinkStillGoes() async throws {
         let h = try Harness { _, smtp in smtp.dataReadDelay = 0.03 }
-        let client = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: 2, trust: .test)
-        // 16 MB read 64 KB at a time with a pause between: far longer than one 2 s timeout, but always moving.
+        let writeTimeout: TimeInterval = 4
+        let client = try await SMTPClient.connect(h.settings.smtp, password: Secret(testPassword), timeout: writeTimeout, trust: .test)
+        // 16 MB read 64 KB at a time with a pause between: far longer than one write timeout, but always moving.
         let body = Data(String(repeating: String(repeating: "x", count: 76) + "\r\n", count: 16_000_000 / 78).utf8)
+        let clock = ContinuousClock()
+        let started = clock.now
         try await client.send(from: "alex@mail.example.com", recipients: ["jo@example.org"], message: Data("Subject: big\r\n\r\n".utf8) + body)
+        let elapsed = clock.now - started
         await client.quit()
+        #expect(elapsed > .seconds(writeTimeout), "the complete transfer outlives one write deadline because steady progress resets it")
         #expect(h.smtpSync { $0.received.count } == 1)
     }
 
