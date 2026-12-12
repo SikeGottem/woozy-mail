@@ -38,6 +38,7 @@ public actor LiveMailService: MailService {
     private var loopTask: Task<Void, Never>?
     private var passTask: Task<Void, Never>?
     private var briefTask: Task<Void, Never>?
+    private var autoApplyTasks: [UUID: Task<Void, Never>] = [:]
     private var briefRescanNeeded = false
     private var briefFailures: [String: BriefFailure] = [:]
     /// Threads with a reply out right now. A second send on one is refused until the first returns.
@@ -123,6 +124,7 @@ public actor LiveMailService: MailService {
         loopTask?.cancel()
         passTask?.cancel()
         briefTask?.cancel()
+        for task in autoApplyTasks.values { task.cancel() }
         hub.finishAll()
     }
 
@@ -166,6 +168,8 @@ public actor LiveMailService: MailService {
         loopTask = nil
         passTask?.cancel()
         briefTask?.cancel()
+        for task in autoApplyTasks.values { task.cancel() }
+        autoApplyTasks.removeAll()
     }
 
     // MARK: Accounts changing while running
@@ -411,8 +415,9 @@ public actor LiveMailService: MailService {
         readingNow.insert(threadKey)
         defer { readingNow.remove(threadKey) }
         guard await engine.status() == .ready else { return }
+        let accountLabels = (try? store.labelsThrowing(for: account.id)) ?? []
         do {
-            _ = land(job, .success(try await engine.brief(for: thread, account: account, today: now())))
+            _ = land(job, .success(try await engine.brief(for: thread, account: account, today: now(), userLabels: accountLabels)))
         } catch {
             _ = land(job, .failure(error))
         }
@@ -765,7 +770,8 @@ public actor LiveMailService: MailService {
         if existingLabels.contains(where: { $0.id != trimmedID && $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
             throw MailError("A label named \"\(cleanName)\" already exists.")
         }
-        if var existing = existingLabels.first(where: { $0.id == trimmedID }), existing.isLocalOnly {
+        let existingLabel = existingLabels.first(where: { $0.id == trimmedID })
+        if var existing = existingLabel, existing.isLocalOnly {
             existing.name = cleanName
             existing.colorHex = normalizedColor
             try store.upsertLabel(existing, now: now())
@@ -775,9 +781,67 @@ public actor LiveMailService: MailService {
         var updated = try await provider.updateLabel(id: trimmedID, name: cleanName, colorHex: normalizedColor)
         updated.accountID = acct
         if updated.colorHex == nil { updated.colorHex = normalizedColor }
+        if let existingLabel {
+            updated.autoApply = existingLabel.autoApply
+            updated.aiRule = existingLabel.aiRule
+        }
         try store.migrateLabel(accountID: acct, oldID: trimmedID, to: updated, now: now())
         publish()
         return updated
+    }
+
+    public func setLabelAIRule(accountID: String, labelID: String, autoApply: Bool, aiRule: String?) async throws -> MailLabel {
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot use AI label rules.")
+        }
+        let acct = accountID.lowercased()
+        guard providers[acct] != nil else {
+            throw MailError("That account isn't set up any more.")
+        }
+        let cleanRule = MailLabelAI.validateRule(aiRule)
+        let updated = try store.setLabelAIRule(
+            accountID: acct,
+            labelID: trimmedID,
+            autoApply: autoApply,
+            aiRule: cleanRule,
+            now: now()
+        )
+        publish()
+        return updated
+    }
+
+    public func dismissSuggestedLabel(threadKey: String, labelID: String) async throws {
+        let trimmedKey = threadKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else { throw MailError("Thread key cannot be empty.") }
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be dismissed here.")
+        }
+        guard let thread = store.thread(key: trimmedKey) else { throw Self.missingThread }
+        try store.dismissLabelSuggestion(threadKey: trimmedKey, accountID: thread.accountID, labelID: trimmedID, now: now())
+        if var brief = store.brief(threadKey: trimmedKey), let existing = brief.suggestedLabels {
+            let remaining = existing.filter { $0.labelID != trimmedID }
+            if remaining.count != existing.count {
+                brief.suggestedLabels = remaining.isEmpty ? nil : remaining
+                Log.attempt("store", "save") { try store.save(brief) }
+            }
+        }
+        publish()
     }
 
     @discardableResult
@@ -805,6 +869,9 @@ public actor LiveMailService: MailService {
             localOnlySet.formUnion(existingLocal)
         }
 
+        let previousBrief = store.brief(threadKey: threadKey)
+        let previousDismissed = store.dismissedLabelIDs(for: threadKey)
+
         let nextIDs = MailLabelSafety.normalizeUserLabelIDs(
             Array(previousSet.union(effectiveAdded).subtracting(effectiveRemoved))
         )
@@ -814,6 +881,25 @@ public actor LiveMailService: MailService {
             labelIDs: nextIDs,
             localOnlyIDs: localOnlySet
         )
+        let actionAt = now()
+        for id in effectiveRemoved {
+            Log.attempt("store", "dismissLabelSuggestion") {
+                try store.dismissLabelSuggestion(threadKey: threadKey, accountID: accountID, labelID: id, now: actionAt)
+            }
+        }
+        for id in effectiveAdded {
+            Log.attempt("store", "clearDismissedLabelSuggestion") {
+                try store.clearDismissedLabelSuggestion(threadKey: threadKey, labelID: id)
+            }
+        }
+        let touchedSuggestions = effectiveAdded.union(effectiveRemoved)
+        if var brief = previousBrief, let existing = brief.suggestedLabels {
+            let remaining = existing.filter { !touchedSuggestions.contains($0.labelID) }
+            if remaining.count != existing.count {
+                brief.suggestedLabels = remaining.isEmpty ? nil : remaining
+                Log.attempt("store", "save") { try store.save(brief) }
+            }
+        }
         publish()
 
         let remoteAdd = effectiveAdded.filter { !localOnlySet.contains($0) }.sorted()
@@ -835,6 +921,23 @@ public actor LiveMailService: MailService {
                         labelIDs: reverted,
                         localOnlyIDs: localOnlySet
                     )
+                    for id in effectiveRemoved where !previousDismissed.contains(id) {
+                        try? store.clearDismissedLabelSuggestion(threadKey: threadKey, labelID: id)
+                    }
+                    for id in effectiveAdded where previousDismissed.contains(id) {
+                        try? store.dismissLabelSuggestion(threadKey: threadKey, accountID: accountID, labelID: id, now: actionAt)
+                    }
+                    if let previousBrief, let prevSuggestions = previousBrief.suggestedLabels,
+                       var currentBrief = store.brief(threadKey: threadKey),
+                       currentBrief.messageID == previousBrief.messageID {
+                        let restored = prevSuggestions.filter { touchedSuggestions.contains($0.labelID) }
+                        if !restored.isEmpty {
+                            let existingIDs = Set((currentBrief.suggestedLabels ?? []).map(\.labelID))
+                            let merged = (currentBrief.suggestedLabels ?? []) + restored.filter { !existingIDs.contains($0.labelID) }
+                            currentBrief.suggestedLabels = merged.isEmpty ? nil : merged
+                            try? store.save(currentBrief)
+                        }
+                    }
                     publish()
                 }
                 throw error
@@ -1269,9 +1372,13 @@ public actor LiveMailService: MailService {
         briefTask = Task { await self.drainBriefs() }
     }
 
-    /// Lets tests (and anything else that cares) wait for the briefs a pass queued.
+    /// Lets tests (and anything else that cares) wait for the briefs (and any opt-in auto-apply tasks) a pass queued.
     func waitForBriefs() async {
         await briefTask?.value
+        while !autoApplyTasks.isEmpty {
+            let pending = Array(autoApplyTasks.values)
+            for task in pending { await task.value }
+        }
     }
 
     /// Threads Claude should read next: in the inbox, not bulk, someone else wrote last, no brief for that message yet,
@@ -1329,9 +1436,16 @@ public actor LiveMailService: MailService {
             }
             await withTaskGroup(of: BriefOutcome.self) { group in
                 func launch(_ job: BriefJob) {
-                    group.addTask { [job] in
-                        do { return BriefOutcome(job: job, result: .success(try await engine.brief(for: job.thread, account: job.account, today: today))) }
-                        catch { return BriefOutcome(job: job, result: .failure(error)) }
+                    let accountLabels = (try? store.labelsThrowing(for: job.account.id)) ?? []
+                    group.addTask { [job, accountLabels] in
+                        do {
+                            return BriefOutcome(
+                                job: job,
+                                result: .success(try await engine.brief(for: job.thread, account: job.account, today: today, userLabels: accountLabels))
+                            )
+                        } catch {
+                            return BriefOutcome(job: job, result: .failure(error))
+                        }
                     }
                 }
                 for _ in 0..<Self.maxConcurrentBriefs {
@@ -1364,7 +1478,9 @@ public actor LiveMailService: MailService {
         } while briefRescanNeeded && !trippedCircuit && !Task.isCancelled
     }
 
-    /// Stores a brief and publishes. A brief only ever becomes data on a row; it never triggers an action.
+    /// Stores a brief and publishes. When a label has explicit user opt-in (`autoApply == true`) and calibrated
+    /// confidence >= `MailLabelAI.autoApplyThreshold` (and was never dismissed or removed by the user), spawns a safe
+    /// async auto-apply task; otherwise suggestions stay UI-only chips.
     private func land(_ job: BriefJob, _ result: Result<Brief, Error>) -> BriefOutcome {
         switch result {
         case .success(var brief):
@@ -1375,9 +1491,49 @@ public actor LiveMailService: MailService {
             guard accounts[job.thread.accountID] != nil, let stored = store.thread(key: job.thread.key), stored.lastIncoming?.id == job.messageID else {
                 return .succeeded
             }
+            let accountLabels = (try? store.labelsThrowing(for: job.account.id)) ?? []
+            var labelsByID: [String: MailLabel] = [:]
+            labelsByID.reserveCapacity(accountLabels.count)
+            for label in accountLabels {
+                guard label.kind == .user,
+                      !MailLabelSafety.isSystemLabelID(label.id),
+                      !MailLabelSafety.isForbiddenSafetyLabel(label.id) else { continue }
+                labelsByID[label.id] = label
+            }
+            let dismissed = store.dismissedLabelIDs(for: job.thread.key)
+            let alreadyApplied = Set(stored.labelIDs)
+            let allowedIDs = Set(labelsByID.keys).subtracting(alreadyApplied).subtracting(dismissed)
+
+            var filtered = MailLabelAI.sanitizeSuggestions(brief.suggestedLabels ?? [], allowedIDs: allowedIDs)
+            var autoApplyIDs: [String] = []
+            for idx in filtered.indices {
+                let suggestion = filtered[idx]
+                guard let label = labelsByID[suggestion.labelID],
+                      label.autoApply,
+                      suggestion.confidence >= MailLabelAI.autoApplyThreshold,
+                      !MailLabelSafety.isSystemLabelID(label.id),
+                      !MailLabelSafety.isForbiddenSafetyLabel(label.id) else {
+                    filtered[idx].autoApplied = false
+                    continue
+                }
+                filtered[idx].autoApplied = true
+                autoApplyIDs.append(label.id)
+            }
+            brief.suggestedLabels = filtered.isEmpty ? nil : filtered
+
             briefFailures[job.failureKey] = nil
             Log.attempt("store", "save") { try store.save(brief) }
             publish()
+
+            if !autoApplyIDs.isEmpty {
+                let token = UUID()
+                let threadKey = job.thread.key
+                autoApplyTasks[token] = Task { [weak self] in
+                    guard let self else { return }
+                    await self.applyAutoLabels(threadKey: threadKey, labelIDs: autoApplyIDs)
+                    await self.finishAutoApplyTask(token)
+                }
+            }
             return .succeeded
         case .failure(let error):
             if error is CancellationError || Task.isCancelled { return .cancelled }
@@ -1386,6 +1542,88 @@ public actor LiveMailService: MailService {
             Log.failure("brief", "an email was not read (try \(attempts))", error)
             briefFailures[job.failureKey] = BriefFailure(attempts: attempts, retryAt: now().addingTimeInterval(Self.backoff(attempts: attempts)))
             return .failed
+        }
+    }
+
+    private func finishAutoApplyTask(_ token: UUID) {
+        autoApplyTasks.removeValue(forKey: token)
+    }
+
+    /// Applies opt-in AI auto-labels to a thread after double-checking user opt-in, dismissal history, existing labels,
+    /// and hard safety invariants. Rolls back cleanly on provider failure and never throws into the background loop.
+    private func applyAutoLabels(threadKey: String, labelIDs: [String]) async {
+        guard !labelIDs.isEmpty, !Task.isCancelled else { return }
+        guard let (thread, provider) = try? lookup(threadKey) else { return }
+        let accountID = thread.accountID.lowercased()
+        let dismissed = store.dismissedLabelIDs(for: threadKey)
+        let accountLabels = (try? store.labelsThrowing(for: accountID)) ?? []
+        let optedInIDs = Set(accountLabels.compactMap { label -> String? in
+            guard label.kind == .user,
+                  label.autoApply,
+                  !MailLabelSafety.isSystemLabelID(label.id),
+                  !MailLabelSafety.isForbiddenSafetyLabel(label.id) else { return nil }
+            return label.id
+        })
+        let existingSet = Set(thread.labelIDs)
+        let toApply = MailLabelSafety.normalizeUserLabelIDs(labelIDs).filter { id in
+            optedInIDs.contains(id) && !dismissed.contains(id) && !existingSet.contains(id)
+        }
+        guard !toApply.isEmpty else { return }
+        do {
+            try MailLabelSafety.validateMutation(add: toApply, remove: [])
+        } catch {
+            Log.failure("mail", "auto-apply label blocked by safety guard", error)
+            return
+        }
+
+        beginEdit(threadKey)
+        defer { endEdit(threadKey) }
+
+        var localOnlySet = Set(accountLabels.filter(\.isLocalOnly).map(\.id))
+        if let existingLocal = try? store.localOnlyLabelIDs(for: [threadKey])[threadKey] {
+            localOnlySet.formUnion(existingLocal)
+        }
+        let nextIDs = MailLabelSafety.normalizeUserLabelIDs(Array(existingSet.union(toApply)))
+        do {
+            try store.setThreadLabels(
+                threadKey: threadKey,
+                accountID: accountID,
+                labelIDs: nextIDs,
+                localOnlyIDs: localOnlySet
+            )
+        } catch {
+            Log.failure("mail", "auto-apply label cache write failed", error)
+            return
+        }
+        publish()
+
+        let remoteAdd = toApply.filter { !localOnlySet.contains($0) }.sorted()
+        guard !remoteAdd.isEmpty else { return }
+        do {
+            try await provider.modifyLabels(threadID: thread.id, add: remoteAdd, remove: [])
+        } catch {
+            Log.failure("mail", "auto-apply label provider call failed; rolling back", error)
+            if let latest = try? store.threadsThrowing(keys: [threadKey])[threadKey] {
+                let reverted = MailLabelSafety.normalizeUserLabelIDs(
+                    Array(Set(latest.labelIDs).subtracting(toApply))
+                )
+                noteEdit(threadKey)
+                try? store.setThreadLabels(
+                    threadKey: threadKey,
+                    accountID: accountID,
+                    labelIDs: reverted,
+                    localOnlyIDs: localOnlySet
+                )
+            }
+            if var cachedBrief = store.brief(threadKey: threadKey), var suggestions = cachedBrief.suggestedLabels {
+                let rolledSet = Set(toApply)
+                for idx in suggestions.indices where rolledSet.contains(suggestions[idx].labelID) {
+                    suggestions[idx].autoApplied = false
+                }
+                cachedBrief.suggestedLabels = suggestions
+                try? store.save(cachedBrief)
+            }
+            publish()
         }
     }
 

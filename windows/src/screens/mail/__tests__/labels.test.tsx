@@ -517,4 +517,138 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
 
     client.dispose();
   });
+
+  it('renders AI label suggestion chips with 1-click apply and dismiss (plus rollback on RPC failure) in ReadingPane MailLabelBar', async () => {
+    const client = createBridgeClient({ preferredMode: 'demo' });
+    const dismissSpy = vi.spyOn(client.mail, 'labelsDismissSuggestion');
+    renderMailWithClient(client);
+
+    // 1. Open Nadia -> AI suggestion chip "+ Design" (78%) renders after Clients pill
+    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('inbox-row-studio@woozy.example/nadia'));
+    await screen.findByTestId('reading-pane');
+
+    const chip = await screen.findByTestId('reading-pane-suggested-label-Label_design');
+    expect(chip.textContent).toContain('+ Design');
+    const acceptBtn = screen.getByTestId('accept-suggested-label-Label_design');
+    expect(acceptBtn.getAttribute('title')).toBe('Suggested by AI (78%) · Click to apply');
+
+    // 1-click accept applies Design immediately and removes suggestion chip
+    fireEvent.click(acceptBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId('reading-pane-label-pill-Label_design')).toBeTruthy();
+      expect(screen.queryByTestId('reading-pane-suggested-label-Label_design')).toBeNull();
+    });
+    expect(await screen.findByText(/Added “Design”/)).toBeTruthy();
+
+    // 2. Open Maren (Fernhill) -> AI suggestion chip "+ Invoices" (68%) renders; test rollback then dismiss
+    fireEvent.click(screen.getByTestId('inbox-row-studio@woozy.example/fernhill'));
+    expect(await screen.findByTestId('reading-pane-suggested-label-Label_invoices')).toBeTruthy();
+
+    dismissSpy.mockRejectedValueOnce(new Error('Dismiss RPC failed'));
+    fireEvent.click(screen.getByTestId('dismiss-suggested-label-Label_invoices'));
+    expect(await screen.findByText('Dismiss RPC failed')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId('reading-pane-suggested-label-Label_invoices')).toBeTruthy();
+    });
+
+    // Successful dismiss hides chip and calls labelsDismissSuggestion
+    fireEvent.click(screen.getByTestId('dismiss-suggested-label-Label_invoices'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('reading-pane-suggested-label-Label_invoices')).toBeNull();
+    });
+    expect(dismissSpy).toHaveBeenLastCalledWith({
+      threadKey: 'studio@woozy.example/fernhill',
+      labelId: 'Label_invoices',
+    });
+
+    client.dispose();
+  });
+
+  it('shows Suggested section with confidence % in MailLabelPicker when query is empty and hides it while searching', async () => {
+    const client = createBridgeClient({ preferredMode: 'demo' });
+    renderMailWithClient(client);
+
+    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('inbox-row-studio@woozy.example/nadia'));
+    await screen.findByTestId('reading-pane');
+
+    fireEvent.click(screen.getByTestId('toolbar-labels-btn'));
+    const suggestedSection = await screen.findByTestId('label-picker-suggested-section');
+    expect(within(suggestedSection).getByText('Suggested')).toBeTruthy();
+    expect(within(suggestedSection).getByTestId('label-picker-suggested-pct-Label_design').textContent).toBe('78%');
+
+    // Typing a search query hides the Suggested section
+    const pickerSearch = screen.getByTestId('label-picker-search');
+    fireEvent.change(pickerSearch, { target: { value: 'cli' } });
+    expect(screen.queryByTestId('label-picker-suggested-section')).toBeNull();
+
+    // Clearing the search query restores the Suggested section; clicking applies the label
+    fireEvent.change(pickerSearch, { target: { value: '' } });
+    const suggestedRow = await screen.findByTestId('label-picker-suggested-Label_design');
+    fireEvent.click(suggestedRow);
+    await waitFor(() => {
+      expect(screen.getByTestId('reading-pane-label-pill-Label_design')).toBeTruthy();
+      expect(screen.queryByTestId('label-picker-suggested-section')).toBeNull();
+    });
+
+    client.dispose();
+  });
+
+  it('renders AI sparkle badge on autoApply labels and saves Auto-apply with AI toggle + matching rule from Edit Label popover', async () => {
+    const client = createBridgeClient({ preferredMode: 'demo' });
+    const setAiRuleSpy = vi.spyOn(client.mail, 'labelsSetAiRule');
+    renderMailWithClient(client);
+
+    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+
+    // Seeded Receipts label shows sparkle badge with expected tooltip
+    const receiptsBadge = screen.getByTestId('user-label-autoapply-badge-alex@woozy.example/Label_receipts');
+    expect(receiptsBadge.getAttribute('title')).toBe('Auto-applied by AI at high confidence');
+
+    // Design label does NOT have autoApply enabled initially
+    expect(screen.queryByTestId('user-label-autoapply-badge-studio@woozy.example/Label_design')).toBeNull();
+
+    // Right-click Design -> Edit label… -> enable Auto-apply with AI and set AI matching rule
+    fireEvent.contextMenu(screen.getByTestId('user-label-filter-studio@woozy.example/Label_design'));
+    const labelMenu = await screen.findByRole('menu', { name: 'Label actions' });
+    fireEvent.click(within(labelMenu).getByRole('menuitem', { name: 'Edit label…' }));
+
+    const toggle = (await screen.findByTestId('edit-label-autoapply-toggle')) as HTMLInputElement;
+    const ruleInput = screen.getByTestId('edit-label-airule-input') as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(ruleInput.value).toBe('');
+    expect(
+      screen.getByText(/Auto-apply at ≥85% confidence \(e\.g\. Jev\); lower confidence shows a 1-click suggestion\./)
+    ).toBeTruthy();
+
+    fireEvent.click(toggle);
+    fireEvent.change(ruleInput, { target: { value: 'Brand proofs and campaign visual assets' } });
+    fireEvent.submit(screen.getByTestId('sidebar-edit-label-form'));
+
+    await waitFor(() => {
+      expect(setAiRuleSpy).toHaveBeenCalledWith({
+        accountId: 'studio@woozy.example',
+        labelId: 'Label_design',
+        autoApply: true,
+        aiRule: 'Brand proofs and campaign visual assets',
+      });
+    });
+
+    // Sparkle badge now appears on Design
+    expect(
+      await screen.findByTestId('user-label-autoapply-badge-studio@woozy.example/Label_design')
+    ).toBeTruthy();
+
+    // Re-opening Edit label… on Design shows persisted toggle & rule
+    fireEvent.contextMenu(screen.getByTestId('user-label-filter-studio@woozy.example/Label_design'));
+    const labelMenu2 = await screen.findByRole('menu', { name: 'Label actions' });
+    fireEvent.click(within(labelMenu2).getByRole('menuitem', { name: 'Edit label…' }));
+    expect(((await screen.findByTestId('edit-label-autoapply-toggle')) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByTestId('edit-label-airule-input') as HTMLInputElement).value).toBe(
+      'Brand proofs and campaign visual assets'
+    );
+
+    client.dispose();
+  });
 });

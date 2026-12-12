@@ -136,6 +136,8 @@ public protocol BriefEngine: Sendable {
     func status() async -> EngineStatus
     /// `today` anchors relative dates ("by Friday"). A deadline is returned only when its quote is in the thread and names a date.
     func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief
+    /// Same as `brief(for:account:today:)`, also evaluating the account's user labels for AI suggestions / opt-in auto-apply.
+    func brief(for thread: MailThread, account: MailAccount, today: Date, userLabels: [MailLabel]) async throws -> Brief
     /// Writes reply text. Called only after the user clicks Draft reply and picks or types a direction.
     func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile) async throws -> String
     /// The same, with what the app worked out for it: calendar facts, and how he greets and signs off to this person.
@@ -155,6 +157,10 @@ public protocol BriefEngine: Sendable {
 }
 
 public extension BriefEngine {
+    /// An engine that does not evaluate user labels falls back to standard briefing.
+    func brief(for thread: MailThread, account: MailAccount, today: Date, userLabels: [MailLabel]) async throws -> Brief {
+        try await brief(for: thread, account: account, today: today)
+    }
     /// An engine that only briefs and drafts finds no events in pages.
     func event(in page: EventPage, today: Date) async throws -> BriefEvent? { nil }
     func event(for thread: MailThread, account: MailAccount, today: Date) async throws -> BriefEvent? { nil }
@@ -285,6 +291,10 @@ public protocol MailService: AnyObject, Sendable {
     func modifyLabels(threadKey: String, add: [String], remove: [String]) async throws -> [String]
     /// Returns cached + remotely fetched threads carrying `labelID` on `accountID`, newest first. Read-only.
     func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow]
+    /// Updates AI auto-apply and optional matching rule for a user label. Explicit user action only.
+    func setLabelAIRule(accountID: String, labelID: String, autoApply: Bool, aiRule: String?) async throws -> MailLabel
+    /// Persists dismissal of a suggested user label on `threadKey` so it is never re-suggested or auto-applied.
+    func dismissSuggestedLabel(threadKey: String, labelID: String) async throws
 }
 
 public extension MailService {
@@ -303,6 +313,19 @@ public extension MailService {
         throw MailError("Labels aren't supported here right now.")
     }
     func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] { [] }
+    func setLabelAIRule(accountID: String, labelID: String, autoApply: Bool, aiRule: String?) async throws -> MailLabel {
+        if MailLabelSafety.isForbiddenSafetyLabel(labelID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: labelID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(labelID) {
+            throw MailError("System label '\(labelID)' cannot use AI label rules.")
+        }
+        throw MailError("AI label rules aren't supported here right now.")
+    }
+    func dismissSuggestedLabel(threadKey: String, labelID: String) async throws {}
     /// A service that keeps no reminders (stand-ins in tests) says so in plain words.
     func setFollowUp(_ followUp: FollowUp) async throws {
         throw MailError("Reminders can't be kept here right now.")

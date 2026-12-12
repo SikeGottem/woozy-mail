@@ -792,6 +792,10 @@ export class BridgeClient {
       assertNoForbiddenLabelIds([params.labelId, params.name]);
     } else if (method === 'mail.labels.threads') {
       assertNoForbiddenLabelIds([params.labelId]);
+    } else if (method === 'mail.labels.setAiRule') {
+      assertNoForbiddenLabelIds([params.labelId]);
+    } else if (method === 'mail.labels.dismissSuggestion') {
+      assertNoForbiddenLabelIds([params.labelId]);
     }
 
     if (!this.initialized && method !== 'system.hello') {
@@ -1057,6 +1061,14 @@ export class BridgeClient {
     }) => this.rpc<MailLabelsApplyResponse>('mail.labels.apply', params),
     labelsThreads: (params: { accountId: string; labelId: string; limit?: number }) =>
       this.rpc<MailLabelsThreadsResponse>('mail.labels.threads', params),
+    labelsSetAiRule: (params: {
+      accountId: string;
+      labelId: string;
+      autoApply: boolean;
+      aiRule?: string | null;
+    }) => this.rpc<{ label: MailLabel }>('mail.labels.setAiRule', params),
+    labelsDismissSuggestion: (params: { threadKey: string; labelId: string }) =>
+      this.rpc<{ ok: true }>('mail.labels.dismissSuggestion', params),
     scheduledList: () =>
       this.rpc<{ items: ScheduledSend[]; clockArmed: boolean }>('mail.scheduled.list'),
     scheduledCreate: (params: {

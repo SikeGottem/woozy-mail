@@ -96,13 +96,17 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
     }
 
     public func brief(for thread: MailThread, account: MailAccount, today: Date) async throws -> Brief {
+        try await brief(for: thread, account: account, today: today, userLabels: [])
+    }
+
+    public func brief(for thread: MailThread, account: MailAccount, today: Date, userLabels: [MailLabel]) async throws -> Brief {
         try Task.checkCancellation()
         let config = configStore.current
         if let scanner = explicitConnection(for: config.scanner, in: config) {
             let scannerStatus = await scanner.status()
             if scannerStatus == .ready {
                 do {
-                    let scanned = try await scanner.brief(for: thread, account: account, today: today)
+                    let scanned = try await scanner.brief(for: thread, account: account, today: today, userLabels: userLabels)
                     health.recordSuccess(id: scanner.connection.id, providerName: scanner.connection.name)
                     // Jev two-stage pipeline: confident noise folds immediately at ~$0.00001 with 0 generative tokens.
                     // For real human mail, enrich prose/deadlines with fallback if available while preserving Jev's calibrated labels.
@@ -112,11 +116,12 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
                         }
                         if scanned.kind == .needsYou || scanned.importance == .high,
                            await fallback.status() == .ready,
-                           var enriched = try? await fallback.brief(for: thread, account: account, today: today) {
+                           var enriched = try? await fallback.brief(for: thread, account: account, today: today, userLabels: userLabels) {
                             enriched.label = scanned.label
                             enriched.importance = scanned.importance
                             enriched.noiseConfidence = scanned.noiseConfidence
                             enriched.needsReplyConfidence = scanned.needsReplyConfidence
+                            enriched.suggestedLabels = scanned.suggestedLabels
                             return enriched
                         }
                     }
@@ -132,7 +137,7 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
                     )
                     if canFallback {
                         Log.failure("ai", "\(scanner.connection.name) scan failed, falling back", error)
-                        return try await fallback.brief(for: thread, account: account, today: today)
+                        return try await fallback.brief(for: thread, account: account, today: today, userLabels: userLabels)
                     }
                     throw error
                 }
@@ -148,11 +153,11 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
             }
         }
         if await fallback.status() == .ready {
-            return try await fallback.brief(for: thread, account: account, today: today)
+            return try await fallback.brief(for: thread, account: account, today: today, userLabels: userLabels)
         }
         if let autoHTTP = await firstReadyHTTPConnection(in: config) {
             do {
-                let result = try await autoHTTP.brief(for: thread, account: account, today: today)
+                let result = try await autoHTTP.brief(for: thread, account: account, today: today, userLabels: userLabels)
                 health.recordSuccess(id: autoHTTP.connection.id, providerName: autoHTTP.connection.name)
                 return result
             } catch {
@@ -161,7 +166,7 @@ public final class RoutingEngine: BriefEngine, @unchecked Sendable {
                 throw error
             }
         }
-        return try await fallback.brief(for: thread, account: account, today: today)
+        return try await fallback.brief(for: thread, account: account, today: today, userLabels: userLabels)
     }
 
     public func draft(for thread: MailThread, brief: Brief?, direction: String, voice: VoiceProfile) async throws -> String {

@@ -164,6 +164,19 @@ export interface MailLabel {
   colorHex: string | null;
   kind: MailLabelKind;
   isLocalOnly: boolean;
+  /** Opt-in flag allowing AI scanners (e.g. Jev) to auto-apply at high confidence (>= 0.85). Defaults to false. */
+  autoApply?: boolean;
+  /** Optional natural-language rule guiding AI label matching (normalized, max 240 chars). */
+  aiRule?: string | null;
+}
+
+/** Calibrated AI label suggestion attached to a thread brief (`SuggestedLabel` in MailLabel.swift). */
+export interface SuggestedLabel {
+  labelId: string;
+  /** Confidence/probability in 0..1. */
+  confidence: number;
+  /** True when the label was auto-applied at high confidence. */
+  autoApplied: boolean;
 }
 
 /** Curated cross-theme swatch matching Gmail's color table and Outlook presets. */
@@ -260,6 +273,8 @@ export interface Brief {
   importance?: BriefImportance | null;
   noiseConfidence?: number | null;
   needsReplyConfidence?: number | null;
+  /** User-label suggestions computed by Jev or LLM scanners (never system/forbidden labels). */
+  suggestedLabels?: SuggestedLabel[];
   generatedAt: string;
 }
 

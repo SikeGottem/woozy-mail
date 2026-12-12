@@ -1,8 +1,28 @@
-// User email label state, optimistic toggle/rollback, unread counts, label filtering, picker lifecycle, and create/edit actions.
+// User email label state, AI suggestions, optimistic toggle/dismiss rollback, unread counts, label filtering, picker lifecycle, and create/edit actions.
 import Foundation
+import ObjectiveC
+import Observation
 import WoozyMailCore
 
+/// Per-`AppModel` observable container holding optimistically dismissed AI label suggestions (keyed by threadKey -> labelIDs).
+@MainActor
+@Observable
+private final class DismissedSuggestionsBox {
+    var dismissed: [String: Set<String>] = [:]
+    @ObservationIgnored var inFlight: Set<String> = []
+}
+
+private nonisolated(unsafe) var dismissedSuggestionsKey: UInt8 = 0
+
 extension AppModel {
+    private var dismissedSuggestionsBox: DismissedSuggestionsBox {
+        if let box = objc_getAssociatedObject(self, &dismissedSuggestionsKey) as? DismissedSuggestionsBox {
+            return box
+        }
+        let box = DismissedSuggestionsBox()
+        objc_setAssociatedObject(self, &dismissedSuggestionsKey, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return box
+    }
     // MARK: Derived label collections
 
     /// All user labels known across connected accounts (snapshot merged with just-created/edited labels), sorted deterministically.
@@ -52,6 +72,37 @@ extension AppModel {
             let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
             return cmp == .orderedSame ? $0.id < $1.id : cmp == .orderedAscending
         }
+    }
+
+    /// Resolves unapplied AI-suggested labels for `row`, excluding already-applied labels, `autoApplied` entries, and optimistically dismissed suggestions.
+    func suggestedLabels(for row: InboxRow) -> [(MailLabel, SuggestedLabel)] {
+        _ = snapshot; _ = labelOverrides; _ = optimisticLabels
+        let dismissed = dismissedSuggestionsBox.dismissed[row.id] ?? []
+        guard let raw = row.brief?.suggestedLabels, !raw.isEmpty else { return [] }
+        let appliedIDs = Set(labelOverrides[row.id] ?? row.thread.labelIDs)
+        let acct = row.account.id.lowercased()
+        let accountLabelsByID = Dictionary(
+            allUserLabels.filter { $0.accountID == acct }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var seen = Set<String>()
+        var result: [(MailLabel, SuggestedLabel)] = []
+        for suggestion in raw {
+            let id = suggestion.labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty,
+                  !suggestion.autoApplied,
+                  suggestion.confidence >= MailLabelAI.suggestThreshold,
+                  !appliedIDs.contains(id),
+                  !dismissed.contains(id),
+                  !MailLabelSafety.isSystemLabelID(id),
+                  !MailLabelSafety.isForbiddenSafetyLabel(id),
+                  seen.insert(id).inserted,
+                  let label = accountLabelsByID[id] else {
+                continue
+            }
+            result.append((label, suggestion))
+        }
+        return result
     }
 
     /// Map of label ID -> display name for `accountID`, used by `MailQuery.matches` for `label:` filtering.
@@ -389,6 +440,14 @@ extension AppModel {
         }
         do {
             let finalIDs = try await service.modifyLabels(threadKey: threadKey, add: add, remove: remove)
+            let box = dismissedSuggestionsBox
+            if !effectiveAdded.isEmpty, var existing = box.dismissed[threadKey] {
+                existing.subtract(effectiveAdded)
+                box.dismissed[threadKey] = existing.isEmpty ? nil : existing
+            }
+            if !effectiveRemoved.isEmpty {
+                box.dismissed[threadKey, default: []].formUnion(effectiveRemoved)
+            }
             let remainingAfterThis = (inFlightLabelCounts[threadKey] ?? 1) - 1
             if remainingAfterThis == 0, labelMutationSeq[threadKey] == seq {
                 labelOverrides[threadKey] = finalIDs
@@ -464,8 +523,75 @@ extension AppModel {
         return created
     }
 
+    /// Applies an AI-suggested label in 1 click (optimistic apply with Undo toast and rollback on error).
+    func acceptSuggestedLabel(_ label: MailLabel, on threadKey: String) async {
+        guard let current = row(threadKey), !current.thread.labelIDs.contains(label.id) else { return }
+        let box = dismissedSuggestionsBox
+        let wasDismissed = box.dismissed[threadKey]?.contains(label.id) ?? false
+        if wasDismissed, var set = box.dismissed[threadKey] {
+            set.remove(label.id)
+            box.dismissed[threadKey] = set.isEmpty ? nil : set
+        }
+        await toggleLabel(label, on: threadKey)
+        if wasDismissed, row(threadKey)?.thread.labelIDs.contains(label.id) != true {
+            box.dismissed[threadKey, default: []].insert(label.id)
+        }
+    }
+
+    /// Optimistically hides a suggested label chip on `threadKey`, persists the dismissal, and rolls back on failure.
+    func dismissSuggestedLabel(_ label: MailLabel, on threadKey: String) async {
+        if MailLabelSafety.isForbiddenSafetyLabel(label.id) {
+            showToast("Woozy Mail never modifies Trash, Spam, or Drafts via labels.", duration: .seconds(4))
+            return
+        }
+        if MailLabelSafety.isSystemLabelID(label.id) {
+            showToast("System label '\(label.id)' cannot be dismissed here.", duration: .seconds(4))
+            return
+        }
+        let box = dismissedSuggestionsBox
+        let wasAlreadyDismissed = box.dismissed[threadKey]?.contains(label.id) ?? false
+        box.dismissed[threadKey, default: []].insert(label.id)
+        let flightKey = "\(threadKey)#\(label.id)"
+        box.inFlight.insert(flightKey)
+        defer { box.inFlight.remove(flightKey) }
+        do {
+            try await service.dismissSuggestedLabel(threadKey: threadKey, labelID: label.id)
+        } catch {
+            if !wasAlreadyDismissed, var set = box.dismissed[threadKey] {
+                set.remove(label.id)
+                box.dismissed[threadKey] = set.isEmpty ? nil : set
+            }
+            showToast(error.localizedDescription, duration: .seconds(4))
+        }
+    }
+
+    /// Updates opt-in AI auto-apply and optional matching rule for `label` (explicit user action only).
+    @discardableResult
+    func setLabelAIRule(_ label: MailLabel, autoApply: Bool, aiRule: String?) async throws -> MailLabel {
+        if MailLabelSafety.isForbiddenSafetyLabel(label.id) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: label.id
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(label.id) {
+            throw MailError("System label '\(label.id)' cannot use AI label rules.")
+        }
+        let cleanRule = MailLabelAI.validateRule(aiRule)
+        let updated = try await service.setLabelAIRule(
+            accountID: label.accountID,
+            labelID: label.id,
+            autoApply: autoApply,
+            aiRule: cleanRule
+        )
+        optimisticLabels[updated.key] = updated
+        showToast("Updated label \"\(updated.name)\"")
+        return updated
+    }
+
     /// Renames and/or recolors an existing user label.
-    func updateLabel(_ label: MailLabel, name: String, colorHex: String?) async throws {
+    @discardableResult
+    func updateLabel(_ label: MailLabel, name: String, colorHex: String?) async throws -> MailLabel {
         let cleanName = try MailLabelSafety.validateLabelName(name)
         let updated = try await service.updateLabel(
             accountID: label.accountID,
@@ -478,6 +604,7 @@ extension AppModel {
         }
         optimisticLabels[updated.key] = updated
         showToast("Updated label \"\(updated.name)\"")
+        return updated
     }
 
     /// Reconciles optimistic label state when a newer `InboxSnapshot` arrives.
@@ -497,6 +624,22 @@ extension AppModel {
             let byKey = Dictionary(next.labels.map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
             let remaining = optimisticLabels.filter { key, label in byKey[key] != label }
             if remaining != optimisticLabels { optimisticLabels = remaining }
+        }
+        let box = dismissedSuggestionsBox
+        if !box.dismissed.isEmpty {
+            var nextDismissed: [String: Set<String>] = [:]
+            for (threadKey, ids) in box.dismissed {
+                let rawSuggestions = Set(rawRowForLabels(threadKey)?.brief?.suggestedLabels?.map(\.labelID) ?? [])
+                let keep = ids.filter { id in
+                    box.inFlight.contains("\(threadKey)#\(id)") || rawSuggestions.contains(id)
+                }
+                if !keep.isEmpty {
+                    nextDismissed[threadKey] = keep
+                }
+            }
+            if nextDismissed != box.dismissed {
+                box.dismissed = nextDismissed
+            }
         }
     }
 }

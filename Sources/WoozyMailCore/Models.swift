@@ -338,16 +338,20 @@ public struct Brief: Codable, Hashable, Sendable {
     public var noiseConfidence: Double?
     /// Optional calibrated probability (0.0–1.0) that a human expects a reply/action (e.g. from Jev System 1).
     public var needsReplyConfidence: Double?
+    /// Optional AI-suggested user labels for this thread (nil on older cached briefs or when none match).
+    public var suggestedLabels: [SuggestedLabel]?
     public var generatedAt: Date
 
     public init(threadKey: String, messageID: String, kind: BriefKind, ask: String, want: String, deadline: BriefDeadline? = nil,
                 directions: [String] = [], task: SuggestedTask, event: BriefEvent? = nil,
                 label: BriefLabel? = nil, importance: BriefImportance? = nil,
-                noiseConfidence: Double? = nil, needsReplyConfidence: Double? = nil, generatedAt: Date) {
+                noiseConfidence: Double? = nil, needsReplyConfidence: Double? = nil,
+                suggestedLabels: [SuggestedLabel]? = nil, generatedAt: Date) {
         self.threadKey = threadKey; self.messageID = messageID; self.kind = kind; self.ask = ask; self.want = want
         self.deadline = deadline; self.directions = directions; self.task = task; self.event = event
         self.label = label; self.importance = importance
         self.noiseConfidence = noiseConfidence; self.needsReplyConfidence = needsReplyConfidence
+        self.suggestedLabels = suggestedLabels
         self.generatedAt = generatedAt
     }
 }

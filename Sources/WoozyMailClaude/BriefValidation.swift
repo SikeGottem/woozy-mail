@@ -13,6 +13,7 @@ package struct ValidatedBrief: Equatable {
     package var event: BriefEvent?
     package var label: BriefLabel?
     package var importance: BriefImportance?
+    package var suggestedLabels: [SuggestedLabel] = []
 }
 
 enum Text {
@@ -107,15 +108,27 @@ package enum BriefValidator {
         return objects.first
     }
 
-    package static func validate(_ text: String, payload: ThreadPayload, today: Date, repairDates: Bool = false) -> ValidatedBrief? {
+    package static func validate(
+        _ text: String,
+        payload: ThreadPayload,
+        today: Date,
+        repairDates: Bool = false,
+        allowedLabelIDs: Set<String> = []
+    ) -> ValidatedBrief? {
         guard let object = jsonObject(in: text) else { return nil }
-        return validate(object, payload: payload, today: today, repairDates: repairDates)
+        return validate(object, payload: payload, today: today, repairDates: repairDates, allowedLabelIDs: allowedLabelIDs)
     }
 
     /// `repairDates` is for a small model that finds the right words but adds up dates badly: when the date or time it gives is
     /// not what its quote says, the day and time the quoted words themselves name are used instead. The quote must still be in
     /// the thread and name a day; nothing is ever taken from the model's arithmetic alone.
-    package static func validate(_ object: [String: Any], payload: ThreadPayload, today: Date, repairDates: Bool = false) -> ValidatedBrief? {
+    package static func validate(
+        _ object: [String: Any],
+        payload: ThreadPayload,
+        today: Date,
+        repairDates: Bool = false,
+        allowedLabelIDs: Set<String> = []
+    ) -> ValidatedBrief? {
         guard let kind = kind(object["kind"]) else { return nil }
 
         let ask = Text.clamp(Text.plainLine(object["ask"]), words: maxAskWords, characters: maxAskCharacters)
@@ -159,8 +172,49 @@ package enum BriefValidator {
             task: task,
             event: event(object["event"], payload: payload, today: today, repair: repairDates),
             label: label,
-            importance: importance
+            importance: importance,
+            suggestedLabels: suggestedLabels(object["suggested_labels"], allowedLabelIDs: allowedLabelIDs)
         )
+    }
+
+    /// Extracts a finite floating-point number from untyped JSON without treating JSON booleans as 0/1 on Windows/Linux.
+    package static func jsonNumber(_ value: Any?) -> Double? {
+        guard let value else { return nil }
+        #if canImport(ObjectiveC)
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            let d = number.doubleValue
+            return d.isFinite ? d : nil
+        }
+        return nil
+        #else
+        if type(of: value) == Bool.self { return nil }
+        if type(of: value) == Double.self, let d = value as? Double { return d.isFinite ? d : nil }
+        if type(of: value) == Int.self, let i = value as? Int { return Double(i) }
+        if type(of: value) == Int64.self, let i = value as? Int64 { return Double(i) }
+        if let number = value as? NSNumber {
+            let typeCode = String(cString: number.objCType)
+            if typeCode == "B" || typeCode == "c" { return nil }
+            let d = number.doubleValue
+            return d.isFinite ? d : nil
+        }
+        return nil
+        #endif
+    }
+
+    /// Parses optional `suggested_labels` from a model's JSON and enforces `MailLabelAI.sanitizeSuggestions`.
+    static func suggestedLabels(_ value: Any?, allowedLabelIDs: Set<String>) -> [SuggestedLabel] {
+        guard !allowedLabelIDs.isEmpty, let list = value as? [Any] else { return [] }
+        var raw: [SuggestedLabel] = []
+        for element in list {
+            guard let item = element as? [String: Any] else { continue }
+            guard let id = (item["id"] as? String)
+                ?? (item["labelId"] as? String)
+                ?? (item["label_id"] as? String) else { continue }
+            guard let confidence = jsonNumber(item["confidence"]) else { continue }
+            raw.append(SuggestedLabel(labelID: id, confidence: confidence, autoApplied: false))
+        }
+        return MailLabelAI.sanitizeSuggestions(raw, allowedIDs: allowedLabelIDs)
     }
 
     /// An event only when it has a title and its day stands up exactly as a deadline's must: quoted from the thread, in words

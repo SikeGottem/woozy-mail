@@ -719,6 +719,26 @@ function validateDemoLabelName(raw: unknown): string {
   return name;
 }
 
+const DEMO_MAX_AI_RULE_LENGTH = 240;
+
+function validateDemoAiRule(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'string') {
+    throw new BridgeRpcError(
+      RPC_ERROR_CODE.INVALID_PARAMS,
+      "Parameter 'aiRule' must be a string or null.",
+      { errorType: 'INVALID_PARAMS' }
+    );
+  }
+  const normalized = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return null;
+  return normalized.slice(0, DEMO_MAX_AI_RULE_LENGTH);
+}
+
 function validateDemoLabelMutation(add: readonly string[], remove: readonly string[]): void {
   for (const raw of [...add, ...remove]) {
     const trimmed = String(raw).trim();
@@ -1005,6 +1025,7 @@ export class DemoBridgeAdapter {
   private archivedThreads: MailThread[] = [];
   private sentThreads: MailThread[] = [];
   private userLabels: MailLabel[] = [];
+  private dismissedLabelSuggestions = new Set<string>();
   private briefs = new Map<string, Brief>();
   private cannedDrafts = new Map<string, Record<string, string>>();
   private rawHtmlBodies = new Map<string, string>();
@@ -1296,6 +1317,10 @@ export class DemoBridgeAdapter {
         return this.handleMailLabelsApply(params) as TResult;
       case 'mail.labels.threads':
         return this.handleMailLabelsThreads(params) as TResult;
+      case 'mail.labels.setAiRule':
+        return this.handleMailLabelsSetAiRule(params) as TResult;
+      case 'mail.labels.dismissSuggestion':
+        return this.handleMailLabelsDismissSuggestion(params) as TResult;
       case 'mail.scheduled.list':
         return { items: deepClone(this.scheduledSends), clockArmed: true } as TResult;
       case 'mail.scheduled.create':
@@ -2820,6 +2845,8 @@ export class DemoBridgeAdapter {
       colorHex,
       kind: 'user',
       isLocalOnly: account.kind === 'imap',
+      autoApply: false,
+      aiRule: null,
     };
     this.userLabels.push(label);
     this.emitMailUpdated('labels');
@@ -2897,14 +2924,113 @@ export class DemoBridgeAdapter {
       });
     }
     const next = new Set(thread.labelIds ?? []);
-    for (const id of addLabelIds) next.add(id.trim());
-    for (const id of removeLabelIds) next.delete(id.trim());
+    for (const id of addLabelIds) {
+      const cleanId = id.trim();
+      next.add(cleanId);
+      this.dismissedLabelSuggestions.delete(`${thread.key}#${cleanId}`);
+    }
+    for (const id of removeLabelIds) {
+      const cleanId = id.trim();
+      next.delete(cleanId);
+      this.dismissedLabelSuggestions.add(`${thread.key}#${cleanId}`);
+    }
     thread.labelIds = normalizeDemoLabelIds(Array.from(next));
+    const touched = new Set([...addLabelIds, ...removeLabelIds].map((id) => id.trim()));
+    const brief = this.briefs.get(thread.key);
+    if (brief?.suggestedLabels && touched.size > 0) {
+      const remaining = brief.suggestedLabels.filter((s) => !touched.has(s.labelId));
+      brief.suggestedLabels = remaining;
+    }
     this.emitMailUpdated('labels');
     return {
       threadKey: thread.key,
       labelIds: [...thread.labelIds],
     };
+  }
+
+  private handleMailLabelsSetAiRule(params: Record<string, unknown>): { label: MailLabel } {
+    const accountId = String(params.accountId ?? '').trim().toLowerCase();
+    const labelId = String(params.labelId ?? '').trim();
+    if (!accountId || !labelId) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        "Missing required parameters 'accountId' and 'labelId'.",
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    if (isDemoForbiddenLabel(labelId)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.SAFETY_VIOLATION,
+        'Woozy Mail never modifies Trash, Spam, or Drafts via labels.',
+        { errorType: 'SAFETY_VIOLATION', forbiddenLabelId: labelId }
+      );
+    }
+    if (isDemoSystemLabel(labelId)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        `System label '${labelId}' cannot use AI label rules.`,
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    if (typeof params.autoApply !== 'boolean') {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        "Missing or invalid boolean parameter 'autoApply'.",
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    const cleanRule = validateDemoAiRule(params.aiRule);
+    const existing = this.userLabels.find(
+      (l) => l.accountId === accountId && l.id === labelId
+    );
+    if (!existing) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Label '${labelId}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    existing.autoApply = params.autoApply;
+    existing.aiRule = cleanRule;
+    this.emitMailUpdated('labels');
+    return { label: { ...existing } };
+  }
+
+  private handleMailLabelsDismissSuggestion(params: Record<string, unknown>): { ok: true } {
+    const threadKey = String(params.threadKey ?? '').trim();
+    const labelId = String(params.labelId ?? '').trim();
+    if (!threadKey || !labelId) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        "Missing required parameters 'threadKey' and 'labelId'.",
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    if (isDemoForbiddenLabel(labelId)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.SAFETY_VIOLATION,
+        'Woozy Mail never modifies Trash, Spam, or Drafts via labels.',
+        { errorType: 'SAFETY_VIOLATION', forbiddenLabelId: labelId }
+      );
+    }
+    if (isDemoSystemLabel(labelId)) {
+      throw new BridgeRpcError(
+        RPC_ERROR_CODE.INVALID_PARAMS,
+        `System label '${labelId}' cannot be dismissed here.`,
+        { errorType: 'INVALID_PARAMS' }
+      );
+    }
+    const thread = this.findThreadAnywhere(threadKey);
+    if (!thread) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `Thread '${threadKey}' not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    this.dismissedLabelSuggestions.add(`${thread.key}#${labelId}`);
+    const brief = this.briefs.get(thread.key);
+    if (brief?.suggestedLabels) {
+      brief.suggestedLabels = brief.suggestedLabels.filter((s) => s.labelId !== labelId);
+    }
+    this.emitMailUpdated('labels');
+    return { ok: true };
   }
 
   private handleMailLabelsThreads(params: Record<string, unknown>): MailLabelsThreadsResponse {
@@ -6171,6 +6297,7 @@ export class DemoBridgeAdapter {
         noiseConfidence: brief.noiseConfidence ?? (brief.kind === 'needsYou' ? 0.05 : 0.35),
         needsReplyConfidence:
           brief.needsReplyConfidence ?? (brief.kind === 'needsYou' ? 0.9 : 0.15),
+        suggestedLabels: brief.suggestedLabels ? brief.suggestedLabels.map((s) => ({ ...s })) : [],
         threadKey: thread.key,
         messageId: thread.messages[0].id,
         generatedAt: new Date(Date.parse(thread.lastDate) + 15_000).toISOString(),
@@ -6190,6 +6317,8 @@ export class DemoBridgeAdapter {
         colorHex: '#4986e7',
         kind: 'user',
         isLocalOnly: false,
+        autoApply: false,
+        aiRule: null,
       },
       {
         id: 'Label_invoices',
@@ -6199,6 +6328,8 @@ export class DemoBridgeAdapter {
         colorHex: '#16a766',
         kind: 'user',
         isLocalOnly: false,
+        autoApply: false,
+        aiRule: null,
       },
       {
         id: 'Label_design',
@@ -6208,6 +6339,8 @@ export class DemoBridgeAdapter {
         colorHex: '#a479e2',
         kind: 'user',
         isLocalOnly: false,
+        autoApply: false,
+        aiRule: null,
       },
       {
         id: 'Label_travel',
@@ -6217,6 +6350,8 @@ export class DemoBridgeAdapter {
         colorHex: '#2da2bb',
         kind: 'user',
         isLocalOnly: false,
+        autoApply: false,
+        aiRule: null,
       },
       {
         id: 'Label_receipts',
@@ -6226,6 +6361,8 @@ export class DemoBridgeAdapter {
         colorHex: '#eaa041',
         kind: 'user',
         isLocalOnly: false,
+        autoApply: true,
+        aiRule: 'Invoices, receipts, or billing statements',
       },
       {
         id: 'University',
@@ -6235,6 +6372,8 @@ export class DemoBridgeAdapter {
         colorHex: '#653e9b',
         kind: 'user',
         isLocalOnly: false,
+        autoApply: false,
+        aiRule: null,
       },
     ];
 
@@ -6269,6 +6408,7 @@ export class DemoBridgeAdapter {
         importance: 'high',
         noiseConfidence: 0.02,
         needsReplyConfidence: 0.96,
+        suggestedLabels: [{ labelId: 'Label_design', confidence: 0.78, autoApplied: false }],
       },
       {
         'Send drafts tomorrow morning':
@@ -6308,6 +6448,7 @@ export class DemoBridgeAdapter {
       importance: 'high',
       noiseConfidence: 0.03,
       needsReplyConfidence: 0.92,
+      suggestedLabels: [{ labelId: 'Label_invoices', confidence: 0.68, autoApplied: false }],
     });
 
     // 3. Dr. Hannah Cho (Outlook Northfield, event suggestion + deadline)
@@ -6516,6 +6657,7 @@ export class DemoBridgeAdapter {
       importance: 'low',
       noiseConfidence: 0.65,
       needsReplyConfidence: 0.02,
+      suggestedLabels: [{ labelId: 'Label_receipts', confidence: 0.94, autoApplied: true }],
     });
 
     // 8b. Promo SaaS marketing thread (exercises v0.14.2 Promo Auto-Fold & promo+low guardrail)

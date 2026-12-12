@@ -27,6 +27,7 @@ final class DemoMailService: MailService, @unchecked Sendable {
     private var followUps: [String: FollowUp] = [:]
     private var senderRules: [String: SenderRule] = [:]
     private var userLabels: [MailLabel] = []
+    private var dismissedSuggestions: Set<String> = []
     private var nextLabelID = 100
     private var cannedDrafts: [String: [String: String]] = [:]
     private var htmlBodies: [String: String] = [:]
@@ -652,14 +653,87 @@ final class DemoMailService: MailService, @unchecked Sendable {
         let added = cleanAdd.subtracting(cleanRemove)
         let removed = cleanRemove
         var nextIDs: [String] = []
-        try editThread(threadKey) { thread in
-            let updated = MailLabelSafety.normalizeUserLabelIDs(
-                Array(Set(thread.labelIDs).union(added).subtracting(removed))
-            )
-            thread.labelIDs = updated
-            nextIDs = updated
+        try lock.withLock {
+            func mutateThread(_ thread: inout MailThread) {
+                let updated = MailLabelSafety.normalizeUserLabelIDs(
+                    Array(Set(thread.labelIDs).union(added).subtracting(removed))
+                )
+                thread.labelIDs = updated
+                nextIDs = updated
+            }
+            if let i = threads.firstIndex(where: { $0.key == threadKey }) { mutateThread(&threads[i]) }
+            else if let i = archivedThreads.firstIndex(where: { $0.key == threadKey }) { mutateThread(&archivedThreads[i]) }
+            else if let i = olderThreads.firstIndex(where: { $0.key == threadKey }) { mutateThread(&olderThreads[i]) }
+            else if let i = sentThreads.firstIndex(where: { $0.key == threadKey }) { mutateThread(&sentThreads[i]) }
+            else { throw MailError("That email isn't here any more.") }
+
+            for id in removed { dismissedSuggestions.insert("\(threadKey)#\(id)") }
+            for id in added { dismissedSuggestions.remove("\(threadKey)#\(id)") }
+            let touched = added.union(removed)
+            if var brief = briefs[threadKey], let existing = brief.suggestedLabels {
+                let remaining = existing.filter { !touched.contains($0.labelID) }
+                brief.suggestedLabels = remaining.isEmpty ? nil : remaining
+                briefs[threadKey] = brief
+            }
         }
+        publish()
         return nextIDs
+    }
+
+    func setLabelAIRule(accountID: String, labelID: String, autoApply: Bool, aiRule: String?) async throws -> MailLabel {
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot use AI label rules.")
+        }
+        let acct = accountID.lowercased()
+        let cleanRule = MailLabelAI.validateRule(aiRule)
+        let updated: MailLabel = try lock.withLock {
+            guard accountList.contains(where: { $0.id == acct && !hiddenAccounts.contains($0.id) }) else {
+                throw MailError("That account isn't set up any more.")
+            }
+            guard let idx = userLabels.firstIndex(where: { $0.accountID == acct && $0.id == trimmedID }) else {
+                throw MailError("Label '\(trimmedID)' was not found.")
+            }
+            userLabels[idx].autoApply = autoApply
+            userLabels[idx].aiRule = cleanRule
+            return userLabels[idx]
+        }
+        publish()
+        return updated
+    }
+
+    func dismissSuggestedLabel(threadKey: String, labelID: String) async throws {
+        let trimmedKey = threadKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else { throw MailError("Thread key cannot be empty.") }
+        guard !trimmedID.isEmpty else { throw MailError("Label ID cannot be empty.") }
+        if MailLabelSafety.isForbiddenSafetyLabel(trimmedID) {
+            throw MailLabelSafetyError(
+                "Woozy Mail never modifies Trash, Spam, or Drafts via labels.",
+                forbiddenLabelID: trimmedID
+            )
+        }
+        if MailLabelSafety.isSystemLabelID(trimmedID) {
+            throw MailError("System label '\(trimmedID)' cannot be dismissed here.")
+        }
+        try lock.withLock {
+            let known = (threads + archivedThreads + olderThreads + sentThreads).contains { $0.key == trimmedKey }
+            guard known else { throw MailError("That email was not found.") }
+            dismissedSuggestions.insert("\(trimmedKey)#\(trimmedID)")
+            if var brief = briefs[trimmedKey], let existing = brief.suggestedLabels {
+                let remaining = existing.filter { $0.labelID != trimmedID }
+                brief.suggestedLabels = remaining.isEmpty ? nil : remaining
+                briefs[trimmedKey] = brief
+            }
+        }
+        publish()
     }
 
     func threads(withLabel labelID: String, accountID: String, limit: Int) async throws -> [InboxRow] {
@@ -777,7 +851,16 @@ final class DemoMailService: MailService, @unchecked Sendable {
             MailLabel(id: "Label_invoices", accountID: Self.freelance.id, name: "Invoices", colorHex: "#16a766", kind: .user, isLocalOnly: false),
             MailLabel(id: "Label_design", accountID: Self.freelance.id, name: "Design", colorHex: "#a479e2", kind: .user, isLocalOnly: false),
             MailLabel(id: "Label_travel", accountID: Self.personal.id, name: "Travel", colorHex: "#2da2bb", kind: .user, isLocalOnly: false),
-            MailLabel(id: "Label_receipts", accountID: Self.personal.id, name: "Receipts", colorHex: "#eaa041", kind: .user, isLocalOnly: false),
+            MailLabel(
+                id: "Label_receipts",
+                accountID: Self.personal.id,
+                name: "Receipts",
+                colorHex: "#eaa041",
+                kind: .user,
+                isLocalOnly: false,
+                autoApply: true,
+                aiRule: "Invoices, receipts, or billing statements"
+            ),
             MailLabel(id: "University", accountID: Self.northfield.id, name: "University", colorHex: "#653e9b", kind: .user, isLocalOnly: false),
         ]
         let calendar = LocalTime.calendar
@@ -826,7 +909,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
             _ thread: MailThread, _ kind: BriefKind, ask: String, want: String,
             deadline: BriefDeadline? = nil, directions: [(String, String)], task: SuggestedTask, event: BriefEvent? = nil,
             label: BriefLabel? = nil, importance: BriefImportance? = nil,
-            noiseConfidence: Double? = nil, needsReplyConfidence: Double? = nil
+            noiseConfidence: Double? = nil, needsReplyConfidence: Double? = nil,
+            suggestedLabels: [SuggestedLabel]? = nil
         ) {
             let read = thread.lastIncoming ?? thread.messages[0]
             briefs[thread.key] = Brief(
@@ -834,6 +918,7 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 deadline: deadline, directions: directions.map(\.0), task: task, event: event,
                 label: label, importance: importance,
                 noiseConfidence: noiseConfidence, needsReplyConfidence: needsReplyConfidence,
+                suggestedLabels: suggestedLabels,
                 generatedAt: read.date.addingTimeInterval(15)
             )
             cannedDrafts[thread.key] = Dictionary(directions.map { ($0.0, $0.1) }, uniquingKeysWith: { first, _ in first })
@@ -862,7 +947,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
                 ("Ask about cleanser shots", "Hi Nadia,\n\nHappy to. Before I start, do you have product shots of the new cleanser, or should I shoot it from the sample you sent?\n\nCheers,\nAlex C"),
             ],
             task: SuggestedTask(title: "Send Nadia the 4 December post drafts", project: "Juniper Skincare", priority: .high),
-            label: .action, importance: .high, noiseConfidence: 0.03, needsReplyConfidence: 0.96
+            label: .action, importance: .high, noiseConfidence: 0.03, needsReplyConfidence: 0.96,
+            suggestedLabels: [SuggestedLabel(labelID: "Label_design", confidence: 0.78, autoApplied: false)]
         )
 
         // 2. Maren (Gmail Freelance) — Needs you, attachments + CC + BriefEvent
@@ -1040,7 +1126,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
             want: "Nothing to reply to. Core Electronics delivery is scheduled between 9am and 1pm.",
             directions: [],
             task: SuggestedTask(title: "Collect Core Electronics delivery", project: "Robot arm", priority: .low),
-            label: .shipping, importance: .normal, noiseConfidence: 0.14, needsReplyConfidence: 0.02
+            label: .shipping, importance: .normal, noiseConfidence: 0.14, needsReplyConfidence: 0.02,
+            suggestedLabels: [SuggestedLabel(labelID: "Label_receipts", confidence: 0.76, autoApplied: false)]
         )
 
         let flight = addThread(

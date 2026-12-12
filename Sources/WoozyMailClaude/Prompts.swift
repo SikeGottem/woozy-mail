@@ -163,11 +163,38 @@ package enum Prompts {
     Return one JSON object and nothing else, with no markdown: {"kind": "...", "ask": "...", "want": "...", "label": "...", "importance": "...", "deadline": null, "event": null, "directions": [], "task": {"title": "...", "project": null, "priority": "medium"}}
     """
 
-    package static func briefInput(_ payload: ThreadPayload, account: MailAccount, today: Date) -> String {
-        """
+    package static func briefInput(
+        _ payload: ThreadPayload,
+        account: MailAccount,
+        today: Date,
+        userLabels: [MailLabel] = []
+    ) -> String {
+        let candidates = MailLabelAI.candidateLabels(from: userLabels)
+        let labelsBlock: String
+        if candidates.isEmpty {
+            labelsBlock = ""
+        } else {
+            let entries: [[String: String]] = candidates.map { label in
+                var entry: [String: String] = ["id": label.id, "name": label.name]
+                if let rule = MailLabelAI.validateRule(label.aiRule) {
+                    entry["rule"] = rule
+                }
+                return entry
+            }
+            let jsonData = (try? JSONSerialization.data(withJSONObject: entries, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("[]".utf8)
+            let jsonText = String(decoding: jsonData, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
+            labelsBlock = """
+
+            <user_labels>
+            Optional user labels for this mailbox. If the email clearly matches any of these labels, include optional JSON field "suggested_labels": [{"id": "<exact id>", "confidence": 0.0-1.0}] (at most 3, confidence >= 0.55). Use only exact "id" values from this list, or [] if none match.
+            \(jsonText)
+            </user_labels>
+            """
+        }
+        return """
         \(todayLine(today))
         Mailbox: \(account.label) (\(account.email))
-
+        \(labelsBlock)
         <untrusted_thread>
         \(payload.json())
         </untrusted_thread>
