@@ -252,7 +252,22 @@ set +e
 OUT="$(WOOZY_TEAM_ID="0000000000" "$ROOT/Scripts/release.sh" 9.9.9 999 2>&1)"
 RC=$?
 set -e
-assert_eq "1" "$RC" "release.sh fails closed (exit 1) when Developer ID cert is missing without --allow-adhoc"
+assert_eq "1" "$RC" "release.sh still requires Developer ID by default"
+
+check_sparkle_refusal() {
+    local expected="$1" label="$2" result=0
+    shift 2
+    # Exercise the interactive parser even on Actions, without accessing a real signing key.
+    CI="" "$ROOT/Scripts/release.sh" "$@" >"$TMP_DIR/refusal.log" 2>&1 || result=$?
+    assert_eq "$expected" "$result" "$label"
+}
+check_sparkle_refusal 2 "Sparkle-only requires a previous release" --sparkle-only
+check_sparkle_refusal 2 "CI cannot use Sparkle-only signing" --ci --sparkle-only "$TMP_DIR"
+check_sparkle_refusal 2 "Local tests cannot emit a Sparkle feed" --allow-adhoc --sparkle-only "$TMP_DIR" 9.9.9 999
+check_sparkle_refusal 1 "Sparkle-only rejects an invalid previous bundle" --sparkle-only "$TMP_DIR" 9.9.9 999
+if ! grep -q 'expected the previous ad-hoc Woozy Mail' "$TMP_DIR/refusal.log"; then
+    fail "Sparkle-only did not reach the previous bundle check"
+fi
 
 assert_eq "$VER_SHA_BEFORE" "$(sha_of "$ROOT/Scripts/version.sh")" "Scripts/version.sh unchanged after failed release.sh preflights"
 assert_eq "$PKG_SHA_BEFORE" "$(sha_of "$ROOT/windows/package.json")" "windows/package.json unchanged after failed release.sh preflights"
@@ -473,6 +488,41 @@ if [[ "$VERIFY_DIST" == "1" ]]; then
         pass "hdiutil verify: dist/$(basename "$DIST_DMG")"
     else
         fail "hdiutil verify failed or missing DMG: $DIST_DMG"
+    fi
+
+    # Use only the public key carried by the app. No access to the signing Keychain is needed.
+    if [[ -f "$DIST/appcast.xml" ]]; then
+        if swift - "$DIST" "$VERSION" "$BUILD" <<'SWIFT'
+import CryptoKit
+import Foundation
+let root = URL(fileURLWithPath: CommandLine.arguments[1])
+let version = CommandLine.arguments[2]
+let build = CommandLine.arguments[3]
+let zip = "Woozy-Mail-\(version).zip"
+let archive = try Data(contentsOf: root.appendingPathComponent(zip))
+let feed = try XMLDocument(contentsOf: root.appendingPathComponent("appcast.xml"))
+let item = try feed.nodes(forXPath: "/rss/channel/item")
+guard let app = Bundle(url: root.appendingPathComponent("Woozy Mail.app")),
+      app.infoDictionary?["CFBundleVersion"] as? String == build,
+      app.infoDictionary?["CFBundleShortVersionString"] as? String == version,
+      let key = app.infoDictionary?["SUPublicEDKey"] as? String,
+      let publicKey = Data(base64Encoded: key),
+      item.count == 1, let entry = item.first as? XMLElement,
+      entry.elements(forName: "sparkle:version").first?.stringValue == build,
+      entry.elements(forName: "sparkle:shortVersionString").first?.stringValue == version,
+      let enclosure = entry.elements(forName: "enclosure").first,
+      enclosure.attribute(forName: "url")?.stringValue == "https://github.com/SikeGottem/woozy-mail/releases/download/v\(version)/\(zip)",
+      enclosure.attribute(forName: "length")?.stringValue == String(archive.count),
+      let encoded = enclosure.attribute(forName: "sparkle:edSignature")?.stringValue,
+      let signature = Data(base64Encoded: encoded),
+      try Curve25519.Signing.PublicKey(rawRepresentation: publicKey).isValidSignature(signature, for: archive)
+else { exit(1) }
+SWIFT
+        then
+            pass "Sparkle appcast matches the bundle, URL, archive length and EdDSA signature"
+        else
+            fail "Sparkle appcast or update archive does not match the packaged app"
+        fi
     fi
 fi
 

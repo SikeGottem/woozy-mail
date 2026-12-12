@@ -1,7 +1,8 @@
 #!/bin/bash
-# Builds a verified macOS release in dist/: enforces parity & lockstep, Developer-ID signs, notarizes & staples .app and .dmg, verifies Sparkle .zip round-trip, signs with EdDSA, writes appcast.xml + SHA-256 sums, and prints release & Homebrew Cask snippets.
+# Packages Woozy Mail with Developer ID by default, or explicitly continues a previous Sparkle-only release.
 # Usage:
 #   Scripts/release.sh [--allow-adhoc [--keep-version]] VERSION BUILD
+#   Scripts/release.sh --sparkle-only "/path/to/previous/Woozy Mail.app" VERSION BUILD
 #   Scripts/release.sh --ci | --from-version-file
 # Environment overrides:
 #   WOOZY_MAIL_SCRATCH, WOOZY_MAIL_DIST, WOOZY_CODESIGN_IDENTITY, WOOZY_TEAM_ID,
@@ -11,12 +12,21 @@ set -euo pipefail
 ALLOW_ADHOC="${WOOZY_ALLOW_ADHOC_RELEASE:-0}"
 CI_MODE="0"
 KEEP_VERSION="0"
+PREVIOUS_APP=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --allow-adhoc)
             ALLOW_ADHOC="1"
             shift
+            ;;
+        --sparkle-only)
+            if [[ -n "$PREVIOUS_APP" || -z "${2:-}" || "$2" == -* ]]; then
+                echo "error: --sparkle-only requires the previous release's Woozy Mail.app." >&2
+                exit 2
+            fi
+            PREVIOUS_APP="$2"
+            shift 2
             ;;
         --keep-version)
             KEEP_VERSION="1"
@@ -28,6 +38,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         -h|--help)
             echo "usage: Scripts/release.sh [--allow-adhoc [--keep-version]] VERSION BUILD"
+            echo "       Scripts/release.sh --sparkle-only PREVIOUS_APP VERSION BUILD (manual, no Apple notarization)"
             echo "       Scripts/release.sh --ci | --from-version-file"
             exit 0
             ;;
@@ -51,6 +62,15 @@ SYNC_VERSION_SCRIPT="$ROOT/Scripts/sync-version.mjs"
 CHECK_PARITY_SCRIPT="$ROOT/Scripts/check-parity.mjs"
 WIN_PKG_JSON="$ROOT/windows/package.json"
 WIN_PKG_LOCK="$ROOT/windows/package-lock.json"
+
+if [[ -n "$PREVIOUS_APP" ]]; then
+    if [[ "$CI_MODE" == "1" || -n "${CI:-}" || "$ALLOW_ADHOC" == "1" || "$KEEP_VERSION" == "1" ||
+          "${WOOZY_REQUIRE_DEVELOPER_ID:-0}" == "1" || "${WOOZY_NOTARIZE:-0}" == "1" ||
+          -n "${WOOZY_CODESIGN_IDENTITY:-}" || -n "${SPARKLE_ED_PRIVATE_KEY:-}" ]]; then
+        echo "error: --sparkle-only is a manual Keychain release. It cannot override CI, Apple signing or local test options." >&2
+        exit 2
+    fi
+fi
 
 if [[ "$CI_MODE" == "1" ]]; then
     if [[ "$ALLOW_ADHOC" == "1" ]]; then
@@ -144,7 +164,7 @@ list_dev_id_identities() {
 SIGN_HASH=""
 SIGN_LABEL=""
 NOTARIZE_FLAG="0"
-if [[ "$ALLOW_ADHOC" != "1" ]]; then
+if [[ "$ALLOW_ADHOC" != "1" && -z "$PREVIOUS_APP" ]]; then
     DEV_IDENTITIES="$(list_dev_id_identities)"
     if [[ -n "${WOOZY_CODESIGN_IDENTITY:-}" ]]; then
         REQ_ID="$WOOZY_CODESIGN_IDENTITY"
@@ -213,6 +233,23 @@ EXPECTED_PUBKEY="$(sed -n 's/^PUBLIC_KEY="\([^"]*\)"/\1/p' "$ROOT/Scripts/packag
 SIGN_UPDATE="$SCRATCH_DIR/artifacts/sparkle/Sparkle/bin/sign_update"
 GENERATE_KEYS="$SCRATCH_DIR/artifacts/sparkle/Sparkle/bin/generate_keys"
 DO_SPARKLE_SIGN="1"
+
+# Never downgrade a Developer ID release or change the update trust root in this mode.
+if [[ -n "$PREVIOUS_APP" ]]; then
+    OLD_PLIST="$PREVIOUS_APP/Contents/Info.plist"
+    PREV_VERSION="$(sed -n 's/^VERSION=//p' "$VERSION_FILE")"
+    if [[ "$PREVIOUS_APP" -ef "$APP" || ! -f "$OLD_PLIST" ]] || ! codesign --verify --deep --strict "$PREVIOUS_APP" ||
+       ! codesign -dv "$PREVIOUS_APP" 2>&1 | grep -Fx 'Signature=adhoc' >/dev/null ||
+       [[ "$(plutil -extract CFBundleIdentifier raw "$OLD_PLIST")" != "com.woozy.mail" ||
+          "$(plutil -extract CFBundleShortVersionString raw "$OLD_PLIST")" != "$PREV_VERSION" ||
+          "$(plutil -extract CFBundleVersion raw "$OLD_PLIST")" != "$PREV_BUILD" ||
+          "$(plutil -extract SUPublicEDKey raw "$OLD_PLIST")" != "$EXPECTED_PUBKEY" ||
+          "$(plutil -extract SUFeedURL raw "$OLD_PLIST")" != "https://github.com/SikeGottem/woozy-mail/releases/latest/download/appcast.xml" ]]; then
+        echo "error: expected the previous ad-hoc Woozy Mail $PREV_VERSION (build $PREV_BUILD) with the same Sparkle key and feed." >&2
+        exit 1
+    fi
+    echo "Continuing the Sparkle-only channel. This build will not have Apple notarization." >&2
+fi
 
 if [[ "$ALLOW_ADHOC" == "1" ]]; then
     DO_SPARKLE_SIGN="0"
@@ -362,8 +399,8 @@ EOF
     WINDOWS_VERSION_SYNCED="1"
 fi
 
-# 2. Build, sign, and (for real releases) notarize & staple .app and .dmg with zero env leakage.
-if [[ "$ALLOW_ADHOC" == "1" ]]; then
+# 2. Only local tests and the explicit Sparkle-only channel use ad-hoc code signatures.
+if [[ "$ALLOW_ADHOC" == "1" || -n "$PREVIOUS_APP" ]]; then
     WOOZY_MAIL_VERSION="$VERSION" \
     WOOZY_MAIL_BUILD="$BUILD" \
     WOOZY_ADHOC_SIGN=1 \
@@ -416,9 +453,18 @@ if [[ "$NOTARIZE_FLAG" == "1" ]]; then
     rm -rf "$VERIFY_ZIP_DIR"
     VERIFY_ZIP_DIR=""
     echo "Verified Sparkle .zip round-trip integrity, notarization staple, and Gatekeeper trust."
+elif [[ -n "$PREVIOUS_APP" ]]; then
+    hdiutil verify "$DMG" >/dev/null
+    VERIFY_ZIP_DIR="$(mktemp -d)"
+    ditto -x -k "$ZIP" "$VERIFY_ZIP_DIR"
+    EXTRACTED_APP="$VERIFY_ZIP_DIR/Woozy Mail.app"
+    codesign --verify --deep --strict "$EXTRACTED_APP"
+    codesign --verify --deep --strict "$EXTRACTED_APP/Contents/Helpers/Woozy Todo.app"
+    cmp "$APP/Contents/Info.plist" "$EXTRACTED_APP/Contents/Info.plist"
+    cmp "$APP/Contents/MacOS/WoozyMail" "$EXTRACTED_APP/Contents/MacOS/WoozyMail"
 fi
 
-# 5. Sparkle EdDSA signature & appcast.xml (never written for ad-hoc builds).
+# 5. Sign the update archive. Local --allow-adhoc builds never generate a feed.
 APPCAST_GENERATED="0"
 if [[ "$DO_SPARKLE_SIGN" == "1" ]]; then
     BUNDLE_PUBKEY="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist")"
@@ -436,6 +482,14 @@ if [[ "$DO_SPARKLE_SIGN" == "1" ]]; then
         echo "If macOS asked about the Keychain, run this again and click Always Allow." >&2
         echo "error: sign_update did not sign the zip: $SIGNATURE" >&2
         exit 1
+    fi
+    if [[ -n "$PREVIOUS_APP" ]]; then
+        ED_SIGNATURE="$(cut -d '"' -f2 <<<"$ATTRS")"
+        "$SIGN_UPDATE" --account "$ACCOUNT" --verify "$ZIP" "$ED_SIGNATURE"
+        [[ "$(cut -d '"' -f4 <<<"$ATTRS")" == "$(stat -f %z "$ZIP")" ]] || {
+            echo "error: signed enclosure length does not match the ZIP." >&2
+            exit 1
+        }
     fi
 
     PUBDATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
@@ -494,8 +548,13 @@ fi
 
 echo
 echo "Made in $DIST:"
-echo "  Woozy-Mail-$VERSION.dmg           Developer ID signed, Apple notarized & stapled"
-echo "  Woozy-Mail-$VERSION.zip           Sparkle auto-update archive (staple & round-trip verified)"
+if [[ -n "$PREVIOUS_APP" ]]; then
+    echo "  Woozy-Mail-$VERSION.dmg           Ad-hoc, no Apple notarization. Gatekeeper may block new installs."
+    echo "  Woozy-Mail-$VERSION.zip           Sparkle EdDSA signature and round-trip verified"
+else
+    echo "  Woozy-Mail-$VERSION.dmg           Developer ID signed, Apple notarized & stapled"
+    echo "  Woozy-Mail-$VERSION.zip           Sparkle auto-update archive (staple & round-trip verified)"
+fi
 echo "  Woozy-Mail-$VERSION-macos.sha256  SHA-256 checksums"
 if [[ "$APPCAST_GENERATED" == "1" ]]; then
     echo "  appcast.xml                       Sparkle update feed (EdDSA signed)"
@@ -503,10 +562,12 @@ fi
 echo
 echo "DMG SHA-256: $DMG_SHA256"
 echo
-echo "Homebrew Cask snippet (packaging/homebrew/woozy-mail.rb):"
-echo "  version \"$VERSION\""
-echo "  sha256 \"$DMG_SHA256\""
-echo
+if [[ "$NOTARIZE_FLAG" == "1" ]]; then
+    echo "Homebrew Cask snippet (packaging/homebrew/woozy-mail.rb):"
+    echo "  version \"$VERSION\""
+    echo "  sha256 \"$DMG_SHA256\""
+    echo
+fi
 if [[ "$CI_MODE" != "1" ]]; then
     echo "Version synced in:"
     echo "  Scripts/version.sh"

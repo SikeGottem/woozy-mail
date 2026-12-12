@@ -3,7 +3,25 @@
 
 Installed copies of Woozy Mail check
 `https://github.com/SikeGottem/woozy-mail/releases/latest/download/appcast.xml` on launch and every hour while open.
-Publishing a signed, notarized GitHub release with the macOS assets below is what makes installed copies update cleanly.
+Every update archive must be signed with Woozy Mail's Sparkle EdDSA key. The default release process also signs the app with Developer ID and notarizes it with Apple.
+
+## Continuing the existing Sparkle-only releases
+
+For a manual GitHub release on the existing ad-hoc channel, use the **previous published app**, extracted from its verified ZIP outside the output directory. The following example continues from 0.15.0 to 0.15.1. Run it on the release Mac with the original `woozy-mail` signing key in the login Keychain.
+
+```sh
+previous="$(mktemp -d)"
+gh release download v0.15.0 -D "$previous" -p 'Woozy-Mail-0.15.0.zip' -p 'appcast.xml'
+signature="$(xmllint --xpath 'string(//enclosure/@*[local-name()="edSignature"])' "$previous/appcast.xml")"
+.build/artifacts/sparkle/Sparkle/bin/sign_update --account woozy-mail --verify "$previous/Woozy-Mail-0.15.0.zip" "$signature"
+ditto -x -k "$previous/Woozy-Mail-0.15.0.zip" "$previous"
+WOOZY_MAIL_DIST="$previous/out" Scripts/release.sh --sparkle-only "$previous/Woozy Mail.app" 0.15.1 32
+WOOZY_MAIL_DIST="$previous/out" Scripts/test-mac-packaging.sh --verify-dist
+```
+
+Stop on any error. The script checks the previous app's ad-hoc signature, bundle ID, version, build, feed and public key. It requires the matching Keychain key, verifies the new app after extracting it from the ZIP, and verifies the archive's signature before generating the feed. CI, Apple signing requirements and `--allow-adhoc` cannot select or be combined with this option.
+
+After the usual tests and version commit, upload the DMG, ZIP, checksum file and appcast together to a draft targeting the verified commit. Check all four assets before publishing as the latest release. Tell users the ZIP has a Sparkle signature and the app lacks Apple notarization. Gatekeeper may block a fresh install. Do not promote this build through Homebrew.
 
 ## One-time setup (so any Mac opens Woozy Mail without Gatekeeper warnings)
 
@@ -54,7 +72,7 @@ macOS Gatekeeper blocks downloaded apps on macOS 15+ / macOS 26+ unless every ne
 2. Run preflight + build, sign, notarize, staple, and verify:
    ```sh
    Scripts/doctor-release.sh
-   Scripts/release.sh 0.14.4 31
+   Scripts/release.sh 0.15.1 32
    ```
    What `Scripts/release.sh` enforces:
    - **Fail-closed preflight BEFORE mutating files or compiling:** validates 3-part SemVer, `BUILD > PREV_BUILD`, `node`, `Scripts/check-parity.mjs`, a valid `Developer ID Application` SHA-1 cert (rejecting `Apple Development:` certs), working `woozy-notary` profile, and matching Sparkle EdDSA key.
@@ -80,7 +98,7 @@ macOS Gatekeeper blocks downloaded apps on macOS 15+ / macOS 26+ unless every ne
 ## Migrating users from ad-hoc builds to Developer ID
 
 > [!IMPORTANT]
-> Existing installations from ad-hoc builds (`v0.14.3` or earlier) carry an ad-hoc CDHash designated requirement with no Apple Team ID. Sparkle 2's code-signing check can reject an in-place transition from an ad-hoc signature to a `Developer ID Application` signature, and macOS Keychain ACLs will prompt once under the new Team ID.
+> Existing installations from Sparkle-only releases carry an ad-hoc signature with no Apple Team ID. Test the transition to the first Developer ID release with the existing Sparkle key. macOS may ask for Keychain access again after the signing identity changes.
 > Include a short release-note callout on the first Developer-ID-signed release telling existing ad-hoc users to download `Woozy-Mail-<ver>.dmg` and drag **Woozy Mail** into **Applications** once; every subsequent signed release updates seamlessly through Sparkle 2 with stable Keychain ACLs.
 
 ## Automated macOS CI/CD (`.github/workflows/macos.yml`)

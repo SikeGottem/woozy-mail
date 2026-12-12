@@ -179,7 +179,8 @@ BIN="$BIN_DIR/WoozyMail"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-cp "$BIN" "$APP/Contents/MacOS/WoozyMail"
+# A cached SwiftPM build can come from a shell with umask 077.
+install -m 755 "$BIN" "$APP/Contents/MacOS/WoozyMail"
 
 # Sparkle goes in Contents/Frameworks. ditto --norsrc keeps symlinks while stripping resource forks/AppleDouble detritus.
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
@@ -339,7 +340,7 @@ plutil -lint "$APP/Contents/Info.plist"
 # The to-do bar: Woozy Todo's floating panel, a menu-bar-only helper that Mail starts as it opens.
 HELPER="$APP/Contents/Helpers/Woozy Todo.app"
 mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources"
-cp "$BIN_DIR/WoozyTodo" "$HELPER/Contents/MacOS/WoozyTodo"
+install -m 755 "$BIN_DIR/WoozyTodo" "$HELPER/Contents/MacOS/WoozyTodo"
 ICONSET_PARENT="$(mktemp -d)"
 ICONSET="$ICONSET_PARENT/AppIcon.iconset"
 swift "$ROOT/Scripts/make-todo-icon.swift" "$ICONSET"

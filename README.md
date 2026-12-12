@@ -42,14 +42,16 @@ Every GitHub release ships **macOS** and **Windows** installers side by side on 
    - Windows builds are currently unsigned, so Windows SmartScreen may show a warning on first run — click **More info → Run anyway**.
 3. Launch with `--demo` (or click **Look around with sample mail** on first launch) to try the app with sample mail without connecting any accounts.
 
-### macOS — Recommended (signed & notarized release)
+### macOS
 
 **System requirements:** Apple silicon (`arm64`) Mac running **macOS 26 (Tahoe)** with **Apple Intelligence turned on** (**System Settings > Apple Intelligence & Siri**). That on-device model reads your mail locally — no email leaves your Mac.
 
-1. Download `Woozy-Mail-<version>.dmg` from the [latest release](https://github.com/SikeGottem/woozy-mail/releases/latest).
+**Already installed?** Use **Woozy Mail > Check for updates…**. Version 0.15.0 uses the same Sparkle update key as 0.14.3. The app has an ad-hoc code signature and no Apple notarization, so macOS may block a fresh download.
+
+1. Download `Woozy-Mail-<version>.dmg` and the matching `-macos.sha256` file from the [latest release](https://github.com/SikeGottem/woozy-mail/releases/latest). Verify the disk image checksum before installing.
 2. Open the disk image and drag **Woozy Mail** into **Applications**.
    - **Do not double-click Woozy Mail directly inside the mounted DMG.** Launching from a read-only disk image triggers macOS App Translocation, which prevents ejecting the DMG and breaks automatic Sparkle updates.
-3. Open **Woozy Mail** from **Applications** — Developer-ID-signed and Apple-notarized releases open cleanly with no Gatekeeper warning.
+3. Open **Woozy Mail** from **Applications**. If macOS blocks the app, see the installation notes below.
 4. *(Once Developer-ID-signed releases are published to the Homebrew tap)* you can also install via Homebrew Cask (template in [`packaging/homebrew/woozy-mail.rb`](packaging/homebrew/woozy-mail.rb)):
    ```sh
    brew install --cask SikeGottem/tap/woozy-mail
@@ -57,7 +59,7 @@ Every GitHub release ships **macOS** and **Windows** installers side by side on 
 
 ### Installing an unsigned / ad-hoc build (macOS 15 Sequoia / macOS 26 Tahoe)
 
-Earlier releases (`v0.14.3` and before) or local ad-hoc test builds are not signed with an Apple Developer ID certificate. After dragging **Woozy Mail** into **Applications**, macOS Gatekeeper may show one of two dialogs:
+Sparkle-only releases and local ad-hoc test builds lack an Apple Developer ID certificate. After dragging **Woozy Mail** into **Applications**, macOS Gatekeeper may show one of two dialogs:
 
 - **"Apple could not verify 'Woozy Mail' is free of malware…"**
   1. Click **Done** (never **Move to Bin**).
@@ -88,7 +90,7 @@ Woozy Mail checks for a new version each time it opens and every hour while it i
 **Woozy Mail > Check for updates…**. Updates are signed with an EdDSA key, and the app refuses any update that is not signed with the key it
 was built with.
 
-- **Upgrading from an ad-hoc build (`v0.14.3` or earlier) to a Developer-ID-signed release:** Sparkle 2 enforces strict code-signing continuity, so moving from an ad-hoc build to the first Developer-ID-signed & notarized release requires a one-time manual DMG drag into **Applications**. From then on, automatic updates work normally.
+- **Moving to a Developer ID release:** If the first notarized update cannot install automatically, download the new disk image and drag the app into **Applications** once.
 - **Version 0.1.0** cannot update itself; download the newest disk image by hand once, as above.
 
 ## First launch
@@ -290,7 +292,7 @@ words after "sounds like", used by the small on-device model) and the full `styl
 
 - **Times follow your Mac's time zone**, and move with it when you travel. The to-do bar's own task list still works in
   Sydney time, as its task engine does.
-- **Code signing & Gatekeeper:** Releases signed with a Developer ID Application certificate and notarized by Apple open cleanly out of the box. Earlier ad-hoc releases (`v0.14.3` and before) or local dev builds need the ad-hoc steps in [Download](#download) above (or a local build via `Scripts/install.sh`).
+- **Code signing & Gatekeeper:** The [release notes](https://github.com/SikeGottem/woozy-mail/releases/latest) explain how the current build is signed. Sparkle verifies the update archive separately from Apple's checks on new installations.
 - **Only the newest 50 inbox threads** per account are fetched. Older ones are still in Gmail, and the footer says how many.
 - **Reply drafts are a starting point.** The on-device model is small. Read a draft before you send it; the card says
   what it was written to say.
@@ -314,7 +316,7 @@ Scripts/package-app.sh         # dist/Woozy Mail.app
 Scripts/make-dmg.sh            # dist/Woozy-Mail-<version>.dmg
 Scripts/doctor-release.sh      # preflight check for Developer ID cert, notarytool, Sparkle key & parity
 Scripts/test-mac-packaging.sh  # hermetic packaging & security-invariant self-tests
-Scripts/release.sh 0.14.4 31   # signed, notarized & verified release files; see RELEASING.md
+Scripts/release.sh 0.15.1 32   # example Developer ID release. See RELEASING.md for Sparkle-only updates
 ```
 
 The version is set in `Scripts/version.sh`.
