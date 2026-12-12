@@ -535,6 +535,9 @@ export interface AppContextValue {
   setSearchOpen: React.Dispatch<React.SetStateAction<boolean>>;
   remoteSearchRows: InboxRow[] | null;
   isSearchingRemote: boolean;
+  /** Membership of the rendered Everything else group, including when the group is folded. */
+  visibleBulkKeys: ReadonlySet<string> | null;
+  setVisibleBulkKeys: (keys: ReadonlySet<string> | null) => void;
   bulkFolded: boolean;
   toggleBulkFold: () => void;
   remoteImagesLoadedByThread: Record<string, boolean>;
@@ -1068,6 +1071,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const [remoteSearchRows, setRemoteSearchRows] = useState<InboxRow[] | null>(null);
   const [isSearchingRemote, setIsSearchingRemote] = useState(false);
   const [bulkFolded, setBulkFolded] = useState(true);
+  const [visibleBulkKeys, setVisibleBulkKeys] = useState<ReadonlySet<string> | null>(null);
   const [remoteImagesLoadedByThread, setRemoteImagesLoadedByThread] = useState<
     Record<string, boolean>
   >({});
@@ -2801,7 +2805,13 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     const isFoldedBulk = (r: InboxRow): boolean =>
       (r.thread.isBulk && !r.thread.isStarred && r.senderRule !== 'show') ||
       isRowPromoAutoFoldedLocal(r, promoFold);
-    const moved = prevInbox.filter(isFoldedBulk);
+    // A filtered list can be much smaller than the account's bulk mail. Both the heading
+    // and command palette must act on that exact group, keeping an in-progress reply open.
+    const moved = prevInbox.filter((row) =>
+      isFoldedBulk(row) &&
+      (visibleBulkKeys === null || visibleBulkKeys.has(row.id)) &&
+      (row.id !== openThreadKey || activeReadingPane === 'none')
+    );
     const bulkKeys = moved.map((r) => r.id);
     if (bulkKeys.length === 0) return;
     const bulkSet = new Set(bulkKeys);
@@ -2810,7 +2820,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     try {
       await Promise.all(bulkKeys.map((k) => client.mail.archive(k)));
       pushToast({
-        text: `Archived ${bulkKeys.length} receipts & newsletters`,
+        text: bulkKeys.length === 1 ? 'Archived 1 email' : `Archived ${bulkKeys.length} receipts & newsletters`,
         tone: 'done',
         action: 'Undo',
         durationMs: preferencesRef.current.undoSeconds * 1000,
@@ -2832,7 +2842,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         tone: 'failed',
       });
     }
-  }, [client, pushToast]);
+  }, [client, pushToast, visibleBulkKeys, openThreadKey, activeReadingPane]);
 
   const findRowEverywhere = useCallback((threadKey: string): InboxRow | undefined => {
     const inMain =
@@ -5973,6 +5983,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     remoteSearchRows,
     isSearchingRemote,
     bulkFolded,
+    visibleBulkKeys,
+    setVisibleBulkKeys,
     toggleBulkFold,
     remoteImagesLoadedByThread,
     loadRemoteImagesForThread,

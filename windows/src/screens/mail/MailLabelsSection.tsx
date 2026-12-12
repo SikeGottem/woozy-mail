@@ -15,6 +15,7 @@ import {
 } from './labelPalette';
 
 export interface MailLabelsSectionProps {
+  readonly categoryFilter?: React.ReactNode;
   readonly className?: string;
   readonly style?: CSSProperties;
 }
@@ -40,6 +41,7 @@ interface LabelContextMenuState {
 }
 
 export function MailLabelsSection({
+  categoryFilter,
   className,
   style,
 }: MailLabelsSectionProps): React.ReactElement | null {
@@ -47,6 +49,7 @@ export function MailLabelsSection({
   const {
     accounts,
     accountFilter,
+    searchQuery,
     userLabels,
     userLabelCounts,
     userLabelUnreadCounts,
@@ -58,7 +61,12 @@ export function MailLabelsSection({
     pushToast,
   } = useApp();
 
-  const [expanded, setExpanded] = useState<boolean>(loadInitialExpanded);
+  const [inboxExpanded, setInboxExpanded] = useState(loadInitialExpanded);
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const searching = Boolean(searchQuery.trim());
+  const expanded = searching ? searchExpanded : inboxExpanded;
+  const setExpanded = searching ? setSearchExpanded : setInboxExpanded;
+  useEffect(() => { setSearchExpanded(false); }, [searching]);
   const [creating, setCreating] = useState(false);
   const [createName, setCreateName] = useState('');
   const [createColor, setCreateColor] = useState<string>(MAIL_LABEL_SWATCHES[7].hex); // Cobalt
@@ -89,9 +97,10 @@ export function MailLabelsSection({
     [userLabels, activeUserLabelKey]
   );
 
-  // Persist collapse state
+  // A search starts collapsed without overwriting the saved inbox preference.
   const toggleExpanded = (): void => {
-    setExpanded((prev) => {
+    if (searching) { setSearchExpanded(!searchExpanded); return; }
+    setInboxExpanded((prev) => {
       const next = !prev;
       try {
         if (typeof window !== 'undefined' && window.localStorage) {
@@ -129,7 +138,7 @@ export function MailLabelsSection({
 
   if (accounts.length === 0 && visibleLabels.length === 0) return null;
 
-  const labelTypo = resolveRoleTypography(ink, 'small', 600, 'label');
+  const labelTypo = resolveRoleTypography(ink, 'note', 600, 'label');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
   const pillRadius = ink.style.squareShapes ? 0 : 9999;
@@ -255,7 +264,7 @@ export function MailLabelsSection({
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: 6,
+        gap: SPACE.xs,
         paddingLeft: EDGE.text,
         paddingRight: EDGE.box + SPACE.xs,
         ...style,
@@ -267,7 +276,8 @@ export function MailLabelsSection({
           display: 'flex',
           alignItems: 'center',
           gap: SPACE.xs,
-          minHeight: 22,
+          flexWrap: 'wrap',
+          minHeight: 28,
         }}
       >
         <button
@@ -280,13 +290,14 @@ export function MailLabelsSection({
             display: 'inline-flex',
             alignItems: 'center',
             gap: 4,
-            padding: '2px 2px',
+            padding: 0,
+            minHeight: 28,
             border: 'none',
             borderRadius: boxRadius,
             background: 'transparent',
             color: rgbaToCss(ink.secondary),
             fontFamily: labelTypo.fontFamily,
-            fontSize: 11,
+            fontSize: labelTypo.fontSizePx,
             fontWeight: 600,
             letterSpacing: labelTypo.letterSpacingPx,
             textTransform: labelTypo.uppercase ? 'uppercase' : undefined,
@@ -332,7 +343,7 @@ export function MailLabelsSection({
         )}
 
         <div style={{ flex: 1 }} />
-
+        {categoryFilter}
         <IconButton
           icon="plus"
           label="New label"

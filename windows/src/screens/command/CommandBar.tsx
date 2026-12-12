@@ -848,7 +848,7 @@ export function CommandBar({
       });
     }
 
-    if (app.mailRows.some((r) => r.thread.isBulk)) {
+    if (app.visibleBulkKeys ? app.visibleBulkKeys.size > 0 : app.mailRows.some((r) => r.thread.isBulk)) {
       items.push({
         id: 'act-toggle-bulk',
         group: 'Actions',

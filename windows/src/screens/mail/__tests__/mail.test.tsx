@@ -127,6 +127,74 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     expect(within(scheduledView).getByRole('button', { name: 'Cancel' })).toBeTruthy();
   });
 
+  it('previews only visible matches, transfers focus with Down, and waits for Enter to open', async () => {
+    renderMail();
+    await screen.findByText('Nadia Okafor');
+    fireEvent.keyDown(window, { key: 'j' });
+    fireEvent.keyDown(window, { key: 'j' });
+    fireEvent.click(screen.getByRole('button', { name: 'Search inbox' }));
+    const input = await screen.findByPlaceholderText('Search inbox');
+    fireEvent.change(input, { target: { value: 'proof' } });
+
+    const reader = within(screen.getByTestId('reading-pane-idle'));
+    expect(reader.getByRole('heading', { name: 'Signage proof v2' })).toBeTruthy();
+    expect(reader.queryByRole('button', { name: /Nadia/ })).toBeNull();
+    expect(screen.getByTestId('unread-dot-studio@woozy.example/fernhill')).toBeTruthy();
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(screen.getByTestId('inbox-row-studio@woozy.example/fernhill').dataset.selected).toBe('true');
+    expect(screen.queryByTestId('reading-pane')).toBeNull();
+    expect(screen.getByTestId('unread-dot-studio@woozy.example/fernhill')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Enter' });
+    const pane = await screen.findByTestId('reading-pane');
+    expect(within(pane).getByRole('heading', { name: 'Signage proof v2' })).toBeTruthy();
+  });
+
+  it('keeps Enter and N inside an empty search even with a previous selection', async () => {
+    renderMail();
+    await screen.findByText('Nadia Okafor');
+    fireEvent.keyDown(window, { key: 'j' });
+    fireEvent.click(screen.getByRole('button', { name: 'Search inbox' }));
+    const input = await screen.findByPlaceholderText('Search inbox');
+    fireEvent.change(input, { target: { value: 'nonexistent-subject-857' } });
+    expect(screen.getByRole('heading', { name: 'No matching email' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Enter' });
+    fireEvent.keyDown(window, { key: 'n' });
+    expect(screen.queryByTestId('reading-pane')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to mail' }));
+    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+  });
+
+  it('keeps category selection and next unread in the compact reader', async () => {
+    renderMail({ initialWidth: 520 });
+    await screen.findByText('Nadia Okafor');
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by category' }));
+    fireEvent.click(screen.getByRole('option', { name: /Meeting/ }));
+    fireEvent.keyDown(window, { key: 'n' });
+    expect(await screen.findByTestId('reading-pane')).toBeTruthy();
+    expect(within(screen.getByTestId('reading-pane')).getByText('Dr. Hannah Cho')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to inbox' }));
+    expect(await screen.findByText('Dr. Hannah Cho')).toBeTruthy();
+    expect(screen.queryByText('Nadia Okafor')).toBeNull();
+  });
+
+  it('reveals matching receipts and archives only the filtered group, with Undo', async () => {
+    renderMail();
+    await screen.findByText('Nadia Okafor');
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by category' }));
+    fireEvent.click(screen.getByRole('option', { name: /Delivery/ }));
+    expect(screen.getByText('Core Electronics')).toBeTruthy();
+    expect(screen.queryByText('Dense Discovery')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive all' }));
+    expect(await screen.findByText('Archived 1 email')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by category' }));
+    fireEvent.click(screen.getByRole('option', { name: 'All categories' }));
+    fireEvent.click(screen.getByRole('button', { name: /Everything else/ }));
+    expect(screen.getByText('Dense Discovery')).toBeTruthy();
+    expect(screen.queryByText('Core Electronics')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Core Electronics')).toBeTruthy();
+  });
+
   it('supports keyboard navigation (J/K/Enter/S/H/E) and row hover actions', async () => {
     renderMail({ initialWidth: 1320 });
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
@@ -608,7 +676,7 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     expect(findCrossThreadRelated(highRow, [highRow, normalRow, promoRow]).map((r) => r.id)).toEqual(['normal']);
   });
 
-  it('supports v0.14.3 Smart Auto-Sort filter pills, Promo Auto-Fold guardrail Always show, Print button, Remind me, zero Delete/Trash, and zero Mac glyphs', async () => {
+  it('supports the Smart Auto-Sort category menu, Promo Auto-Fold guardrail Always show, Print button, Remind me, zero Delete/Trash, and zero Mac glyphs', async () => {
     const { container } = renderMail({ initialWidth: 1320 });
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
 
@@ -616,12 +684,14 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     expect(container.textContent).not.toContain('⌘');
     expect(screen.queryByRole('button', { name: /delete|trash/i })).toBeNull();
 
-    // Smart Auto-Sort label filter bar narrows inbox to matching label
-    const filterBar = await screen.findByTestId('smart-label-filter-bar');
-    fireEvent.click(within(filterBar).getByRole('button', { name: /Meeting/i }));
+    // Every category remains available from the same menu at narrow widths.
+    const categoryMenu = await screen.findByRole('button', { name: 'Filter by category' });
+    fireEvent.click(categoryMenu);
+    fireEvent.click(screen.getByRole('option', { name: /Meeting/i }));
     expect(screen.getByText('Dr. Hannah Cho')).toBeTruthy();
     expect(screen.queryByText('Nadia Okafor')).toBeNull();
-    fireEvent.click(within(filterBar).getByRole('button', { name: 'All labels' }));
+    fireEvent.click(categoryMenu);
+    fireEvent.click(screen.getByRole('option', { name: 'All categories' }));
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
 
     // Promo Auto-Fold guardrail: Flash Sale promo is folded in Everything else with "1 promo folded" & "Always show"

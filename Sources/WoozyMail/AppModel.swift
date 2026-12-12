@@ -592,6 +592,7 @@ final class AppModel {
     var listQuery = "" {
         didSet {
             if listQuery != oldValue {
+                cursorShown = false
                 groupsVersion += 1
                 scheduleAutoSearch()
             }
@@ -1534,7 +1535,13 @@ final class AppModel {
         if let cached = cachedAllMailResults, cached.version == groupsVersion, cached.nowSec == nowSec { return cached.value }
         let shown = Set(g.navigable(bulkOpen: true).map(\.id))
         let onlyAccount = shownAccountFilter
-        let out = searchResults.filter { !shown.contains($0.id) && (onlyAccount == nil || $0.account.id == onlyAccount) }.map(withLink)
+        let label = selectedLabel
+        let out = searchResults.filter { !shown.contains($0.id) && (onlyAccount == nil || $0.account.id == onlyAccount) }
+            .map(withLink)
+            .filter { row in
+                guard let label else { return true }
+                return row.account.id == label.accountID && row.thread.labelIDs.contains(label.id)
+            }
         cachedAllMailResults = (groupsVersion, nowSec, out)
         return out
     }
@@ -1706,11 +1713,22 @@ final class AppModel {
 
     // MARK: Moving on
 
-    /// The next unread email that needs you after `key`, in list order: it wraps to the top, never gives `key` itself, and skips
-    /// read rows and receipts. Nil when there is none.
+    /// A filtered list is its own workspace. Neither the reader nor N should jump out of it.
+    var hasMailScope: Bool {
+        searching || filter != .all || selectedLabelKey != nil || shownAccountFilter != nil
+    }
+
+    /// A glance at already-loaded mail. Moving the keyboard cursor never opens a thread or marks it read.
+    var mailPreview: InboxRow? {
+        if cursorShown, let key = selectedKey, let row = navigable.first(where: { $0.id == key }) { return row }
+        if hasMailScope { return navigable.first }
+        return nextNeeding(after: nil).flatMap(row)
+    }
+
+    /// Wrap through unread mail in the current scope, or through Needs you in the unfiltered inbox.
     func nextNeeding(after key: String?) -> String? {
         // Inside a filter, N goes through the unread rows the list is showing, not the inbox's Needs you.
-        let rows = filter == .all ? allGroups.need : groups.navigable(bulkOpen: bulkShown)
+        let rows = hasMailScope ? navigable : allGroups.need
         let start = key.flatMap { key in rows.firstIndex { $0.id == key } }.map { $0 + 1 } ?? 0
         let ordered = rows[min(start, rows.count)...] + rows[..<min(start, rows.count)]
         return ordered.first { $0.id != key && $0.thread.isUnread }?.id
@@ -2033,8 +2051,16 @@ final class AppModel {
         selectedKey = keys[min(keys.count - 1, max(0, index + step))]
     }
 
+    /// Down from the search field highlights the first match without opening it.
+    func focusFirstSearchResult() -> Bool {
+        guard searching, let first = navigable.first else { return false }
+        selectedKey = first.id
+        cursorShown = true
+        return true
+    }
+
     func openSelected() {
-        guard let key = selectedKey ?? navigable.first?.id else { return }
+        guard let key = mailPreview?.id ?? navigable.first?.id else { return }
         open(key)
     }
 

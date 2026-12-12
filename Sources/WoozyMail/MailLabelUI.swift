@@ -315,6 +315,10 @@ struct MailLabelsSection: View {
     @Environment(\.ink) private var ink
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var creatingLabel = false
+    @State private var searchLabelsExpanded = false
+
+    // A search starts with the matches in view, without changing the saved inbox preference.
+    private var expanded: Bool { model.searching ? searchLabelsExpanded : model.labelsSectionExpanded }
 
     var body: some View {
         let labels = model.visibleLabels
@@ -324,26 +328,28 @@ struct MailLabelsSection: View {
             HStack(spacing: Space.xs) {
                 Button {
                     withAnimation(Moves.snappy(reduce: reduceMotion)) {
-                        model.labelsSectionExpanded.toggle()
+                        if model.searching { searchLabelsExpanded.toggle() }
+                        else { model.labelsSectionExpanded.toggle() }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: model.labelsSectionExpanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .icon(9, .semibold)
                             .foregroundStyle(ink.secondary)
                             .frame(width: 10)
                             .accessibilityHidden(true)
                         Text("Labels")
-                            .type(.tiny, .semibold, role: .label)
+                            .type(.note, .semibold, role: .label)
                             .foregroundStyle(ink.secondary)
                     }
+                    .frame(minHeight: Height.compact)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(model.labelsSectionExpanded ? "Collapse labels" : "Expand labels")
-                .accessibilityLabel(model.labelsSectionExpanded ? "Collapse labels" : "Expand labels")
+                .help(expanded ? "Collapse labels" : "Expand labels")
+                .accessibilityLabel(expanded ? "Collapse labels" : "Expand labels")
 
-                if !model.labelsSectionExpanded, let activeLabel {
+                if !expanded, let activeLabel {
                     activeFilterChip(activeLabel)
                 }
 
@@ -352,15 +358,13 @@ struct MailLabelsSection: View {
                 IconButton(icon: "plus", label: "New label", help: "New label") {
                     creatingLabel = true
                 }
-                .scaleEffect(0.86)
-                .frame(width: 22, height: 22)
                 .popover(isPresented: $creatingLabel, arrowEdge: .bottom) {
                     MailLabelCreatePopover(model: model, isPresented: $creatingLabel)
                         .inked()
                 }
             }
 
-            if model.labelsSectionExpanded {
+            if expanded {
                 if labels.isEmpty {
                     HStack(spacing: Space.xs) {
                         Text("No labels yet")
@@ -392,6 +396,7 @@ struct MailLabelsSection: View {
                 }
             }
         }
+        .onChange(of: model.searching) { _, _ in searchLabelsExpanded = false }
         .popover(item: $model.labelEditorTarget, arrowEdge: .bottom) { target in
             MailLabelEditPopover(model: model, label: target)
                 .inked()

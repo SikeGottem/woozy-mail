@@ -252,37 +252,112 @@ struct ReadingPane: View {
         }
     }
 
-    private var empty: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            // The same 22 pt title, on the same line, as the list's date.
-            if model.isFirstSync {
-                // Before the first fetch there is nothing to count: say what is happening, not an empty headline.
-                HStack(spacing: Space.s) {
-                    Text("Getting your mail").type(.title, .bold).foregroundStyle(ink.primary)
-                    ProgressDot()
-                }
-                .frame(minHeight: Height.compact)
-                .accessibilityAddTraits(.isHeader)
-            } else {
-                // The counts are in the list beside it, so the headline stands alone.
-                Text(model.paneHeadline).type(.title, .bold).foregroundStyle(ink.primary)
-                    .frame(minHeight: Height.compact)
+    /// Only cached row data belongs here. The explicit Open or Next action loads the thread.
+    @ViewBuilder private var empty: some View {
+        if model.isFirstSync || model.needsAccount {
+            VStack(alignment: .leading, spacing: Space.m) {
+                if model.isFirstSync {
+                    HStack(spacing: Space.s) {
+                        Text("Getting your mail").type(.title, .bold).foregroundStyle(ink.primary)
+                        ProgressDot()
+                    }
                     .accessibilityAddTraits(.isHeader)
+                } else {
+                    Text(model.paneHeadline).type(.title, .bold).foregroundStyle(ink.primary)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if model.needsAccount { ConnectCard(model: model) }
             }
-            if !model.isFirstSync, let next = model.nextNeedingName {
-                TextButton(title: "Next: \(next)", tone: .accent, size: .regular, help: "Next: \(next), N") { model.openNextNeeding() }
-                    .padding(.top, Space.s)
+            .frame(maxWidth: Self.column, alignment: .leading)
+            .padding(.horizontal, gutter)
+            .padding(.top, Space.l)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else {
+            let preview = model.mailPreview
+            let scoped = model.hasMailScope
+            let selected = model.cursorShown || scoped
+            VStack(alignment: .leading, spacing: Space.l) {
+                if let preview {
+                    HStack(spacing: Space.s) {
+                        Image(systemName: model.searching ? "magnifyingglass" : "tray")
+                            .icon(IconSize.control).accessibilityHidden(true)
+                        Text(previewContext).type(.note, .semibold).lineLimit(1)
+                    }
+                    .foregroundStyle(ink.secondary)
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        Text(preview.thread.subject.isEmpty ? "No subject" : preview.thread.subject)
+                            .type(.title, .bold).foregroundStyle(ink.primary).lineLimit(2)
+                            .accessibilityAddTraits(.isHeader)
+                        HStack(spacing: Space.s) {
+                            Dot(color: ink.accountDot(preview.account), size: 6)
+                            Text(selected ? "\(preview.senderName) · \(preview.account.label)" : preview.account.label)
+                                .lineLimit(1).truncationMode(.middle)
+                            Text(timeLabel(preview.thread.lastDate, now: model.now)).monospacedDigit().fixedSize()
+                        }
+                        .type(.note).foregroundStyle(ink.secondary)
+                    }
+                    if let brief = freshBrief(preview), !preview.thread.isBulk, !brief.want.isEmpty {
+                        Text(brief.want).type(.body).lineSpacing(Space.hair).foregroundStyle(ink.primary)
+                            .lineLimit(3).accessibilityLabel("AI brief: \(brief.want)")
+                    }
+                    HStack(spacing: Space.m) {
+                        let title = selected ? "Open email" : "Next: \(preview.senderName)"
+                        let key = selected ? "Return" : "N"
+                        MailButton(title: title, icon: "envelope.open", help: model.searching ? title : "\(title), \(key)") {
+                            model.open(preview.id)
+                        }
+                        .lineLimit(1)
+                        if !model.searching { KeyCap(text: key).accessibilityHidden(true) }
+                    }
+                    .padding(.top, Space.xs)
+                } else {
+                    Text(previewContext).type(.title, .bold).foregroundStyle(ink.primary)
+                        .accessibilityAddTraits(.isHeader)
+                    if model.searching {
+                        TextButton(title: "Back to mail", tone: .accent) { model.clearSearch() }
+                    } else if model.filter == .scheduled {
+                        Text(model.scheduledSubline).type(.body).foregroundStyle(ink.secondary)
+                    } else if !scoped && model.hasSnapshot && model.snapshot.lastSync != nil {
+                        Text(model.sublineText).type(.body).foregroundStyle(ink.secondary)
+                    }
+                }
+                Rectangle().fill(ink.rule).frame(height: ink.hairline).padding(.top, Space.s)
+                Flow(spacing: Space.l, lineSpacing: Space.s) {
+                    if !model.navigable.isEmpty { shortcut("J  K", "Move") }
+                    shortcut("/", "Search")
+                    shortcut("⌘K", "Commands")
+                }
             }
-            if model.needsAccount {
-                // No account yet: this is the first thing a new person sees, so it says what to do next.
-                ConnectCard(model: model).padding(.top, Space.m)
-            }
+            .frame(maxWidth: 440, alignment: .leading)
+            .padding(.horizontal, gutter)
+            .padding(.vertical, Space.xl)
+            .padding(.bottom, Space.xxl)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .accessibilityElement(children: .contain)
         }
-        .frame(maxWidth: Self.column, alignment: .leading)
-        .padding(.horizontal, gutter)
-        .padding(.top, Space.l)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .accessibilityElement(children: .contain)
+    }
+
+    private var previewContext: String {
+        if model.searching {
+            let count = model.navigable.count
+            if count == 0 { return model.allMailState == .looking ? "Searching mail…" : "No matching email" }
+            return count == 1 ? "1 search result" : "\(count) search results"
+        }
+        if let label = model.selectedLabel { return label.name }
+        if model.filter == .all, let account = model.shownAccountFilter,
+           let label = model.accounts.first(where: { $0.id == account })?.label { return label }
+        return model.paneHeadline
+    }
+
+    private func shortcut(_ key: String, _ label: String) -> some View {
+        HStack(spacing: Space.s) {
+            KeyCap(text: key)
+                .padding(.horizontal, Space.s)
+                .padding(.vertical, Space.xs)
+                .background(RoundedRectangle(cornerRadius: ink.radius.compact).fill(ink.wash))
+            Text(label).type(.note).foregroundStyle(ink.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

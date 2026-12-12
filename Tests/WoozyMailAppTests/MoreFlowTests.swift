@@ -67,6 +67,34 @@ private let nadia = "\(SampleMailService.freelance.id)/nadia"
         #expect(model.paneHeadline != model.headlineText)
     }
 
+    @Test func previewAndKeyboardFollowTheVisibleSearchWithoutReadingMail() {
+        let (model, _, _) = makeModel()
+        let maren = "\(SampleMailService.freelance.id)/fernhill"
+        #expect(model.mailPreview?.id == nadia)
+        model.listQuery = "proof"
+        #expect(model.mailPreview?.id == maren)
+        #expect(model.nextNeeding(after: nil) == maren)
+        #expect(model.focusFirstSearchResult())
+        #expect(model.selectedKey == maren)
+        #expect(model.openKey == nil)
+        #expect(model.row(maren)?.thread.isUnread == true)
+        model.openSelected()
+        #expect(model.openKey == maren)
+    }
+
+    @Test func emptySearchCannotOpenAnEarlierSelection() {
+        let (model, _, _) = makeModel()
+        model.moveSelection(by: 1)
+        #expect(model.mailPreview?.id == model.selectedKey)
+        model.listQuery = "nonexistent-subject-857"
+        #expect(!model.cursorShown)
+        #expect(!model.focusFirstSearchResult())
+        #expect(model.mailPreview == nil)
+        #expect(!model.openNextNeeding())
+        model.openSelected()
+        #expect(model.openKey == nil)
+    }
+
     @Test func nGoesThroughTheUnreadRowsOfTheListOnShowInAFilter() {
         let (model, _, _) = makeModel()
         model.filter = .unread

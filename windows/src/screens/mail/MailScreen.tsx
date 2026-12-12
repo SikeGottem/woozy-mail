@@ -14,7 +14,7 @@ import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
 import { buildForwardPrefill } from '../compose/composeHelpers';
 import { getV14Prefs, type AIHealthAlert } from '../compose/v14WritingBridge';
 import { getShownQuotedMessageIds } from './EmailHtmlFrame';
-import { InboxPane, getOrderedInboxRows } from './InboxPane';
+import { InboxPane, type VisibleInbox } from './InboxPane';
 import { MailLabelPicker } from './MailLabelPicker';
 import { is24HourClock, isRowNeedsYou } from './mailHelpers';
 import { buildPrintableEmailHtml, printEmailDocument } from './printEmail';
@@ -56,14 +56,11 @@ export function MailScreen({
     mailRows,
     archivedRows,
     snoozedRows,
-    filteredMailRows,
     remoteSearchRows,
     searchQuery,
     searchOpen,
     setSearchOpen,
-    bulkFolded,
     followUps,
-    mailFilter,
     openThreadKey,
     openThreadDetail,
     selectedMailKey,
@@ -112,7 +109,6 @@ export function MailScreen({
   } = app;
 
   const v14Prefs = getV14Prefs(preferences);
-  const smartAutoSort = v14Prefs.smartAutoSort ?? true;
   const promoAutoFold = v14Prefs.promoAutoFold ?? true;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -201,29 +197,18 @@ export function MailScreen({
     showTodayStrip,
   ]);
 
-  const orderedRows = useMemo(
-    () =>
-      getOrderedInboxRows({
-        filter: mailFilter,
-        filteredRows: filteredMailRows,
-        remoteRows: remoteSearchRows,
-        searchQuery,
-        bulkFolded,
-        followUps,
-        smartAutoSort,
-        promoAutoFold,
-      }),
-    [
-      mailFilter,
-      filteredMailRows,
-      remoteSearchRows,
-      searchQuery,
-      bulkFolded,
-      followUps,
-      smartAutoSort,
-      promoAutoFold,
-    ]
-  );
+  const [inbox, setInbox] = useState<VisibleInbox>({ rows: [], scope: null, searching: false });
+  const orderedRows = inbox.rows;
+  const selectedRow = selectedMailKey ? orderedRows.find((r) => r.id === selectedMailKey) : undefined;
+  const nextUnread = useMemo(() => {
+    const start = openThreadKey ? orderedRows.findIndex((r) => r.id === openThreadKey) + 1 : 0;
+    for (let offset = 0; offset < orderedRows.length; offset++) {
+      const row = orderedRows[(start + offset) % orderedRows.length];
+      if (row.id === openThreadKey || !row.thread.isUnread) continue;
+      if (inbox.scope || (!row.thread.isReplied && isRowNeedsYou(row, { promoAutoFold }))) return row;
+    }
+    return null;
+  }, [orderedRows, openThreadKey, inbox.scope, promoAutoFold]);
 
   const findRowByKey = useCallback(
     (key: string): InboxRow | null => {
@@ -251,17 +236,8 @@ export function MailScreen({
   );
 
   const openNextNeeding = useCallback(() => {
-    const next = mailRows.find(
-      (r) =>
-        r.id !== openThreadKey &&
-        !r.thread.isReplied &&
-        isRowNeedsYou(r, { promoAutoFold })
-    );
-    if (next) {
-      setSelectedMailKey(next.id);
-      void selectThread(next.id);
-    }
-  }, [mailRows, openThreadKey, promoAutoFold, setSelectedMailKey, selectThread]);
+    if (nextUnread) void selectThread(nextUnread.id);
+  }, [nextUnread, selectThread]);
 
   // Clean Ctrl+P print handler (overrides App.tsx shell print & respects !composeOpen guard!)
   useEffect(() => {
@@ -405,6 +381,8 @@ export function MailScreen({
 
       if (event.key === '/' && !event.shiftKey) {
         event.preventDefault();
+        if (isCompact && openThreadKey && activeReadingPane === 'none') closeThread();
+        if (isCompact && activeReadingPane !== 'none') return;
         setSearchOpen(true);
         setSearchFocusTrigger((t) => t + 1);
         return;
@@ -456,7 +434,7 @@ export function MailScreen({
         ) {
           return;
         }
-        const targetKey = selectedMailKey ?? orderedRows[0]?.id;
+        const targetKey = selectedRow?.id ?? (!isCompact && !inbox.scope ? nextUnread?.id : null) ?? orderedRows[0]?.id;
         if (targetKey) {
           event.preventDefault();
           void selectThread(targetKey);
@@ -464,7 +442,7 @@ export function MailScreen({
         return;
       }
 
-      const targetKey = openThreadKey ?? selectedMailKey;
+      const targetKey = openThreadKey ?? selectedRow?.id;
       if (!targetKey) return;
       const targetRow = findRowByKey(targetKey);
 
@@ -605,8 +583,12 @@ export function MailScreen({
     setSearchOpen,
     openThreadKey,
     closeThread,
+    isCompact,
     openNextNeeding,
     orderedRows,
+    inbox.scope,
+    nextUnread,
+    selectedRow,
     selectedMailKey,
     setSelectedMailKey,
     selectThread,
@@ -715,10 +697,12 @@ export function MailScreen({
           ...style,
         }}
       >
-        {openThreadKey ? (
+        {openThreadKey && (
           <div style={{ position: 'relative', flex: 1, minWidth: 0, height: '100%' }}>
             <ReadingPane
               compact
+              inbox={inbox}
+              nextUnread={nextUnread}
               hostsLabelPicker={false}
               snoozeMenuOpen={snoozeMenuOpen}
               onSnoozeMenuOpenChange={setSnoozeMenuOpen}
@@ -728,24 +712,21 @@ export function MailScreen({
             />
             {showToasts && <ToastStack toasts={uiToasts} maxVisible={1} />}
           </div>
-        ) : (
-          <div style={{ position: 'relative', flex: 1, minWidth: 0, height: '100%' }}>
-            <InboxPane
-              todayStripShown={false}
-              width={roomWidth}
-              enableKeyboardNav={false}
-              searchFocusTrigger={searchFocusTrigger}
-              aiHealthAlert={aiHealthAlert}
-              onRequestSnooze={(key) =>
-                setListActionPopover({ kind: 'snooze', threadKey: key })
-              }
-              onRequestFollowUp={(key) =>
-                setListActionPopover({ kind: 'followup', threadKey: key })
-              }
-            />
-            {showToasts && <ToastStack toasts={uiToasts} maxVisible={1} />}
-          </div>
         )}
+        {/* Retain the list's exact ordering, filters and scroll position behind the compact reader. */}
+        <div hidden={Boolean(openThreadKey)} style={{ position: 'relative', flex: 1, minWidth: 0, height: '100%' }}>
+          <InboxPane
+            onVisibleInboxChange={setInbox}
+            todayStripShown={false}
+            width={roomWidth - gap}
+            enableKeyboardNav={false}
+            searchFocusTrigger={searchFocusTrigger}
+            aiHealthAlert={aiHealthAlert}
+            onRequestSnooze={(key) => setListActionPopover({ kind: 'snooze', threadKey: key })}
+            onRequestFollowUp={(key) => setListActionPopover({ kind: 'followup', threadKey: key })}
+          />
+          {!openThreadKey && showToasts && <ToastStack toasts={uiToasts} maxVisible={1} />}
+        </div>
         {renderListActionOverlay()}
         <MailLabelPicker
           row={labelPickerThreadKey ? findRowByKey(labelPickerThreadKey) : null}
@@ -787,6 +768,7 @@ export function MailScreen({
         }}
       >
         <InboxPane
+          onVisibleInboxChange={setInbox}
           todayStripShown={showTodayStrip}
           width={layoutWidths.list}
           enableKeyboardNav={false}
@@ -826,12 +808,14 @@ export function MailScreen({
         style={{
           position: 'relative',
           flex: 1,
-          minWidth: 380,
+          minWidth: 0,
           height: '100%',
         }}
       >
         <ReadingPane
           compact={false}
+          inbox={inbox}
+          nextUnread={nextUnread}
           hostsLabelPicker={false}
           snoozeMenuOpen={snoozeMenuOpen}
           onSnoozeMenuOpenChange={setSnoozeMenuOpen}

@@ -8,6 +8,7 @@ import {
   Inbox as InboxIcon,
   Layers,
   PanelRightOpen,
+  Search,
   Printer,
   Send,
   ShieldAlert,
@@ -21,6 +22,7 @@ import {
   GlassIconButton,
   IconButton,
   InfoCard,
+  KeyCap,
   LineField,
   MailButton,
   MailIcon,
@@ -59,6 +61,7 @@ import { getV14Prefs } from '../compose/v14WritingBridge';
 import { ScheduledReplyLine, WaitingReplyCard } from '../compose/WaitingReplyCard';
 import { EmailHtmlFrame, getShownQuotedMessageIds } from './EmailHtmlFrame';
 import { findLinkWarningForClickedUrl } from './linkSafety';
+import type { VisibleInbox } from './InboxPane';
 import { MailLabelPicker } from './MailLabelPicker';
 import { MailLabelBar } from './MailLabelPill';
 import {
@@ -73,6 +76,7 @@ import {
   formatDeadlineInfo,
   formatFileSize,
   formatFullTime,
+  formatRowTime,
   formatInvitationWhen,
   formatSnoozeUntil,
   getFreshBrief,
@@ -92,6 +96,9 @@ import {
 } from './printEmail';
 
 export interface ReadingPaneProps {
+  /** Project the sidebar's order, never a second unfiltered search of the mailbox. */
+  readonly inbox?: VisibleInbox;
+  readonly nextUnread?: InboxRow | null;
   /** Compact single-pane mode shows a leading back chevron instead of a trailing close circle. */
   readonly compact?: boolean;
   /** Controlled snooze menu open state from MailScreen (e.g. triggered via `B` shortcut). */
@@ -130,6 +137,8 @@ const RSVP_TOAST_WORDS: Record<InviteAnswer, string> = {
 };
 
 export function ReadingPane({
+  inbox,
+  nextUnread,
   compact = false,
   snoozeMenuOpen: controlledSnoozeOpen,
   onSnoozeMenuOpenChange,
@@ -422,6 +431,7 @@ export function ReadingPane({
 
   // Next email needing you for idle state, DonePrompt, and NextLine
   const nextNeedingRow = useMemo(() => {
+    if (nextUnread !== undefined) return nextUnread;
     return (
       mailRows.find(
         (r) =>
@@ -430,7 +440,7 @@ export function ReadingPane({
           isRowNeedsYou(r, { promoAutoFold })
       ) ?? null
     );
-  }, [mailRows, openThreadKey, promoAutoFold]);
+  }, [mailRows, openThreadKey, promoAutoFold, nextUnread]);
 
   const nextNeedingName = nextNeedingRow ? rowPrimaryAddress(nextNeedingRow).displayName : null;
 
@@ -777,8 +787,22 @@ export function ReadingPane({
     );
   }
 
-  // Idle Empty Pane when no thread is open
+  // Cached metadata only. Moving through a list never loads a thread or marks it read.
   if (!row) {
+    const rows = inbox?.rows ?? app.filteredMailRows;
+    const cursor = rows.find((candidate) => candidate.id === app.selectedMailKey);
+    const searching = Boolean(app.searchQuery.trim());
+    const scoped = Boolean(inbox?.scope || searching);
+    const preview = cursor ?? (scoped ? rows[0] : nextNeedingRow);
+    const previewBrief = preview && !preview.thread.isBulk ? getFreshBrief(preview) : null;
+    const openTitle = cursor || scoped ? 'Open email' : `Next: ${nextNeedingName}`;
+    const openKey = searching ? null : cursor || scoped ? 'Enter' : 'N';
+    const context = searching
+      ? rows.length === 0
+        ? (inbox?.searching ? 'Searching mail…' : 'No matching email')
+        : (rows.length === 1 ? '1 search result' : `${rows.length} search results`)
+      : inbox?.scope ?? (needsYouCount === 0 ? 'All clear' : needsYouCount === 1 ? '1 email needs you' : `${needsYouCount} emails need you`);
+    const ready = !isBootstrapping && accounts.length > 0;
     return (
       <div
         ref={rootRef}
@@ -815,15 +839,17 @@ export function ReadingPane({
           data-testid="reading-pane-idle"
           style={{
             width: '100%',
-            maxWidth: READING_COLUMN_MAX,
-            margin: '0 auto',
-            paddingLeft: gutter,
-            paddingRight: gutter,
-            paddingTop: SPACE.l,
+            maxWidth: ready ? 440 + 2 * gutter : READING_COLUMN_MAX,
+            margin: ready ? 'auto' : '0 auto',
+            paddingInline: gutter,
+            paddingTop: ready ? SPACE.xl : SPACE.l,
+            paddingBottom: ready ? SPACE.xxl + SPACE.xl : SPACE.l,
             display: 'flex',
             flexDirection: 'column',
-            alignItems: 'flex-start',
-            gap: SPACE.s,
+            alignItems: 'stretch',
+            overflowY: 'auto',
+            overflowWrap: 'anywhere',
+            gap: ready ? SPACE.l : SPACE.s,
           }}
         >
           {isBootstrapping ? (
@@ -884,42 +910,63 @@ export function ReadingPane({
                 </InfoCard>
               </div>
             </>
-          ) : needsYouCount === 0 ? (
-            <h2
-              className="woozy-type-title"
-              style={{
-                margin: 0,
-                fontFamily: titleTypo.fontFamily,
-                fontSize: titleTypo.fontSizePx,
-                fontWeight: titleTypo.fontWeight,
-                color: rgbaToCss(ink.primary),
-              }}
-            >
-              All clear
-            </h2>
           ) : (
             <>
-              <h2
-                className="woozy-type-title"
-                style={{
-                  margin: 0,
-                  fontFamily: titleTypo.fontFamily,
-                  fontSize: titleTypo.fontSizePx,
-                  fontWeight: titleTypo.fontWeight,
-                  color: rgbaToCss(ink.primary),
-                }}
-              >
-                {needsYouCount === 1 ? '1 email needs you' : `${needsYouCount} emails need you`}
-              </h2>
-              {nextNeedingRow && nextNeedingName && (
-                <TextButton
-                  title={`Next: ${nextNeedingName}`}
-                  tone="accent"
-                  size="regular"
-                  help={`Next: ${nextNeedingName}, N`}
-                  onClick={() => void selectThread(nextNeedingRow.id)}
-                />
+              {preview ? (
+                <>
+                  <div className="woozy-type-note" style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, color: rgbaToCss(ink.secondary), fontWeight: 600 }}>
+                    {searching ? <Search aria-hidden size={ICON_SIZE.control} /> : <InboxIcon aria-hidden size={ICON_SIZE.control} />}
+                    {context}
+                  </div>
+                  <div style={{ display: 'grid', gap: SPACE.s }}>
+                    <h2 className="woozy-type-title" style={{
+                      margin: 0, color: rgbaToCss(ink.primary), display: '-webkit-box',
+                      WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflow: 'hidden',
+                    }}>
+                      {preview.thread.subject || 'No subject'}
+                    </h2>
+                    <div className="woozy-type-note" style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, color: rgbaToCss(ink.secondary) }}>
+                      <Dot color={accountDot(ink, preview.account.colorIndex)} size={6} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {cursor || scoped ? `${rowPrimaryAddress(preview).displayName} · ` : ''}{preview.account.label}
+                      </span>
+                      <span className="woozy-tabular-nums" style={{ whiteSpace: 'nowrap' }}>{formatRowTime(preview.thread.lastDate, now, is24)}</span>
+                    </div>
+                  </div>
+                  {previewBrief?.want && (
+                    <p className="woozy-type-body" aria-label={`AI brief: ${previewBrief.want}`} style={{
+                      margin: 0, color: rgbaToCss(ink.primary), lineHeight: 1.45, display: '-webkit-box',
+                      WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, overflow: 'hidden',
+                    }}>{previewBrief.want}</p>
+                  )}
+                  <div style={{ display: 'flex', gap: SPACE.m, alignItems: 'center', paddingTop: SPACE.xs }}>
+                    <MailButton title={openTitle} icon="envelope.open" help={openKey ? `${openTitle}, ${openKey}` : openTitle}
+                      style={{ minWidth: 0, overflow: 'hidden' }} onClick={() => void selectThread(preview.id)} />
+                    {openKey && <KeyCap text={openKey} />}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <h2 className="woozy-type-title" style={{ margin: 0, color: rgbaToCss(ink.primary) }}>{context}</h2>
+                  {searching && (
+                    <TextButton title="Back to mail" tone="accent" style={{ alignSelf: 'flex-start' }}
+                      onClick={() => { app.setSearchQuery(''); app.setSearchOpen(false); }} />
+                  )}
+                </>
               )}
+              <div className="woozy-type-note" style={{
+                display: 'flex', flexWrap: 'wrap', gap: SPACE.l, color: rgbaToCss(ink.secondary),
+                borderTop: `1px solid ${rgbaToCss(ink.rule)}`, paddingTop: SPACE.l, marginTop: SPACE.s,
+              }}>
+                {[[ 'J  K', 'Move' ], [ '/', 'Search' ], [ 'Ctrl+K', 'Commands' ]].map(([key, label]) =>
+                  key === 'J  K' && rows.length === 0 ? null : (
+                    <span key={key} style={{ display: 'inline-flex', gap: SPACE.s, alignItems: 'center' }}>
+                      <KeyCap text={key} style={{ padding: `${SPACE.xs}px ${SPACE.s}px`, backgroundColor: rgbaToCss(ink.wash), borderRadius: ink.radius.compact }} />
+                      {label}
+                    </span>
+                  )
+                )}
+              </div>
             </>
           )}
         </div>

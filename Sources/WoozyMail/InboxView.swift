@@ -156,15 +156,12 @@ struct ListColumn: View {
                 .padding(.leading, Edge.text)
                 .padding(.trailing, Edge.box + Space.xs)
                 .padding(.vertical, -Space.xs)
-            MailLabelsSection(model: model)
-                .padding(.leading, Edge.text)
-                .padding(.trailing, Edge.box + Space.xs)
             if searchOpen {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     search.padding(.horizontal, Edge.box)
                     // Gmail's own search words work in a search of all mail; said only while the field has the caret.
                     if searchFocused {
-                        Text("from:  has:attachment  after:2026/10/01 work too")
+                        Text(model.searching && !model.navigable.isEmpty ? "↓ Select first result" : "Try from: or has:attachment")
                             .type(.note).foregroundStyle(ink.secondary).lineLimit(1)
                             .padding(.leading, Edge.text)
                             .padding(.trailing, Edge.box + Space.xs)
@@ -234,8 +231,13 @@ struct ListColumn: View {
                     .type(.note)
                     .focused($searchFocused)
                     .onSubmit { model.submitSearch() }
+                    .onKeyPress(.downArrow) {
+                        guard model.focusFirstSearchResult() else { return .ignored }
+                        searchFocused = false
+                        return .handled
+                    }
                     .accessibilityLabel(searchPrompt)
-                    .accessibilityHint("Return searches all mail")
+                    .accessibilityHint("Return searches all mail. Down arrow selects the first result.")
             }
             if !model.listQuery.isEmpty {
                 IconButton(icon: "xmark.circle.fill", label: "Clear search", help: "Clear search, Esc") { model.clearSearch() }
@@ -305,7 +307,14 @@ struct ListColumn: View {
         // Scheduled draws its own list, with its own empty words.
         let nothing = groups.main.isEmpty && groups.fyi.isEmpty && groups.bulk.isEmpty && model.filter != .scheduled
         let list = model.filter.list
-        return LazyVStack(alignment: .leading, spacing: 2) {
+        return LazyVStack(alignment: .leading, spacing: Space.hair) {
+            // Labels can grow to many lines. Only the date, scope and search field need to stay pinned.
+            if model.filter != .scheduled {
+                MailLabelsSection(model: model)
+                    .padding(.leading, Edge.text - Edge.box)
+                    .padding(.trailing, Space.xs)
+                    .padding(.bottom, Space.xs)
+            }
             if model.filter == .scheduled {
                 ScheduledList(model: model)
             }
@@ -689,7 +698,7 @@ struct InboxRowView: View {
             HStack(alignment: .top, spacing: 0) {
                 // The unread mark has the margin to itself, so it reads down the list at a glance.
                 Dot(color: unread ? ink.accent : .clear, size: 8).frame(width: Edge.text - Edge.box, height: 21)
-                VStack(alignment: .leading, spacing: Space.hair) {
+                VStack(alignment: .leading, spacing: Space.xs) {
                     HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                         Text(name)
                             .type(.body, unread ? .semibold : .regular)
@@ -762,6 +771,7 @@ struct InboxRowView: View {
                         HStack(alignment: .top, spacing: Space.s) {
                             // Unread is the dot and the name; the second line is the same quiet ink for every row.
                             note(now: now, snooze: snooze, dueLabel: dueLabel).type(.note)
+                                .lineSpacing(Space.hair)
                                 .foregroundStyle(ink.secondary)
                                 .lineLimit(style == .bulk ? 1 : 2)
                                 .multilineTextAlignment(.leading)
@@ -796,7 +806,6 @@ struct InboxRowView: View {
                                     }
                             }
                         }
-                        .padding(.top, Space.hair)
                     }
                     // Nudge and Done waiting get a line of their own under it, so the second line keeps its width.
                     if style == .noReply { Color.clear.frame(height: Height.compact) }
@@ -1157,8 +1166,8 @@ struct AllMailResults: View {
             // What this Mac keeps was found before a mailbox failed: it stays, under the line saying what couldn't be searched.
             results
         case .done:
-            if model.allMailResults.isEmpty {
-                EmptyState(title: "Nothing else in all mail matches “\(query)”.")
+            if model.navigable.isEmpty {
+                EmptyState(title: "No email matches “\(query)”.")
                     .padding(.leading, edge)
                     .padding(.trailing, Space.m)
                     .padding(.top, Space.s)
