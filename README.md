@@ -1,9 +1,9 @@
 <!-- What Woozy Mail is, how to download and set it up, how to make it yours, where its data lives, how to build it, and what it does not do yet. -->
 # Woozy Mail
 
-A calm Mac mail app for one person. One list across your accounts, one email at a time. The model built into your Mac
+A calm mail, calendar, and tasks app for **macOS** and **Windows** — one list across your accounts, one email at a time. AI
 reads each new email and has a short brief ready before you open it: who wants what, any deadline the email states,
-and a reply written ahead for mail that needs an answer. A week calendar sits beside it.
+and a reply written ahead for mail that needs an answer. A week calendar and floating to-do bar sit beside it.
 
 Nothing is ever sent, archived or deleted except by your own click.
 
@@ -27,9 +27,24 @@ colours. Settings' **Opens on** can start the app on Mail, Calendar, Tasks or wh
 
 ## Download
 
-**System requirements:** Apple silicon (`arm64`) Mac running **macOS 26 (Tahoe)** with **Apple Intelligence turned on** (**System Settings > Apple Intelligence & Siri**). That on-device model reads your mail locally — no email leaves your Mac.
+Every GitHub release ships **macOS** and **Windows** installers side by side on the [latest release page](https://github.com/SikeGottem/woozy-mail/releases/latest):
 
-### Recommended (signed & notarized release)
+| Platform | Requirements | Asset on [Latest Release](https://github.com/SikeGottem/woozy-mail/releases/latest) |
+|---|---|---|
+| **macOS** | Apple silicon (`arm64`), macOS 26 (Tahoe) with Apple Intelligence enabled | `Woozy-Mail-<version>.dmg` |
+| **Windows (Installer)** | Windows 10 / 11 (`x64`) *(recommended)* | `WoozyMail-Setup-<version>-x64.exe` |
+| **Windows (Portable)** | Windows 10 / 11 (`x64`), no installation required | `WoozyMail-Portable-<version>-x64.zip` |
+
+### Windows (10 / 11 x64)
+
+1. Download **`WoozyMail-Setup-<version>-x64.exe`** (or **`WoozyMail-Portable-<version>-x64.zip`**) from the [latest release](https://github.com/SikeGottem/woozy-mail/releases/latest).
+2. Run the installer (or extract the portable `.zip` and run `Woozy Mail.exe`).
+   - Windows builds are currently unsigned, so Windows SmartScreen may show a warning on first run — click **More info → Run anyway**.
+3. Launch with `--demo` (or click **Look around with sample mail** on first launch) to try the app with sample mail without connecting any accounts.
+
+### macOS — Recommended (signed & notarized release)
+
+**System requirements:** Apple silicon (`arm64`) Mac running **macOS 26 (Tahoe)** with **Apple Intelligence turned on** (**System Settings > Apple Intelligence & Siri**). That on-device model reads your mail locally — no email leaves your Mac.
 
 1. Download `Woozy-Mail-<version>.dmg` from the [latest release](https://github.com/SikeGottem/woozy-mail/releases/latest).
 2. Open the disk image and drag **Woozy Mail** into **Applications**.

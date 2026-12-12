@@ -9,10 +9,10 @@
 - [ ] Windows UI / Electron shell (`windows/src/`, `windows/electron/`)
 - [ ] Parity / Release / CI (`parity/`, `Scripts/`, `.github/`)
 
-## Mac-to-Windows Parity Checklist
-- [ ] Ran `node Scripts/check-parity.mjs --diff-base origin/main` and all gates pass (`0` failures)
+## Mac-to-Windows Parity Checklist (Hard Rule — Blocking in CI)
+- [ ] Ran `node Scripts/check-parity.mjs --diff-base origin/main --strict-drift` and all 6 gates pass (`0` failures, `0` un-ported Mac UI drift)
 - [ ] Any shared Swift backend edits preserve Windows Swift 6.2 portability (guarded Apple-only imports, `#if canImport(FoundationNetworking)` for `URLSession`, `PlatformPaths.writeAtomically` instead of unguarded `.atomic`, safe `NSNumber` Bool decoding)
-- [ ] Every modified `Sources/WoozyMail/*.swift` or `Sources/WoozyTodo/**/*.swift` file either updated its mapped `windows/` counterpart(s) from `parity/manifest.json` or is explicitly noted below as macOS-only
+- [ ] Every modified `Sources/WoozyMail/*.swift` or `Sources/WoozyTodo/**/*.swift` file includes its Windows equivalent in `windows/` in this same PR (or is classified `"kind": "macos-only"` in `parity/manifest.json`)
 - [ ] Any new macOS UI files, themes, or Bridge RPC methods are registered in `parity/manifest.json`, `Sources/WoozyMailBridge/`, `windows/src/bridge/client.ts`, and `windows/src/bridge/demoFallback.ts`
 - [ ] If `Scripts/version.sh` changed, ran `node Scripts/sync-version.mjs` (`--check` passes, `npm ci` lockfile intact)
 - [ ] Windows UI uses native Windows terminology and shortcuts (`Ctrl`, `Alt`, `Explorer`, `Windows Credential Manager` — zero stray `⌘`, `⌥`, `Finder`, `Keychain Access`, or `Applications folder`)

@@ -1,0 +1,29 @@
+#!/bin/bash
+# Pre-push hard parity gate verifying version lockstep and strict Mac-to-Windows parity before any push leaves this machine.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "error: node is required to enforce Mac-to-Windows parity (Scripts/check-parity.mjs)." >&2
+  exit 1
+fi
+
+DIFF_BASE="origin/main"
+if ! git rev-parse --verify "${DIFF_BASE}^{commit}" >/dev/null 2>&1; then
+  DIFF_BASE="HEAD~1"
+fi
+
+node Scripts/sync-version.mjs --check
+
+if git rev-parse --verify "${DIFF_BASE}^{commit}" >/dev/null 2>&1; then
+  if ! node Scripts/check-parity.mjs --diff-base "$DIFF_BASE" --strict-drift; then
+    echo "" >&2
+    echo "BLOCKED BY HARD PARITY RULE: Cannot push macOS UI changes without their mapped Windows equivalent." >&2
+    echo "Build and commit the Windows counterpart(s) under windows/ (see parity/manifest.json) before pushing." >&2
+    exit 1
+  fi
+else
+  node Scripts/check-parity.mjs --strict-drift
+fi

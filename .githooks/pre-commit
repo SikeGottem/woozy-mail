@@ -1,0 +1,18 @@
+#!/bin/bash
+# Pre-commit hard parity gate blocking any staged macOS UI change that omits its mapped Windows equivalent.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "error: node is required to enforce Mac-to-Windows parity (Scripts/check-parity.mjs)." >&2
+  exit 1
+fi
+
+if ! node Scripts/check-parity.mjs --staged --strict-drift; then
+  echo "" >&2
+  echo "BLOCKED BY HARD PARITY RULE: macOS UI changes cannot be committed without their mapped Windows equivalent." >&2
+  echo "Update the mapped windows/ file(s) listed above (see parity/manifest.json) and stage them in the same commit." >&2
+  exit 1
+fi

@@ -3,7 +3,8 @@
 
 Read `docs/SPEC.md` (what it is) and open `docs/prototype.html` (how it looks and behaves) first. The shared types are in `Sources/WoozyMailCore/`; they are the contract in code. Change them only when something cannot work otherwise, and say so in your report.
 
-## Safety (hard rules)
+## Safety & parity (hard rules)
+- **Mac-to-Windows parity (hard rule):** Every user-facing feature or change made to the macOS app (`Sources/WoozyMail/`, `Sources/WoozyTodo/`) MUST be built with its Windows equivalent under `windows/` in the same commit/PR (and any new macOS UI file registered in `parity/manifest.json`). Shared Swift backend code must preserve Windows Swift 6.2 compilation. Enforced by `Scripts/check-parity.mjs --strict-drift`, `.githooks/`, and CI.
 - Nothing sends, archives, completes a task or creates a task except from an explicit click or key press by the user in the app, or (for sending only) a scheduled send set that way (below). No timer, sync or Claude output may trigger any of them, and none may ever schedule or send anything by itself.
 - The one thing that sends at a later time is a scheduled send (Send later). It is set only by an explicit click or key press on a time the user chose, stays visible in Scheduled (and on its thread) and can be edited or cancelled until it goes, and is sent once, at that time or at the first launch after it. Its "sending" mark is saved before the provider is called, so it never goes twice; one that may have gone is sent again only on a click. It skips the Undo send hold, because it can be changed until it goes.
 - Nothing is ever deleted. Archive only removes the inbox label.

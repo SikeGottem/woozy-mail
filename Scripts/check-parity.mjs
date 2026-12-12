@@ -884,7 +884,27 @@ function collectGitDiffFiles(repoRoot, diffBase) {
   return { files: [...files].sort(), gitNote };
 }
 
-function runCheck6UiDriftMapper(repoRoot, manifest, diffBase, strictDrift) {
+function collectStagedFiles(repoRoot) {
+  const files = new Set();
+  let diffOut = '';
+  try {
+    diffOut = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`git diff --cached failed: ${msg}`);
+  }
+  for (const line of diffOut.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) files.add(toPosix(trimmed));
+  }
+  return { files: [...files].sort(), gitNote: null };
+}
+
+function runCheck6UiDriftMapper(repoRoot, manifest, diffBase, strictDrift, stagedOnly = false) {
   const errors = [];
   const warnings = [];
 
@@ -914,19 +934,25 @@ function runCheck6UiDriftMapper(repoRoot, manifest, diffBase, strictDrift) {
 
   const unmappedRepoFiles = allActualMacUiFiles.filter((f) => !surfaceMap.has(f));
   for (const f of unmappedRepoFiles) {
-    warnings.push(`Unmapped macOS UI file (add to parity/manifest.json): ${f}`);
+    const msg = `Unmapped macOS UI file (must be registered in parity/manifest.json with Windows counterpart): ${f}`;
+    if (strictDrift) {
+      errors.push(msg);
+    } else {
+      warnings.push(msg);
+    }
   }
 
-  if (!diffBase) {
+  const effectiveDiffLabel = stagedOnly ? 'staged' : diffBase;
+  if (!effectiveDiffLabel) {
     return {
       id: 'ui-drift-mapper',
       number: 6,
       name: 'Mac->Windows UI Drift Mapper',
-      status: errors.length > 0 ? 'fail' : 'pass',
+      status: errors.length > 0 ? 'fail' : unmappedRepoFiles.length > 0 ? 'warn' : 'pass',
       summary:
         errors.length > 0
-          ? `${errors.length} broken path(s) in parity/manifest.json`
-          : `Manifest verified (${surfaceMap.size} mapped macOS UI surfaces, ${unmappedRepoFiles.length} unmapped); pass --diff-base <git-ref> to inspect UI drift`,
+          ? `${errors.length} parity manifest error(s) (${unmappedRepoFiles.length} unmapped macOS UI file(s))`
+          : `Manifest verified (${surfaceMap.size} mapped macOS UI surfaces, ${unmappedRepoFiles.length} unmapped); pass --diff-base <git-ref> or --staged to inspect UI drift`,
       errors,
       warnings,
       details: {
@@ -942,7 +968,9 @@ function runCheck6UiDriftMapper(repoRoot, manifest, diffBase, strictDrift) {
     };
   }
 
-  const { files: changedFiles, gitNote } = collectGitDiffFiles(repoRoot, diffBase);
+  const { files: changedFiles, gitNote } = stagedOnly
+    ? collectStagedFiles(repoRoot)
+    : collectGitDiffFiles(repoRoot, diffBase);
   const changedSet = new Set(changedFiles);
 
   const sharedPrefixes = (manifest.sharedBackendTargets || []).map((t) => `${t.path}/`);
@@ -972,7 +1000,14 @@ function runCheck6UiDriftMapper(repoRoot, manifest, diffBase, strictDrift) {
         status: 'unmapped',
         notes: 'New macOS UI file not yet listed in parity/manifest.json',
       });
-      warnings.push(`UI drift (unmapped): ${macFile} changed — add mapping in parity/manifest.json & check Windows parity`);
+      const msg = `UI drift (unmapped): ${macFile} changed — register it in parity/manifest.json and build its Windows equivalent under windows/`;
+      if (strictDrift) {
+        if (!errors.some((e) => e.includes(macFile))) {
+          errors.push(msg);
+        }
+      } else {
+        warnings.push(msg);
+      }
       continue;
     }
 
@@ -1027,7 +1062,7 @@ function runCheck6UiDriftMapper(repoRoot, manifest, diffBase, strictDrift) {
         status: 'drift',
         notes: mapping.notes || '',
       });
-      const msg = `UI drift: ${macFile} changed without updating mapped Windows file(s): ${winTargets.join(', ')}`;
+      const msg = `Hard parity rule violation: ${macFile} changed without updating its Windows equivalent: ${winTargets.join(', ')}`;
       if (strictDrift) {
         errors.push(msg);
       } else {
@@ -1044,11 +1079,11 @@ function runCheck6UiDriftMapper(repoRoot, manifest, diffBase, strictDrift) {
   if (gitNote) {
     summary = gitNote;
   } else if (changedMacUi.length === 0) {
-    summary = `0 macOS UI files changed vs ${diffBase} (${sharedBackendChanged.length} auto-shared backend file(s) changed)`;
+    summary = `0 macOS UI files changed (${effectiveDiffLabel}; ${sharedBackendChanged.length} auto-shared backend file(s) changed)`;
   } else if (driftCount === 0) {
-    summary = `${changedMacUi.length} macOS UI file(s) changed vs ${diffBase}: ${syncedCount} synced to Windows, ${macosOnlyCount} macOS-only, 0 drift`;
+    summary = `${changedMacUi.length} macOS UI file(s) changed (${effectiveDiffLabel}): ${syncedCount} synced to Windows, ${macosOnlyCount} macOS-only, 0 drift`;
   } else {
-    summary = `${changedMacUi.length} macOS UI file(s) changed vs ${diffBase}: ${driftCount} need Windows parity review, ${syncedCount} synced, ${macosOnlyCount} macOS-only`;
+    summary = `${changedMacUi.length} macOS UI file(s) changed (${effectiveDiffLabel}): ${driftCount} missing Windows equivalent, ${syncedCount} synced, ${macosOnlyCount} macOS-only`;
   }
 
   return {
@@ -1060,7 +1095,7 @@ function runCheck6UiDriftMapper(repoRoot, manifest, diffBase, strictDrift) {
     errors,
     warnings,
     details: {
-      diffBase,
+      diffBase: effectiveDiffLabel,
       totalChangedFiles: changedFiles.length,
       changedMacUiCount: changedMacUi.length,
       sharedBackendChanged,
@@ -1223,6 +1258,7 @@ function formatMarkdown(report) {
 function parseArgs(argv) {
   const opts = {
     diffBase: null,
+    stagedOnly: false,
     format: 'text',
     strictDrift: false,
     help: false,
@@ -1237,6 +1273,8 @@ function parseArgs(argv) {
       opts.format = 'markdown';
     } else if (arg === '--strict-drift') {
       opts.strictDrift = true;
+    } else if (arg === '--staged') {
+      opts.stagedOnly = true;
     } else if (arg === '--diff-base') {
       const next = argv[i + 1];
       if (!next || next.startsWith('--')) {
@@ -1264,13 +1302,14 @@ Runs all 6 Mac-to-Windows parity & cross-platform portability gates:
   3. 20-Theme Parity (macOS vs Windows vs parity/manifest.json)
   4. Bridge RPC Parity & Safety Refusals (mail.delete / mail.trash -> -32022)
   5. Windows UI macOS-Copy Leak Check (⌘, ⌥, Applications folder, Keychain Access, Finder)
-  6. Mac->Windows UI Drift Mapper (with --diff-base <git-ref>)
+  6. Mac->Windows UI Drift Mapper (with --diff-base <git-ref> or --staged)
 
 Options:
   --diff-base <ref>  Compare changed Mac UI files against <git-ref> using parity/manifest.json
+  --staged           Inspect only git-staged changes (ideal for pre-commit hooks)
   --json             Output structured JSON
   --markdown         Output GitHub-Flavored Markdown (ideal for $GITHUB_STEP_SUMMARY & PR comments)
-  --strict-drift     Fail exit code (1) if Check 6 detects un-ported Mac UI drift
+  --strict-drift     Fail exit code (1) if Check 6 detects un-ported or unmapped Mac UI files
   -h, --help         Show this help text`);
 }
 
@@ -1296,7 +1335,7 @@ function main() {
       runCheck3ThemeParity(REPO_ROOT, manifest),
       runCheck4BridgeRpcParity(REPO_ROOT, manifest),
       runCheck5WindowsCopyLeaks(REPO_ROOT),
-      runCheck6UiDriftMapper(REPO_ROOT, manifest, opts.diffBase, opts.strictDrift),
+      runCheck6UiDriftMapper(REPO_ROOT, manifest, opts.diffBase, opts.strictDrift, opts.stagedOnly),
     ];
 
     const failedCount = checks.filter((c) => c.status === 'fail').length;

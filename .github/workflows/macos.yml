@@ -259,7 +259,7 @@ jobs:
             exit 1
           fi
           node Scripts/sync-version.mjs --check
-          node Scripts/check-parity.mjs
+          node Scripts/check-parity.mjs --strict-drift
 
       - name: Set up ephemeral locked Keychain & Apple Notary credentials
         if: ${{ steps.preflight.outputs.can_release == 'true' }}
@@ -438,12 +438,23 @@ jobs:
             gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO" --clobber
             ACTION="Uploaded whitelisted macOS assets to existing release \`${TAG}\`."
           else
+            DRAFT_NOTES="$(printf '%s\n' \
+              '<!-- woozy-downloads-start -->' \
+              '### Download (macOS & Windows)' \
+              '' \
+              '| Platform | Download | Notes |' \
+              '|---|---|---|' \
+              "| **macOS** (Apple silicon, macOS 26+) | [**Woozy-Mail-${VERSION}.dmg**](https://github.com/${REPO}/releases/download/${TAG}/Woozy-Mail-${VERSION}.dmg) | Open DMG and drag **Woozy Mail** into **Applications** |" \
+              '| **Windows 10/11 (x64)** | _Attaching automatically once published…_ | Built and attached by `.github/workflows/windows.yml` |' \
+              '<!-- woozy-downloads-end -->' \
+              '' \
+              "Signed and notarized macOS release ${VERSION}. Publish this draft release to activate Sparkle auto-updates and automatically attach the matching Windows installer and portable build right alongside macOS.")"
             gh release create "$TAG" "${ASSETS[@]}" \
               --repo "$REPO" \
               --draft \
               --target "$GIT_SHA" \
               --title "Woozy Mail ${VERSION}" \
-              --notes "Signed and notarized macOS release ${VERSION}. Publish this draft release to activate Sparkle auto-updates and automatically trigger Windows installer packaging."
+              --notes "$DRAFT_NOTES"
             ACTION="Created **DRAFT** release \`${TAG}\` with signed & notarized macOS assets."
           fi
 

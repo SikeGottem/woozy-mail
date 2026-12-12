@@ -1,27 +1,13 @@
-# Fast CI parity gate checking Mac-to-Windows version lockstep, Swift portability, theme & Bridge RPC parity, Windows UI copy hygiene, and Mac->Windows UI drift.
+# Hard CI parity gate enforcing Mac-to-Windows version lockstep, Swift portability, theme & Bridge RPC parity, Windows UI copy hygiene, and mandatory Windows equivalents for every Mac UI change.
 name: Mac-Windows Parity Gate
 
 on:
   push:
     branches:
       - main
-    paths:
-      - "Sources/**"
-      - "windows/**"
-      - "Scripts/**"
-      - "Package.swift"
-      - "parity/**"
-      - ".github/workflows/mac-windows-parity.yml"
   pull_request:
     branches:
       - main
-    paths:
-      - "Sources/**"
-      - "windows/**"
-      - "Scripts/**"
-      - "Package.swift"
-      - "parity/**"
-      - ".github/workflows/mac-windows-parity.yml"
   workflow_dispatch:
 
 permissions:
@@ -111,23 +97,43 @@ jobs:
             MAC_UI_DRIFT="true"
           fi
 
-          # Run check-parity.mjs and capture markdown output + exit status without aborting summary output.
+          # Run check-parity.mjs with --strict-drift (HARD RULE: Mac UI changes must ship with Windows equivalents)
+          # and capture markdown + JSON output without aborting summary output.
+          JSON_FILE="${RUNNER_TEMP}/parity-report.json"
           PARITY_EXIT=0
           if [[ -n "$DIFF_BASE" ]]; then
-            node Scripts/check-parity.mjs --diff-base "$DIFF_BASE" --markdown > "$REPORT_FILE" 2>&1 || PARITY_EXIT=$?
+            node Scripts/check-parity.mjs --diff-base "$DIFF_BASE" --strict-drift --markdown > "$REPORT_FILE" 2>&1 || PARITY_EXIT=$?
+            node Scripts/check-parity.mjs --diff-base "$DIFF_BASE" --strict-drift --json > "$JSON_FILE" 2>/dev/null || true
           else
-            node Scripts/check-parity.mjs --markdown > "$REPORT_FILE" 2>&1 || PARITY_EXIT=$?
+            node Scripts/check-parity.mjs --strict-drift --markdown > "$REPORT_FILE" 2>&1 || PARITY_EXIT=$?
+            node Scripts/check-parity.mjs --strict-drift --json > "$JSON_FILE" 2>/dev/null || true
+          fi
+
+          DRIFT_COUNT="$(node -e '
+            const fs = require("node:fs");
+            try {
+              const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              const c = (r.checks || []).find((x) => x.id === "ui-drift-mapper");
+              console.log(c?.details?.driftCount ?? 0);
+            } catch {
+              console.log(0);
+            }
+          ' "$JSON_FILE")"
+          if (( DRIFT_COUNT > 0 )); then
+            MAC_UI_DRIFT="true"
+          else
+            MAC_UI_DRIFT="false"
           fi
 
           cat "$REPORT_FILE"
 
           {
-            echo "# Mac-to-Windows Parity Report"
+            echo "# Mac-to-Windows Parity Report (Hard Rule Enforced)"
             echo
             if [[ "$PARITY_EXIT" == "0" ]]; then
-              echo "> **Status:** All parity & portability checks passed."
+              echo "> **Status:** All parity, portability, and Mac-to-Windows UI sync checks passed."
             else
-              echo "> **Status:** Parity gate failed (exit code \`$PARITY_EXIT\`). See details below."
+              echo "> **Status:** BLOCKED — Parity gate failed (exit code \`$PARITY_EXIT\`). Every macOS UI change MUST include its Windows equivalent."
             fi
             if [[ -n "$DIFF_BASE" ]]; then
               echo "> **Diff base:** \`$DIFF_BASE\`"
@@ -135,33 +141,34 @@ jobs:
             echo
             cat "$REPORT_FILE"
             echo
-            echo "## Mac UI -> Windows Drift Watch"
+            echo "## Mac UI -> Windows Hard Parity Gate"
             echo
             if [[ "$MAC_UI_DRIFT" == "true" ]]; then
-              echo "> [!WARNING]"
-              echo "> **${MAC_UI_COUNT} macOS UI file(s)** under \`Sources/WoozyMail/**\` or \`Sources/WoozyTodo/**\` changed with **0 matching updates under \`windows/\`**."
+              echo "> [!CAUTION]"
+              echo "> **Hard rule violation:** ${DRIFT_COUNT} macOS UI file(s) under \`Sources/WoozyMail/**\` or \`Sources/WoozyTodo/**\` changed without updating their mapped Windows counterpart(s) under \`windows/\`."
               echo
               echo "Changed macOS UI files:"
               while IFS= read -r file; do
                 [[ -n "$file" ]] && echo "- \`$file\`"
               done < "$MAC_UI_FILE"
               echo
-              echo "See \`parity/manifest.json\` for mapped Windows counterparts and \`docs/windows/MAC-TO-WINDOWS-SYNC.md\` for sync guidance."
+              echo "Build the Windows equivalent in \`windows/\` (see \`parity/manifest.json\` for exact mappings and \`docs/windows/MAC-TO-WINDOWS-SYNC.md\` for sync steps) before merging."
             elif (( MAC_UI_COUNT > 0 )); then
-              echo "- ${MAC_UI_COUNT} macOS UI file(s) changed alongside ${WIN_COUNT} \`windows/\` file(s)."
+              echo "- ${MAC_UI_COUNT} macOS UI file(s) changed — all non-macOS-only surfaces synced alongside ${WIN_COUNT} \`windows/\` file(s)."
             else
               echo "- No macOS UI files (\`Sources/WoozyMail/**\` or \`Sources/WoozyTodo/**\`) changed in this diff."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [[ "$MAC_UI_DRIFT" == "true" ]]; then
-            echo "::warning title=Mac-to-Windows UI Drift::${MAC_UI_COUNT} macOS UI file(s) changed without matching updates under windows/. Review the Job Summary and parity/manifest.json."
+            echo "::error title=Hard Parity Rule Violation::${DRIFT_COUNT} macOS UI file(s) changed without updating mapped Windows counterpart(s) under windows/. Every Mac change must include its Windows equivalent."
           fi
 
           {
             echo "diff_base=${DIFF_BASE}"
             echo "mac_ui_drift=${MAC_UI_DRIFT}"
             echo "mac_ui_count=${MAC_UI_COUNT}"
+            echo "drift_count=${DRIFT_COUNT}"
             echo "win_count=${WIN_COUNT}"
             echo "parity_exit=${PARITY_EXIT}"
           } >> "$GITHUB_OUTPUT"
@@ -254,13 +261,13 @@ jobs:
 
               const lines = [
                 marker,
-                '### Mac -> Windows UI Drift Notice',
+                '### ❌ Mac -> Windows Hard Parity Gate Blocked',
                 '',
-                `This PR modifies **${macUiCount} macOS UI file(s)** (\`Sources/WoozyMail/**\` / \`Sources/WoozyTodo/**\`) with **no matching updates under \`windows/\`**.`,
+                `This PR modifies macOS UI file(s) (\`Sources/WoozyMail/**\` / \`Sources/WoozyTodo/**\`) without updating their mapped Windows equivalent(s) under \`windows/\`.`,
                 '',
                 ...listedFiles,
                 '',
-                'If this change is user-facing on macOS, please mirror it in `windows/` (see `parity/manifest.json` for exact file mappings and `docs/windows/MAC-TO-WINDOWS-SYNC.md` for sync steps). If it is strictly macOS-specific (for example Sparkle or AppKit-only internals), no Windows change is required.',
+                '**Hard rule:** Every macOS app change must ship with its Windows equivalent in the same PR. Update the mapped \`windows/\` file(s) listed in the report below (see \`parity/manifest.json\` and \`docs/windows/MAC-TO-WINDOWS-SYNC.md\`). Strictly macOS-only internals (e.g. Sparkle/AppKit) must be explicitly marked \`"kind": "macos-only"\` in \`parity/manifest.json\`.',
               ];
 
               if (truncatedReport) {

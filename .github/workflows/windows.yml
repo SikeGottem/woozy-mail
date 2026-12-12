@@ -67,7 +67,7 @@ jobs:
             throw "Missing Scripts\check-parity.mjs"
           }
           $global:LASTEXITCODE = 0
-          node Scripts/check-parity.mjs
+          node Scripts/check-parity.mjs --strict-drift
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Set up Visual Studio MSVC build environment
@@ -525,7 +525,8 @@ jobs:
 
           if ($env:EVENT_NAME -eq "release") {
             # Unified Mac + Windows release: upload only Windows installers directly onto the published
-            # Mac v* release without touching macOS .dmg, .zip, or Sparkle appcast.xml.
+            # Mac v* release without touching macOS .dmg, .zip, or Sparkle appcast.xml, then ensure
+            # a clean side-by-side macOS & Windows download table appears at the top of the release notes.
             $tag = if ([string]::IsNullOrWhiteSpace($env:RELEASE_TAG_NAME)) { "" } else { $env:RELEASE_TAG_NAME.Trim() }
             if ([string]::IsNullOrWhiteSpace($tag)) {
               throw "Missing github.event.release.tag_name on release event"
@@ -534,6 +535,57 @@ jobs:
             $global:LASTEXITCODE = 0
             gh release upload $tag @assetPaths --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $setupFile = ($files | Where-Object { $_.Name -like "WoozyMail-Setup-*.exe" } | Select-Object -First 1)
+            $portableFile = ($files | Where-Object { $_.Name -like "WoozyMail-Portable-*.zip" } | Select-Object -First 1)
+            $repo = $env:GITHUB_REPOSITORY
+            $baseDl = "https://github.com/$repo/releases/download/$tag"
+
+            $verClean = $tag -replace '^v', ''
+            $dmgName = "Woozy-Mail-${verClean}.dmg"
+            $releaseJsonRaw = (& gh release view $tag --json body,assets 2>$null) -join "`n"
+            $existingBody = ""
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($releaseJsonRaw)) {
+              $relObj = $releaseJsonRaw | ConvertFrom-Json
+              if ($null -ne $relObj.body) { $existingBody = [string]$relObj.body }
+              $foundDmg = @($relObj.assets) | Where-Object { $_.name -like "Woozy-Mail-*.dmg" } | Select-Object -First 1
+              if ($null -ne $foundDmg -and -not [string]::IsNullOrWhiteSpace($foundDmg.name)) {
+                $dmgName = [string]$foundDmg.name
+              }
+            }
+
+            $rows = New-Object System.Collections.Generic.List[string]
+            $rows.Add("| **macOS** (Apple silicon, macOS 26+) | [**$dmgName**]($baseDl/$dmgName) | Open DMG and drag **Woozy Mail** into **Applications** |")
+            if ($null -ne $setupFile) {
+              $rows.Add("| **Windows 10/11 (x64)** — Installer *(recommended)* | [**$($setupFile.Name)**]($baseDl/$($setupFile.Name)) | Run the installer (SmartScreen: **More info → Run anyway** while unsigned) |")
+            }
+            if ($null -ne $portableFile) {
+              $rows.Add("| **Windows 10/11 (x64)** — Portable | [**$($portableFile.Name)**]($baseDl/$($portableFile.Name)) | Extract and run ``Woozy Mail.exe`` (launch with ``--demo`` to try offline) |")
+            }
+
+            $downloadBlock = (@(
+              '<!-- woozy-downloads-start -->',
+              '### Download (macOS & Windows)',
+              '',
+              '| Platform | Download | Notes |',
+              '|---|---|---|'
+            ) + $rows.ToArray() + @('<!-- woozy-downloads-end -->')) -join "`n"
+
+            if ($existingBody -match '(?s)<!-- woozy-downloads-start -->.*?<!-- woozy-downloads-end -->') {
+              $newBody = [regex]::Replace($existingBody, '(?s)<!-- woozy-downloads-start -->.*?<!-- woozy-downloads-end -->', $downloadBlock)
+            } elseif ([string]::IsNullOrWhiteSpace($existingBody)) {
+              $newBody = $downloadBlock
+            } else {
+              $newBody = "$downloadBlock`n`n$($existingBody.TrimStart())"
+            }
+
+            $notesTmp = Join-Path $env:RUNNER_TEMP "release-notes-$tag.md"
+            Set-Content -Path $notesTmp -Value $newBody -Encoding utf8NoBOM
+            $global:LASTEXITCODE = 0
+            gh release edit $tag --notes-file $notesTmp
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::warning::Could not update side-by-side download table in release notes for $tag"
+            }
           } else {
             # Standalone Windows beta/prerelease (refs/tags/windows-v* or workflow_dispatch publish_release).
             # Always marked --prerelease so macOS Sparkle releases/latest/download/appcast.xml stays unaffected.
