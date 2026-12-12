@@ -483,7 +483,8 @@ export function TitleBar({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    height: TITLE_BAR_HEIGHT,
+    columnGap: SPACE.s,
+    height: compact ? 'auto' : TITLE_BAR_HEIGHT,
     minHeight: TITLE_BAR_HEIGHT,
     width: '100%',
     paddingLeft: compact ? SPACE.m : SPACE.m + 4,
@@ -530,7 +531,8 @@ export function TitleBar({
         height: HEIGHT.compact - 6,
         paddingLeft: SPACE.s,
         paddingRight: SPACE.s,
-        marginLeft: SPACE.xs,
+        marginLeft: compact ? 0 : SPACE.xs,
+        maxWidth: '100%',
         borderRadius: ink.radius.compact === 0 ? 0 : 9999,
         backgroundColor:
           statusPill.tone === 'red'
@@ -553,7 +555,8 @@ export function TitleBar({
         letterSpacing: labelTypo.letterSpacingPx,
         lineHeight: 1,
         whiteSpace: 'nowrap',
-        flexShrink: 0,
+        flexShrink: 1,
+        overflow: 'hidden',
         cursor: statusPill.actionKind ? 'pointer' : 'default',
       }
     : {};
@@ -577,13 +580,14 @@ export function TitleBar({
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: SPACE.s,
+          gap: compact ? SPACE.xs : SPACE.s,
+          flexWrap: compact ? 'wrap' : 'nowrap',
           minWidth: 0,
-          height: '100%',
+          paddingBlock: compact ? SPACE.xs : 0,
         }}
       >
         {compact ? (
-          <div style={{ ...noDragStyle, display: 'inline-flex', alignItems: 'center', gap: SPACE.s }}>
+          <div style={{ ...noDragStyle, display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: SPACE.xs }}>
             <Segmented<AppPlace>
               label="Places"
               size="compact"
@@ -665,7 +669,7 @@ export function TitleBar({
               style={pillStyle}
             >
               {pillDotColor && <Dot color={pillDotColor} size={6} />}
-              <span>{statusPill.label}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{statusPill.label}</span>
             </button>
           ) : (
             <div
@@ -676,7 +680,9 @@ export function TitleBar({
               style={pillStyle}
             >
               {pillDotColor && <Dot color={pillDotColor} size={6} />}
-              <span>{statusPill.label}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {compact && statusPill.label === 'Sample data' ? 'Demo' : statusPill.label}
+              </span>
             </div>
           ))}
       </div>
@@ -685,6 +691,7 @@ export function TitleBar({
       <div
         style={{
           ...noDragStyle,
+          alignSelf: 'flex-start',
           display: 'inline-flex',
           alignItems: 'center',
           height: TITLE_BAR_HEIGHT,

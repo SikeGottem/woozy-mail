@@ -662,6 +662,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
       case 'mail':
         return (
           <MailScreen
+            compact={isCompact}
             showToasts={false}
             renderDraftPane={renderDraftPane}
             aiHealthAlert={app.aiHealthAlert}

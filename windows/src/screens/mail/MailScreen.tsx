@@ -26,6 +26,8 @@ import {
 import { TodayStrip } from './TodayStrip';
 
 export interface MailScreenProps {
+  /** Use the same window breakpoint as the rail, even when hiding it gives the list more room. */
+  readonly compact?: boolean;
   /** Optional override for container width (useful in snapshots/tests). */
   readonly initialWidth?: number;
   /** Optional custom draft/reply pane renderer passed through to ReadingPane. */
@@ -41,6 +43,7 @@ export interface MailScreenProps {
 const COMPACT_ROOM_BREAKPOINT = ROOT_LAYOUT.compactBreakpoint - 68; // 692px room width
 
 export function MailScreen({
+  compact,
   initialWidth,
   renderDraftPane,
   showToasts = true,
@@ -146,7 +149,7 @@ export function MailScreen({
     return () => obs.disconnect();
   }, [initialWidth]);
 
-  const isCompact = roomWidth < COMPACT_ROOM_BREAKPOINT;
+  const isCompact = compact ?? (roomWidth < COMPACT_ROOM_BREAKPOINT);
   const isWide = roomWidth >= WIDE_ROOM_BREAKPOINT;
   const showTodayStrip = isWide && preferences.todayBesideMail;
 

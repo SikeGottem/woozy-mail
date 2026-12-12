@@ -1,5 +1,5 @@
 // Mail Reading Pane sheet: sticky glass toolbar with Follow-Up & Print Email, 60s live clock, fresh-brief guard & stale re-scan, Promo Auto-Fold guardrail, Cross-Thread Context strip, Invite RSVP card, canonical WaitingReplyCard & ScheduledReplyLine, post-reply NextLine & DonePrompt, auto-scroll on long threads, hardened LinkSafety IPC interception, sandboxed HTML messages, attachments, and keyboard-navigable Snooze/FollowUp menus.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarPlus,
   CheckCheck,
@@ -981,7 +981,13 @@ export function ReadingPane({
     (270 + toolButtonCount * perToolWordWidth + (showTodayToggle ? 44 : 0)) *
       Math.max(1, ink.face.sizeScale)
   );
-  const toolbarShowsWords = paneWidth >= requiredWordToolbarWidth;
+  // The actions share the reading column's cap. On short lines keep Reply, More and
+  // Close in reach and give the icon group its own row rather than hiding the end of it.
+  const toolbarWidth = Math.min(paneWidth, READING_COLUMN_MAX) - 2 * gutter;
+  const toolbarShowsWords = toolbarWidth >= requiredWordToolbarWidth;
+  const actionWidth = (row.thread.isReplied ? 160 : 110) * Math.max(1, ink.face.sizeScale);
+  const splitToolbar = toolbarWidth < actionWidth + toolButtonCount * (ICON_SIZE.control + 24)
+    + 3 * HEIGHT.regular + SPACE.m * 5 + (showTodayToggle ? HEIGHT.regular + SPACE.m : 0);
 
   const messages = row.thread.messages;
   const foldableCount = messages.length >= 3 ? messages.length - 2 : 0;
@@ -1031,7 +1037,8 @@ export function ReadingPane({
             paddingBottom: SPACE.m,
             display: 'flex',
             alignItems: 'center',
-            gap: SPACE.m,
+            gap: splitToolbar ? SPACE.s : SPACE.m,
+            flexWrap: 'wrap',
             minHeight: HEIGHT.regular + SPACE.l + SPACE.m,
           }}
         >
@@ -1056,144 +1063,146 @@ export function ReadingPane({
               />
 
               {/* Action ToolGroup (never Delete/Trash!) */}
-              <ToolGroup>
-                {isArchivedRow ? (
-                  <ToolButton
-                    title="Move to inbox"
-                    icon={<InboxIcon size={14} strokeWidth={1.75} />}
-                    compact={!toolbarShowsWords}
-                    onClick={() => void unarchiveThread(row.id)}
-                  />
-                ) : (
-                  <ToolButton
-                    title="Archive"
-                    icon="archivebox"
-                    shortcutKey="E"
-                    compact={!toolbarShowsWords}
-                    onClick={() => void archiveThread(row.id)}
-                  />
-                )}
-
-                {!isArchivedRow && (
-                  <div ref={snoozeWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
+              <div style={splitToolbar ? { order: 1, width: '100%', display: 'flex' } : { display: 'contents' }}>
+                <ToolGroup style={{ maxWidth: '100%', flexWrap: 'wrap' }}>
+                  {isArchivedRow ? (
                     <ToolButton
-                      title="Snooze"
-                      icon="clock"
-                      shortcutKey="B"
+                      title="Move to inbox"
+                      icon={<InboxIcon size={14} strokeWidth={1.75} />}
                       compact={!toolbarShowsWords}
+                      onClick={() => void unarchiveThread(row.id)}
+                    />
+                  ) : (
+                    <ToolButton
+                      title="Archive"
+                      icon="archivebox"
+                      shortcutKey="E"
+                      compact={!toolbarShowsWords}
+                      onClick={() => void archiveThread(row.id)}
+                    />
+                  )}
+
+                  {!isArchivedRow && (
+                    <div ref={snoozeWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                      <ToolButton
+                        title="Snooze"
+                        icon="clock"
+                        shortcutKey="B"
+                        compact={!toolbarShowsWords}
+                        onClick={() => {
+                          setFollowUpOpen(false);
+                          setMoreMenuOpen(false);
+                          setSnoozeOpen(!snoozeOpen);
+                        }}
+                      />
+                      {snoozeOpen && (
+                        <SnoozeFloatingMenu
+                          now={now}
+                          preferences={preferences}
+                          onClose={() => setSnoozeOpen(false)}
+                          onPick={(iso) => {
+                            setSnoozeOpen(false);
+                            void snoozeThread(row.id, iso);
+                          }}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {/* Follow-Up ToolButton directly in primary ToolGroup (W) */}
+                  <div ref={followUpWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                    <ToolButton
+                      title={activeFollowUp ? 'Reminder set' : 'Remind me'}
+                      icon="bell"
+                      shortcutKey="W"
+                      compact={!toolbarShowsWords}
+                      help={
+                        activeFollowUp
+                          ? 'Follow-up reminder active — click to update or clear, W'
+                          : 'Remind me if no reply, W'
+                      }
                       onClick={() => {
-                        setFollowUpOpen(false);
+                        setSnoozeOpen(false);
                         setMoreMenuOpen(false);
-                        setSnoozeOpen(!snoozeOpen);
+                        setFollowUpOpen(!followUpOpen);
                       }}
                     />
-                    {snoozeOpen && (
-                      <SnoozeFloatingMenu
+                    {followUpOpen && (
+                      <FollowUpFloatingMenu
                         now={now}
-                        preferences={preferences}
-                        onClose={() => setSnoozeOpen(false)}
+                        hasActive={Boolean(activeFollowUp)}
+                        onClear={() => {
+                          setFollowUpOpen(false);
+                          void clearFollowUp(row.id);
+                        }}
+                        onClose={() => setFollowUpOpen(false)}
                         onPick={(iso) => {
-                          setSnoozeOpen(false);
-                          void snoozeThread(row.id, iso);
+                          setFollowUpOpen(false);
+                          void setFollowUp(row.id, iso);
                         }}
                       />
                     )}
                   </div>
-                )}
 
-                {/* Follow-Up ToolButton directly in primary ToolGroup (W) */}
-                <div ref={followUpWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
-                  <ToolButton
-                    title={activeFollowUp ? 'Reminder set' : 'Remind me'}
-                    icon="bell"
-                    shortcutKey="W"
-                    compact={!toolbarShowsWords}
-                    help={
-                      activeFollowUp
-                        ? 'Follow-up reminder active — click to update or clear, W'
-                        : 'Remind me if no reply, W'
-                    }
-                    onClick={() => {
-                      setSnoozeOpen(false);
-                      setMoreMenuOpen(false);
-                      setFollowUpOpen(!followUpOpen);
-                    }}
-                  />
-                  {followUpOpen && (
-                    <FollowUpFloatingMenu
-                      now={now}
-                      hasActive={Boolean(activeFollowUp)}
-                      onClear={() => {
+                  {/* Labels ToolButton directly in primary ToolGroup (L) */}
+                  <div ref={labelsWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                    <ToolButton
+                      title="Labels"
+                      icon="tag"
+                      shortcutKey="L"
+                      compact={!toolbarShowsWords}
+                      help="Labels, L"
+                      data-testid="toolbar-labels-btn"
+                      onClick={() => {
+                        setSnoozeOpen(false);
                         setFollowUpOpen(false);
-                        void clearFollowUp(row.id);
+                        setMoreMenuOpen(false);
+                        if (labelPickerThreadKey === row.id) {
+                          closeLabelPicker();
+                        } else {
+                          openLabelPicker(row.id, labelsWrapRef.current?.getBoundingClientRect() ?? null);
+                        }
                       }}
-                      onClose={() => setFollowUpOpen(false)}
-                      onPick={(iso) => {
-                        setFollowUpOpen(false);
-                        void setFollowUp(row.id, iso);
+                    />
+                  </div>
+
+                  {canMarkHandled && (
+                    <ToolButton
+                      title="Mark handled"
+                      icon={<CheckCheck size={14} strokeWidth={1.75} />}
+                      shortcutKey="H"
+                      compact={!toolbarShowsWords}
+                      onClick={() => void toggleHandled(row.id)}
+                    />
+                  )}
+
+                  {!row.link && (
+                    <ToolButton
+                      title="Add task"
+                      icon="checklist"
+                      shortcutKey="T"
+                      compact={!toolbarShowsWords}
+                      help="Add task, T"
+                      onClick={() => setActiveReadingPane('task')}
+                    />
+                  )}
+
+                  {showToolbarAddCalendar && (
+                    <ToolButton
+                      title="Add to calendar"
+                      icon={<CalendarPlus size={14} strokeWidth={1.75} />}
+                      compact={!toolbarShowsWords}
+                      onClick={() => {
+                        openNewEventForm({
+                          title: row.thread.subject,
+                          notes: `From ${primaryFrom.displayName} <${primaryFrom.email}>`,
+                        });
+                        setActivePlace('calendar');
                       }}
                     />
                   )}
-                </div>
-
-                {/* Labels ToolButton directly in primary ToolGroup (L) */}
-                <div ref={labelsWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
-                  <ToolButton
-                    title="Labels"
-                    icon="tag"
-                    shortcutKey="L"
-                    compact={!toolbarShowsWords}
-                    help="Labels, L"
-                    data-testid="toolbar-labels-btn"
-                    onClick={() => {
-                      setSnoozeOpen(false);
-                      setFollowUpOpen(false);
-                      setMoreMenuOpen(false);
-                      if (labelPickerThreadKey === row.id) {
-                        closeLabelPicker();
-                      } else {
-                        openLabelPicker(row.id, labelsWrapRef.current?.getBoundingClientRect() ?? null);
-                      }
-                    }}
-                  />
-                </div>
-
-                {canMarkHandled && (
-                  <ToolButton
-                    title="Mark handled"
-                    icon={<CheckCheck size={14} strokeWidth={1.75} />}
-                    shortcutKey="H"
-                    compact={!toolbarShowsWords}
-                    onClick={() => void toggleHandled(row.id)}
-                  />
-                )}
-
-                {!row.link && (
-                  <ToolButton
-                    title="Add task"
-                    icon="checklist"
-                    shortcutKey="T"
-                    compact={!toolbarShowsWords}
-                    help="Add task, T"
-                    onClick={() => setActiveReadingPane('task')}
-                  />
-                )}
-
-                {showToolbarAddCalendar && (
-                  <ToolButton
-                    title="Add to calendar"
-                    icon={<CalendarPlus size={14} strokeWidth={1.75} />}
-                    compact={!toolbarShowsWords}
-                    onClick={() => {
-                      openNewEventForm({
-                        title: row.thread.subject,
-                        notes: `From ${primaryFrom.displayName} <${primaryFrom.email}>`,
-                      });
-                      setActivePlace('calendar');
-                    }}
-                  />
-                )}
-              </ToolGroup>
+                </ToolGroup>
+              </div>
 
               {/* Direct Print Email button */}
               <IconButton
@@ -1344,14 +1353,6 @@ export function ReadingPane({
             />
           </div>
 
-          {/* User-managed email label pills + AI suggestion chips + `+ Label` trigger */}
-          <MailLabelBar
-            row={row}
-            suggestedLabels={suggestedLabelsForRow}
-            onAcceptSuggestion={(label) => void acceptSuggestedLabel(row.id, label)}
-            onDismissSuggestion={(label) => void dismissSuggestedLabel(row.id, label)}
-          />
-
           {/* Sender / Time / Address / Account line */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs, marginTop: SPACE.s }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: SPACE.s }}>
@@ -1421,6 +1422,14 @@ export function ReadingPane({
               </span>
             </div>
           </div>
+
+          {/* User-managed email label pills + AI suggestion chips + `+ Label` trigger */}
+          <MailLabelBar
+            row={row}
+            suggestedLabels={suggestedLabelsForRow}
+            onAcceptSuggestion={(label) => void acceptSuggestedLabel(row.id, label)}
+            onDismissSuggestion={(label) => void dismissSuggestedLabel(row.id, label)}
+          />
 
           {/* Active Follow-Up Reminder Status Bar */}
           {activeFollowUp && (
@@ -1759,11 +1768,14 @@ export function ReadingPane({
               <InfoCard>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.s }}>
                   {!row.thread.isBulk && freshBrief.want && (
+                    <div className="woozy-type-note" style={{ color: rgbaToCss(ink.secondary), fontWeight: 600 }}>AI brief</div>
+                  )}
+                  {!row.thread.isBulk && freshBrief.want && (
                     <div
                       style={{
                         fontFamily: bodyTypo.fontFamily,
                         fontSize: bodyTypo.fontSizePx,
-                        lineHeight: bodyTypo.lineHeightCss,
+                        lineHeight: 1.45,
                         color: rgbaToCss(ink.primary),
                         userSelect: 'text',
                       }}
@@ -3134,6 +3146,30 @@ function AttachmentRow({
   );
 }
 
+/** Keep menus inside the clipped reading sheet as its width or toolbar arrangement changes. */
+function useReadingMenuBounds(): React.RefObject<HTMLDivElement> {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    const pane = menu?.closest<HTMLElement>('[data-testid="reading-pane"]');
+    if (!menu || !pane) return; // List popovers already have a viewport-relative anchor.
+    const fit = (): void => {
+      menu.style.translate = '';
+      const bounds = pane.getBoundingClientRect();
+      const rect = menu.getBoundingClientRect();
+      const shift = Math.max(bounds.left + SPACE.s - rect.left, Math.min(0, bounds.right - SPACE.s - rect.right));
+      menu.style.translate = `${shift}px`;
+    };
+    fit();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(pane);
+    observer.observe(menu);
+    return () => observer.disconnect();
+  }, []);
+  return ref;
+}
+
 // MARK: - Keyboard-navigable Snooze Floating Menu (Later today, Tomorrow morning, This weekend, Next week, Pick date/time)
 
 export function SnoozeFloatingMenu({
@@ -3147,6 +3183,7 @@ export function SnoozeFloatingMenu({
   readonly onClose?: () => void;
   readonly onPick: (untilIso: string) => void;
 }): React.ReactElement {
+  const menuRef = useReadingMenuBounds();
   const ink = useInk();
   const [pickingCustom, setPickingCustom] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -3217,6 +3254,7 @@ export function SnoozeFloatingMenu({
 
   return (
     <div
+      ref={menuRef}
       data-testid="snooze-floating-menu"
       style={{
         position: 'absolute',
@@ -3385,6 +3423,7 @@ export function FollowUpFloatingMenu({
   readonly onClose: () => void;
   readonly onPick: (dueIso: string) => void;
 }): React.ReactElement {
+  const menuRef = useReadingMenuBounds();
   const ink = useInk();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
@@ -3423,6 +3462,7 @@ export function FollowUpFloatingMenu({
 
   return (
     <div
+      ref={menuRef}
       data-testid="followup-floating-menu"
       style={{
         position: 'absolute',
@@ -3542,6 +3582,7 @@ function MoreActionsMenu({
   readonly onSavePdf: () => void;
   readonly onOpenBrowser?: () => void;
 }): React.ReactElement {
+  const menuRef = useReadingMenuBounds();
   const ink = useInk();
   const [hovered, setHovered] = useState<string | null>(null);
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
@@ -3593,6 +3634,7 @@ function MoreActionsMenu({
 
   return (
     <div
+      ref={menuRef}
       role="menu"
       aria-label="More email actions"
       style={{

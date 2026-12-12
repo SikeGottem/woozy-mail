@@ -29,6 +29,7 @@ struct ReadingPane: View {
                 let bar = ViewThatFits(in: .horizontal) {
                     toolbar(row, words: true)
                     toolbar(row, words: false)
+                    toolbar(row, words: false, stacked: true)
                 }
                 // The same column as the email below, so Reply lines up with the subject and Close with the right edge of the text.
                 .frame(maxWidth: Self.column)
@@ -142,26 +143,29 @@ struct ReadingPane: View {
     /// Reply, the glass group, More, and the close circle, all 36 tall. `words` gives every cell of the group its word. While a
     /// reply or task pane is open the bar steps back to the close circle (the back chevron when narrow), which closes the pane,
     /// so the pane's own Send is the one filled button on screen.
-    private func toolbar(_ row: InboxRow, words: Bool) -> some View {
+    private func toolbar(_ row: InboxRow, words: Bool, stacked: Bool = false) -> some View {
         let busy = model.pane != .none
         // A reply on its way can't be closed: the pane stays until the send has an answer.
         let locked = model.pane == .draft && model.draft.sending
         return GlassEffectContainer(spacing: Space.m) {
-            HStack(spacing: Space.m) {
-                if compact {
-                    GlassIconButton(icon: "chevron.left", label: busy ? closeLabel : "Back to inbox", help: busy ? closeHelp : "Back, Esc") { close() }
-                        .disabled(locked)
+            VStack(alignment: .leading, spacing: Space.s) {
+                HStack(spacing: Space.m) {
+                    if compact {
+                        GlassIconButton(icon: "chevron.left", label: busy ? closeLabel : "Back to inbox", help: busy ? closeHelp : "Back, Esc") { close() }
+                            .disabled(locked)
+                    }
+                    if model.pane == .none {
+                        actions(row, words: words, busy: busy, stacked: stacked).transition(Moves.view(reduce: reduceMotion))
+                    }
+                    Spacer(minLength: 0)
+                    if !compact {
+                        GlassIconButton(icon: "xmark", label: busy ? closeLabel : "Close email", help: busy ? closeHelp : "Close, Esc") { close() }
+                            .disabled(locked)
+                    }
                 }
-                if model.pane == .none {
-                    actions(row, words: words, busy: busy).transition(Moves.view(reduce: reduceMotion))
-                }
-                Spacer(minLength: 0)
-                if !compact {
-                    GlassIconButton(icon: "xmark", label: busy ? closeLabel : "Close email", help: busy ? closeHelp : "Close, Esc") { close() }
-                        .disabled(locked)
-                }
+                .frame(height: Height.regular)
+                if stacked && !busy { toolGroup(row, words: false, busy: false) }
             }
-            .frame(height: Height.regular)
         }
     }
 
@@ -175,59 +179,12 @@ struct ReadingPane: View {
     private var closeHelp: String { model.pane == .draft ? "Close reply, Esc. Your reply is kept." : "Close, Esc" }
 
     /// Reply, the glass group and More: drawn only while no pane is open.
-    @ViewBuilder private func actions(_ row: InboxRow, words: Bool, busy: Bool) -> some View {
+    @ViewBuilder private func actions(_ row: InboxRow, words: Bool, busy: Bool, stacked: Bool) -> some View {
         HStack(spacing: Space.m) {
             // The one primary: never greyed. With the reply open it puts the caret back in it.
             MailButton(title: row.thread.isReplied ? Verb.replyAgain : Verb.reply, icon: "arrowshape.turn.up.left", role: .primary,
                        help: Verb.help(Verb.reply, key: "R")) { model.replyFromToolbar() }
-            ToolGroup {
-                if model.movesToInbox(row.id) {
-                    ToolButton(title: Verb.moveToInbox, icon: "tray.and.arrow.down", key: nil, compact: !words) { Task { await model.unarchive() } }
-                        .disabled(busy)
-                } else if !model.isArchived(row.id) {
-                    ToolButton(title: Verb.archive, icon: "archivebox", key: "E", compact: !words) { Task { await model.archive() } }
-                        .disabled(busy)
-                    ToolButton(title: Verb.snooze, icon: "clock", key: "B", compact: !words) {
-                        if model.snoozeMenuKey == row.id { model.snoozeMenuKey = nil } else { model.openSnoozeMenu(row.id) }
-                    }
-                    .disabled(busy)
-                    .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { ["toolbar": $0] }
-                    // Only under Needs you: out of it and into Just for reading, without archiving.
-                    if model.canToggleHandled(row.id), model.row(row.id)?.isHandled != true {
-                        ToolButton(title: Verb.markHandled, icon: "text.badge.checkmark", key: "H", compact: !words) { model.markHandled(row.id) }
-                            .disabled(busy)
-                    }
-                }
-                // He wrote last: it can wait on a reply, and come back if nobody writes.
-                if model.canRemind(row.id) || model.followUp(row.id) != nil {
-                    FollowUpToolButton(model: model, key: row.id, compact: !words).disabled(busy)
-                }
-                ToolButton(title: "Labels", icon: "tag", key: "L", compact: !words) {
-                    if model.labelPickerKey == row.id { model.closeLabelPicker() } else { model.openLabelPicker(for: row.id, anchor: "toolbar") }
-                }
-                .disabled(busy)
-                .anchorPreference(key: LabelPickerAnchorKey.self, value: .bounds) { ["toolbar": $0] }
-                if row.link == nil {
-                    // One click makes the task from the brief. Holding Option opens the form to change it first.
-                    ToolButton(title: model.addingTask ? Verb.adding : Verb.addTask, icon: "checkmark.circle", key: "T", compact: !words,
-                               busy: model.addingTask, help: "Add task, T. Option-click to change it first") {
-                        let edit = NSEvent.modifierFlags.contains(.option)
-                        Task { await model.startTask(edit: edit) }
-                    }
-                    .disabled(busy)
-                }
-                // Not when the brief already offers the email's event: its Add to calendar is right there.
-                if row.event == nil && model.event(for: row) == nil && !model.hasInviteCard(row.id) {
-                    // Works on any email: uses the event already found, else looks for one.
-                    let adding = model.addingEvent.contains(row.id)
-                    ToolButton(title: adding ? "Looking…" : Verb.addToCalendar, icon: "calendar.badge.plus", key: nil, compact: !words,
-                               help: "Add to calendar. Option-click to change it first") {
-                        Task { await model.addToCalendarClick() }
-                    }
-                    .disabled(busy || adding)
-                    .help("Adds this email's event to your calendar. If the email gives no date, the event page it links to is opened to find one.")
-                }
-            }
+            if !stacked { toolGroup(row, words: words, busy: busy) }
             IconMenu(icon: "ellipsis", label: "More", help: model.webLabel.map { "Forward, mark as unread, \($0.prefix(1).lowercased() + $0.dropFirst())" } ?? "Forward, mark as unread") {
                 Button(Verb.forward) { model.forward() }.disabled(busy)
                 Button(Verb.markUnread) { Task { await model.toggleUnread() } }.disabled(busy)
@@ -239,6 +196,58 @@ struct ReadingPane: View {
                     Divider()
                     Button(web) { model.openInWeb() }
                 }
+            }
+        }
+    }
+
+    /// A separate line keeps the full set of actions accessible when the pane is very narrow.
+    private func toolGroup(_ row: InboxRow, words: Bool, busy: Bool) -> some View {
+        ToolGroup {
+            if model.movesToInbox(row.id) {
+                ToolButton(title: Verb.moveToInbox, icon: "tray.and.arrow.down", key: nil, compact: !words) { Task { await model.unarchive() } }
+                    .disabled(busy)
+            } else if !model.isArchived(row.id) {
+                ToolButton(title: Verb.archive, icon: "archivebox", key: "E", compact: !words) { Task { await model.archive() } }
+                    .disabled(busy)
+                ToolButton(title: Verb.snooze, icon: "clock", key: "B", compact: !words) {
+                    if model.snoozeMenuKey == row.id { model.snoozeMenuKey = nil } else { model.openSnoozeMenu(row.id) }
+                }
+                .disabled(busy)
+                .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { ["toolbar": $0] }
+                // Only under Needs you: out of it and into Just for reading, without archiving.
+                if model.canToggleHandled(row.id), model.row(row.id)?.isHandled != true {
+                    ToolButton(title: Verb.markHandled, icon: "text.badge.checkmark", key: "H", compact: !words) { model.markHandled(row.id) }
+                        .disabled(busy)
+                }
+            }
+            // He wrote last: it can wait on a reply, and come back if nobody writes.
+            if model.canRemind(row.id) || model.followUp(row.id) != nil {
+                FollowUpToolButton(model: model, key: row.id, compact: !words).disabled(busy)
+            }
+            ToolButton(title: "Labels", icon: "tag", key: "L", compact: !words) {
+                if model.labelPickerKey == row.id { model.closeLabelPicker() } else { model.openLabelPicker(for: row.id, anchor: "toolbar") }
+            }
+            .disabled(busy)
+            .anchorPreference(key: LabelPickerAnchorKey.self, value: .bounds) { ["toolbar": $0] }
+            if row.link == nil {
+                // One click makes the task from the brief. Holding Option opens the form to change it first.
+                ToolButton(title: model.addingTask ? Verb.adding : Verb.addTask, icon: "checkmark.circle", key: "T", compact: !words,
+                           busy: model.addingTask, help: "Add task, T. Option-click to change it first") {
+                    let edit = NSEvent.modifierFlags.contains(.option)
+                    Task { await model.startTask(edit: edit) }
+                }
+                .disabled(busy)
+            }
+            // Not when the brief already offers the email's event: its Add to calendar is right there.
+            if row.event == nil && model.event(for: row) == nil && !model.hasInviteCard(row.id) {
+                // Works on any email: uses the event already found, else looks for one.
+                let adding = model.addingEvent.contains(row.id)
+                ToolButton(title: adding ? "Looking…" : Verb.addToCalendar, icon: "calendar.badge.plus", key: nil, compact: !words,
+                           help: "Add to calendar. Option-click to change it first") {
+                    Task { await model.addToCalendarClick() }
+                }
+                .disabled(busy || adding)
+                .help("Adds this email's event to your calendar. If the email gives no date, the event page it links to is opened to find one.")
             }
         }
     }
@@ -302,9 +311,8 @@ struct EmailView: View {
                     .padding(.trailing, -(Height.compact - IconSize.control) / 2)
             }
 
+            fromLines.padding(.top, Space.m)
             MailLabelBar(model: model, row: row).padding(.top, Space.s)
-
-            fromLines.padding(.top, Space.s)
             UnsubscribeLine(model: model, row: row).padding(.top, Space.xs)
             // An invitation in the email: its card, with Accept, Maybe and Decline.
             InviteBlock(model: model, row: row)
@@ -446,7 +454,8 @@ struct EmailView: View {
         InfoCard {
             VStack(alignment: .leading, spacing: Space.s) {
             if full, let brief {
-                Text(brief.want).type(.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
+                Text("AI brief").type(.note, .semibold).foregroundStyle(ink.secondary)
+                Text(brief.want).type(.body).lineSpacing(Space.hair).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
             }
             if let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) {
                 Flow(spacing: Space.s, lineSpacing: Space.hair) {

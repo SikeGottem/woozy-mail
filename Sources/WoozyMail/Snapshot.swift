@@ -245,6 +245,7 @@ func stageCases() -> [StageCase] {
             QuoteChoices.shared.show("links-1")
         },
         StageCase(name: "email-brief") { model, _ in model.open(nadia) },
+        StageCase(name: "email-tight", height: 600, width: 760, drive: { model, _ in model.open(nadia) }),
         StageCase(name: "email-brief-dark", dark: true) { model, _ in model.open(nadia) },
         // Mark as handled: in the toolbar of an email under Needs you, then the list with Kofi's email moved to Just for reading.
         StageCase(name: "email-mark-handled") { model, _ in model.open(nadia) },

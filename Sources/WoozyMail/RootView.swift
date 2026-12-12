@@ -53,6 +53,11 @@ private struct RootBody: View {
             let room = geometry.size.width - rail
             // Wide enough for both: mail and calendar share the screen, and the one not in use waits as a strip.
             let both = room >= Self.bothWidth
+            // The system reserves its title strip in a live window. Stills and full-screen windows
+            // can have a smaller inset. Keep the controls clear without charging for the strip twice.
+            let hasTitleControls = compact || (model.mode == .mail && model.tasks.isOn && !model.showsTodayStrip)
+            let titleInset = hasTitleControls && model.mode != .home
+                ? max(0, TitleBarZoom.height + Space.xs - geometry.safeAreaInsets.top) : 0
             HStack(alignment: .top, spacing: 0) {
             if !compact {
                 // On the window's ground in its own ink, never a pane's flood.
@@ -104,6 +109,7 @@ private struct RootBody: View {
                     }
                 }
             }
+            .padding(.top, titleInset)
             // The invisible drag handles in the gaps, below the title bar strip so its double-click still zooms.
             .overlay(alignment: .topLeading) {
                 if snapshotWidth == nil && !compact && model.mode != .home {
