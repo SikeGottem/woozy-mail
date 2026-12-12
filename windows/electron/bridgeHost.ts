@@ -1119,35 +1119,157 @@ export class BridgeHost {
     }
   }
 
+  private extractTopLevelJsonRpcId(frameBytes: Buffer, hasFullLine: boolean): JsonRpcId | null {
+    // Parse only verified top-level JSON-RPC `"id"` members (depth 1), never `"id"` keys inside nested
+    // payload objects/arrays, and never treat notifications (`"method"` with no `"id"`) as responses.
+    const parseTopLevelIdInPrefix = (src: string): JsonRpcId | null => {
+      let i = 0;
+      const n = src.length;
+      while (i < n && /\s/.test(src[i]!)) i += 1;
+      if (i >= n || src[i] !== '{') return null;
+      i += 1;
+
+      const readString = (): string | null => {
+        if (i >= n || src[i] !== '"') return null;
+        let out = '';
+        i += 1;
+        while (i < n) {
+          const ch = src[i]!;
+          if (ch === '\\') {
+            if (i + 1 >= n) return null;
+            out += ch + src[i + 1]!;
+            i += 2;
+            continue;
+          }
+          if (ch === '"') {
+            i += 1;
+            try {
+              return JSON.parse(`"${out}"`) as string;
+            } catch {
+              return out;
+            }
+          }
+          out += ch;
+          i += 1;
+        }
+        return null;
+      };
+
+      const skipValue = (): boolean => {
+        while (i < n && /\s/.test(src[i]!)) i += 1;
+        if (i >= n) return false;
+        const ch = src[i]!;
+        if (ch === '"') return readString() !== null;
+        if (ch === '{' || ch === '[') {
+          let depth = 0;
+          let inStr = false;
+          while (i < n) {
+            const c = src[i]!;
+            if (inStr) {
+              if (c === '\\') {
+                i += 2;
+                continue;
+              }
+              if (c === '"') inStr = false;
+            } else {
+              if (c === '"') inStr = true;
+              else if (c === '{' || c === '[') depth += 1;
+              else if (c === '}' || c === ']') {
+                depth -= 1;
+                if (depth === 0) {
+                  i += 1;
+                  return true;
+                }
+              }
+            }
+            i += 1;
+          }
+          return false;
+        }
+        const start = i;
+        while (i < n && !/[\s,}\]]/.test(src[i]!)) i += 1;
+        return i > start;
+      };
+
+      while (i < n) {
+        while (i < n && /[\s,]/.test(src[i]!)) i += 1;
+        if (i >= n || src[i] === '}') return null;
+        const key = readString();
+        if (key === null) return null;
+        while (i < n && /\s/.test(src[i]!)) i += 1;
+        if (i >= n || src[i] !== ':') return null;
+        i += 1;
+        while (i < n && /\s/.test(src[i]!)) i += 1;
+        if (i >= n) return null;
+
+        if (key === 'id') {
+          if (src[i] === '"') {
+            return readString();
+          }
+          const numMatch = /^-?\d+(?:\.\d+)?/.exec(src.slice(i));
+          if (numMatch) {
+            const num = Number(numMatch[0]);
+            return Number.isFinite(num) ? num : null;
+          }
+          return null;
+        }
+
+        if (!skipValue()) return null;
+      }
+      return null;
+    };
+
+    const prefix = frameBytes.subarray(0, Math.min(frameBytes.length, 1024)).toString('utf8');
+    const prefixId = parseTopLevelIdInPrefix(prefix);
+    if (prefixId !== null) return prefixId;
+
+    // If `"id"` was serialized at the very end of the top-level object (after `"result"` / `"error"`),
+    // only accept it when it sits right before the final closing `}` of the root object (after a `}` or `,`).
+    if (hasFullLine && frameBytes.length > 0) {
+      const suffix = frameBytes
+        .subarray(Math.max(0, frameBytes.length - 512))
+        .toString('utf8')
+        .trimEnd();
+      const tailMatch = /(?:^|[\s,}])"id"\s*:\s*(?:(-?\d+)|"((?:[^"\\]|\\.)*)")\s*(?:,\s*"jsonrpc"\s*:\s*"2\.0"\s*)?\}$/.exec(
+        suffix
+      );
+      if (tailMatch) {
+        if (tailMatch[1] !== undefined) {
+          const num = Number(tailMatch[1]);
+          if (Number.isFinite(num)) return num;
+        } else if (tailMatch[2] !== undefined) {
+          try {
+            return JSON.parse(`"${tailMatch[2]}"`) as string;
+          } catch {
+            return tailMatch[2];
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
   private rejectOversizedFrame(frameBytes: Buffer, hasFullLine: boolean): void {
+    const parsedId = this.extractTopLevelJsonRpcId(frameBytes, hasFullLine);
+    if (parsedId === null) {
+      // Oversized notifications (e.g. large `mail.updated` pushes) have no response ID.
+      // Never reject unrelated pending RPCs (like an in-flight `mail.send`) on an uncorrelatable frame.
+      return;
+    }
+    const entry = this.pending.get(parsedId);
+    if (!entry) return;
     const error = new BridgeRpcError(
       -32603,
       'WoozyMailBridge response exceeded the 16 MiB JSON-RPC frame limit.',
       { errorType: 'INTERNAL_ERROR', oversizedFrame: true }
     );
-    const idRe = /"id"\s*:\s*(?:(\d+)|"((?:[^"\\]|\\.)*)")/;
-    const prefix = frameBytes.subarray(0, Math.min(frameBytes.length, 512)).toString('utf8');
-    let match = idRe.exec(prefix);
-    if (!match && hasFullLine && frameBytes.length > 512) {
-      const suffix = frameBytes.subarray(frameBytes.length - 512).toString('utf8');
-      match = idRe.exec(suffix);
+    clearTimeout(entry.timer);
+    this.pending.delete(parsedId);
+    if (entry.clientRequestId !== undefined) {
+      this.clientRequestIds.delete(entry.clientRequestId);
     }
-    if (match) {
-      const parsedId: JsonRpcId = match[1] !== undefined ? Number(match[1]) : match[2];
-      const entry = this.pending.get(parsedId);
-      if (entry) {
-        clearTimeout(entry.timer);
-        this.pending.delete(parsedId);
-        if (entry.clientRequestId !== undefined) {
-          this.clientRequestIds.delete(entry.clientRequestId);
-        }
-        entry.reject(error);
-        return;
-      }
-    }
-    if (this.pending.size > 0) {
-      this.rejectAllPending(error);
-    }
+    entry.reject(error);
   }
 
   private handleStdoutLine(line: string): void {

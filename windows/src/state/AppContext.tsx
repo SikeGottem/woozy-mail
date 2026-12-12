@@ -1023,7 +1023,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const [syncingOnReady, setSyncingOnReady] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
-  const bootstrapFnRef = useRef<(() => Promise<void>) | null>(null);
+  const bootstrapFnRef = useRef<((opts?: { preserveDrafts?: boolean }) => Promise<void>) | null>(
+    null
+  );
 
   // Navigation & Home
   const [activePlace, setActivePlaceState] = useState<AppPlace>('home');
@@ -1274,6 +1276,11 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   // Refs for race-free async callbacks, undo closures, and cross-window sticky sync
   const bootstrapRunIdRef = useRef(0);
   const readyPushRunIdRef = useRef<number | null>(null);
+  const readyFetchGenRef = useRef(0);
+  const hasBootstrappedOnceRef = useRef(false);
+  const composeOpenRef = useRef(composeOpen);
+  composeOpenRef.current = composeOpen;
+  const composeDirtyRef = useRef(false);
   const selectThreadSeqRef = useRef(0);
   const searchSeqRef = useRef(0);
   const openThreadKeyRef = useRef<string | null>(openThreadKey);
@@ -1511,10 +1518,37 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       }
     };
 
-    const bootstrap = async (): Promise<void> => {
+    const resetTransportViewState = (): void => {
+      // Invalidate outstanding thread/search/ready fetches and clear transport-specific view state
+      // when switching between Live and Demo modes so real messages never bleed into Demo Mode.
+      selectThreadSeqRef.current += 1;
+      searchSeqRef.current += 1;
+      readyFetchGenRef.current += 1;
+      hasBootstrappedOnceRef.current = false;
+      composeDirtyRef.current = false;
+      openThreadKeyRef.current = null;
+      openThreadDetailRef.current = null;
+      setOpenThreadKey(null);
+      setOpenThreadDetail(null);
+      setLoadingThread(false);
+      setSelectedMailKey(null);
+      setRemoteSearchRows(null);
+      setIsSearchingRemote(false);
+      setReplyDraft(null);
+      setActiveReadingPane('none');
+      setDonePromptThreadKey(null);
+      setComposeOpen(false);
+      setSyncingOnReady(false);
+    };
+
+    const bootstrap = async (opts?: { preserveDrafts?: boolean }): Promise<void> => {
       const runId = ++bootstrapRunIdRef.current;
+      readyFetchGenRef.current += 1;
+      setSyncingOnReady(false);
       setIsBootstrapping(true);
       setLastError(null);
+      const shouldPreserveDrafts =
+        Boolean(opts?.preserveDrafts) || hasBootstrappedOnceRef.current;
       try {
         const helloRes = await client.connect();
         if (!active || runId !== bootstrapRunIdRef.current) return;
@@ -1621,13 +1655,24 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         }
         setScheduledSends(scheduledRes.items);
         const initialReplies = draftsRes.drafts.replies ?? {};
-        parkedDraftsRef.current = initialReplies;
-        setParkedDrafts(initialReplies);
-        if (draftsRes.drafts.newEmail) {
-          setComposeDraft(draftsRes.drafts.newEmail);
-        } else if (!supersededByReadyPush && mailSnap.accounts[0]) {
-          setComposeDraft(emptyComposeDraft(mailSnap.accounts[0].id));
+        if (shouldPreserveDrafts && Object.keys(parkedDraftsRef.current).length > 0) {
+          const mergedReplies = { ...initialReplies, ...parkedDraftsRef.current };
+          parkedDraftsRef.current = mergedReplies;
+          setParkedDrafts(mergedReplies);
+        } else {
+          parkedDraftsRef.current = initialReplies;
+          setParkedDrafts(initialReplies);
         }
+        const preserveCompose =
+          shouldPreserveDrafts || composeOpenRef.current || composeDirtyRef.current;
+        if (!preserveCompose) {
+          if (draftsRes.drafts.newEmail) {
+            setComposeDraft(draftsRes.drafts.newEmail);
+          } else if (!supersededByReadyPush && mailSnap.accounts[0]) {
+            setComposeDraft(emptyComposeDraft(mailSnap.accounts[0].id));
+          }
+        }
+        hasBootstrappedOnceRef.current = true;
 
         if (!supersededByReadyPush) {
           setCalendars(calSnap.calendars);
@@ -1755,8 +1800,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         }
         sawBridgeDisconnect = false;
         prevStatusReady = false;
+        resetTransportViewState();
         setIsBootstrapping(true);
-        void bootstrap();
+        void bootstrap({ preserveDrafts: false });
         return;
       }
 
@@ -1770,7 +1816,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         if (pidChanged || sawBridgeDisconnect) {
           sawBridgeDisconnect = false;
           prevStatusReady = false;
-          void bootstrap();
+          readyFetchGenRef.current += 1;
+          setSyncingOnReady(false);
+          void bootstrap({ preserveDrafts: true });
         }
       }
     });
@@ -1940,6 +1988,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         }));
       }
       if (becameReady && !isTodoBarScope) {
+        const fetchGen = ++readyFetchGenRef.current;
+        const expectedRunId = bootstrapRunIdRef.current;
         setSyncingOnReady(true);
         void Promise.all([
           client.mail.snapshot({ includeArchived: true, includeContacts: true }).catch(() => null),
@@ -1947,7 +1997,13 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           client.calendar.snapshot().catch(() => null),
         ])
           .then(([mailSnap, accRes, calSnap]) => {
-            if (!active) return;
+            if (
+              !active ||
+              fetchGen !== readyFetchGenRef.current ||
+              expectedRunId !== bootstrapRunIdRef.current
+            ) {
+              return;
+            }
             if (mailSnap) applyMailSnapshot(mailSnap);
             if (accRes) {
               setAccountsMeta(accRes);
@@ -1965,7 +2021,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             }
           })
           .finally(() => {
-            if (active) setSyncingOnReady(false);
+            if (active && fetchGen === readyFetchGenRef.current) {
+              setSyncingOnReady(false);
+            }
           });
       }
     });
@@ -3803,6 +3861,12 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         accounts.some((a) => a.id === preferences.newMailFrom)
           ? preferences.newMailFrom
           : accounts[0]?.id ?? '';
+      if (
+        prefill &&
+        (prefill.to?.trim() || prefill.subject?.trim() || prefill.body?.trim())
+      ) {
+        composeDirtyRef.current = true;
+      }
       setComposeDraft((prev) => ({
         ...emptyComposeDraft(prev.accountId || defaultAccountId),
         ...prev,
@@ -3814,6 +3878,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   );
 
   const updateComposeDraft = useCallback((patch: Partial<ComposeNewEmailDraft>) => {
+    composeDirtyRef.current = true;
     setComposeDraft((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -3825,6 +3890,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           subject: composeDraft.subject,
           direction: instruction,
         });
+        composeDirtyRef.current = true;
         setComposeDraft((prev) => ({
           ...prev,
           subject: prev.subject || res.subject,
@@ -3845,6 +3911,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     async (discard = false) => {
       setComposeOpen(false);
       if (discard) {
+        composeDirtyRef.current = false;
         setComposeDraft(emptyComposeDraft(accounts[0]?.id ?? ''));
         await client.mail.draftsDeleteNewEmail().catch(() => {});
       } else if (composeDraft.to.trim() || composeDraft.subject.trim() || composeDraft.body.trim()) {
@@ -3893,9 +3960,11 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             files: snapshot.files,
             skipAttachmentCheck: opts?.skipAttachmentCheck ?? false,
           });
+          composeDirtyRef.current = false;
           setComposeDraft(emptyComposeDraft(accounts[0]?.id ?? ''));
           pushToast({ text: 'Email sent', tone: 'done' });
         } catch (err) {
+          composeDirtyRef.current = true;
           setComposeDraft(snapshot);
           setComposeOpen(true);
           pushToast({
@@ -4038,6 +4107,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           });
           setScheduledSends((prev) => [...prev, res.item]);
           setComposeOpen(false);
+          composeDirtyRef.current = false;
           setComposeDraft(emptyComposeDraft(accounts[0]?.id ?? ''));
           void client.mail.draftsDeleteNewEmail().catch(() => {});
           pushToast({ text: 'Email scheduled', tone: 'done' });
@@ -5687,7 +5757,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const retryBootstrap = useCallback(async () => {
     setLastError(null);
     if (bootstrapFnRef.current) {
-      await bootstrapFnRef.current();
+      await bootstrapFnRef.current({ preserveDrafts: true });
     }
   }, []);
 

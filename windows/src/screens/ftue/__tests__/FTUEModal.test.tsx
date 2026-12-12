@@ -340,4 +340,28 @@ describe('FTUEModal — 7-Step Guided Onboarding Studio', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(bridge.isDemo).toBe(true);
   });
+
+  it('validates cleared Name/Sign-off fields during Replay Mode and keeps FTUE open on Step 3', async () => {
+    const bridge = new BridgeClient({ preferredMode: 'demo' });
+    await bridge.connect();
+    const onClose = vi.fn();
+
+    renderFTUE({ replay: true, initialStep: 'voice', onClose }, bridge);
+
+    const nameInput = (await screen.findByLabelText('Full name')) as HTMLInputElement;
+    await waitFor(() => expect(nameInput.value.length).toBeGreaterThan(0));
+
+    // Clear name in Replay Mode and jump to Ready step
+    fireEvent.change(nameInput, { target: { value: '' } });
+    expect(nameInput.value).toBe('');
+
+    fireEvent.click(screen.getByTestId('ftue-step-ready'));
+    await screen.findByTestId('ftue-readiness-checklist');
+
+    // Finish must block completion, NOT call onClose, and return to Voice step with validation notice
+    fireEvent.click(await screen.findByTestId('ftue-finish-btn'));
+    expect(await screen.findByTestId('ftue-step-content-voice')).toBeTruthy();
+    expect(screen.getByTestId('ftue-voice-validation')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

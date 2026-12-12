@@ -2963,9 +2963,11 @@ export function MailAccountsPanel({
         openExternalUrl(verified);
       } else if (start.authUrl) {
         await rpcGmailOAuthStatus(bridge, { sessionId: start.sessionId, cancel: true }).catch(() => {});
-        setReconnectingAccountId(null);
-        setBusyAccountId(null);
-        setPanelError('Refused untrusted OAuth URL (only https://accounts.google.com is allowed).');
+        if (!panelUnmountedRef.current && reconnectAttemptRef.current === myAttempt) {
+          setReconnectingAccountId(null);
+          setBusyAccountId(null);
+          setPanelError('Refused untrusted OAuth URL (only https://accounts.google.com is allowed).');
+        }
         return;
       }
       reconnectSessionRef.current = start.sessionId;

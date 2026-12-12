@@ -1200,20 +1200,29 @@ final class AppModel {
     }
 
     /// Prunes stale open-email, draft, cache, and label state after accounts are added, removed, or reloaded.
-    func pruneAccountState(activeIDs: Set<String>, removedIDs: Set<String>, accountsChanged: Bool) {
+    /// Keeps durable user-written drafts for accounts merely absent from discovery (e.g. unreadable accounts.json),
+    /// discarding them only for accounts explicitly passed in `forgetting`.
+    func pruneAccountState(activeIDs: Set<String>, forgetting: Set<String>, accountsChanged: Bool) {
         func accountID(forKey key: String) -> String {
             key.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
         }
         func keepsAccount(_ id: String) -> Bool {
-            activeIDs.contains(id) && !removedIDs.contains(id)
+            activeIDs.contains(id) && !forgetting.contains(id)
         }
         func keepsKey(_ key: String) -> Bool {
             keepsAccount(accountID(forKey: key))
+        }
+        func isForgottenKey(_ key: String) -> Bool {
+            forgetting.contains(accountID(forKey: key))
         }
 
         if let key = openKey {
             let openAccount = openRow?.account.id ?? openedRow?.account.id ?? accountID(forKey: key)
             if !keepsAccount(openAccount) {
+                if !forgetting.contains(openAccount) {
+                    // Temporarily absent from discovery: preserve any in-progress reply before closing its pane.
+                    parkDraft()
+                }
                 pane = .none
                 openDraftAccountID = nil
                 taskForm = nil
@@ -1236,8 +1245,8 @@ final class AppModel {
             let filtered = inboxOverride.filter { keepsAccount($0.value.account.id) }
             if filtered.count != inboxOverride.count { inboxOverride = filtered }
         }
-        if !parkedDrafts.isEmpty {
-            let filtered = parkedDrafts.filter { keepsKey($0.key) }
+        if !parkedDrafts.isEmpty, !forgetting.isEmpty {
+            let filtered = parkedDrafts.filter { !isForgottenKey($0.key) }
             if filtered.count != parkedDrafts.count { parkedDrafts = filtered }
         }
         if !predrafts.isEmpty {
