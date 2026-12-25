@@ -1252,111 +1252,131 @@ public actor LiveMailService: MailService {
     private func syncPass() async {
         defer { passTask = nil }
         let startGeneration = editGeneration
-        async let statusRead = engine.status()
+        let engine = self.engine
         let providers = providerList
-        struct InboxFetchOutcome: Sendable {
-            let accountID: String
-            let labelSyncMode: MailLabelSyncMode
-            let result: Result<[MailThread], Error>
-            let labelsResult: Result<[MailLabel], Error>
-        }
-        let results = await withTaskGroup(of: InboxFetchOutcome.self) { group in
+        var status: EngineStatus?
+        var everyoneOK = true
+        // Each account's mail lands when it arrives. One that is slow or can't be reached holds back only itself, and so does
+        // the look at which model is ready.
+        await withTaskGroup(of: PassResult.self) { group in
+            group.addTask { .engine(await engine.status()) }
             for provider in providers {
                 let accountID = provider.account.id
                 let labelSyncMode = provider.labelSyncMode
                 group.addTask { [accountID, labelSyncMode, provider] in
                     async let inboxFetch = Self.fetchInboxResult(from: provider, limit: Self.fetchLimit)
                     async let labelsFetch = Self.fetchLabelsResult(from: provider)
-                    return InboxFetchOutcome(
+                    return .inbox(InboxFetchOutcome(
                         accountID: accountID,
                         labelSyncMode: labelSyncMode,
                         result: await inboxFetch,
                         labelsResult: await labelsFetch
-                    )
+                    ))
                 }
             }
-            var all: [InboxFetchOutcome] = []
-            for await outcome in group { all.append(outcome) }
-            return all
+            var waitingFor = providers.count + 1
+            for await result in group {
+                if Task.isCancelled { return }
+                waitingFor -= 1
+                switch result {
+                case .engine(let read): status = read
+                case .inbox(let outcome):
+                    if !applyFetched(outcome, startGeneration: startGeneration) { everyoneOK = false }
+                    // The last one is shown below, with the time of the sync.
+                    if waitingFor > 0 { publish() }
+                }
+            }
         }
-        let status = await statusRead
-        if Task.isCancelled { return }
-        // Sends, archives and reads made while this fetch was out (or still awaiting their provider RPC) are newer than what it brought back.
-        let protected = Set(editedAt.filter { $0.value > startGeneration }.keys).union(inFlightEdits.keys)
+        guard !Task.isCancelled, let status else { return }
         editedAt = editedAt.filter { $0.value > startGeneration }
-
-        var everyoneOK = true
-        // An account removed while this fetch was out is not written back.
-        for outcome in results where self.providers[outcome.accountID] != nil {
-            let accountID = outcome.accountID
-            let accountKind = accounts[accountID]?.kind
-            var fetchedLabels: [MailLabel]?
-            switch outcome.labelsResult {
-            case .success(let labels):
-                fetchedLabels = labels
-                if outcome.labelSyncMode == .remote, !labels.isEmpty || accountKind != .outlook {
-                    Log.attempt("store", "replaceRemoteLabels") {
-                        try store.replaceRemoteLabels(accountID: accountID, with: labels, now: now())
-                    }
-                }
-            case .failure(let error):
-                // Non-fatal: retain cached labels without failing inbox sync.
-                Log.failure("sync", "\(accounts[accountID]?.label ?? "an account") labels were not read", error)
-            }
-
-            let threads: [MailThread]
-            var unread: [String] = []
-            var partialError: Error?
-            switch outcome.result {
-            case .success(let fetched):
-                threads = fetched
-            case .failure(let partial as PartialInboxFetch):
-                // Some threads couldn't be read. The rest land; the cached copies of the failed ones stay as they were, and the
-                // top line says the sync failed, so nothing silently drops out of the inbox or passes as current.
-                threads = partial.threads
-                unread = partial.failedThreadIDs
-                partialError = partial
-            case .failure(let error):
-                meta.accountErrors[accountID] = Self.short(error)
-                Log.failure("sync", "\(accounts[accountID]?.label ?? "an account") was not read", error)
-                everyoneOK = false
-                continue
-            }
-            let clean = threads.filter { !$0.messages.isEmpty }.map { thread -> MailThread in
-                var thread = thread
-                thread.accountID = accountID
-                return thread
-            }
-            if let labels = fetchedLabels,
-               (accountKind == .outlook || (labels.isEmpty && outcome.labelSyncMode != .localOnly && accountKind != .gmail)) {
-                let discoveredIDs = clean.flatMap(\.labelIDs)
-                if !discoveredIDs.isEmpty {
-                    Log.attempt("store", "ensureDiscoveredLabels") {
-                        try store.ensureDiscoveredLabels(accountID: accountID, ids: discoveredIDs, isLocalOnly: false, now: now())
-                    }
-                }
-            }
-            let keep = protected.union(unread.map { MailThread(id: $0, accountID: accountID, subject: "", messages: []).key })
-            do {
-                // A fetch that came back full only reached so far: older inbox mail was not asked about, so it is not archived.
-                try store.replaceInbox(accountID: accountID, with: clean, protecting: keep, windowFull: threads.count + unread.count >= Self.fetchLimit)
-                meta.accountErrors[accountID] = partialError.map(Self.short)
-                if let partialError {
-                    everyoneOK = false
-                    Log.failure("sync", "\(accounts[accountID]?.label ?? "an account"): \(unread.count) threads were not read", partialError)
-                }
-            } catch {
-                meta.accountErrors[accountID] = Self.short(error)
-                Log.failure("store", "the fetched inbox was not kept", error)
-                everyoneOK = false
-            }
-        }
         meta.engine = status
         if !providers.isEmpty && everyoneOK { meta.lastSync = now() }
         Log.attempt("store", "saveSyncMeta") { try store.saveSyncMeta(meta) }
         publish()
 
         if status == .ready { startBriefingIfIdle() }
+    }
+
+    private struct InboxFetchOutcome: Sendable {
+        let accountID: String
+        let labelSyncMode: MailLabelSyncMode
+        let result: Result<[MailThread], Error>
+        let labelsResult: Result<[MailLabel], Error>
+    }
+
+    /// What a sync pass waits for: every account's inbox, and which model is ready.
+    private enum PassResult: Sendable {
+        case inbox(InboxFetchOutcome)
+        case engine(EngineStatus)
+    }
+
+    /// Writes one account's fetched mail and labels. False when any of it could not be read or kept.
+    private func applyFetched(_ outcome: InboxFetchOutcome, startGeneration: Int) -> Bool {
+        // An account removed while this fetch was out is not written back.
+        guard self.providers[outcome.accountID] != nil else { return true }
+        // Sends, archives and reads made while this fetch was out (or still awaiting their provider RPC) are newer than what it brought back.
+        let protected = Set(editedAt.filter { $0.value > startGeneration }.keys).union(inFlightEdits.keys)
+        let accountID = outcome.accountID
+        let accountKind = accounts[accountID]?.kind
+        var fetchedLabels: [MailLabel]?
+        switch outcome.labelsResult {
+        case .success(let labels):
+            fetchedLabels = labels
+            if outcome.labelSyncMode == .remote, !labels.isEmpty || accountKind != .outlook {
+                Log.attempt("store", "replaceRemoteLabels") {
+                    try store.replaceRemoteLabels(accountID: accountID, with: labels, now: now())
+                }
+            }
+        case .failure(let error):
+            // Non-fatal: retain cached labels without failing inbox sync.
+            Log.failure("sync", "\(accounts[accountID]?.label ?? "an account") labels were not read", error)
+        }
+
+        let threads: [MailThread]
+        var unread: [String] = []
+        var partialError: Error?
+        switch outcome.result {
+        case .success(let fetched):
+            threads = fetched
+        case .failure(let partial as PartialInboxFetch):
+            // Some threads couldn't be read. The rest land; the cached copies of the failed ones stay as they were, and the
+            // top line says the sync failed, so nothing silently drops out of the inbox or passes as current.
+            threads = partial.threads
+            unread = partial.failedThreadIDs
+            partialError = partial
+        case .failure(let error):
+            meta.accountErrors[accountID] = Self.short(error)
+            Log.failure("sync", "\(accounts[accountID]?.label ?? "an account") was not read", error)
+            return false
+        }
+        let clean = threads.filter { !$0.messages.isEmpty }.map { thread -> MailThread in
+            var thread = thread
+            thread.accountID = accountID
+            return thread
+        }
+        if let labels = fetchedLabels,
+           (accountKind == .outlook || (labels.isEmpty && outcome.labelSyncMode != .localOnly && accountKind != .gmail)) {
+            let discoveredIDs = clean.flatMap(\.labelIDs)
+            if !discoveredIDs.isEmpty {
+                Log.attempt("store", "ensureDiscoveredLabels") {
+                    try store.ensureDiscoveredLabels(accountID: accountID, ids: discoveredIDs, isLocalOnly: false, now: now())
+                }
+            }
+        }
+        let keep = protected.union(unread.map { MailThread(id: $0, accountID: accountID, subject: "", messages: []).key })
+        do {
+            // A fetch that came back full only reached so far: older inbox mail was not asked about, so it is not archived.
+            try store.replaceInbox(accountID: accountID, with: clean, protecting: keep, windowFull: threads.count + unread.count >= Self.fetchLimit)
+            meta.accountErrors[accountID] = partialError.map(Self.short)
+            if let partialError {
+                Log.failure("sync", "\(accounts[accountID]?.label ?? "an account"): \(unread.count) threads were not read", partialError)
+            }
+        } catch {
+            meta.accountErrors[accountID] = Self.short(error)
+            Log.failure("store", "the fetched inbox was not kept", error)
+            return false
+        }
+        return partialError == nil
     }
 
     // MARK: Brief queue

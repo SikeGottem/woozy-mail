@@ -238,14 +238,37 @@ public struct MailQuery: Equatable, Sendable {
             let subjectText = message.subject.isEmpty ? thread.subject : message.subject
             if !subject.allSatisfy({ Self.found($0, in: subjectText) }) { return false }
             guard !terms.isEmpty || !excluded.isEmpty else { return true }
-            let text = Self.text(message, thread: thread) + " " + alsoText
-            return terms.allSatisfy { Self.found($0, in: text) } && !excluded.contains { Self.found($0, in: text) }
+            let fields = Self.fields(message, thread: thread) + [alsoText]
+            return terms.allSatisfy { term in fields.contains { Self.found(term, in: $0) } }
+                && !excluded.contains { term in fields.contains { Self.found(term, in: $0) } }
         }
     }
 
     /// Case and accents don't matter: "cafe" finds "Café".
     public static func found(_ needle: String, in haystack: String) -> Bool {
-        haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        foundPlain(needle, in: haystack) ?? (haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil)
+    }
+
+    /// The answer when plain bytes are enough to know it, many times quicker than Foundation: a plain English word in plain
+    /// English text. Nil when accents or other scripts could change the answer, and Foundation has to look.
+    private static func foundPlain(_ needle: String, in haystack: String) -> Bool? {
+        func lower(_ byte: UInt8) -> UInt8 { byte >= 0x41 && byte <= 0x5A ? byte | 0x20 : byte }
+        let word = needle.utf8.map(lower)
+        guard let first = word.first, word.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) else { return nil }
+        let answer = haystack.utf8.withContiguousStorageIfAvailable { text -> Bool? in
+            var isPlain = true
+            for start in text.indices {
+                let byte = text[start]
+                if byte >= 0x80 { isPlain = false; continue }
+                guard lower(byte) == first, start + word.count <= text.count else { continue }
+                var length = 1
+                while length < word.count, lower(text[start + length]) == word[length] { length += 1 }
+                // An accent written as its own character may follow: Foundation decides then.
+                if length == word.count, start + length == text.count || text[start + length] < 0x80 { return true }
+            }
+            return isPlain ? false : nil
+        }
+        return answer ?? nil
     }
 
     private static func normalizeLabelToken(_ raw: String) -> String {
@@ -265,8 +288,8 @@ public struct MailQuery: Equatable, Sendable {
     private static func text(_ address: MailAddress) -> String { "\(address.name ?? "") \(address.email)" }
 
     /// Everything a word may be found in: who, the subject, the text, and the names of files.
-    private static func text(_ message: MailMessage, thread: MailThread) -> String {
-        ([text(message.from)] + (message.to + message.cc).map(text) + [message.subject.isEmpty ? thread.subject : message.subject,
-          message.snippet, message.bodyText] + message.attachments.map(\.name)).joined(separator: "\n")
+    private static func fields(_ message: MailMessage, thread: MailThread) -> [String] {
+        [text(message.from)] + (message.to + message.cc).map(text) + [message.subject.isEmpty ? thread.subject : message.subject,
+         message.snippet, message.bodyText] + message.attachments.map(\.name)
     }
 }

@@ -159,6 +159,8 @@ public actor BridgeServer {
     var liveMailService: LiveMailService?
     var demoMailService: DemoMailService?
     var latestMailSnapshot = InboxSnapshot()
+    /// The last few sanitized pages, for `handleMailThread`.
+    var renderedPages = RenderedPages()
     var knownAccounts: [MailAccount] = []
     let writerChoice = WriterChoice()
     let aiConfig: AIConfigStore

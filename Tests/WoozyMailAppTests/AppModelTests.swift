@@ -69,7 +69,13 @@ final class SpyService: MailService, @unchecked Sendable {
     func clearFollowUp(threadKey: String) async { bump("clearFollowUp"); await inner.clearFollowUp(threadKey: threadKey) }
     func projects() async -> [String] { await inner.projects() }
     func setSenderRule(_ rule: SenderRule?, for address: String) async { await inner.setSenderRule(rule, for: address) }
-    func bodyHTML(threadKey: String, messageID: String) async -> String? { await inner.bodyHTML(threadKey: threadKey, messageID: messageID) }
+    /// When set, every email's HTML is this instead of the sample's.
+    var everyBodyHTML: String?
+    func bodyHTML(threadKey: String, messageID: String) async -> String? {
+        bump("bodyHTML")
+        if let everyBodyHTML { return everyBodyHTML }
+        return await inner.bodyHTML(threadKey: threadKey, messageID: messageID)
+    }
     func readNow(threadKey: String) async { await inner.readNow(threadKey: threadKey) }
     func undoTask(threadKey: String) async throws { bump("undoTask"); try await inner.undoTask(threadKey: threadKey) }
     func addEvent(threadKey: String, event: BriefEvent) async throws -> EventLink { bump("addEvent"); return try await inner.addEvent(threadKey: threadKey, event: event) }

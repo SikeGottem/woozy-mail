@@ -70,6 +70,8 @@ final class SQLiteConnection {
     private var statementCache: [String: OpaquePointer] = [:]
     private var cacheOrder: [String] = []
     private var inTransaction = false
+    /// Called after a transaction was rolled back, so whoever keeps decoded copies of rows can drop them.
+    var onRollback: (() -> Void)?
 
     /// Opens (creating when missing) the database at `url`, using the platform's native filesystem path.
     convenience init(url: URL, busyTimeoutMilliseconds: Int32 = 3000) throws {
@@ -121,6 +123,9 @@ final class SQLiteConnection {
 
     var changes: Int { Int(sqlite3_changes(handle)) }
 
+    /// A number that changes only when another connection has written to the file since this one last looked.
+    func dataVersion() throws -> Int64 { try rows("PRAGMA data_version") { $0.int(0) }.first ?? 0 }
+
     func execute(_ sql: String) throws {
         let code = sqlite3_exec(handle, sql, nil, nil, nil)
         guard code == SQLITE_OK else { throw failure(code) }
@@ -159,6 +164,7 @@ final class SQLiteConnection {
             return value
         } catch {
             try? execute("ROLLBACK")
+            onRollback?()
             throw error
         }
     }

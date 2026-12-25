@@ -641,6 +641,12 @@ let semaphore = DispatchSemaphore(value: 0)
 var exitStatus: Int32 = 1
 
 Task {
+    // `--bench` times the mail service on a made-up mailbox instead of checking it (see Bench.swift).
+    if CommandLine.arguments.contains("--bench") {
+        exitStatus = await runBench(arguments: CommandLine.arguments)
+        semaphore.signal()
+        return
+    }
     let tempDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("woozy-mail-check-\(UUID().uuidString)", isDirectory: true)
     try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
