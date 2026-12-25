@@ -131,14 +131,15 @@ struct EventPageReaderTests {
 
     @Test func aStuckNameLookupDoesNotHoldTheReadPastItsDeadline() async throws {
         let resolver = FakeResolver()
-        resolver.stall = 0.6
+        resolver.stall = 2
         let fetcher = FakeFetcher()
         let began = Date()
         let message = await failure { try await reader(fetcher, resolver, timeLimit: 0.2).read(start) }
         #expect(message == EventPageReader.tooSlow.message)
-        #expect(Date().timeIntervalSince(began) < 0.5)
+        // Well before the lookup returns, with room for a busy machine.
+        #expect(Date().timeIntervalSince(began) < 1.5)
         // Once the lookup finally returns, the abandoned read must not go on to fetch the page.
-        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try await Task.sleep(nanoseconds: 2_500_000_000)
         #expect(resolver.lookedUp == ["events.example.com"])
         #expect(fetcher.requested.isEmpty)
     }

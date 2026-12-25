@@ -378,9 +378,10 @@ import WoozyMailCore
         let h = try Harness(imapSecurity: .startTLS, smtpSecurity: .startTLS)
         try await IMAPProvider.test(settings: h.settings, password: testPassword, trust: .test, timeout: 5)
         #expect(h.smtpSync { $0.received.isEmpty })
-        await #expect(throws: MailError.self) {
+        // Refused by the server, not merely unanswered.
+        await #expect {
             try await IMAPProvider.test(settings: h.settings, password: "wrong", trust: .test, timeout: 5)
-        }
+        } throws: { ($0 as? MailError)?.noAnswer == false }
         // The app's own Test uses the system trust store, so this made-up certificate is refused.
         await #expect { try await IMAPProvider.test(settings: h.settings, password: testPassword) } throws: { untrusted($0) }
     }
