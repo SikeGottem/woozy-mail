@@ -425,7 +425,8 @@ private final class SubscriptionFakeRunner: CommandRunning, @unchecked Sendable 
         await #expect(throws: MailError.self) {
             _ = try await codexBanner.draft(for: thread, brief: nil, direction: "say yes", voice: .sample)
         }
-        #expect(bannerRunner.invocations.count == 1, "signedOut must not be retried")
+        // The sign-in check that follows runs `login status` in the background, so only the model calls are counted.
+        #expect(bannerRunner.invocations.filter { $0.arguments.contains("exec") }.count == 1, "signedOut must not be retried")
 
         // Timeout is not retried and reports "codex" (not "env").
         let timeoutRunner = SubscriptionFakeRunner { _ in
