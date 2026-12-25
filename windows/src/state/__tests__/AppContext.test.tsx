@@ -407,6 +407,50 @@ describe('AppContext state, live sync & preference fixes', () => {
     demoClient.dispose();
   });
 
+  it('opens an email without waiting for its brief, then adds the brief when it is ready', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+    const snap = await demoClient.mail.snapshot({ includeArchived: false });
+    const key = snap.rows.find((r) => r.brief)!.id;
+    const full = await demoClient.mail.thread(key);
+    const withoutBrief = { ...full, row: { ...full.row, brief: null } };
+    let finishReading: (() => void) | null = null;
+
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') return MOCK_HELLO as T;
+        if (method === 'mail.thread' && params?.threadKey === key) {
+          if (!params.readBriefIfMissing) return withoutBrief as T;
+          return new Promise<T>((resolve) => {
+            finishReading = () => resolve(full as T);
+          });
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+    };
+    const client = new BridgeClient({ preferredMode: 'electron', preload });
+    const { getApp } = renderWithApp(client);
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+
+    // The model has not answered, and the email is open all the same.
+    await act(async () => {
+      await getApp().selectThread(key);
+    });
+    expect(getApp().openThreadDetail?.row.id).toBe(key);
+    expect(getApp().openThreadDetail?.row.brief ?? null).toBeNull();
+    expect(getApp().openThreadDetail?.messagesHtml).toEqual(full.messagesHtml);
+    expect(finishReading).not.toBeNull();
+
+    await act(async () => {
+      finishReading?.();
+    });
+    await waitFor(() => expect(getApp().openThreadDetail?.row.brief).toEqual(full.row.brief));
+
+    client.dispose();
+    demoClient.dispose();
+  });
+
   it('scopes AppProvider(scope="todobar") to skip mail/calendar/accounts bootstrap and badge updates (UX-019)', async () => {
     const calledMethods: string[] = [];
     const demoClient = new BridgeClient({ preferredMode: 'demo' });

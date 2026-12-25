@@ -159,6 +159,8 @@ public actor BridgeServer {
     var liveMailService: LiveMailService?
     var demoMailService: DemoMailService?
     var latestMailSnapshot = InboxSnapshot()
+    /// The last few sanitized pages, for `handleMailThread`.
+    var renderedPages = RenderedPages()
     var knownAccounts: [MailAccount] = []
     /// What the last "Anything left?" look brought back, sorted again from here as mail changes, without asking a mailbox.
     var looseEndsCheck: LooseEndsCheck?

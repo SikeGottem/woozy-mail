@@ -1918,18 +1918,22 @@ final class AppModel {
         }
     }
 
+    /// Messages among the newest already prepared ahead, whether or not their page is still kept. Without this, a page let go to
+    /// make room was built again at the next sync, which let another go, and so on for as long as the app was open.
+    @ObservationIgnored private var preparedAhead: Set<String> = []
     /// The one task preparing pages ahead of time, so two syncs in a row don't both walk the inbox.
     @ObservationIgnored private var preparing: Task<Void, Never>?
 
-    /// Prepares the page of every designed email in the inbox before any is opened, newest first, so opening one shows it at
-    /// once instead of text first and its layout a moment later. Only the stored HTML is read: nothing is fetched from a
+    /// Prepares the pages of the newest designed emails in the inbox before any is opened, so opening one shows it at once
+    /// instead of text first and its layout a moment later. Each is built ahead once; older ones when they are opened. Only the stored HTML is read: nothing is fetched from a
     /// sender until the email is really opened.
     func preparePages(for rows: [InboxRow]) {
         guard preparing == nil else { return }
-        // Half of what is kept, so preparing ahead can never fill the store, empty it and start over.
-        let wanted = rows.flatMap { row in
-            row.thread.messages.filter { !$0.isFromMe && !pagesChecked.contains($0.id) }.map { (key: row.id, id: $0.id) }
-        }.prefix(Self.pagesKept / 2)
+        let newest = Array(rows.lazy.flatMap { row in
+            row.thread.messages.lazy.filter { !$0.isFromMe }.map { (key: row.id, id: $0.id) }
+        }.prefix(Self.pagesAhead))
+        preparedAhead.formIntersection(newest.map(\.id))
+        let wanted = newest.filter { !preparedAhead.contains($0.id) && !pagesChecked.contains($0.id) }
         guard !wanted.isEmpty else { return }
         let service = self.service
         preparing = Task { [weak self] in
@@ -1937,6 +1941,7 @@ final class AppModel {
                 guard !Task.isCancelled, let self else { return }
                 // Opened meanwhile: `loadPages` already has it.
                 guard !self.pagesChecked.contains(item.id) else { continue }
+                self.preparedAhead.insert(item.id)
                 await self.preparePage(threadKey: item.key, messageID: item.id, service: service)
                 guard !Task.isCancelled else { return }
                 self.pagesChecked.insert(item.id)
@@ -1947,6 +1952,8 @@ final class AppModel {
 
     /// Byte- and count-bounded LRU cache limits for prepared HTML pages. Never evicts messages in `openRow`.
     private static let pagesKept = 50
+    /// How many of the newest messages are prepared ahead: fewer than are kept, so opened emails have room too.
+    static let pagesAhead = 40
     private static let pagesMaxBytes = 32 * 1024 * 1024
 
     private func storePreparedPage(_ built: PreparedPage, for messageID: String) {

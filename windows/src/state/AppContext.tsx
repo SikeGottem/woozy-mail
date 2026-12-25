@@ -2615,7 +2615,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         const detail = await client.mail.thread(threadKey, {
           loadRemoteImages: loadRemote,
           blockTrackers: preferences.blockTrackers,
-          readBriefIfMissing: true,
+          // Never wait for the model here: an email opens from what is stored, as on the Mac.
+          readBriefIfMissing: false,
         });
         // UX-044: ignore stale responses if the user navigated to another thread while loading.
         if (seq !== selectThreadSeqRef.current) return;
@@ -2663,6 +2664,23 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             });
           }
           void client.mail.markRead(threadKey);
+        }
+        if (!normalizedDetail.row.brief) {
+          // Its brief is read next, ahead of the others, and shows when it is ready.
+          void client.mail
+            .thread(threadKey, {
+              loadRemoteImages: loadRemote,
+              blockTrackers: preferences.blockTrackers,
+              readBriefIfMissing: true,
+            })
+            .then((withBrief) => {
+              const brief = withBrief.row.brief;
+              if (!brief || openThreadKeyRef.current !== threadKey) return;
+              setOpenThreadDetail((d) =>
+                d && d.row.id === threadKey ? { ...d, row: { ...d.row, brief } } : d
+              );
+            })
+            .catch(() => {});
         }
       } catch (err) {
         if (seq !== selectThreadSeqRef.current) return;

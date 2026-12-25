@@ -183,8 +183,9 @@ extension BridgeServer {
             let rawHTML = await service.bodyHTML(threadKey: threadKey, messageID: message.id) ?? message.bodyHTML
             guard let rawHTML, !rawHTML.isEmpty else { continue }
             htmlMessageIDs.insert(message.id)
-            let rendered = BodyHTML.render(
-                for: rawHTML,
+            let rendered = renderedPages.page(
+                messageID: message.id,
+                html: rawHTML,
                 loadRemoteImages: loadRemoteImages,
                 blockTrackers: blockTrackers
             )
