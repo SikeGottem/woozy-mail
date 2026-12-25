@@ -805,6 +805,23 @@
       ]
     },
     {
+      "macos": "Sources/WoozyMail/ClearPile.swift",
+      "area": "Tasks",
+      "kind": "state",
+      "windows": [
+        "windows/src/components/tasks/ClearPile.tsx",
+        "windows/src/components/tasks/pile.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ClearPileViews.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/components/tasks/ClearPile.tsx"
+      ]
+    },
+    {
       "macos": "Sources/WoozyMail/CommandBar.swift",
       "area": "Command Bar",
       "kind": "ui",

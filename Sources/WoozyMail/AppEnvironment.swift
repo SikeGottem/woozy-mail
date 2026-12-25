@@ -53,7 +53,7 @@ func calendarSource(for accounts: [MailAccount], home: URL = MailHome.url(), goo
 /// the task database the two share.
 @MainActor
 func makeTasks(arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment) -> TasksModel {
-    if arguments.contains("--demo") { return TasksModel(source: SampleTaskList(now: Date())) }
+    if arguments.contains("--demo") { return TasksModel(source: SampleTaskList(now: Date(), pile: true)) }
     return TasksModel(source: TasksBackend.taskList(environment: environment))
 }
 

@@ -1365,21 +1365,23 @@ export class BridgeClient {
       section?: string | null;
       recurring?: string | null;
       description?: string | null;
-    }) => this.rpc<{ ok?: true; task: TodoTask }>('tasks.update', params),
+      isIdea?: boolean;
+    }) => this.rpc<{ ok?: true; task: TodoTask; changeId?: string | null }>('tasks.update', params),
     softArchive: async (
       taskId: number,
       opts?: { changeId?: string | null }
     ): Promise<{
-      deleted: true;
-      archived: true;
-      mode: 'undoneCreate' | 'softArchived';
+      deleted: boolean;
+      archived: boolean;
+      /** `waitsForYes`: Woozy Todo keeps the drop until it is confirmed there, and nothing has changed yet. */
+      mode: 'undoneCreate' | 'softArchived' | 'waitsForYes';
       taskId: number;
       changeId: string | null;
     }> => {
       const res = await this.rpc<{
         deleted?: boolean;
         archived?: boolean;
-        mode?: 'undoneCreate' | 'softArchived';
+        mode?: 'undoneCreate' | 'softArchived' | 'waitsForYes';
         taskId?: number;
         changeId?: string | null;
       }>('tasks.delete', {
@@ -1387,9 +1389,10 @@ export class BridgeClient {
         confirmSoftArchive: true,
         ...(opts?.changeId ? { changeId: opts.changeId } : {}),
       });
+      const waits = res.mode === 'waitsForYes';
       return {
-        deleted: true,
-        archived: true,
+        deleted: !waits,
+        archived: !waits,
         mode: res.mode ?? 'softArchived',
         taskId: res.taskId ?? taskId,
         changeId: res.changeId ?? null,

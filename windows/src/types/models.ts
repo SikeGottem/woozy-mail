@@ -1160,6 +1160,8 @@ export interface TodoTask {
   originSender: string | null;
   originUrl: string | null;
   stickyNote: string | null;
+  /** Whole days since anything about it changed. Only the pile's tasks say. */
+  untouchedDays?: number | null;
 }
 
 export type TodoItem = TodoTask;
@@ -1724,6 +1726,8 @@ export interface TasksSnapshot {
   available: boolean;
   today: TodoTask[];
   all: TodoTask[];
+  /** Tasks with no date that have sat untouched for a week or more, longest first. */
+  pile?: TodoTask[];
   projects: Project[];
   lastUndoChangeId: string | null;
   error: string | null;

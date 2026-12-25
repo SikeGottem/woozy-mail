@@ -738,6 +738,8 @@ export interface AppContextValue {
   setTasksView: (view: TasksViewMode) => void;
   todayTasks: TodoTask[];
   allTasks: TodoTask[];
+  /** Tasks with no date that have sat untouched, for "Clear the pile". */
+  taskPile: TodoTask[];
   projects: Project[];
   projectDetails: Record<number, ProjectDetail>;
   looseSteps: ProjectStep[];
@@ -1141,6 +1143,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const [tasksView, setTasksViewState] = useState<TasksViewMode>('tree');
   const [todayTasks, setTodayTasks] = useState<TodoTask[]>([]);
   const [allTasks, setAllTasks] = useState<TodoTask[]>([]);
+  const [taskPile, setTaskPile] = useState<TodoTask[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectDetails, setProjectDetails] = useState<Record<number, ProjectDetail>>({});
   const [looseSteps, setLooseSteps] = useState<ProjectStep[]>([]);
@@ -1617,6 +1620,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           }
           setTodayTasks(tasksSnap.today);
           setAllTasks(tasksSnap.all);
+          setTaskPile(tasksSnap.pile ?? []);
           applyProjectsSnapshot(projectsSnap);
           stickyNoteRef.current = stickyRes;
           setStickyNote(stickyRes);
@@ -1730,6 +1734,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
         setTodayTasks(tasksSnap.today);
         setAllTasks(tasksSnap.all);
+        setTaskPile(tasksSnap.pile ?? []);
         applyProjectsSnapshot(projectsSnap);
         stickyNoteRef.current = stickyRes;
         setStickyNote(stickyRes);
@@ -1921,6 +1926,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
     const unsubTasks = client.on('tasks.updated', (ev) => {
       setTodayTasks(ev.tasks.today);
+      setTaskPile(ev.tasks.pile ?? []);
       // Issue #6 defense: if a push notification omitted done tasks (includeDone: false), preserve prior done tasks and re-sync.
       const pushIncludesDone = ev.tasks.all.some(
         (t) => t.status === 'done' || t.status === 'skipped'
@@ -1941,6 +1947,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             if (active) {
               setTodayTasks(full.today);
               setAllTasks(full.all);
+              setTaskPile(full.pile ?? []);
             }
           })
           .catch(() => {});
@@ -4859,6 +4866,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       ]);
       setTodayTasks(tSnap.today);
       setAllTasks(tSnap.all);
+      setTaskPile(tSnap.pile ?? []);
       applyProjectsSnapshot(pSnap);
     } catch (err) {
       pushToast({ text: err instanceof Error ? err.message : 'Could not refresh tasks.', tone: 'failed' });
@@ -4972,7 +4980,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       try {
         const res = await client.tasks.softArchive(taskId);
         pushToast({
-          text: 'Task archived',
+          text: res.mode === 'waitsForYes' ? 'Not archived yet. Confirm it in Woozy Todo.' : 'Task archived',
           tone: 'done',
           action: res.changeId ? 'Undo' : undefined,
           onAction: res.changeId ? () => void undoTaskChange(res.changeId!) : undefined,
@@ -6224,6 +6232,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     setTasksView,
     todayTasks,
     allTasks,
+    taskPile,
     projects,
     projectDetails,
     looseSteps,

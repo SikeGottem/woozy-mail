@@ -859,6 +859,8 @@ interface InternalTaskRecord {
   originUrl: string | null;
   stickyNote: string | null;
   archived: boolean;
+  /** Days since anyone touched it. Any change to the task clears it. */
+  untouchedDays?: number | null;
 }
 
 interface InternalProjectRecord {
@@ -5078,6 +5080,7 @@ export class DemoBridgeAdapter {
       originSender: rec.originSender,
       originUrl: rec.originUrl,
       stickyNote: rec.stickyNote,
+      untouchedDays: rec.untouchedDays ?? null,
     };
   }
 
@@ -5135,6 +5138,25 @@ export class DemoBridgeAdapter {
       })
       .map((t) => this.toTodoTask(t));
 
+    // The same rule as TaskPile.swift: not started, no date, not pinned or held up by another step, and left alone a week.
+    const isOpen = (id: number): boolean => {
+      const other = this.tasks.get(id);
+      return other !== undefined && !other.archived && (other.status === 'todo' || other.status === 'in_progress');
+    };
+    const pile = allRecs
+      .filter(
+        (t) =>
+          t.status === 'todo' &&
+          t.dueDate === null &&
+          t.recurring === null &&
+          t.section !== 'today' &&
+          t.section !== 'someday' &&
+          (t.untouchedDays ?? 0) >= 7 &&
+          !t.after.some(isOpen)
+      )
+      .sort((a, b) => (b.untouchedDays ?? 0) - (a.untouchedDays ?? 0) || a.id - b.id)
+      .map((t) => this.toTodoTask(t));
+
     const projects = Array.from(this.projects.values())
       .filter((p) => p.status !== 'archived')
       .map((p) => this.toProjectSummary(p));
@@ -5145,6 +5167,7 @@ export class DemoBridgeAdapter {
       available: true,
       today,
       all,
+      pile,
       projects,
       lastUndoChangeId: this.lastUndoChangeId,
       error: null,
@@ -5323,7 +5346,7 @@ export class DemoBridgeAdapter {
     return { ok: true, taskId, task: this.toTodoTask(rec) };
   }
 
-  private handleTasksUpdate(params: Record<string, unknown>): { ok: true; task: TodoTask } {
+  private handleTasksUpdate(params: Record<string, unknown>): { ok: true; task: TodoTask; changeId: string } {
     const taskId = Number(params.taskId);
     const rec = this.tasks.get(taskId);
     if (!rec) {
@@ -5343,9 +5366,11 @@ export class DemoBridgeAdapter {
     if (params.section !== undefined) rec.section = typeof params.section === 'string' ? params.section : null;
     if (params.description !== undefined) rec.description = typeof params.description === 'string' ? params.description : null;
     if (params.recurring !== undefined) rec.recurring = typeof params.recurring === 'string' ? params.recurring : null;
-    this.recordUndo(taskId, before, rec);
+    if (typeof params.isIdea === 'boolean') rec.isIdea = params.isIdea;
+    rec.untouchedDays = null;
+    const changeId = this.recordUndo(taskId, before, rec);
     this.emitTasksUpdated('mutation');
-    return { ok: true, task: this.toTodoTask(rec) };
+    return { ok: true, task: this.toTodoTask(rec), changeId };
   }
 
   private handleTasksDelete(params: Record<string, unknown>): {
@@ -7073,6 +7098,7 @@ export class DemoBridgeAdapter {
         originUrl: t.originUrl ?? null,
         stickyNote: t.stickyNote ?? null,
         archived: false,
+        untouchedDays: t.untouchedDays ?? null,
       });
     };
 
@@ -7081,11 +7107,11 @@ export class DemoBridgeAdapter {
     addTask({ id: 2, title: 'Order parts', status: 'done', sortOrder: 1, projectId: 1, after: [1] });
     addTask({ id: 3, title: 'Print the base and shoulder', status: 'done', sortOrder: 2, projectId: 1, after: [2] });
     addTask({ id: 4, title: 'Wire the servo driver to the Pi', status: 'in_progress', priority: 'high', sortOrder: 3, projectId: 1, after: [3], section: 'today', stickyNote: 'Check 5V logic level shifter pinout' });
-    addTask({ id: 5, title: 'Write the inverse kinematics', sortOrder: 4, projectId: 1, after: [1] });
+    addTask({ id: 5, title: 'Write the inverse kinematics', sortOrder: 4, projectId: 1, after: [1], untouchedDays: 9 });
     addTask({ id: 6, title: "Calibrate each servo's range", sortOrder: 5, projectId: 1, after: [4] });
     addTask({ id: 7, title: 'First reach test', sortOrder: 6, projectId: 1, after: [6, 5] });
     addTask({ id: 8, title: 'Design the gripper', sortOrder: 7, projectId: 1, after: [9] });
-    addTask({ id: 9, title: 'Measure what it should lift', sortOrder: 8, projectId: 1 });
+    addTask({ id: 9, title: 'Measure what it should lift', sortOrder: 8, projectId: 1, untouchedDays: 12 });
     addTask({ id: 10, title: 'Pick up a cup and put it down', dueDate: dayStr(12), sortOrder: 9, projectId: 1, after: [7, 8] });
     addTask({ id: 11, title: 'Mount a camera', sortOrder: 10, isIdea: true, projectId: 1 });
     addTask({ id: 12, title: 'Voice control?', sortOrder: 11, isIdea: true, projectId: 1 });
@@ -7103,7 +7129,7 @@ export class DemoBridgeAdapter {
     addTask({ id: 31, title: 'Logo sketches', status: 'done', sortOrder: 1, projectId: 3, after: [30] });
     addTask({ id: 32, title: 'Fernhill signage proof', status: 'in_progress', priority: 'high', dueDate: dayStr(0), sortOrder: 2, projectId: 3, after: [31], section: 'today' });
     addTask({ id: 33, title: 'Print the signage', sortOrder: 3, projectId: 3, after: [32] });
-    addTask({ id: 34, title: 'Write the brand guide', sortOrder: 4, projectId: 3, after: [31] });
+    addTask({ id: 34, title: 'Write the brand guide', sortOrder: 4, projectId: 3, after: [31], untouchedDays: 18 });
     addTask({ id: 35, title: 'Hand over the files', sortOrder: 5, projectId: 3, after: [33, 34] });
 
     // Site studio (depends on loose task #52 -> creates outside stub!)
