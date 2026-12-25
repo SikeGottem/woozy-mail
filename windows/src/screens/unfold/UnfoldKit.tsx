@@ -22,20 +22,22 @@ function windowWidth(): number {
 }
 
 /** Follows the window's width. */
-export function useWindowWidth(): number {
+export function useWindowWidth(watch = true): number {
   const [width, setWidth] = useState(windowWidth);
   useEffect(() => {
+    if (!watch) return undefined;
     const onResize = (): void => setWidth(windowWidth());
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [watch]);
   return width;
 }
 
 /** The columns in use. Works outside a frame too, from the window's own width. */
 export function useColumns(): UnfoldColumns {
   const given = useContext(ColumnsContext);
-  const width = useWindowWidth();
+  // Every line asks: inside a frame, none of them watches the window itself.
+  const width = useWindowWidth(given === null);
   return given ?? columnsAt(width);
 }
 

@@ -11,7 +11,7 @@ import type { AIHealthAlert } from '../compose/v14WritingBridge';
 import { openExternalUrlSafely } from '../mail/mailHelpers';
 import { ReadingPane } from '../mail/ReadingPane';
 import { HoldPlace } from './HoldPlace';
-import type { AnswerPick, MailActions } from './mailActions';
+import { useSteadyActions, type AnswerPick, type MailActions } from './mailActions';
 import { StackedActions } from './UnfoldActions';
 import { UnfoldBand } from './UnfoldBand';
 import { LeftDraftLine, LeftHeadLine } from './UnfoldLeft';
@@ -156,6 +156,7 @@ export function UnfoldMail({
   const app = useApp();
   const { openThreadKey, loadingThread, selectedMailKey, setSelectedMailKey, activeReadingPane, mailFilter, searchOpen, searchQuery } = app;
   const { groups } = inbox;
+  const steady = useSteadyActions(act);
   const place = useRef<HoldPlace>(null);
   const openHead = useRef<HTMLDivElement>(null);
   const [headHeight, setHeadHeight] = useState<number>(UNFOLD.header);
@@ -220,10 +221,11 @@ export function UnfoldMail({
         state={inbox.lineState(row, kind)}
         selected={cursorShown && !open && selectedMailKey === row.id}
         archived={inbox.isArchived(row)}
-        act={act}
+        inReach={inbox.inReach(row)}
+        act={steady}
         headRef={open ? openHead : undefined}
       >
-        {open && inside(row, lineHeadline(row, kind))}
+        {open ? inside(row, lineHeadline(row, kind)) : undefined}
       </UnfoldBand>
     );
   };

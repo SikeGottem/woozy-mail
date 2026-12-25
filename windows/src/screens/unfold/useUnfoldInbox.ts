@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../state/AppContext';
 import type { InboxRow, MailLabel, ScheduledSend } from '../../types/models';
+import { sameAllDown } from '../../utils/keepUnchanged';
 import { getV14Prefs } from '../compose/v14WritingBridge';
 import type { VisibleInbox } from '../mail/InboxPane';
 import { buildLeftHead, type LeftDraft } from '../mail/looseEnds';
@@ -71,6 +72,24 @@ export interface UnfoldInbox {
 }
 
 const NONE: UnfoldGroups = { owed: [], silent: [], noReply: [], need: [], unread: [], fyi: [], bulk: [] };
+
+function keepRows(now: UnfoldGroups, before: UnfoldGroups): UnfoldGroups {
+  const drawn = new Map(Object.values(before).flatMap((rows: readonly InboxRow[]) => rows.map((r) => [r.id, r] as const)));
+  const keep = (rows: readonly InboxRow[]): InboxRow[] =>
+    rows.map((r) => {
+      const old = drawn.get(r.id);
+      return old && sameAllDown(old, r) ? old : r;
+    });
+  return {
+    owed: keep(now.owed),
+    silent: keep(now.silent),
+    noReply: keep(now.noReply),
+    need: keep(now.need),
+    unread: keep(now.unread),
+    fyi: keep(now.fyi),
+    bulk: keep(now.bulk),
+  };
+}
 
 function newestFirst(a: InboxRow, b: InboxRow): number {
   return Date.parse(b.thread.lastDate) - Date.parse(a.thread.lastDate);
@@ -294,7 +313,10 @@ export function useUnfoldInbox(): UnfoldInbox {
   const list = `${mailFilter}|${activeUserLabelKey ?? ''}|${accountFilter ?? ''}|${query}`;
   const groups = useMemo<UnfoldGroups>(() => {
     const last = shown.current;
-    return openThreadKey && last?.list === list && !showsLeft ? holdOpenRow(latestGroups, openThreadKey, last.groups) : latestGroups;
+    if (!last) return latestGroups;
+    // Every refresh brings each row back as a new object. One that says the same stays as it was, so its line is not drawn again.
+    const kept = keepRows(latestGroups, last.groups);
+    return openThreadKey && last.list === list && !showsLeft ? holdOpenRow(kept, openThreadKey, last.groups) : kept;
   }, [latestGroups, openThreadKey, list, showsLeft]);
   useLayoutEffect(() => {
     shown.current = { list, groups };

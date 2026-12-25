@@ -1,4 +1,5 @@
 // What can be done to an email from its line, its actions column, its menus and its keys, in one shape shared by all of them.
+import { useMemo, useRef } from 'react';
 import type { InboxRow } from '../../types/models';
 import type { MenuAnchor } from './UnfoldMenu';
 
@@ -43,4 +44,18 @@ export interface MailActions {
   readonly labels: (key: string) => void;
   readonly more: () => void;
   readonly lineMenu: (row: InboxRow, waiting: boolean, at: MenuAnchor) => void;
+}
+
+/** `act` as one object that never changes but always does the newest thing, so a line is drawn again only when it looks different. */
+export function useSteadyActions(act: MailActions): MailActions {
+  const latest = useRef(act);
+  // Set while drawing, as a line asks what it may offer then.
+  latest.current = act;
+  return useMemo(() => {
+    const steady = {} as Record<string, unknown>;
+    for (const name of Object.keys(latest.current) as (keyof MailActions)[]) {
+      steady[name] = (...given: never[]): unknown => (latest.current[name] as (...args: never[]) => unknown)(...given);
+    }
+    return steady as unknown as MailActions;
+  }, []);
 }

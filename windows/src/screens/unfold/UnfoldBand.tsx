@@ -1,9 +1,10 @@
 // One line of the mail list and what it unfolds into: who, what is wanted and the one fact that matters, then in the same place the whole email. Its header is the same button both ways: a click opens it, another closes it.
-import React from 'react';
+import React, { memo } from 'react';
 import { MailIcon } from '../../components/ui';
 import { deadlineToneColor, rgbaToCss } from '../../theme/contrast';
 import { useInk } from '../../theme/ThemeProvider';
 import type { InboxRow } from '../../types/models';
+import { sameValues } from '../../utils/keepUnchanged';
 import { formatRowTime, rowSenderDisplay } from '../mail/mailHelpers';
 import type { MailActions } from './mailActions';
 import { UnfoldLine, useColumns, useNoteStyle } from './UnfoldKit';
@@ -15,6 +16,9 @@ export interface UnfoldBandProps {
   readonly state: LineState;
   readonly selected: boolean;
   readonly archived: boolean;
+  /** There is something here to archive or snooze. */
+  readonly inReach: boolean;
+  /** The same object at every draw, or every line is drawn again with it. */
   readonly act: MailActions;
   readonly headRef?: React.Ref<HTMLDivElement>;
   /** The open email's inside. */
@@ -26,6 +30,7 @@ function quickFor(
   row: InboxRow,
   state: LineState,
   archived: boolean,
+  inReach: boolean,
   act: MailActions
 ): { title: string; help: string; accent?: boolean; always?: boolean; run: () => void } | null {
   if (state.open) return null;
@@ -36,14 +41,24 @@ function quickFor(
     return { title: 'Nudge', help: 'Write to them again', accent: true, always: true, run: () => act.reply(row.id) };
   }
   const letGo = act.letGo(row);
-  if (letGo) return { title: letGo.title, help: letGo.help, run: letGo.run };
-  if (!act.inReach(row)) return null;
+  if (letGo) return { title: letGo.title, help: letGo.help, run: () => act.letGo(row)?.run() };
+  if (!inReach) return null;
   return archived
     ? { title: 'Move to inbox', help: 'Move to inbox', run: () => act.archive(row) }
     : { title: 'Archive', help: 'Archive, E', run: () => act.archive(row) };
 }
 
-export function UnfoldBand({ row, state, selected, archived, act, headRef, children }: UnfoldBandProps): React.ReactElement {
+/** Two sets of props draw the same line. An open one is always drawn: its email is inside it. */
+export function sameBand(a: UnfoldBandProps, b: UnfoldBandProps): boolean {
+  if (a.state.open || b.state.open) return false;
+  const { state: stateA, ...restA } = a;
+  const { state: stateB, ...restB } = b;
+  const { labels: labelsA, ...factsA } = stateA;
+  const { labels: labelsB, ...factsB } = stateB;
+  return sameValues(restA, restB) && sameValues(factsA, factsB) && labelsA.join('\n') === labelsB.join('\n');
+}
+
+export const UnfoldBand = memo(function UnfoldBand({ row, state, selected, archived, inReach, act, headRef, children }: UnfoldBandProps): React.ReactElement {
   const ink = useInk();
   const columns = useColumns();
   const note = useNoteStyle();
@@ -54,7 +69,7 @@ export function UnfoldBand({ row, state, selected, archived, act, headRef, child
   const headline = lineHeadline(row, state.kind);
   const time = formatRowTime(row.thread.lastDate, state.now, state.is24);
   const due = dueWords(row, state);
-  const quick = quickFor(row, state, archived, act);
+  const quick = quickFor(row, state, archived, inReach, act);
   const primary = rgbaToCss(ink.primary);
   const secondary = rgbaToCss(ink.secondary);
   const twoLines = big || open;
@@ -219,4 +234,4 @@ export function UnfoldBand({ row, state, selected, archived, act, headRef, child
       {open && children}
     </div>
   );
-}
+}, sameBand);
