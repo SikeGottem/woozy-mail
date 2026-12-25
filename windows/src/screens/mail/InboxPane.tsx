@@ -32,7 +32,9 @@ import { resolveRoleTypography } from '../../theme/themes';
 import { FloodPane, InkScope, useInk } from '../../theme/ThemeProvider';
 import { EDGE, ICON_SIZE, SPACE } from '../../theme/types';
 import type { InboxRow, MailFilter, MailLabel, ScheduledSend } from '../../types/models';
+import { sameValues } from '../../utils/keepUnchanged';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
+import { useStableCallback } from '../../utils/useStableCallback';
 import { AIHealthAlertBanner } from '../compose/AIHealthAlertBanner';
 import { buildForwardPrefill } from '../compose/composeHelpers';
 import { ScheduledListView } from '../compose/ScheduledListView';
@@ -1059,6 +1061,40 @@ export function InboxPane({
     [groups.notSortedYet]
   );
 
+  // One callback that never changes for every row and everything a row does, so a row is drawn again only when it says something new.
+  const actOnRow = useStableCallback((row: InboxRow, action: InboxRowAction): void => {
+    switch (action.do) {
+      case 'mount':
+        if (action.element) rowRefs.current.set(row.id, action.element);
+        else rowRefs.current.delete(row.id);
+        return;
+      case 'open':
+        return handleOpenRow(row);
+      case 'archive':
+        return void (isArchivedRow(row) ? unarchiveThread(row.id) : archiveThread(row.id));
+      case 'star':
+        return void toggleStarred(row.id);
+      case 'handled':
+        return void toggleHandled(row.id);
+      case 'wake':
+        return void unsnoozeThread(row.id);
+      case 'nudge':
+        return void selectThread(row.id).then(() => startReply(row.id));
+      case 'doneWaiting':
+        return void clearFollowUp(row.id);
+      case 'noReplyNeeded':
+        return void noReplyNeeded(row.id);
+      case 'alwaysShowSender':
+        return void setSenderRule(rowPrimaryAddress(row).email, 'show');
+      case 'menu':
+        return setContextMenu({
+          x: Math.max(8, Math.min(action.x, window.innerWidth - 246)),
+          y: Math.max(8, Math.min(action.y, window.innerHeight - 400)),
+          row,
+        });
+    }
+  });
+
   const renderRow = (row: InboxRow, section: InboxRowSection): React.ReactElement => {
     const isOpen = openThreadKey === row.id;
     const isSelected = selectedMailKey === row.id;
@@ -1072,55 +1108,27 @@ export function InboxPane({
     const rowUserLabels = resolveLabelsForRow(row, userLabels);
 
     return (
-      <div
+      <InboxListRow
         key={row.id}
-        ref={(el) => {
-          if (el) rowRefs.current.set(row.id, el);
-          else rowRefs.current.delete(row.id);
-        }}
-      >
-        <InboxRowItem
-          row={row}
-          section={section}
-          filter={mailFilter}
-          isArchivedRow={archivedRow}
-          canArchive={!foundOnly && !(mailFilter === 'left' && archivedRow)}
-          isOpen={isOpen}
-          isSelected={isSelected}
-          showAccountDot={showAccountDotOnRows}
-          showSecondLine={preferences.secondLine}
-          smartAutoSort={smartAutoSort}
-          isPromoAutoFolded={promoFolded}
-          userLabels={rowUserLabels}
-          hasDraft={hasDraft}
-          scheduled={scheduled}
-          followUp={followUp}
-          now={now}
-          is24Hour={is24}
-          onOpen={() => handleOpenRow(row)}
-          onArchive={() => void (archivedRow ? unarchiveThread(row.id) : archiveThread(row.id))}
-          onToggleStar={() => void toggleStarred(row.id)}
-          onToggleHandled={() => void toggleHandled(row.id)}
-          onWakeNow={() => void unsnoozeThread(row.id)}
-          onNudge={() => {
-            void selectThread(row.id).then(() => startReply(row.id));
-          }}
-          onDoneWaiting={() => void clearFollowUp(row.id)}
-          onNoReplyNeeded={() => void noReplyNeeded(row.id)}
-          onAlwaysShowSender={() => {
-            const email = rowPrimaryAddress(row).email;
-            void setSenderRule(email, 'show');
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setContextMenu({
-              x: Math.max(8, Math.min(e.clientX, window.innerWidth - 246)),
-              y: Math.max(8, Math.min(e.clientY, window.innerHeight - 400)),
-              row,
-            });
-          }}
-        />
-      </div>
+        act={actOnRow}
+        row={row}
+        section={section}
+        filter={mailFilter}
+        isArchivedRow={archivedRow}
+        canArchive={!foundOnly && !(mailFilter === 'left' && archivedRow)}
+        isOpen={isOpen}
+        isSelected={isSelected}
+        showAccountDot={showAccountDotOnRows}
+        showSecondLine={preferences.secondLine}
+        smartAutoSort={smartAutoSort}
+        isPromoAutoFolded={promoFolded}
+        userLabels={rowUserLabels}
+        hasDraft={hasDraft}
+        scheduled={scheduled}
+        followUp={followUp}
+        now={now}
+        is24Hour={is24}
+      />
     );
   };
 
@@ -2140,6 +2148,59 @@ interface InboxRowItemProps {
   readonly onAlwaysShowSender: () => void;
   readonly onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
+
+type InboxRowAction =
+  | { readonly do: 'mount'; readonly element: HTMLDivElement | null }
+  | { readonly do: 'menu'; readonly x: number; readonly y: number }
+  | {
+      readonly do:
+        | 'open'
+        | 'archive'
+        | 'star'
+        | 'handled'
+        | 'wake'
+        | 'nudge'
+        | 'doneWaiting'
+        | 'noReplyNeeded'
+        | 'alwaysShowSender';
+    };
+
+type InboxListRowProps = Omit<InboxRowItemProps, `on${string}`> & {
+  readonly act: (row: InboxRow, action: InboxRowAction) => void;
+};
+
+/** A row's labels are looked up again each time the list is drawn: the same labels in a new list are not a change. */
+function sameListRow(a: InboxListRowProps, b: InboxListRowProps): boolean {
+  return sameValues(a.userLabels, b.userLabels) && sameValues({ ...a, userLabels: null }, { ...b, userLabels: null });
+}
+
+/** A row in its place in the list. Moving the cursor draws the row it left and the row it reached, not all of them. */
+const InboxListRow = React.memo(function InboxListRow({ act, ...shown }: InboxListRowProps): React.ReactElement {
+  const { row } = shown;
+  // The row may be a newer object by the time it leaves, but its id is the same.
+  const mounted = useRef(row);
+  const mount = useCallback((element: HTMLDivElement | null) => act(mounted.current, { do: 'mount', element }), [act]);
+  return (
+    <div ref={mount}>
+      <InboxRowItem
+        {...shown}
+        onOpen={() => act(row, { do: 'open' })}
+        onArchive={() => act(row, { do: 'archive' })}
+        onToggleStar={() => act(row, { do: 'star' })}
+        onToggleHandled={() => act(row, { do: 'handled' })}
+        onWakeNow={() => act(row, { do: 'wake' })}
+        onNudge={() => act(row, { do: 'nudge' })}
+        onDoneWaiting={() => act(row, { do: 'doneWaiting' })}
+        onNoReplyNeeded={() => act(row, { do: 'noReplyNeeded' })}
+        onAlwaysShowSender={() => act(row, { do: 'alwaysShowSender' })}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          act(row, { do: 'menu', x: e.clientX, y: e.clientY });
+        }}
+      />
+    </div>
+  );
+}, sameListRow);
 
 function InboxRowItem({
   row,
