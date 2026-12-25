@@ -1,0 +1,256 @@
+<!doctype html>
+<!-- Side by side mockups of the three redesign directions (Unfold, Now line, Desks): mail and calendar, in Classic and four other themes. Sample data only. Query: ?d=a|b|c&s=mail|cal&t=classic|dark|broadsheet|neubrutal|bento&bare=1&reply=1 -->
+<html lang="en"><head><meta charset="utf-8"><title>Woozy Mail: three directions</title>
+<style>
+/* ---- themes: values from Sources/WoozyMail/*Theme.swift and Ink.swift ---- */
+.win{--ground:#f0f0f4;--paper:#fff;--ink:#141416;--ink2:#55555c;--rule:rgba(0,0,0,.13);--wash:rgba(0,0,0,.05);--accent:#0058d0;--on:#fff;--amber:#9c5400;--red:#be1e1e;
+ --blue:#0070e0;--purple:#8850d0;--teal:#008c96;--indigo:#4854c8;--slate:#5a697d;--magenta:#a046b4;--cyan:#0082be;--mix:15%;--evink:var(--ink);--edge:0 solid transparent;--hard:none;--r:7px;--face:system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",sans-serif;--case:none;--hw:600}
+.win[data-t=dark]{--ground:#151517;--paper:#222225;--ink:#ececf0;--ink2:#a9a9b2;--rule:rgba(255,255,255,.15);--wash:rgba(255,255,255,.07);--accent:#78b4ff;--on:#0a1428;--amber:#ffbe5a;--red:#ff8278;
+ --blue:#64aaff;--purple:#b48cff;--teal:#50cdd2;--indigo:#8c96ff;--slate:#96a5b9;--magenta:#cd82dc;--cyan:#82c8f0;--mix:26%}
+.win[data-t=broadsheet]{--ground:#eae5d9;--paper:#f3efe6;--ink:#141210;--ink2:#575149;--rule:rgba(20,18,16,.34);--wash:rgba(20,18,16,.06);--accent:#141210;--on:#f3efe6;--amber:#7a5410;--red:#b0151b;--mix:0%;--edge:1px solid var(--ink);--r:0;--face:Charter,"Iowan Old Style",Georgia,serif;--hw:700}
+.win[data-t=neubrutal]{--ground:#ffd93d;--paper:#fffbf0;--ink:#111;--ink2:#3f3a2c;--rule:#111;--wash:rgba(0,0,0,.07);--accent:#a685ff;--on:#000;--amber:#7a4300;--red:#b3150c;
+ --blue:#82a6ff;--purple:#ff7ac6;--teal:#b8f02e;--indigo:#b99cff;--slate:#38d2f2;--magenta:#ff7ac6;--cyan:#4be3a6;--mix:100%;--evink:#111;--edge:2px solid #111;--hard:3px 3px 0 #111;--r:3px;--face:"Avenir Next","Segoe UI",sans-serif;--hw:800}
+.win[data-t=bento]{--ground:linear-gradient(120deg,#dfe3fb,#f8ddd0 48%,#f8f0dc 72%,#e6d9f5);--paper:#fdfcfe;--ink:#2a2233;--ink2:#575064;--rule:rgba(42,34,51,.13);--wash:rgba(42,34,51,.05);--accent:#2b7553;--on:#fff;--amber:#834c00;--red:#ae242a;
+ --blue:#5b7cf0;--purple:#9b6be0;--teal:#2b8f86;--indigo:#4560c8;--slate:#7a7488;--magenta:#e0607e;--cyan:#c07018;--mix:18%;--r:12px}
+
+*{box-sizing:border-box;margin:0;padding:0}
+.win{position:relative;width:1180px;height:800px;border-radius:12px;overflow:hidden;background:var(--ground);color:var(--ink);font:400 15px/1.4 var(--face);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;text-align:left}
+.win button{font:inherit;color:inherit;background:none;border:0;text-align:left;cursor:pointer}
+.win button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.lights{position:absolute;left:18px;top:16px;display:flex;gap:8px;z-index:9}.lights i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.lights i+i{background:#febc2e}.lights i+i+i{background:#28c840}
+.q{color:var(--ink2)}.am{color:var(--amber);font-weight:600}.sb{font-weight:600}.k{color:var(--ink2);font-size:13px;margin-left:6px}
+.said{text-decoration:underline;text-decoration-color:var(--amber);text-decoration-thickness:2px;text-underline-offset:4px}
+.ev{background:color-mix(in srgb,var(--c) var(--mix),var(--paper));color:var(--evink);border:var(--edge);border-radius:var(--r);overflow:hidden;box-shadow:var(--hard)}
+.past .ev,.ev.past{opacity:.62;box-shadow:none}
+
+/* ================= A. UNFOLD ================= */
+.a{background:var(--paper)}
+.a[data-t=bento],.a[data-t=neubrutal]{background:var(--ground)}
+.a .top{position:absolute;left:216px;right:32px;top:0;height:46px;display:flex;align-items:center;gap:22px;font-size:15px}
+.a .top .on{font-weight:600}.a .top button:not(.on){color:var(--ink2)}.a .top .sp{flex:1}
+.a .bands{position:absolute;top:46px;left:0;right:0;bottom:0;display:flex;flex-direction:column}
+.a .band{border-top:1px solid var(--rule);transition:background-color .26s}
+.a .head{display:grid;grid-template-columns:156px 1fr auto;column-gap:32px;align-items:center;width:100%;padding:0 32px 0 28px;height:64px}
+.a .head .who{font-size:15px;line-height:1.25}.a .head .who b{font-weight:600;display:block}
+.a .ask{font-stretch:125%;font-size:21px;font-weight:500;letter-spacing:-.012em;line-height:1.15;transition:font-size .26s cubic-bezier(.2,0,0,1)}
+.a[data-t=broadsheet] .ask{font-weight:700}.a[data-t=neubrutal] .ask{font-weight:800}
+.a .band.open{background:color-mix(in srgb,var(--c) 11%,var(--paper))}.a[data-t=broadsheet] .band.open{background:var(--ground)}.a[data-t=neubrutal] .band.open{background:#b8f02e}
+.a .band.open .head{height:88px;padding-top:12px}.a .band.open .ask{font-size:35px;font-weight:600;letter-spacing:-.022em}
+.a .fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s cubic-bezier(.2,0,0,1)}.a .open .fold{grid-template-rows:1fr}
+.a .fold>div{overflow:hidden;min-height:0;visibility:hidden;transition:visibility .3s}.a .open .fold>div{visibility:visible}
+.a .in{display:grid;grid-template-columns:156px 1fr 118px;column-gap:32px;padding:0 32px 22px 28px}
+.a .in .side{font-size:14px;color:var(--ink2);line-height:1.5}
+.a .in .body{font-size:16px;line-height:1.5;max-width:660px}.a .in .body p{margin-bottom:9px}
+.a .do{display:flex;flex-direction:column;gap:1px;font-size:15px}.a .do button{display:flex;justify-content:space-between;height:29px;align-items:center}
+.a .ans{margin-top:14px;max-width:700px}
+.a .ans button{display:flex;width:100%;align-items:center;height:37px;border-top:1px solid color-mix(in srgb,var(--ink) 20%,transparent);font-size:17px;font-weight:500}
+.a .ans button span{width:26px;color:var(--ink2);font-weight:400;font-size:14px}.a .ans button:hover{background:var(--wash)}
+.a .small .head{height:42px}.a .small .ask{font-size:15px;font-weight:400;font-stretch:100%;letter-spacing:0}
+/* calendar */
+.a .day{position:relative;border-top:1px solid var(--rule);display:block}
+.a .day .nm{position:absolute;left:28px;top:0;bottom:0;display:flex;flex-direction:column;justify-content:center;width:170px;font-size:15px;line-height:1.25}.a .day .nm b{font-weight:600}
+.a .today .nm{justify-content:flex-start;padding-top:22px}.a .today .nm b{font-stretch:125%;font-size:29px;letter-spacing:-.02em;line-height:1.05}
+.a .today{background:color-mix(in srgb,var(--accent) 7%,var(--paper))}.a[data-t=broadsheet] .today{background:var(--ground)}.a[data-t=neubrutal] .today{background:#b8f02e}
+.a .day .gl{position:absolute;top:0;bottom:0;width:1px;background:var(--rule);opacity:.45}
+.a .day .ev{position:absolute;padding:0 8px;font-size:13.5px;line-height:1.15;display:flex;flex-direction:column;justify-content:center;white-space:normal}
+.a .day .lab{position:absolute;font-size:13.5px;white-space:nowrap;display:flex;align-items:center}
+.a .today .ev{justify-content:flex-start;padding:9px 12px;font-size:14px;white-space:normal}.a .today .ev b{font-size:16.5px;font-weight:600;line-height:1.15;margin-bottom:3px}
+.a .hr{position:absolute;top:7px;font-size:12px;color:var(--ink2);transform:translateX(-50%)}
+.a .nowv{position:absolute;top:26px;height:134px;width:2px;background:var(--red)}
+.a .today .ev.live{background:linear-gradient(90deg,color-mix(in srgb,var(--c) calc(var(--mix) + 14%),var(--paper)) 58.5%,color-mix(in srgb,var(--c) var(--mix),var(--paper)) 58.5%);z-index:1}
+
+/* ================= B. NOW LINE ================= */
+.b{--y:476px;background:var(--paper)}
+.b .past-t{position:absolute;left:0;right:0;top:0;height:var(--y);background:var(--ground);transition:height .32s cubic-bezier(.2,0,0,1)}
+.b .line{position:absolute;left:0;right:0;top:var(--y);height:2px;margin-top:-1px;background:var(--accent);z-index:5;transition:top .32s cubic-bezier(.2,0,0,1)}
+.b .line .dot{position:absolute;left:15px;top:-6px;width:14px;height:14px;border-radius:50%;background:var(--accent)}
+.b[data-t=neubrutal] .line .dot{border-radius:0;outline:2px solid #111}.b[data-t=neubrutal] .line{height:4px;background:#111}.b[data-t=broadsheet] .line{height:3px}
+.b .line .t{position:absolute;left:0;width:94px;padding-left:12px;top:-10px;font-size:14px;line-height:22px;font-weight:600;color:var(--ink);white-space:nowrap}
+.b .line .t span{background:var(--accent);color:var(--on);padding:1px 8px;border-radius:var(--r);display:inline-block}
+.b .bar{position:absolute;left:88px;right:28px;top:0;height:46px;display:flex;align-items:center;gap:20px;z-index:6;font-size:15px}.b .bar .sp{flex:1}.b .bar button{color:var(--ink2)}.b .bar .on{color:var(--ink);font-weight:600}
+.b .col{position:absolute;left:0;width:392px;padding:0 20px 0 0}
+.b .up{top:46px;height:calc(var(--y) - 46px);display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;padding-bottom:16px;-webkit-mask-image:linear-gradient(transparent 4px,#000 44px);mask-image:linear-gradient(transparent 4px,#000 44px);transition:height .32s cubic-bezier(.2,0,0,1)}
+.b .dn{top:var(--y);bottom:0;padding-top:20px;overflow:hidden;transition:top .32s cubic-bezier(.2,0,0,1)}
+.b .row{display:grid;grid-template-columns:94px 1fr;width:100%;padding:5px 0;align-items:baseline;flex:none}
+.b .row.q,.b .row.q .tm{color:var(--ink2)}.b .row .tm{padding-left:20px;font-size:13.5px;color:var(--ink2);white-space:nowrap}
+.b .row.need{padding:9px 0}.b .row.need .w{font-size:17px;font-weight:600;line-height:1.25}.b .row.need .w+div{line-height:1.3}
+.b .row.sel{background:var(--paper);box-shadow:0 0 0 .5px var(--rule);border-radius:0 var(--r) var(--r) 0}.b[data-t=neubrutal] .row.sel{background:#b8f02e;outline:2px solid #111}.b[data-t=broadsheet] .row.sel{background:var(--ink);color:var(--paper)}.b[data-t=broadsheet] .row.sel *{color:inherit}
+.b .row .m{display:inline-block;width:9px;height:9px;margin-right:8px;border-radius:2px;background:var(--c)}.b .row .o{display:inline-block;width:11px;height:11px;border:1.5px solid var(--ink2);border-radius:50%;margin-right:7px;vertical-align:-1px}
+.b .dayh{padding:12px 0 3px 94px;font-size:14px;font-weight:600;color:var(--ink2)}
+.b .read{position:absolute;left:424px;right:40px;top:58px;height:calc(var(--y) - 58px);overflow:hidden;transition:height .32s cubic-bezier(.2,0,0,1)}
+.b .read .sc{position:absolute;left:0;right:0;bottom:22px;transition:bottom .32s cubic-bezier(.2,0,0,1)}
+.b .read h1{font-size:25px;line-height:1.2;font-weight:var(--hw);letter-spacing:-.015em}
+.b .read .meta{color:var(--ink2);font-size:14px;margin:4px 0 20px}.b .read .body{font-size:16.5px;line-height:1.52;max-width:640px}.b .read .body p{margin-bottom:12px}.b .read .body p:last-child{margin:0}
+.b .ans{position:absolute;left:424px;right:40px;top:var(--y);bottom:0;padding-top:24px;transition:top .32s cubic-bezier(.2,0,0,1)}
+.b .ans .h{font-size:14px;color:var(--ink2);margin-bottom:10px}
+.b .pick{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:640px}
+.b .pick button{height:72px;padding:0 14px;border-radius:calc(var(--r) + 3px);background:var(--wash);border:var(--edge);font-size:16px;font-weight:600;line-height:1.25;box-shadow:var(--hard);transition:scale .12s}
+.b .pick button:hover{background:color-mix(in srgb,var(--accent) 14%,var(--paper))}.b .pick button:active{scale:.96}
+.b .own{display:flex;max-width:640px;height:44px;align-items:center;margin-top:12px;border-bottom:1px solid var(--rule);font-size:16px;color:var(--ink2)}
+.b .acts{display:flex;gap:24px;margin-top:20px;max-width:640px;font-size:15px}
+.b .draft{display:none;max-width:640px;font-size:16.5px;line-height:1.52}.b .draft p{margin-bottom:12px}
+.b .send{height:36px;padding:0 16px;border-radius:calc(var(--r) + 3px);background:var(--accent)!important;color:var(--on)!important;font-weight:600!important;border:var(--edge)!important}
+.b.reply{--y:376px}.b.reply .choose{display:none}.b.reply .draft{display:block}
+.b.reply .dn .late{display:block}
+/* calendar */
+.b.cal{--y:474px}
+.b.cal .past-t{display:none}
+.b .gut{position:absolute;left:0;top:84px;bottom:0;width:196px}
+.b .colm{position:absolute;top:46px;bottom:0;border-left:1px solid var(--rule)}
+.b .colm .dh{height:38px;padding:8px 0 0 10px;font-size:15px;color:var(--ink2)}.b .colm .dh b{color:var(--ink);font-weight:600}.b .colm.tod .dh{color:var(--ink);font-weight:600}
+.b .tone{position:absolute;left:0;top:0;right:0;background:var(--ground)}.b[data-t=bento] .tone{background:#eae6f3}
+.b .colm .ev{position:absolute;left:3px;right:5px;padding:5px 8px;font-size:12.5px;line-height:1.25}.b .colm .ev b{font-weight:600;display:block;font-size:13px}
+.b .colm .due{position:absolute;left:3px;right:5px;padding:4px 8px;font-size:12.5px;line-height:1.25;font-weight:600;color:var(--amber);border:1.5px solid var(--amber);border-radius:var(--r);background:var(--paper)}
+.b .hl{position:absolute;left:196px;right:0;height:1px;background:var(--rule);opacity:.5}
+.b .ht{position:absolute;right:10px;font-size:12px;color:var(--ink2);transform:translateY(-50%)}
+.b .ml{position:absolute;left:14px;right:46px;font-size:13.5px;line-height:1.25;padding:3px 7px;margin-left:-7px;border-radius:var(--r)}.b .ml b{font-weight:600;font-size:14px}
+
+/* ================= C. DESKS ================= */
+.c{background:var(--paper);font-stretch:80%;font-size:14.5px;line-height:1.3}
+.c .bar{position:absolute;left:132px;right:20px;top:0;height:44px;display:flex;align-items:center;gap:20px;font-size:15px;padding-left:14px}.c .bar .sp{flex:1}.c .bar .on{font-weight:700}.c .bar button:not(.on){color:var(--ink2)}
+.c .grid{position:absolute;left:0;top:44px;bottom:0;display:flex;flex-direction:column}
+.c .dk{display:grid;border-top:1px solid var(--rule);flex:1 1 auto}
+.c .nmc{background:var(--c);color:#fff;padding:8px 10px 8px 14px;font-weight:700;font-size:17px;line-height:1.1}.c[data-t=dark] .nmc,.c[data-t=neubrutal] .nmc{color:#111}.c[data-t=broadsheet] .nmc{background:var(--ink);color:var(--paper)}
+.c .nmc.else{background:var(--wash)!important;color:var(--ink)!important}
+.c .nmc small{display:block;font-weight:400;font-size:13px;margin-top:3px}
+.c .cell{padding:8px 10px;border-left:1px solid var(--rule);min-width:0}.c .cell.sel{background:color-mix(in srgb,var(--c) 15%,var(--paper))}.c[data-t=neubrutal] .cell.sel{background:#b8f02e}
+.c .it{display:grid;grid-template-columns:1fr auto;column-gap:8px;width:100%;padding:1px 0}.c .it+.it{margin-top:3px}.c .it.w>:first-child{font-weight:700;font-size:16px;line-height:1.2}
+.c .hd{display:grid;height:26px;align-items:center;font-size:13px;color:var(--ink2)}.c .hd div{padding:0 10px}
+.c .rd{position:absolute;right:0;top:44px;bottom:0;width:452px;border-left:1px solid var(--rule);display:flex;flex-direction:column}
+.c .rd .rh{background:var(--c);color:#fff;padding:12px 20px 13px}.c[data-t=dark] .rd .rh,.c[data-t=neubrutal] .rd .rh{color:#111}.c[data-t=broadsheet] .rd .rh{background:var(--ink);color:var(--paper)}
+.c .rd h1{font-size:25px;line-height:1.1;font-weight:700}
+.c .rd .body{font-stretch:92%;font-size:15.5px;line-height:1.48;padding:16px 20px;flex:1}.c .rd .body p{margin-bottom:10px}
+.c .rd .go{border-top:1px solid var(--rule)}.c .rd .go button{display:grid;grid-template-columns:26px 1fr;width:100%;height:36px;align-items:center;padding:0 20px;border-bottom:1px solid var(--rule);font-weight:600;font-size:15.5px}.c .rd .go button span{color:var(--ink2);font-weight:400}.c .rd .go button:hover{background:var(--wash)}
+.c .rd .vb{display:flex;gap:18px;padding:11px 20px}
+.c .busy{position:relative;height:100%;}.c .busy i{position:absolute;top:22px;height:15px;background:var(--c);border-radius:1px}.c .busy u{position:absolute;left:0;right:0;top:37px;height:1px;background:var(--ink2)}
+.c .td{background:color-mix(in srgb,var(--accent) 7%,transparent)}.c .ce{font-size:14px;line-height:1.25}.c .ce+.ce{margin-top:5px}.c .ce b{font-weight:700}
+.c .old{color:var(--ink2)}
+
+/* page */
+body{background:transparent;font-family:system-ui,sans-serif}
+.ui{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 12px;align-items:center;font-size:14px;color:var(--foreground,#222)}
+.ui div{display:flex;gap:2px;flex-wrap:wrap}.ui button{font:inherit;padding:7px 11px;border:0;border-radius:7px;background:none;color:var(--muted-foreground,#666);cursor:pointer}.ui button[aria-pressed=true]{background:var(--secondary,#e6e6ea);color:var(--foreground,#111);font-weight:600}
+.note{font-size:14px;line-height:1.5;margin:0 0 12px;color:var(--foreground,#222);max-width:70ch}
+#stage{overflow:hidden}
+@media (prefers-reduced-motion:reduce){.win *,.win{transition:none!important}}
+</style></head><body>
+<div id="app"></div>
+<script>
+const P=new URLSearchParams(location.search);const st={d:P.get('d')||'b',s:P.get('s')||'mail',t:P.get('t')||'classic'};
+const L='<div class="lights"><i></i><i></i><i></i></div>';
+const letter=`<p>Hi Alex,</p><p>Hope uni is winding down for you. I am planning the December calendar and want to get ahead of the Christmas rush. <span class="said">Could I get the drafts by Friday?</span> Same four-post rhythm as November is fine.</p><p>I would love one of them to feature the new cleanser, the other three are up to you.</p><p>Thanks so much,<br>Nadia</p>`;
+const ans=['Yes, Friday works','Need until Monday','Ask about the cleanser'];
+const C=n=>`--c:var(--${n})`;
+
+/* ---------- A ---------- */
+const topA=on=>`<div class="top">${['Mail','Calendar','Projects'].map(w=>`<button class="${w==on?'on':''}">${w}</button>`).join('')}<span class="sp"></span><button>Find<span class="k">⌘K</span></button><button>${on=='Calendar'?'New event':'New email'}<span class="k">${on=='Calendar'?'N':'⌘N'}</span></button></div>`;
+function aMail(){
+ const need=[
+  {w:'Nadia',tm:'2:02 pm',ask:'Draft the 4 December posts',due:'Due Friday',c:'blue',side:'nadia@juniper<br>skincare.example<br>To Freelance<br>Clients',body:letter,an:ans},
+  {w:'Maren',tm:'12:40 pm',ask:'Approve or change the signage proof',due:'2 files',q:1,c:'blue',side:'maren@fernhill<br>earlylearning.example<br>To Freelance<br>Clients, Design',body:`<p>Hi Alex,</p><p>The printer has sent back the proof for the front signage (attached). The green looks a little darker than on screen to me, but you would know better.</p><p>Can you let me know if we are good to approve, or what to change?</p><p>We are also doing a <span class="said">site walk at the Marrickville centre on Tuesday 1 Dec at 10:30am</span> if you can make it.</p>`,an:['Approve it','Ask for a lighter green',"I'll check tonight"]},
+  {w:'Kofi',tm:'11:15 am',ask:'Pick one of two shop icons',due:'',c:'teal',side:'kofi@tidepool.example<br>To Personal',body:`<p>yo</p><p>two options for the shop icon attached. A is the crate, B is the paw coin. need one in the build, which do you want</p><p>H</p>`,an:['Go with A','Go with B','Ask to see both in the HUD']}];
+ const band=(n,i)=>`<div class="band ${i==0?'open':''}" style="${C(n.c)}"><button class="head"><span class="who"><b>${n.w}</b><span class="q">${n.tm}</span></span><span class="ask">${n.ask}</span><span class="${n.q?'q':'am'}">${n.due}</span></button><div class="fold"><div><div class="in"><div class="side">${n.side}</div><div><div class="body">${n.body}</div><div class="ans">${n.an.concat('Write your own').map((x,j)=>`<button><span>${j+1}</span>${x}</button>`).join('')}</div></div><div class="do">${[['Archive','E'],['Snooze','B'],['Add task','T'],['Handled','H'],['Star','S'],['Label','L'],['More','']].map(x=>`<button>${x[0]}<span class="q">${x[1]}</span></button>`).join('')}</div></div></div></div></div>`;
+ const small=(w,a,t)=>`<div class="band small"><button class="head"><span class="who q">${w}</span><span class="ask q">${a}</span><span class="q">${t}</span></button></div>`;
+ return L+topA('Mail')+`<div class="bands">${need.map(band).join('')}${small('Jonah','Board photos are in the Drive','9:30 am')}${small('Northfield','Term 1 timetable is out','8:05 am')}${small('14 more','Receipts and newsletters','Archive all')}</div>`;
+}
+function aCal(){
+ const X=h=>216+(h-6)*58,W=(a,b)=>(b-a)*58-3;
+ const lines=[8,10,12,14,16,18,20,22].map(h=>`<i class="gl" style="left:${X(h)}px"></i>`).join('');
+ const ev=(a,b,c,t,H,o={})=>{const w=W(a,b),out=w<60&&t.length>4;return `<div class="ev" style="${C(c)};left:${X(a)}px;width:${w}px;top:${o.y||9}px;height:${o.h||H-18}px;${o.dash?'border:1.5px dashed var(--c);':''}">${out?'':t}</div>${out?`<div class="lab" style="left:${X(a)+w+6}px;top:${o.y||9}px;height:${o.h||H-18}px">${t}</div>`:''}`};
+ const day=(n,sub,H,cls,inner)=>`<div class="day ${cls}" style="height:${H}px">${lines}<div class="nm"><span><b>${n}</b></span>${sub?`<span class="q">${sub}</span>`:''}</div>${inner}</div>`;
+ const big=(a,b,c,t,s,k='')=>`<div class="ev ${k}" style="${C(c)};left:${X(a)}px;width:${W(a,b)}px;top:34px;height:118px"><b>${t}</b>${s}</div>`;
+ return L+topA('Calendar')+`<div class="bands">
+ ${day('Mon 23','',54,'past',ev(7,8,'blue','Gym',54)+ev(10,12,'teal','Economics lecture',54))}
+ ${day('Tue 24','',62,'past',ev(10,10.75,'purple','Fernhill check-in',62)+ev(13,16,'teal','Design studio',62,{h:44})+`<div class="ev" style="${C('purple')};left:${X(15)}px;width:${W(15,16)}px;top:32px;height:21px">Hold</div>`)}
+ ${day('Wed 25','',54,'past',ev(7,8,'blue','Gym',54)+ev(9,10.5,'teal','Tutorial',54)+ev(14,16.5,'purple','Juniper December shoot',54)+ev(18,19.5,'purple','<s>Design meetup</s>',54,{in:1}))}
+ ${day('Thursday<br>26 Nov','Free from 3 to 4,<br>then after 5:30',252,'today',[8,10,12,14,16,18,20].map(h=>`<span class="hr" style="left:${X(h)}px">${h>12?h-12+' pm':h==12?'12 pm':h+' am'}</span>`).join('')+big(13,15,'purple','Draft Juniper posts','Until 3 pm','live')+big(16,17.5,'blue','Tidepool playtest','Kofi and Marek<br><span style="font-weight:600">Join call</span>')+`<i class="nowv" style="left:${X(14.17)}px"></i><div class="lab am" style="left:${X(17)}px;top:158px;height:26px;border-left:2px solid var(--amber);padding-left:8px">○&ensp;5 pm, send Nadia the drafts</div><div style="position:absolute;left:216px;top:200px;display:flex;gap:30px;font-size:15px"><span>○&ensp;Economics quiz prep</span><span>○&ensp;Pick a shop icon for Kofi</span><span class="q">+ Add</span></div>`)}
+ ${day('Fri 27','Fernhill invoice due',86,'',ev(7,8,'blue','Gym',86)+ev(16,18,'blue',"Marek's birthday?",86,{dash:1,h:44})+ev(18.5,21,'blue',"Dinner at Jonah's",86))}
+ ${day('Sat 28','',66,'',ev(6.5,8.5,'blue','Surf with Jonah',66)+ev(12,15,'blue','Cookout',66))}
+ ${day('Sun 29','',66,'',ev(12.5,14,'blue','Family lunch',66))}
+ <div class="day" style="height:54px"><div class="nm"><b>30 Nov to 6 Dec</b></div><div class="lab q" style="left:216px;top:0;height:54px;gap:26px"><span>Tue, census date</span><span>Tue, design studio</span><span>7 more</span></div></div>
+ <div class="day" style="flex:1"><div class="nm"><b>7 to 13 Dec</b></div><div class="lab q" style="left:216px;top:0;height:60px">Nothing on</div></div></div>`;
+}
+/* ---------- B ---------- */
+const barB=on=>`<div class="bar"><button class="${on=='mail'?'on':''}">Mail</button><button class="${on=='cal'?'on':''}">Week</button><button>Projects</button><span class="sp"></span><button>Find<span class="k">⌘K</span></button><button>New</button></div>`;
+function bMail(){
+ const q=(t,w,x,s='')=>`<button class="row q"><span class="tm">${t}</span><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${w}, ${x}${s}</span></button>`;
+ const n=(t,w,x,sel,due='')=>`<button class="row need ${sel?'sel':''}"><span class="tm">${t}</span><span><div class="w">${w}</div><div>${x}${due}</div></span></button>`;
+ const f=(t,m,x,s='')=>`<button class="row"><span class="tm">${t}</span><span>${m}${x}${s?`<span class="q">${s}</span>`:''}</span></button>`;
+ const M=c=>`<i class="m" style="${C(c)}"></i>`,O='<i class="o"></i>';
+ return `<div class="past-t"></div>`+L+barB('mail')+`<div class="col up"><div class="dayh">Monday</div>${q('2:10 pm','You to Nadia','November posts are scheduled')}<div class="dayh">Wednesday</div>${q('12:10 pm','You to Maren','invoice 0151')}<div class="dayh">Today</div>${q('earlier','14 receipts and newsletters','archive all')}${q('8:05 am','Northfield','Term 1 timetable is out')}${q('9:30 am','Jonah','board photos are in the Drive')}${n('11:15 am','Kofi','Pick one of two shop icons')}${n('12:40 pm','Maren','Approve or change the signage proof')}${n('2:02 pm','Nadia','Draft the 4 December posts',1)}</div>
+ <div class="line"><div class="t"><span>2:10 pm</span></div></div>
+ <div class="col dn">${f('until 3',M('purple'),'Draft Juniper posts')}${f('4 pm',M('blue'),'Tidepool playtest with Kofi and Marek')}${f('5 pm',O,'Send Nadia the December drafts')}${f('today',O,'Economics quiz prep')}<div class="dayh">Friday</div>${f('due',`<span class="am">`,'Nadia’s 4 drafts</span>')}${f('all day',M('purple'),'Fernhill invoice due')}${f('6:30 pm',M('blue'),'Dinner at Jonah’s')}<div class="dayh">Saturday</div>${f('6:30 am',M('blue'),'Surf with Jonah')}</div>
+ <div class="read"><div class="sc"><h1>Draft the 4 December posts</h1><div class="meta">Nadia, “December posts”, to Freelance, 2:02 pm</div><div class="body">${letter}</div></div></div>
+ <div class="ans"><div class="choose"><div class="h">Your answer</div><div class="pick">${ans.map(x=>`<button class="pk">${x}</button>`).join('')}</div><div class="own">or write it yourself</div><div class="acts">${[['Archive','E'],['Snooze','B'],['Add task','T'],['Handled','H'],['More','']].map(x=>`<button>${x[0]}<span class="k">${x[1]}</span></button>`).join('')}</div></div>
+ <div class="draft"><div class="h">To Nadia, saying <b class="sb" style="color:var(--ink)">yes, Friday works</b></div><p>Hi Nadia,</p><p>Friday works. I'll send all four drafts through by end of day, with the new cleanser as the lead post.</p><p>Cheers,<br>Alex C</p><div class="acts" style="align-items:center;margin-top:14px"><button class="send">Send</button><button>Send later</button><button>Shorter</button><button>Friendlier</button><button>Attach</button><button class="bk q">Different answer</button></div></div></div>`;
+}
+function bCal(){
+ const Y=h=>474+(h-14.17)*44,g=196,w=(1180-g)/7;
+ const col=(i,lab,tone,inner)=>`<div class="colm ${i==3?'tod':''}" style="left:${g+i*w}px;width:${w}px"><div class="dh" style="position:relative">${lab}</div>${inner}</div>`;
+ const e=(a,b,c,t,s,o='')=>`<div class="ev" style="${C(c)};top:${Y(a)-46+1}px;height:${(b-a)*44-3}px;${o}"><b>${t}</b>${s||''}</div>`;
+ const gym=e(7,8,'blue','Gym'),dash='border:1.5px dashed var(--c);';
+ let hrs='';for(let h=7;h<=21;h++)hrs+=`<i class="hl" style="top:${Y(h)}px"></i><span class="ht" style="top:${Y(h)-84}px">${h>12?h-12:h}${h==7?' am':h==12?' pm':''}</span>`;
+ const lines=hrs.match(/<i.*?<\/i>/g).join(''),txt=hrs.match(/<span.*?<\/span>/g).join('');
+ const ml=(h,n,t,quiet,sel,dy=0)=>`<button class="ml" style="top:${Y(h)-84-12+dy}px;${sel?'background:var(--paper)':''}">${quiet?`<span class="q">${n}</span>`:`<b>${n}</b><br><span class="q">${t}</span>`}</button>`;
+ return `<div class="tone" style="width:${g+4*w}px;right:auto;height:474px"></div><div class="tone" style="left:${g}px;width:${3*w}px;right:auto;height:100%"></div>`+L+barB('cal')+lines+
+ [['Mon <b>23</b>','all',gym+e(10,12,'teal','Economics lecture','Theatre A')],['Tue <b>24</b>','all',e(10,10.75,'purple','Fernhill check-in')+e(13,16,'teal','Design studio','Studio 2')+e(15,16,'purple','Hold, Fernhill','','left:38px;outline:1.5px solid var(--paper);')],['Wed <b>25</b>','all',gym+e(9,10.5,'teal','Economics tutorial','Room G04')+e(14,16.5,'purple','Juniper December shoot','Surry Hills')+e(18,19.5,'purple','<s>Design meetup</s>')],
+  ['Today, Thu <b>26</b>','now',e(13,15,'purple','Draft Juniper posts')+e(16,17.5,'blue','Tidepool playtest','Kofi and Marek')],
+  ['Fri <b>27</b>','',`<div class="due" style="top:36px">Nadia's drafts due</div><div class="ev" style="${C('purple')};top:64px;height:24px;padding-top:3px;white-space:nowrap"><b>Fernhill invoice due</b></div>`+gym+e(16,18,'blue',"Marek's birthday drinks",'Maybe',dash)+e(18.5,21,'blue',"Dinner at Jonah's",'Bronte')],
+  ['Sat <b>28</b>','',e(6.72,8.5,'blue','Surf with Jonah','Maroubra')+e(12,15,'blue','Cookout','12 to 3 pm')],['Sun <b>29</b>','',e(12.5,14,'blue','Family lunch','Chatswood')]].map((c,i)=>col(i,c[0],c[1],c[2].replace(/top:(\S+?)px/g,'top:$1px'))).join('')+
+ `<div class="gut">${txt}${ml(8.08,'Northfield','',1)}${ml(9.5,'Jonah','',1)}${ml(11.25,'Kofi','Shop icon, A or B')}${ml(12.67,'Maren','Signage proof',0,0,-17)}${ml(13.75,'Nadia','4 December posts',0,1,-22)}
+ <div class="ml q" style="top:${Y(17)-84-12}px">○&ensp;Send drafts</div></div>
+ <div class="line" style="opacity:.28"></div><div class="line" style="left:${g+3*w}px;right:auto;width:${w}px"></div><div class="line" style="width:94px;right:auto;background:none"><div class="t"><span>2:10 pm</span></div></div>`;
+}
+/* ---------- C ---------- */
+const barC=(on)=>`<div class="bar"><button class="${on=='mail'?'on':''}">Now</button><button class="${on=='cal'?'on':''}">Week</button><button>Month</button><button>Steps</button><span class="sp"></span><button>Find<span class="k">⌘K</span></button><button>New</button></div>`;
+const desks=[['Juniper','Nadia','magenta'],['Fernhill','Maren, Priya','teal'],['Tidepool','Kofi, Marek','blue'],['Northfield','Uni','indigo'],['Saltline','Jonah','cyan'],['Robot arm','','purple'],['Everyone else','','slate','else']];
+function cMail(){
+ const i=(a,b,w)=>`<button class="it ${w?'w':''}"><span>${a}</span><span class="${/Due|now/.test(b)?'am':'q'}">${b||''}</span></button>`;
+ const R=[
+  [i('Draft the 4 December posts','Due Fri',1)+i('<span class="q">Nadia, 2:02 pm</span>',''),i('Draft Juniper posts','now')+i('Drafts due','Fri'),i('Send Nadia the drafts','5 pm')],
+  [i('Approve or change the signage proof','',1)+i('<span class="q">Maren, 12:40 pm, 2 files</span>',''),i('Invoice due','Fri')+i('Site walk? <b>Add</b>','Tue 10:30'),i('Signage proof','doing')+i('Write the brand guide','next')],
+  [i('Pick one of two shop icons','',1)+i('<span class="q">Kofi, 11:15 am</span>',''),i('Playtest <b>Join</b>','4 pm'),i('Pick a shop icon')+i('Script the crab chase','next')],
+  [i('<span class="q">Term 1 timetable is out</span>','8:05 am'),i('Economics lecture','Mon 10')+i('Census date','Tue'),i('Economics quiz prep','today')+i('Site analysis','doing')],
+  [i('<span class="q">Board photos are in the Drive</span>','9:30 am'),i("Dinner at Jonah's",'Fri 6:30')+i('Surf','Sat 6:30'),i('Reply about the photos')],
+  [i('<span class="q">No mail</span>'),'',i('Wire the servo driver','doing')+i('Calibrate each servo','after')],
+  [i('<span class="q">14 receipts and newsletters</span>','Archive all'),i("Marek's birthday?",'Fri 4')+i('Cookout','Sat 12'),i('Pick up dry cleaning')+i('Renew the library card')+i('Water the plants')]];
+ const cols='grid-template-columns:132px 252px 176px 168px';
+ return L+barC('mail')+`<div class="grid" style="width:728px"><div class="hd" style="${cols}"><div></div><div>Wants from you</div><div>Coming up</div><div>Yours to do</div></div>${desks.map((d,k)=>`<div class="dk" style="${cols};${C(d[2])}"><div class="nmc ${d[3]||''}">${d[0]}<small>${d[1]}</small></div>${R[k].map((x,j)=>`<div class="cell ${k==0&&j==0?'sel':''}">${x}</div>`).join('')}</div>`).join('')}</div>
+ <div class="rd" style="${C('magenta')}"><div class="rh"><h1>Draft the 4 December posts</h1><div style="margin-top:4px">Nadia at Juniper Skincare, 2:02 pm, to Freelance</div></div><div class="body">${letter}<div class="q" style="margin-top:22px;font-size:14px">Also at this desk: you are drafting these now, until 3 pm.<br>Last from Juniper: December shoot, Wed 2 to 4:30 pm.</div></div><div class="go">${ans.concat('Write your own').map((x,j)=>`<button><span>${j+1}</span>${x}</button>`).join('')}</div><div class="vb">${['Archive','Snooze','Add task','Handled','More'].map(x=>`<button>${x}</button>`).join('')}</div></div>`;
+}
+function cCal(){
+ const cols='grid-template-columns:132px 126px 140px 140px 190px 158px 154px 1fr';
+ const D=['Mon 23','Tue 24','Wed 25','Thu 26, today','Fri 27','Sat 28','Sun 29'];
+ const e=(t,x,o='')=>`<div class="ce"><b>${t}</b> ${x}${o}</div>`;
+ const R=[
+  ['','',e('2 to 4:30','December shoot, Surry Hills'),e('1 to 3','Draft Juniper posts','<br><span class="am">now, until 3 pm</span>')+e('5 pm','<span class="q">send Nadia the drafts</span>'),'<div class="ce am">4 drafts due</div><div class="ce q">Nadia wrote 2:02 pm Thu</div>','',''],
+  ['',e('10','Rebrand check-in')+e('3 to 4','Hold for follow-up'),'','<div class="ce">Signage proof, doing</div><div class="ce q">Maren is waiting on you</div>','<div class="ce am">Invoice due</div>','',''],
+  ['','','',e('4 to 5:30','Playtest with Kofi and Marek',' <b>Join</b>')+'<div class="ce q">Kofi is waiting on an icon</div>','','',''],
+  [e('10 to 12','Economics lecture, Theatre A'),e('1 to 4','Design studio, Studio 2'),e('9 to 10:30','Economics tutorial, G04'),'<div class="ce">Economics quiz prep</div>','','<div class="ce">Signage due</div>'.replace('Signage due',''),'<div class="ce">Site analysis due</div>'],
+  ['','','','',e('6:30 to 9','Dinner at Jonah’s, Bronte'),e('6:30 to 8:30','Surf with Jonah, Maroubra'),''],
+  ['','','','<div class="ce">Wire the servo driver, doing</div>','','',''],
+  [e('7','Gym'),'',e('7','Gym')+'<div class="ce"><s>Design meetup, 6 pm</s></div>','',e('7','Gym')+e('4 to 6','Marek’s birthday, maybe'),e('12 to 3','Cookout'),e('12:30 to 2','Family lunch')]];
+ const B=[[[7,8,'slate'],[10,12,'indigo']],[[10,10.75,'teal'],[13,16,'indigo']],[[7,8,'slate'],[9,10.5,'indigo'],[14,16.5,'magenta']],[[13,15,'magenta'],[16,17.5,'blue']],[[7,8,'slate'],[16,18,'slate'],[18.5,21,'cyan']],[[7,8.5,'cyan'],[12,15,'slate']],[[12.5,14,'slate']]];
+ const F=['12 to 10 pm','4 to 10 pm','4:30 to 10 pm','3 to 4, after 5:30','8 am to 4 pm','3 to 10 pm','after 2 pm'];
+ return L+barC('cal')+`<div class="grid" style="width:1180px"><div class="dk" style="${cols};flex:none;height:84px;border-top:0"><div style="padding:8px 14px" class="q">Free</div>${D.map((d,k)=>`<div class="cell ${k==3?'td':''}" style="padding:5px 10px"><div class="busy"><b style="font-weight:${k==3?700:600};font-size:15.5px">${d}</b>${B[k].map(b=>`<i style="${C(b[2])};left:${(b[0]-7)/15*100}%;width:${(b[1]-b[0])/15*100}%;top:26px"></i>`).join('')}<u style="top:41px"></u><span class="q" style="position:absolute;top:47px;left:0;font-size:13px;white-space:nowrap">${F[k]}</span></div></div>`).join('')}</div>${desks.map((d,k)=>`<div class="dk" style="${cols};${C(d[2])}"><div class="nmc ${d[3]||''}">${d[0]}<small>${d[1]}</small></div>${R[k].map((x,j)=>`<div class="cell ${j==3?'td':''} ${j<3?'old':''}">${x}</div>`).join('')}</div>`).join('')}</div>`;
+}
+const V={a:{mail:aMail,cal:aCal},b:{mail:bMail,cal:bCal},c:{mail:cMail,cal:cCal}};
+const N={a:'Unfold',b:'Now line',c:'Desks'};
+const say={a:'One column. The thing you are in opens where it sits, and everything else stays a line. Try clicking Maren or Kofi.',b:'Above the line has happened. Below it hasn’t yet. The letter sits above, your answer goes below. Try clicking an answer.',c:'Rows are the people you work for, not apps. Mail, dates and jobs for one client sit side by side.'};
+function win(d,s,t){return `<div class="win ${d} ${s}" data-t="${t}">${V[d][s]()}</div>`}
+const app=document.getElementById('app');
+function wire(){
+ const w=app.querySelector('.win');
+ w.querySelectorAll('.pk').forEach(b=>b.onclick=()=>w.classList.add('reply'));w.querySelectorAll('.bk').forEach(b=>b.onclick=()=>w.classList.remove('reply'));
+ w.querySelectorAll('.a .band:not(.small) .head,.band:not(.small) .head').forEach(h=>h.onclick=()=>{const p=h.parentNode,o=p.classList.contains('open');w.querySelectorAll('.band').forEach(x=>x.classList.remove('open'));if(!o)p.classList.add('open')});
+ if(P.get('reply'))w.classList.add('reply');
+}
+function draw(){
+ if(P.get('bare')){document.body.style.margin=0;app.innerHTML=win(st.d,st.s,st.t);wire();return}
+ const grp=(k,o)=>`<div>${Object.entries(o).map(([v,l])=>`<button data-k="${k}" data-v="${v}" aria-pressed="${st[k]==v}">${l}</button>`).join('')}</div>`;
+ app.innerHTML=`<div class="ui">${grp('d',{a:'1 Unfold',b:'2 Now line',c:'3 Desks'})}${grp('s',{mail:'Mail',cal:'Calendar'})}${grp('t',{classic:'Classic',dark:'Classic dark',broadsheet:'Broadsheet',neubrutal:'Neubrutal',bento:'Bento'})}</div><p class="note">${say[st.d]}</p><div id="stage">${win(st.d,st.s,st.t)}</div>`;
+ app.querySelectorAll('.ui button').forEach(b=>b.onclick=()=>{st[b.dataset.k]=b.dataset.v;draw()});wire();fit();
+}
+function fit(){const s=document.getElementById('stage');if(!s)return;const z=Math.min(1,s.clientWidth/1180);const w=s.firstElementChild;w.style.transformOrigin='0 0';w.style.transform=`scale(${z})`;s.style.height=800*z+'px'}
+draw();addEventListener('resize',fit);
+</script></body></html>

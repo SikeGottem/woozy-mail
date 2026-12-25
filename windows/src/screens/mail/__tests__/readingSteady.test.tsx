@@ -1,4 +1,4 @@
-// An email shows once, whole: no words first and a layout on top of them, no empty card, and the next email opens at its own top.
+// An email shows once, whole: no words first and a layout on top of them, no empty card, and the next email opens where its line was clicked.
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -56,6 +56,7 @@ const opacity = (id: string): string => screen.getByTestId(id).style.opacity;
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   cleanup();
 });
 
@@ -92,7 +93,23 @@ describe('an email shows once, whole', () => {
 });
 
 describe('stepping through mail', () => {
-  it('opens the next email at its top, not where the last one was scrolled to', async () => {
+  it('opens the next email on the line that was clicked, however tall the one closing above it was', async () => {
+    // jsdom lays nothing out: every line is 40 high, and an open email 900.
+    const height = (el: Element): number => (el.querySelector('[data-testid^="email-words-"], [data-testid^="email-card-"]') ? 900 : 40);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const band = this.closest('[data-unfold-band]');
+      const list = this.closest('[data-testid="mail-list"]');
+      let top = 0;
+      if (band && list) {
+        for (const each of Array.from(list.querySelectorAll('[data-unfold-band]'))) {
+          if (each === band) break;
+          top += height(each);
+        }
+        top -= list.scrollTop;
+      }
+      return new DOMRect(0, top, 800, band ? height(band) : 600);
+    });
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
     render(
       <ThemeProvider initialThemeId="classic" persist={false}>
         <AppProvider client={createBridgeClient({ preferredMode: 'demo' })}>
@@ -101,9 +118,17 @@ describe('stepping through mail', () => {
       </ThemeProvider>
     );
     fireEvent.click(await screen.findByText('Nadia Okafor'));
-    const scroller = await screen.findByTestId('reading-scroll');
-    scroller.scrollTop = 500;
+    const list = screen.getByTestId('mail-list');
+    await waitFor(() => expect(list.querySelector('[data-testid^="email-words-"], [data-testid^="email-card-"]')).toBeTruthy());
+    // Read to the end of it, so the next line is on screen.
+    list.scrollTop = 700;
+    const next = screen.getByText('Dr. Hannah Cho').closest<HTMLElement>('[data-unfold-band]')!;
+    const key = next.dataset.unfoldBand;
+    const clickedAt = next.getBoundingClientRect().top;
     fireEvent.click(screen.getByText('Dr. Hannah Cho'));
-    await waitFor(() => expect(screen.getByTestId('reading-scroll').scrollTop).toBe(0));
+    const opened = (): HTMLElement => Array.from(list.querySelectorAll<HTMLElement>('[data-unfold-band]')).find((el) => el.dataset.unfoldBand === key)!;
+    await waitFor(() => expect(height(opened())).toBe(900));
+    expect(clickedAt).toBeGreaterThan(0);
+    expect(opened().getBoundingClientRect().top).toBe(clickedAt);
   });
 });

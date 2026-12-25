@@ -21,7 +21,7 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     icon: 'home',
     title: 'Opens on & Home screen',
     subtitle: 'Choose which place opens at launch and toggle Home, Calendar, or Tasks.',
-    keywords: ['startup', 'launch', 'home', 'places', 'rail', 'opening'],
+    keywords: ['startup', 'launch', 'home', 'places', 'top bar', 'opening'],
   },
   {
     id: 'general-login',
@@ -268,9 +268,9 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     tab: 'mail',
     tabTitle: 'Mail',
     icon: 'columns',
-    title: 'Inbox layout, second line & Today strip',
-    subtitle: 'Toggle AI summary second line, Today schedule beside Mail, and sync frequency.',
-    keywords: ['second line', 'today strip', 'layout', 'refresh', 'sync', 'opening filter'],
+    title: 'Inbox layout, receipts & opening filter',
+    subtitle: 'What Mail shows first when it opens, and whether receipts and newsletters start folded.',
+    keywords: ['layout', 'receipts', 'newsletters', 'fold', 'opening filter'],
   },
   {
     id: 'mail-snooze',
@@ -319,7 +319,7 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     icon: 'tasks',
     title: 'Projects view, tree direction & table sort',
     subtitle: 'Pick Tree, Board, or Table view, Left-to-right vs Top-to-bottom flow, and default sort.',
-    keywords: ['tree', 'board', 'table', 'flow', 'sort', 'projects', 'rail'],
+    keywords: ['tree', 'board', 'table', 'flow', 'sort', 'projects'],
   },
   {
     id: 'tasks-todobar',

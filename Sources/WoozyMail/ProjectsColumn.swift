@@ -18,13 +18,9 @@ struct ProjectsColumn: View {
                 if case .unavailable(let why) = model.status {
                     unavailable(why)
                 }
-                // The column's title, as the calendar's month is: a heading, not a group label.
-                Text("Projects").type(.title, .bold).foregroundStyle(ink.primary).lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(minHeight: Height.regular, alignment: .leading)
-                    .padding(.leading, Edge.text)
-                    .padding(.top, Space.s)
+                // The bar over it says Projects, so the column starts with which ones.
                 filters
+                    .padding(.top, Space.l)
                     .padding(.leading, Edge.text)
                     .padding(.bottom, Space.xs)
                 projectRows
@@ -170,7 +166,7 @@ private struct ProjectRow: View {
                 menu.padding(.trailing, Space.xs).transition(.opacity)
             }
         }
-        .rowSurface(open: selected && !targeted, marked: false, hovering: hovering && !targeted, radius: ink.radius.control, openFill: ink.paper)
+        .rowSurface(open: selected && !targeted, marked: false, hovering: hovering && !targeted, radius: ink.radius.control, openFill: ink.openTint)
         .background {
             if targeted { shape.fill(ink.selection).overlay(shape.strokeBorder(ink.accent, lineWidth: Stroke.focus)) }
         }

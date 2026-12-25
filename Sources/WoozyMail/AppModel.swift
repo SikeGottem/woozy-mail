@@ -244,6 +244,8 @@ final class AppModel {
         case commandLeftBracket, commandRightBracket
         case s, u, f, b, l
         case question, commandF
+        /// An open email's numbered answers.
+        case one, two, three, four
     }
 
     /// The key sheet, from ? or the Help menu: every key for what is on show.
@@ -304,7 +306,14 @@ final class AppModel {
         didSet { rebuildSnapshotIndex() }
     }
     private(set) var hasSnapshot = false
-    var screen: Screen = .inbox { didSet { if screen != oldValue { commandVersion += 1 } } }
+    var screen: Screen = .inbox {
+        didSet {
+            guard screen != oldValue else { return }
+            commandVersion += 1
+            // The open email keeps its place in the list, and Unread keeps it though opening has marked it read.
+            groupsVersion += 1
+        }
+    }
     var selectedKey: String?
     var bulkOpen = false { didSet { if bulkOpen != oldValue { groupsVersion += 1; commandVersion += 1 } } }
     var pane: Pane = .none { didSet { if pane != oldValue { commandVersion += 1 } } }
@@ -451,7 +460,7 @@ final class AppModel {
     @ObservationIgnored private var commandVersion = 0
 
     @ObservationIgnored private var cachedAllGroups: (version: Int, value: InboxGroups)?
-    @ObservationIgnored private var cachedGroups: (version: Int, nowSec: Int, value: InboxGroups)?
+    @ObservationIgnored private var cachedGroups: (version: Int, nowSec: Int, value: InboxGroups, list: String)?
     @ObservationIgnored private var cachedAllMailResults: (version: Int, nowSec: Int, value: [InboxRow])?
     @ObservationIgnored private var cachedNavigable: (version: Int, nowSec: Int, bulkShown: Bool, value: [InboxRow])?
     @ObservationIgnored private var cachedStatus: (snapshotVersion: Int, isOffline: Bool, reader: Reader, nowSec: Int, clockStyle: ClockStyle, tz: String, value: [StatusItem])?
@@ -1443,8 +1452,11 @@ final class AppModel {
         let operators = Self.listOperators(listQuery)
         let nowSec = operators == nil ? 0 : Int(now.timeIntervalSince1970)
         if let cached = cachedGroups, cached.version == groupsVersion, cached.nowSec == nowSec { return cached.value }
-        let computed = computeGroups(operators: operators)
-        cachedGroups = (groupsVersion, nowSec, computed)
+        var computed = computeGroups(operators: operators)
+        // The open email stays where it was opened, whatever it has become since; it finds its new place once it closes.
+        let list = "\(filter)|\(selectedLabelKey ?? "")|\(shownAccountFilter ?? "")|\(listQuery)"
+        if let openKey, let last = cachedGroups, last.list == list, filter != .left { computed = computed.holding(openKey, asIn: last.value) }
+        cachedGroups = (groupsVersion, nowSec, computed, list)
         return computed
     }
 
@@ -1461,7 +1473,7 @@ final class AppModel {
         let currentNow = operators != nil ? now : Date.distantPast
         func keep(_ row: InboxRow) -> Bool {
             if let onlyAccount, row.account.id != onlyAccount { return false }
-            if unreadOnly && !row.thread.isUnread { return false }
+            if unreadOnly && !row.thread.isUnread && row.id != openKey { return false }
             guard !words.isEmpty else { return true }
             if let operators {
                 return Self.listKeeps(row, operators, ask: freshBrief(row)?.ask, now: currentNow, labelNamesByID: labelNamesByID(forAccount: row.account.id))
@@ -3573,7 +3585,11 @@ final class AppModel {
             case .up, .k: guard pane == .none else { return false }; moveSelection(by: -1); openSelected()
             case .down, .j: guard pane == .none else { return false }; moveSelection(by: 1); openSelected()
             case .t where pane == .none: Task { await startTask() }
-            case .r where pane == .none: startDraft()
+            case .r where pane == .none: startOwnReply()
+            case .one: return pickAnswer(number: 1)
+            case .two: return pickAnswer(number: 2)
+            case .three: return pickAnswer(number: 3)
+            case .four: return pickAnswer(number: 4)
             case .e where pane == .none: Task { await archive() }
             case .s where pane == .none: Task { await toggleStar() }
             case .u where pane == .none: Task { await toggleUnread() }

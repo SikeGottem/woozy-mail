@@ -16,7 +16,7 @@ Nothing is ever sent, archived or deleted except by your own click.
 ## Home
 
 Home is off to begin with, and the app opens on Mail. Switch on **Show the Home screen** in Settings (General) and the app opens
-on **Home** (Command-0, first in the rail down the left edge): one calm screen with the top things from mail,
+on **Home** (Command-0, first in the bar along the top): one calm screen with the top things from mail,
 the calendar and tasks. At the left the date, one sentence on the day ("3 people need you. 2 events left today.") and
 the next event. In the middle the emails that need you, as cards: click one (or J, K and Return) to open it in Mail. At
 the right the rest of today's events and each project's next step. It follows your mail, calendar and tasks as they
@@ -101,12 +101,12 @@ lines on how you write. Drafts are written to sound like that and signed that wa
 
 ## Settings
 
-**Woozy Mail > Settings…** (Command-comma, or the gear at the bottom of the rail) has a tab for each part: **General**
-(where the app opens, Home, whether Calendar and Tasks are places at all and whether the rail lists projects, the Dock badge, the to-do bar, 12 or 24-hour times, the hourly update check), **Accounts**
+**Woozy Mail > Settings…** (Command-comma, or the mail menu at the top right) has a tab for each part: **General**
+(where the app opens, Home, whether Calendar and Tasks are places at all, the Dock badge, the to-do bar, 12 or 24-hour times, the hourly update check), **Accounts**
 (the accounts themselves, as in Mail Accounts, and which one new emails are sent from), **Mail** (how long Undo send and
 Undo last, whom Reply goes to, whether opening an email marks it read, pictures from the web, designed emails as plain
-text, what comes after archiving, how often new mail is checked, the list's opening filter and receipts fold, its second
-line, the strip of today beside mail, and the snooze times), **Calendar** (the day a week starts on, what the calendar opens on, whether the week shows weekends, and how long, when and where a new
+text, what comes after archiving, how often new mail is checked, the list's opening filter and receipts fold,
+and the snooze times), **Calendar** (the day a week starts on, what the calendar opens on, whether the week shows weekends, and how long, when and where a new
 event starts), **Tasks** (what Tasks opens on, which way trees run, how the table is sorted), **Writing** (whose mail
 this is, replies written ahead, and who writes them), **Appearance** (theme, accent colour, the Look: light or dark,
 font, text size, corners and contrast, and Home's picture) and

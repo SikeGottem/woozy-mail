@@ -609,7 +609,6 @@ export function SnippetsMenuButton({
         title="Snippets"
         tone="quiet"
         size="regular"
-        icon="text.alignleft"
         help="Insert a reply snippet (or type / or ;shortcut)"
         disabled={disabled}
         onClick={() => setOpen((prev) => !prev)}
@@ -999,7 +998,6 @@ export function FreeTimesMenuButton({
         title="Free times"
         tone="quiet"
         size="regular"
-        icon="calendar"
         help="Insert free times from your calendar"
         busy={busy}
         disabled={disabled}

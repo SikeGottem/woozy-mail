@@ -1,9 +1,11 @@
-// Comprehensive React Testing Library integration tests for MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, TodayStrip, TasksList, and CONTRACT/SECURITY invariants.
-import { afterEach, describe, expect, it } from 'vitest';
+// Comprehensive React Testing Library integration tests for MailScreen, Unfold's list and answers, ReadingPane, EmailHtmlFrame, TasksList, and CONTRACT/SECURITY invariants.
+import React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createBridgeClient } from '../../../bridge/client';
-import { AppProvider } from '../../../state/AppContext';
+import { createBridgeClient, type BridgeClient } from '../../../bridge/client';
+import { AppProvider, useApp } from '../../../state/AppContext';
 import { ThemeProvider } from '../../../theme';
+import { UnfoldTopBar } from '../../unfold/UnfoldTopBar';
 import {
   MailScreen,
   TasksList,
@@ -21,105 +23,193 @@ import {
 } from '../index';
 import type { InboxRow, SystemHelloResult, WoozyPreloadApi } from '../../../types/models';
 
-function renderMail(props?: { initialWidth?: number }): ReturnType<typeof render> {
-  const client = createBridgeClient({ preferredMode: 'demo' });
+function renderMail(props?: { initialWidth?: number; client?: BridgeClient }): ReturnType<typeof render> {
+  const client = props?.client ?? createBridgeClient({ preferredMode: 'demo' });
   return render(
     <ThemeProvider initialThemeId="classic" persist={false}>
       <AppProvider client={client}>
+        <UnfoldTopBar />
         <MailScreen initialWidth={props?.initialWidth ?? 1320} />
+        <DraftProbe />
       </AppProvider>
     </ThemeProvider>
   );
 }
 
+/** Puts the bar on Mail, and says which of a reply or a task is open. */
+function DraftProbe(): React.ReactElement {
+  const app = useApp();
+  const { setActivePlace, isBootstrapping } = app;
+  React.useEffect(() => {
+    if (!isBootstrapping) setActivePlace('mail');
+  }, [isBootstrapping, setActivePlace]);
+  return <span data-testid="reply-probe">{app.activeReadingPane}</span>;
+}
+
+/** The line for an email, by who it is from. */
+function lineOf(name: string): HTMLElement {
+  const found = Array.from(document.querySelectorAll<HTMLElement>('[data-unfold-line]')).find((el) =>
+    (el.getAttribute('aria-label') ?? '').includes(name)
+  );
+  if (!found) throw new Error(`No line from ${name}`);
+  return found;
+}
+
+async function openLine(name: string): Promise<HTMLElement> {
+  await screen.findByText('Nadia Okafor');
+  fireEvent.click(lineOf(name));
+  return screen.findByTestId('reading-pane');
+}
+
+/** Picks a row of the bar's Inbox menu. */
+function show(...path: string[]): void {
+  fireEvent.click(screen.getByTestId('mail-menu'));
+  for (const label of path) fireEvent.click(screen.getByText(label, { selector: '[data-unfold-menu] *' }));
+}
+
+const search = async (query: string): Promise<HTMLInputElement> => {
+  fireEvent.keyDown(window, { key: '/' });
+  const input = (await screen.findByTestId('inbox-search-input')) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: query } });
+  return input;
+};
+
 afterEach(() => {
   cleanup();
 });
 
-describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, TodayStrip)', () => {
-  it('renders 3-pane layout with resize dividers, collapsible Today strip, and Refresh tooltip', async () => {
-    renderMail({ initialWidth: 1320 });
+describe('Mail experience (MailScreen, the list, ReadingPane, EmailHtmlFrame)', () => {
+  it('draws one list of lines and opens an email in its own place, with every other line still there', async () => {
+    renderMail();
+    await screen.findByText('Nadia Okafor');
+    const names = (): (string | undefined)[] =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-unfold-line]')).map((el) => el.dataset.unfoldLine);
+    const before = names();
+    expect(before.length).toBeGreaterThan(5);
+    expect(screen.queryByTestId('reading-pane')).toBeNull();
+    // Each line is one thing to press
+    expect(lineOf('Nadia Okafor').tagName).toBe('BUTTON');
 
-    // Wait for demo bridge bootstrap to load Nadia's Needs you thread
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+    const pane = await openLine('Maren Holt');
+    expect(names()).toEqual(before);
+    expect(lineOf('Maren Holt').closest('.unfold-band')?.contains(pane)).toBe(true);
+    expect(within(pane).getByRole('group', { name: 'Actions' })).toBeTruthy();
 
-    const mailRoot = screen.getByTestId('mail-screen');
-    expect(mailRoot.getAttribute('data-layout-mode')).toBe('three-pane');
-
-    // Both resizable dividers exist
-    expect(screen.getByRole('separator', { name: 'Resize mail list' })).toBeTruthy();
-    expect(screen.getByRole('separator', { name: 'Resize today strip' })).toBeTruthy();
-
-    // Refresh tooltip reads 'Checked just now'
-    const refreshBtn = screen.getByRole('button', { name: 'Refresh mail' });
-    expect(refreshBtn.getAttribute('title')).toContain('Checked just now');
-
-    // Idle Reading Pane shows Next: Nadia Okafor
-    expect(screen.getByTestId('reading-pane-idle')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Next: Nadia Okafor' })).toBeTruthy();
-
-    // Today strip visible and collapsible
-    expect(screen.getByTestId('today-strip')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Hide Today strip' }));
-    await waitFor(() => {
-      expect(screen.queryByTestId('today-strip')).toBeNull();
-    });
-    expect(mailRoot.getAttribute('data-layout-mode')).toBe('two-pane');
-
-    // Re-open Today strip
-    fireEvent.click(screen.getByRole('button', { name: 'Show Today strip' }));
-    expect(await screen.findByTestId('today-strip')).toBeTruthy();
+    // Opening another folds this one: only one is ever open
+    fireEvent.click(lineOf('Nadia Okafor'));
+    await waitFor(() => expect(lineOf('Nadia Okafor').closest('.unfold-band')?.querySelector('[data-testid="reading-pane"]')).toBeTruthy());
+    expect(screen.getAllByTestId('reading-pane')).toHaveLength(1);
   });
 
-  it('supports inline Search BoxField, progressive search, filter tabs, Account filter, collapsible Everything else fold, and Archive all', async () => {
-    renderMail({ initialWidth: 1320 });
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+  it('opens answers 1 to 4 and your own as an editable draft in their place, and never sends', async () => {
+    const client = createBridgeClient({ preferredMode: 'demo' });
+    const rpc = vi.spyOn(client, 'rpc');
+    const sent = (): string[] => rpc.mock.calls.map(([method]) => String(method)).filter((m) => /send/i.test(m));
+    renderMail({ client });
+    await openLine('Dr. Hannah Cho');
 
-    // Search field is NOT shown at rest
-    expect(screen.queryByLabelText(/Search inbox/i, { selector: 'input' })).toBeNull();
+    // Nothing is drafted or opened just by opening the email
+    expect(screen.queryByTestId('reply-pane')).toBeNull();
+    expect(rpc.mock.calls.filter(([method]) => method === 'mail.draftReply')).toHaveLength(0);
 
-    // Click Search magnifier -> inline BoxField opens
-    fireEvent.click(screen.getByRole('button', { name: 'Search inbox' }));
-    const searchInput = await screen.findByPlaceholderText('Search inbox');
-    fireEvent.change(searchInput, { target: { value: 'swatches' } });
-    expect(await screen.findByTestId('progressive-search-banner')).toBeTruthy();
+    const answers = screen.getByTestId('unfold-reply').querySelectorAll<HTMLElement>('[data-unfold-answer]');
+    expect(answers).toHaveLength(3);
+    expect(answers[answers.length - 1].textContent).toContain('Write your own');
 
-    // Clear search
-    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+    fireEvent.keyDown(window, { key: '1' });
+    const editor = (await screen.findByLabelText('Your reply')) as HTMLTextAreaElement;
+    expect(answers[0].getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(editor.value.length).toBeGreaterThan(10));
+    fireEvent.change(editor, { target: { value: `${editor.value} And thank you.` } });
+    expect((screen.getByLabelText('Your reply') as HTMLTextAreaElement).value).toContain('And thank you.');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
 
-    // Account filter MenuWord narrows list
-    fireEvent.click(screen.getByRole('button', { name: 'Account filter' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Northfield' }));
+    // The other answer's line takes the draft over, and still nothing goes out
+    fireEvent.click(answers[1]);
+    await waitFor(() => expect(answers[1].getAttribute('aria-pressed')).toBe('true'));
+    expect(answers[0].getAttribute('aria-pressed')).toBe('false');
+    expect(sent()).toEqual([]);
+  });
+
+  it('opens an empty reply of your own with R, and Esc closes it, then the email, giving the focus back to its line', async () => {
+    renderMail();
+    await openLine('Maren Holt');
+    await waitFor(() => expect(document.activeElement).toBe(lineOf('Maren Holt')));
+
+    fireEvent.keyDown(window, { key: 'r' });
+    const editor = (await screen.findByLabelText('Your reply')) as HTMLTextAreaElement;
+    expect(editor.value).toBe('');
+    fireEvent.change(editor, { target: { value: 'Looks right to me.' } });
+
+    // The first Esc closes the reply and keeps it
+    fireEvent.keyDown(editor, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('reply-pane')).toBeNull());
+    expect(screen.getByTestId('reading-pane')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Go on with your draft/ })).toBeTruthy();
+
+    // The next closes the email
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('reading-pane')).toBeNull());
+    expect(document.activeElement).toBe(lineOf('Maren Holt'));
+  });
+
+  it('lists the filters, accounts and labels in the Inbox menu, with checking for mail and settings at its foot', async () => {
+    renderMail();
+    await screen.findByText('Nadia Okafor');
+    const word = screen.getByTestId('mail-menu');
+    expect(word.textContent).toContain('Inbox');
+    expect(word.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(word);
+    const menu = screen.getByRole('menu', { name: 'Show' });
+    for (const label of ['Unread', 'Important', 'Starred', 'Snoozed', 'Scheduled', 'Sent', 'Archived', 'All accounts', 'Northfield', 'Labels', 'Check for new mail', 'Settings…']) {
+      expect(within(menu).getByText(label)).toBeTruthy();
+    }
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Show' })).toBeNull());
+
+    // One account at a time, and the word says which
+    show('Northfield');
+    expect(screen.getByTestId('mail-menu').textContent).toContain('Northfield');
     expect(screen.getByText('Dr. Hannah Cho')).toBeTruthy();
     expect(screen.queryByText('Nadia Okafor')).toBeNull();
+    show('All accounts');
+    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+  });
 
-    // Reset account filter to All accounts
-    fireEvent.click(screen.getByRole('button', { name: 'Account filter' }));
-    fireEvent.click(screen.getByRole('option', { name: 'All accounts' }));
+  it('searches in a line of its own, folds receipts and newsletters, archives them all with Undo, and shows snoozed and scheduled mail', async () => {
+    renderMail();
+    await screen.findByText('Nadia Okafor');
+
+    // The search is not there at rest
+    expect(screen.queryByTestId('inbox-search-input')).toBeNull();
+    await search('swatches');
+    expect(screen.getByRole('button', { name: /Search all mail for “swatches”/ })).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('search')).getByRole('button', { name: 'Close' }));
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
 
-    // Everything else collapsible bulk fold opens & shows receipts/newsletters
-    const foldBtn = screen.getByRole('button', { name: /Everything else/i });
-    expect(foldBtn.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(foldBtn);
-    expect(foldBtn.getAttribute('aria-expanded')).toBe('true');
+    // The fold opens in place
+    const fold = screen.getByTestId('bulk-line');
+    expect(fold.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Dense Discovery')).toBeNull();
+    fireEvent.click(fold);
+    expect(fold.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Dense Discovery')).toBeTruthy();
     expect(screen.getByText('Core Electronics')).toBeTruthy();
 
-    // Archive all removes bulk + promoAutoFolded rows & shows Undo toast (never deletes!)
-    fireEvent.click(screen.getByRole('button', { name: 'Archive all' }));
-    await waitFor(() => {
-      expect(screen.queryByText('Dense Discovery')).toBeNull();
-    });
+    // Archive all takes them away and offers Undo (nothing is deleted)
+    fireEvent.click(screen.getByRole('button', { name: 'Archive all 3' }));
+    await waitFor(() => expect(screen.queryByText('Dense Discovery')).toBeNull());
     expect(await screen.findByText(/Archived 3 receipts & newsletters/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Core Electronics')).toBeTruthy();
 
-    // Snoozed & Scheduled tabs work
-    fireEvent.click(screen.getByRole('tab', { name: 'Snoozed' }));
-    expect(await screen.findByText('Pressroom Sydney')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Wake now' })).toBeTruthy();
+    // Snoozed: the line's own menu wakes it
+    show('Snoozed');
+    await screen.findByText('Pressroom Sydney');
+    expect(screen.getByTestId('snoozed-disclaimer')).toBeTruthy();
+    expect(lineOf('Pressroom Sydney').closest('.unfold-band')?.textContent).toContain('Wake now');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Scheduled' }));
+    show('Scheduled');
     const scheduledView = await screen.findByTestId('scheduled-list-view');
     expect(within(scheduledView).getByText(/Maren Holt/i)).toBeTruthy();
     expect(within(scheduledView).getByRole('button', { name: 'Edit' })).toBeTruthy();
@@ -127,98 +217,83 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     expect(within(scheduledView).getByRole('button', { name: 'Cancel' })).toBeTruthy();
   });
 
-  it('previews only visible matches, transfers focus with Down, and waits for Enter to open', async () => {
+  it('shows only what matches a search, moves to the first with Down, and waits for Enter to open it', async () => {
     renderMail();
     await screen.findByText('Nadia Okafor');
     fireEvent.keyDown(window, { key: 'j' });
     fireEvent.keyDown(window, { key: 'j' });
-    fireEvent.click(screen.getByRole('button', { name: 'Search inbox' }));
-    const input = await screen.findByPlaceholderText('Search inbox');
-    fireEvent.change(input, { target: { value: 'proof' } });
-
-    const reader = within(screen.getByTestId('reading-pane-idle'));
-    expect(reader.getByRole('heading', { name: 'Signage proof v2' })).toBeTruthy();
-    expect(reader.queryByRole('button', { name: /Nadia/ })).toBeNull();
+    const input = await search('proof');
+    expect(screen.queryByText('Nadia Okafor')).toBeNull();
     expect(screen.getByTestId('unread-dot-studio@woozy.example/fernhill')).toBeTruthy();
     fireEvent.keyDown(input, { key: 'ArrowDown' });
-    expect(screen.getByTestId('inbox-row-studio@woozy.example/fernhill').dataset.selected).toBe('true');
+    expect(document.activeElement).toBe(lineOf('Maren Holt'));
     expect(screen.queryByTestId('reading-pane')).toBeNull();
     expect(screen.getByTestId('unread-dot-studio@woozy.example/fernhill')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Enter' });
     const pane = await screen.findByTestId('reading-pane');
-    expect(within(pane).getByRole('heading', { name: 'Signage proof v2' })).toBeTruthy();
+    expect(lineOf('Maren Holt').closest('.unfold-band')?.contains(pane)).toBe(true);
   });
 
   it('keeps Enter and N inside an empty search even with a previous selection', async () => {
     renderMail();
     await screen.findByText('Nadia Okafor');
     fireEvent.keyDown(window, { key: 'j' });
-    fireEvent.click(screen.getByRole('button', { name: 'Search inbox' }));
-    const input = await screen.findByPlaceholderText('Search inbox');
-    fireEvent.change(input, { target: { value: 'nonexistent-subject-857' } });
-    expect(screen.getByRole('heading', { name: 'No matching email' })).toBeTruthy();
+    await search('nonexistent-subject-857');
+    expect(screen.getByText('Nothing in your inbox matches “nonexistent-subject-857”')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Enter' });
     fireEvent.keyDown(window, { key: 'n' });
     expect(screen.queryByTestId('reading-pane')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Back to mail' }));
+    fireEvent.click(within(screen.getByRole('search')).getByRole('button', { name: 'Close' }));
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
   });
 
-  it('keeps category selection and next unread in the compact reader', async () => {
+  it('keeps the filter, and N inside it, in a narrow window', async () => {
     renderMail({ initialWidth: 520 });
     await screen.findByText('Nadia Okafor');
-    fireEvent.click(screen.getByRole('button', { name: 'Filter by category' }));
-    fireEvent.click(screen.getByRole('option', { name: /Meeting/ }));
+    show('Northfield');
     fireEvent.keyDown(window, { key: 'n' });
-    expect(await screen.findByTestId('reading-pane')).toBeTruthy();
-    expect(within(screen.getByTestId('reading-pane')).getByText('Dr. Hannah Cho')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Back to inbox' }));
-    expect(await screen.findByText('Dr. Hannah Cho')).toBeTruthy();
+    const pane = await screen.findByTestId('reading-pane');
+    expect(lineOf('Dr. Hannah Cho').closest('.unfold-band')?.contains(pane)).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Close email' }));
+    await waitFor(() => expect(screen.queryByTestId('reading-pane')).toBeNull());
+    expect(screen.getByText('Dr. Hannah Cho')).toBeTruthy();
     expect(screen.queryByText('Nadia Okafor')).toBeNull();
   });
 
-  it('reveals matching receipts and archives only the filtered group, with Undo', async () => {
+  it('archives only the receipts on show when the list is narrowed to one account, with Undo', async () => {
     renderMail();
     await screen.findByText('Nadia Okafor');
-    fireEvent.click(screen.getByRole('button', { name: 'Filter by category' }));
-    fireEvent.click(screen.getByRole('option', { name: /Delivery/ }));
-    expect(screen.getByText('Core Electronics')).toBeTruthy();
-    expect(screen.queryByText('Dense Discovery')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Archive all' }));
-    expect(await screen.findByText('Archived 1 email')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Filter by category' }));
-    fireEvent.click(screen.getByRole('option', { name: 'All categories' }));
-    fireEvent.click(screen.getByRole('button', { name: /Everything else/ }));
-    expect(screen.getByText('Dense Discovery')).toBeTruthy();
-    expect(screen.queryByText('Core Electronics')).toBeNull();
+    show('Personal');
+    const all = screen.getByRole('button', { name: /^Archive all \d+$/ });
+    const count = Number(/\d+/.exec(all.textContent ?? '')?.[0]);
+    expect(count).toBeGreaterThan(0);
+    fireEvent.click(all);
+    expect(await screen.findByText(/^Archived \d+/)).toBeTruthy();
+    expect(screen.queryByTestId('bulk-line')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-    expect(await screen.findByText('Core Electronics')).toBeTruthy();
+    expect(await screen.findByTestId('bulk-line')).toBeTruthy();
   });
 
-  it('supports keyboard navigation (J/K/Enter/S/H/E) and row hover actions', async () => {
-    renderMail({ initialWidth: 1320 });
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+  it('supports keyboard navigation (J/K/Enter/S/H/E) and Archive on a line under the pointer', async () => {
+    renderMail();
+    await screen.findByText('Nadia Okafor');
 
-    // First section is "No reply yet" (follow-up thread); J selects it, second J moves to first Needs you row (Nadia)
+    // The first line is the one waiting on a reply; the second J is on the first that needs you (Nadia)
     fireEvent.keyDown(window, { key: 'j' });
     fireEvent.keyDown(window, { key: 'j' });
     fireEvent.keyDown(window, { key: 'Enter' });
-    expect(await screen.findByTestId('reading-pane')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: /December campaign drafts/i })).toBeTruthy();
+    const pane = await screen.findByTestId('reading-pane');
+    expect(lineOf('Nadia Okafor').closest('.unfold-band')?.contains(pane)).toBe(true);
 
-    // Hover over Maren Holt row reveals Mark handled, Star, Archive replacing time
-    const marenRow = screen.getByTestId('inbox-row-studio@woozy.example/fernhill');
-    fireEvent.mouseEnter(marenRow);
-    const hoverActions = within(marenRow).getByTestId('row-hover-actions-studio@woozy.example/fernhill');
-    expect(within(hoverActions).getByRole('button', { name: 'Mark handled' })).toBeTruthy();
-    expect(within(hoverActions).getByRole('button', { name: 'Star' })).toBeTruthy();
-    expect(within(hoverActions).getByRole('button', { name: 'Archive' })).toBeTruthy();
+    // A line offers Archive as a word, without opening it
+    const quick = screen.getByTestId('line-quick-studio@woozy.example/fernhill');
+    expect(quick.textContent).toBe('Archive');
 
-    // H marks open thread handled and moves it into Handled section
+    // H says it is handled, and the action then takes it back
     fireEvent.keyDown(window, { key: 'h' });
-    expect(await screen.findByRole('heading', { name: /Handled/i })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Mark not handled' })).toBeTruthy();
 
-    // E archives open thread (with Undo toast — never deletes)
+    // E archives the open email (with Undo; nothing is deleted)
     fireEvent.keyDown(window, { key: 'e' });
     await waitFor(() => {
       const statuses = screen.getAllByRole('status');
@@ -226,55 +301,34 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     });
   });
 
-  it('renders AI Brief, inline Task Strip, linked .object card, Waiting Reply + Quick Adjust, attachments, and Snooze menu', async () => {
-    renderMail({ initialWidth: 1320 });
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+  it('shows the ask as the headline, its answers, files, the task strip and linked task, and the Snooze menu', async () => {
+    renderMail();
+    const pane = await openLine('Nadia Okafor');
 
-    // Open Nadia via Next button
-    fireEvent.click(screen.getByRole('button', { name: 'Next: Nadia Okafor' }));
-    expect(await screen.findByTestId('ai-brief-card')).toBeTruthy();
-
-    // Brief shows want, quoted deadline pill, direction chips, and Make task
-    expect(screen.getByTestId('brief-deadline-pill').textContent).toContain('tomorrow 5pm');
-    expect(screen.getByRole('button', { name: 'Send drafts tomorrow morning' })).toBeTruthy();
-
-    // Attachments Chip(.file) row
+    // The ask is the headline and the deadline is the one quoted from the email
+    expect(lineOf('Nadia Okafor').textContent).toContain('December');
+    expect(within(pane).getByRole('button', { name: /Send drafts tomorrow morning/ })).toBeTruthy();
     expect(screen.getByTestId('attachments-row').textContent).toContain('Juniper-Dec-Brief.pdf');
 
-    // Waiting Reply card shows "Not sent", drafted text, Send, Edit, Discard, and Quick Adjust
-    const waitingBox = screen.getByTestId('waiting-reply-box');
-    expect(within(waitingBox).getByTestId('waiting-reply-not-sent').textContent).toBe('Not sent');
-    expect(within(waitingBox).getByRole('button', { name: 'Send' })).toBeTruthy();
-    expect(within(waitingBox).getByRole('button', { name: 'Edit' })).toBeTruthy();
-    expect(within(waitingBox).getByRole('button', { name: 'Discard' })).toBeTruthy();
+    // A draft kept from before is offered, not opened
+    expect(within(pane).getByRole('button', { name: /Go on with your draft/ })).toBeTruthy();
+    expect(screen.queryByTestId('reply-pane')).toBeNull();
 
-    // Quick Adjust: click "More formal" and confirm waiting draft updates
-    fireEvent.click(screen.getByRole('button', { name: 'More formal' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('waiting-reply-box').textContent).toContain('Dear Nadia');
-    });
-
-    // Click Make task -> inline editable Task Strip opens with quoted deadline badge
-    fireEvent.click(screen.getByRole('button', { name: 'Make task' }));
+    // Add task opens the strip with the quoted deadline; saving it shows the task on the email
+    fireEvent.click(within(pane).getByRole('button', { name: 'Add task' }));
     const taskStrip = await screen.findByTestId('inline-task-strip');
     expect(within(taskStrip).getByTestId('task-strip-deadline-badge')).toBeTruthy();
     expect(within(taskStrip).getByRole('button', { name: 'Project' })).toBeTruthy();
     expect(within(taskStrip).getByRole('button', { name: 'Priority' })).toBeTruthy();
-
-    // Save task -> linked task .object card appears
     fireEvent.click(within(taskStrip).getByRole('button', { name: 'Save' }));
-    expect(await screen.findByTestId('linked-task-card')).toBeTruthy();
-    expect(screen.getByTestId('linked-task-card').textContent).toContain(
-      'Send Nadia the December drafts'
-    );
+    expect((await screen.findByTestId('linked-task-card')).textContent).toContain('Send Nadia the December drafts');
 
-    // Snooze floating menu renders presets + Pick date/time
-    fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
+    fireEvent.click(within(pane).getByRole('button', { name: 'Snooze' }));
     const snoozeMenu = await screen.findByTestId('snooze-floating-menu');
     expect(within(snoozeMenu).getByRole('menuitem', { name: /Later today/i })).toBeTruthy();
     expect(within(snoozeMenu).getByRole('menuitem', { name: /Tomorrow morning/i })).toBeTruthy();
     expect(within(snoozeMenu).getByRole('menuitem', { name: /Next week/i })).toBeTruthy();
-    expect(within(snoozeMenu).getByRole('menuitem', { name: /Pick date\/time/i })).toBeTruthy();
+    expect(within(snoozeMenu).getByRole('menuitem', { name: /Pick/i })).toBeTruthy();
   });
 
   it('enforces sandboxed HTML iframe with strict CSP, remote image blocking, tracker badge, plain-text toggle, and safe link inspection banner', async () => {
@@ -294,7 +348,7 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     fireEvent.click(within(dialog).getByRole('button', { name: "Don't open" }));
 
     // 2. Designed newsletter (Dense Discovery): 2 trackers blocked + Images hidden banner + sandboxed iframe + plain-text toggle
-    fireEvent.click(screen.getByRole('button', { name: /Everything else/i }));
+    fireEvent.click(screen.getByTestId('bulk-line'));
     fireEvent.click(await screen.findByText('Dense Discovery'));
 
     const iframe = (await screen.findByTitle(/Email message from Dense Discovery/i)) as HTMLIFrameElement;
@@ -346,15 +400,16 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     expect(await within(briefEvent).findByText('In your calendar')).toBeTruthy();
   });
 
-  it('renders TodayStrip timeline and unified TasksList with instant strike-through + Undo toast and inline add LineField', async () => {
-    renderMail({ initialWidth: 1320 });
-    expect(await screen.findByTestId('today-strip')).toBeTruthy();
-
-    // Timeline shows seeded today event
-    expect(await screen.findByText('Fernhill rebrand check-in')).toBeTruthy();
-
-    // Unified TasksList inline add LineField
-    const tasksSection = screen.getByTestId('today-tasks-list');
+  it('renders the unified TasksList with instant strike-through + Undo toast and inline add LineField', async () => {
+    render(
+      <ThemeProvider initialThemeId="classic" persist={false}>
+        <AppProvider client={createBridgeClient({ preferredMode: 'demo' })}>
+          <TasksList />
+          <MailScreen initialWidth={1320} />
+        </AppProvider>
+      </ThemeProvider>
+    );
+    const tasksSection = await screen.findByTestId('today-tasks-list');
     const addInput = within(tasksSection).getByLabelText('Add a task');
     fireEvent.change(addInput, { target: { value: 'Call print shop today at 3pm' } });
     fireEvent.keyDown(addInput, { key: 'Enter' });
@@ -380,19 +435,18 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
       </ThemeProvider>
     );
 
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Next: Nadia Okafor' }));
-    expect(await screen.findByTestId('ai-brief-card')).toBeTruthy();
+    await openLine('Nadia Okafor');
 
     // Create linked task via Task Strip
-    fireEvent.click(screen.getByRole('button', { name: 'Make task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
     const taskStrip = await screen.findByTestId('inline-task-strip');
     fireEvent.click(within(taskStrip).getByRole('button', { name: 'Save' }));
     expect(await screen.findByTestId('linked-task-card')).toBeTruthy();
 
-    // Send reply explicitly via Waiting Reply box
-    const waitingBox = screen.getByTestId('waiting-reply-box');
-    fireEvent.click(within(waitingBox).getByRole('button', { name: 'Send' }));
+    // Send the kept reply, by opening it and clicking Send
+    fireEvent.click(screen.getByRole('button', { name: /Go on with your draft/ }));
+    const reply = await screen.findByTestId('reply-pane');
+    fireEvent.click(within(reply).getByRole('button', { name: 'Send' }));
 
     // CONTRACT.md: Linked task must NOT be auto-completed; explicit "Is it done?" prompt appears
     const prompt = await screen.findByTestId('post-reply-done-prompt');
@@ -408,18 +462,19 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     expect(await screen.findByText('Task marked done')).toBeTruthy();
   });
 
-  it('switches cleanly between compact single-pane and standard 2-pane responsive layouts', async () => {
+  it('stacks into one column in a narrow window, with the actions as one row under the email', async () => {
     renderMail({ initialWidth: 520 });
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
-    expect(screen.getByTestId('mail-screen').getAttribute('data-layout-mode')).toBe('compact');
-    expect(screen.queryByTestId('reading-pane')).toBeNull();
+    await screen.findByText('Nadia Okafor');
+    expect(screen.queryByTestId('stacked-actions')).toBeNull();
 
-    // Clicking a row in compact mode opens ReadingPane with Back button
-    fireEvent.click(screen.getByText('Nadia Okafor'));
-    expect(await screen.findByTestId('reading-pane')).toBeTruthy();
-    const backBtn = screen.getByRole('button', { name: 'Back to inbox' });
-    fireEvent.click(backBtn);
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+    await openLine('Nadia Okafor');
+    const bar = screen.getByTestId('stacked-actions');
+    for (const word of ['Reply', 'Archive', 'Snooze', 'More actions', 'Close email']) {
+      expect(within(bar).getByRole('button', { name: word })).toBeTruthy();
+    }
+    fireEvent.click(within(bar).getByRole('button', { name: 'Close email' }));
+    await waitFor(() => expect(screen.queryByTestId('reading-pane')).toBeNull());
+    expect(screen.getByText('Nadia Okafor')).toBeTruthy();
   });
 
   it('exports standalone reusable TasksList cleanly', async () => {
@@ -676,47 +731,33 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     expect(findCrossThreadRelated(highRow, [highRow, normalRow, promoRow]).map((r) => r.id)).toEqual(['normal']);
   });
 
-  it('supports the Smart Auto-Sort category menu, Promo Auto-Fold guardrail Always show, Print button, Remind me, zero Delete/Trash, and zero Mac glyphs', async () => {
-    const { container } = renderMail({ initialWidth: 1320 });
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
-
-    // Zero Mac command glyphs & zero Delete/Trash buttons anywhere in Mail
+  it('folds promotions with the receipts, offers a rule for the sender, printing and a reminder in the menus, and has no Delete, Trash or Mac glyphs', async () => {
+    const { container } = renderMail();
+    await screen.findByText('Nadia Okafor');
     expect(container.textContent).not.toContain('⌘');
     expect(screen.queryByRole('button', { name: /delete|trash/i })).toBeNull();
 
-    // Every category remains available from the same menu at narrow widths.
-    const categoryMenu = await screen.findByRole('button', { name: 'Filter by category' });
-    fireEvent.click(categoryMenu);
-    fireEvent.click(screen.getByRole('option', { name: /Meeting/i }));
-    expect(screen.getByText('Dr. Hannah Cho')).toBeTruthy();
-    expect(screen.queryByText('Nadia Okafor')).toBeNull();
-    fireEvent.click(categoryMenu);
-    fireEvent.click(screen.getByRole('option', { name: 'All categories' }));
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
+    // A folded sender can always be shown, from the line's own menu
+    fireEvent.click(screen.getByTestId('bulk-line'));
+    fireEvent.contextMenu(lineOf('Dense Discovery'));
+    expect(await screen.findByText('Always show mail from Dense Discovery')).toBeTruthy();
+    expect(screen.queryByText(/delete|trash/i)).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
 
-    // Promo Auto-Fold guardrail: Flash Sale promo is folded in Everything else with "1 promo folded" & "Always show"
-    const promoIndicator = await screen.findByTestId('promo-autofold-indicator');
-    expect(promoIndicator.textContent).toContain('promo folded');
-    fireEvent.click(screen.getByRole('button', { name: /Everything else/i }));
-    expect(await screen.findByText('Auto-folded promo')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Always show' })).toBeTruthy();
+    const pane = await openLine('Nadia Okafor');
+    fireEvent.click(within(pane).getByRole('button', { name: 'More actions' }));
+    expect(await screen.findByText('Print…')).toBeTruthy();
+    expect(screen.getByText('Save as PDF…')).toBeTruthy();
+    expect(screen.queryByText(/delete|trash/i)).toBeNull();
 
-    // Open Nadia -> ReadingPane has Print email, Remind me (W), and zero Delete/Trash
-    fireEvent.click(screen.getByText('Nadia Okafor'));
-    const pane = await screen.findByTestId('reading-pane');
-    expect(within(pane).getByRole('button', { name: 'Print email' })).toBeTruthy();
-    expect(within(pane).getByRole('button', { name: 'Remind me' })).toBeTruthy();
-    expect(within(pane).queryByRole('button', { name: /delete|trash/i })).toBeNull();
-
-    // Click Remind me -> Follow-up menu opens -> set a follow-up -> active follow-up status bar shows "Done waiting"
-    fireEvent.click(within(pane).getByRole('button', { name: 'Remind me' }));
+    // A reminder set from there is said on the email
+    fireEvent.click(screen.getByText('Remind me if no reply…'));
     const followUpMenu = await screen.findByTestId('followup-floating-menu');
     fireEvent.click(within(followUpMenu).getByRole('menuitem', { name: /In 3 days/i }));
-    const followUpBanner = await screen.findByTestId('active-followup-banner');
-    expect(within(followUpBanner).getByRole('button', { name: 'Done waiting' })).toBeTruthy();
+    expect(await screen.findByTestId('active-followup-banner')).toBeTruthy();
   });
 
-  it('formats account error banners with human-readable labels and keeps the amber no-account banner visible across all filter tabs', async () => {
+  it('formats account error banners with human-readable labels and keeps the no-account banner visible across every filter', async () => {
     // 1. Unit check for buildAccountStatusBanners helper
     const withAccountsErr = buildAccountStatusBanners({
       accountErrors: {
@@ -791,23 +832,23 @@ describe('Mail experience (MailScreen, InboxPane, ReadingPane, EmailHtmlFrame, T
     render(
       <ThemeProvider initialThemeId="classic" persist={false}>
         <AppProvider client={liveClient}>
+          <UnfoldTopBar />
           <MailScreen initialWidth={1320} />
+          <DraftProbe />
         </AppProvider>
       </ThemeProvider>
     );
 
-    // Visible on 'All' tab with amber tone, clean message (no "accounts: " prefix), and "Add account" button
+    // It is said in plain words (no "accounts: " prefix), with a way to add one
     const banner = await screen.findByTestId('no-account-banner');
-    expect(banner.getAttribute('data-tone')).toBe('amber');
     expect(banner.textContent).not.toMatch(/accounts:/i);
     expect(within(banner).getByRole('button', { name: 'Add account' })).toBeTruthy();
 
-    // Remains visible across Unread, Needs you, Sent, Archived, and Scheduled filter tabs
-    for (const tabName of ['Unread', 'Needs you', 'Sent', 'Archived', 'Scheduled']) {
-      fireEvent.click(screen.getByRole('tab', { name: tabName }));
-      const tabBanner = screen.getByTestId('no-account-banner');
-      expect(tabBanner.getAttribute('data-tone')).toBe('amber');
-      expect(within(tabBanner).getByRole('button', { name: 'Add account' })).toBeTruthy();
+    // It stays whichever filter is on show
+    for (const filter of ['Unread', 'Sent', 'Archived', 'Scheduled']) {
+      show(filter);
+      const still = screen.getByTestId('no-account-banner');
+      expect(within(still).getByRole('button', { name: 'Add account' })).toBeTruthy();
     }
 
     liveClient.dispose();

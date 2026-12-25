@@ -389,9 +389,16 @@ export function formatSnoozeUntil(
   if (!Number.isFinite(target.getTime())) return '';
   const diff = diffCivilDays(formatIsoDate(now), formatIsoDate(target));
   const clock = formatTimeOfDay(target, is24Hour);
-  if (diff === 0) return `Today, ${clock}`;
-  if (diff === 1) return `Tomorrow, ${clock}`;
+  if (diff === 0) return `${clock} today`;
+  if (diff === 1) return `tomorrow ${clock}`;
+  if (diff !== null && diff > 1 && diff < 7) return `${WEEKDAY_LONG[target.getDay()]} ${clock}`;
   return `${WEEKDAY_SHORT[target.getDay()]} ${formatDayMonth(target, now)}, ${clock}`;
+}
+
+/** The same time as short as it can be said, beside a choice or at a line's end: "5 pm", "Fri 8 am". */
+export function shortSnoozeTime(target: Date, now: Date, is24Hour: boolean): string {
+  const clock = formatTimeOfDay(target, is24Hour);
+  return formatIsoDate(target) === formatIsoDate(now) ? clock : `${WEEKDAY_SHORT[target.getDay()]} ${clock}`;
 }
 
 export function computeSnoozePresets(
@@ -424,13 +431,13 @@ export function computeSnoozePresets(
     {
       id: 'later-today',
       label: 'Later today',
-      hint: formatSnoozeUntil(later.toISOString(), now, is24),
+      hint: shortSnoozeTime(later, now, is24),
       iso: later.toISOString(),
     },
     {
       id: 'tomorrow-morning',
       label: 'Tomorrow morning',
-      hint: formatSnoozeUntil(tomorrow.toISOString(), now, is24),
+      hint: shortSnoozeTime(tomorrow, now, is24),
       iso: tomorrow.toISOString(),
     },
   ];
@@ -440,7 +447,7 @@ export function computeSnoozePresets(
     presets.push({
       id: 'this-weekend',
       label: 'This weekend',
-      hint: formatSnoozeUntil(thisWeekend.toISOString(), now, is24),
+      hint: shortSnoozeTime(thisWeekend, now, is24),
       iso: thisWeekend.toISOString(),
     });
   }
@@ -448,7 +455,7 @@ export function computeSnoozePresets(
   presets.push({
     id: 'next-week',
     label: 'Next week',
-    hint: formatSnoozeUntil(nextWeek.toISOString(), now, is24),
+    hint: shortSnoozeTime(nextWeek, now, is24),
     iso: nextWeek.toISOString(),
   });
 

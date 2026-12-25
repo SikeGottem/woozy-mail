@@ -74,8 +74,6 @@ export interface HomeBackdropPicture {
 export interface HomeScreenProps {
   /** Overrides responsive compact detection (<760px stacks vertically). */
   readonly compact?: boolean;
-  /** True when the 68px NavRail sits at the left edge (removes left outer gap). */
-  readonly railed?: boolean;
   /** Optional custom user-picked Home picture (takes precedence over Windows desktop wallpaper). */
   readonly customPicture?: HomeBackdropPicture | null;
   /** Optional clock override for deterministic rendering & tests. */
@@ -875,7 +873,6 @@ function HomeListRowView({
 
 export function HomeScreen({
   compact: controlledCompact,
-  railed = true,
   customPicture = null,
   now: controlledNow,
   aiHealthAlert,
@@ -1780,10 +1777,7 @@ export function HomeScreen({
         flex: 1,
         minWidth: 0,
         minHeight: 0,
-        paddingTop: railed ? sheetGap : 0,
-        paddingLeft: railed ? 0 : sheetGap,
-        paddingRight: sheetGap,
-        paddingBottom: sheetGap,
+        padding: sheetGap,
         ...style,
       }}
     >

@@ -26,6 +26,7 @@ import {
   setLastUsedEventDuration,
   TimeGridView,
 } from '../index';
+import { UnfoldTopBar } from '../../unfold/UnfoldTopBar';
 
 // Helper component to apply preferences or inspect AppContext state in integration tests
 function TestHarness({
@@ -48,6 +49,7 @@ function TestHarness({
     useEffect(() => {
       if (!app.isBootstrapping && !appliedRef.current) {
         appliedRef.current = true;
+        app.setActivePlace('calendar');
         if (prefPatch) {
           void app.updatePreferences(prefPatch);
         }
@@ -57,6 +59,7 @@ function TestHarness({
 
     return (
       <>
+        <UnfoldTopBar />
         <CalendarScreen nowOverride={nowOverride} />
         <span data-testid="probe-active-place">{app.activePlace}</span>
         <span data-testid="probe-compose-body">{app.composeDraft.body}</span>
@@ -170,60 +173,68 @@ describe('calendarHelpers pure utilities', () => {
   });
 });
 
+/** Opens the Calendars menu once the calendars are in. */
+async function openCalendars(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByTestId('calendars-menu'));
+  await screen.findByRole('button', { name: /Personal, shown/i });
+  return screen.getByTestId('calendars-popover');
+}
+
 describe('CalendarScreen full interactive experience', () => {
-  it('renders 2-pane layout, toolbar, Mini Month, Calendar Sets, calendar toggles, TasksList, and Needs you', async () => {
-    render(<TestHarness />);
+  it('renders the free headline, Back, Today and Next, the spans, and the Calendars menu with sets, calendars and Needs you', async () => {
+    const morning = startOfLocalDay(new Date());
+    morning.setHours(8);
+    render(<TestHarness nowOverride={morning} />);
+    await openCalendars();
 
-    // Wait for demo bootstrap to populate calendars & events
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Personal, shown/i })).toBeTruthy();
-    });
-
-    // Resize handle exists between sidebar and main sheet
-    expect(screen.getByRole('separator', { name: 'Resize calendar column' })).toBeTruthy();
-
-    // Main toolbar controls: Today (hidden when on today, room kept), Prev/Next, Span Segmented, Share free times, New event
-    const todaySlot = screen.getByTestId('calendar-today-slot');
-    expect(todaySlot.style.visibility).toBe('hidden');
-    expect(screen.getByRole('radio', { name: 'Day' })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: '3 days' })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: 'Week' })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: 'Month' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Share free times/i })).toBeTruthy();
+    // The header: a sentence about when you are free, then the words that move and change the calendar
+    const header = screen.getByLabelText('Calendar header');
+    expect(within(header).getByRole('heading', { level: 1 }).textContent).toMatch(/free/i);
+    for (const word of ['Previous week', 'Next week', 'Today', 'Day', 'Week', 'Month']) {
+      expect(within(header).getByRole('button', { name: word })).toBeTruthy();
+    }
+    expect(within(header).getByRole('button', { name: 'Week' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: 'New event' })).toBeTruthy();
 
-    // Stepping to Next week reveals Today button; clicking Today hides it again
-    fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
-    expect(todaySlot.style.visibility).toBe('visible');
-    fireEvent.click(screen.getByRole('button', { name: 'Today' }));
-    expect(todaySlot.style.visibility).toBe('hidden');
-
-    // Calendar Sets quick switcher toggles calendar visibility
-    fireEvent.click(screen.getByRole('button', { name: 'Studio' }));
+    // A set shows only its calendars, and All brings them back
+    const menu = screen.getByTestId('calendars-popover');
+    fireEvent.click(within(menu).getByRole('button', { name: 'Studio' }));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Personal, hidden/i })).toBeTruthy();
-      expect(screen.getByRole('button', { name: /Freelance Studio, shown/i })).toBeTruthy();
+      expect(within(menu).getByRole('button', { name: /Personal, hidden/i })).toBeTruthy();
+      expect(within(menu).getByRole('button', { name: /Freelance Studio, shown/i })).toBeTruthy();
     });
-
-    // Restore All calendars
-    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    fireEvent.click(within(menu).getByRole('button', { name: 'All' }));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Personal, shown/i })).toBeTruthy();
+      expect(within(menu).getByRole('button', { name: /Personal, shown/i })).toBeTruthy();
     });
-
-    // Sidebar TasksList: add a new task explicitly
-    const addTaskInput = screen.getByRole('textbox', { name: 'Add a task' });
-    fireEvent.change(addTaskInput, { target: { value: 'Pack tripod for Friday' } });
-    fireEvent.keyDown(addTaskInput, { key: 'Enter' });
-    await waitFor(() => {
-      expect(screen.getByText('Pack tripod for Friday')).toBeTruthy();
-    });
-
-    // Sidebar Needs you quick list renders sender names with ask tooltips
-    expect(screen.getByLabelText('Needs you')).toBeTruthy();
+    expect(within(menu).getByLabelText('Needs you')).toBeTruthy();
   });
 
-  it('supports Day, 3 days, Week (honoring showsWeekends), Second Time Zone ruler, and All-day creation', async () => {
+  it('names the period in the headline once it is not this one, and Today comes back to it', async () => {
+    render(<TestHarness />);
+    await screen.findByText('Draft Juniper posts');
+    const headline = (): string => screen.getByTestId('calendar-period-title').textContent ?? '';
+    const free = headline();
+    fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
+    expect(headline()).not.toBe(free);
+    expect(headline()).toMatch(/\d/);
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+    expect(headline()).toBe(free);
+  });
+
+  it("lists today's tasks behind the tasks word, and adds one typed there", async () => {
+    render(<TestHarness />);
+    const word = await screen.findByTestId('tasks-to-do');
+    expect(word.textContent).toMatch(/\d+ tasks? to do/);
+    fireEvent.click(word);
+    const popover = await screen.findByTestId('tasks-popover');
+    const addTaskInput = within(popover).getByRole('textbox', { name: 'Add a task' });
+    fireEvent.change(addTaskInput, { target: { value: 'Pack tripod for Friday' } });
+    fireEvent.keyDown(addTaskInput, { key: 'Enter' });
+    await waitFor(() => expect(within(popover).getByText('Pack tripod for Friday')).toBeTruthy());
+  });
+
+  it('supports Day, Week (honoring showsWeekends), Second Time Zone ruler, and All-day creation', async () => {
     const today = startOfLocalDay(new Date());
     const todayIso = formatIsoDate(today);
 
@@ -251,12 +262,8 @@ describe('CalendarScreen full interactive experience', () => {
     const ruledBlocks = document.querySelectorAll('[data-event-ruled="true"]');
     expect(ruledBlocks.length).toBeGreaterThan(0);
 
-    // Switch to 3 days -> exactly 3 columns
-    fireEvent.click(screen.getByRole('radio', { name: '3 days' }));
-    expect(screen.getAllByTestId(/^day-column-/).length).toBe(3);
-
     // Switch to Day -> 1 column
-    fireEvent.click(screen.getByRole('radio', { name: 'Day' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Day' }));
     expect(screen.getAllByTestId(/^day-column-/).length).toBe(1);
     expect(screen.getByTestId('calendar-now-line')).toBeTruthy();
 
@@ -390,6 +397,7 @@ describe('CalendarScreen full interactive experience', () => {
 
     render(
       <ThemeProvider initialThemeId="neubrutal" persist={false}>
+        <AppProvider client={new BridgeClient({ preferredMode: 'demo' })}>
         <div ref={sheetRef}>
           <TimeGridView
             span="week"
@@ -423,6 +431,7 @@ describe('CalendarScreen full interactive experience', () => {
             onBackgroundClick={() => {}}
           />
         </div>
+        </AppProvider>
       </ThemeProvider>
     );
 
@@ -446,7 +455,7 @@ describe('CalendarScreen full interactive experience', () => {
     expect(readOnlyDialog).toBeTruthy();
     expect(within(readOnlyDialog).getByText('Going?')).toBeTruthy();
     expect(within(readOnlyDialog).getByRole('button', { name: 'Accept' })).toBeTruthy();
-    expect(within(readOnlyDialog).getByRole('button', { name: 'Join' })).toBeTruthy();
+    expect(within(readOnlyDialog).getByRole('button', { name: 'Join call' })).toBeTruthy();
     expect(
       within(readOnlyDialog).getByRole('button', { name: 'Change in Google Calendar' })
     ).toBeTruthy();
@@ -526,7 +535,7 @@ describe('CalendarScreen full interactive experience', () => {
     });
 
     // Switch to Month view
-    fireEvent.click(screen.getByRole('radio', { name: 'Month' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Month' }));
     await waitFor(() => {
       expect(screen.getByRole('grid', { name: 'Month calendar' })).toBeTruthy();
     });
@@ -539,7 +548,7 @@ describe('CalendarScreen full interactive experience', () => {
     // Clicking "Show day" switches back to Day view!
     fireEvent.click(screen.getByRole('button', { name: 'Show day' }));
     await waitFor(() => {
-      expect(screen.getByRole('radio', { name: 'Day' }).getAttribute('aria-checked')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Day' }).getAttribute('aria-pressed')).toBe('true');
     });
   });
 
@@ -556,11 +565,8 @@ describe('CalendarScreen full interactive experience', () => {
 
     render(<TestHarness nowOverride={baseMorning} />);
 
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Share free times/i })).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: /Share free times/i }));
+    const menu = await openCalendars();
+    fireEvent.click(within(menu).getByRole('button', { name: /free times/i }));
     const modal = screen.getByRole('dialog', { name: 'Share free times' });
     expect(modal).toBeTruthy();
 

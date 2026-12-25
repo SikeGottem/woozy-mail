@@ -303,15 +303,14 @@ describe('App root shell — Phase 4 v0.14.3 integration', () => {
         },
       });
     });
-    expect(await screen.findByTestId('ai-health-alert-banner')).toBeTruthy();
-    const pill = await screen.findByTestId('titlebar-status-pill');
-    expect(pill.textContent).toContain('Groq paused');
-    fireEvent.click(pill);
+    const alertBanner = await screen.findByTestId('ai-health-alert-banner');
+    expect(alertBanner.textContent).toContain('Groq paused');
+    fireEvent.click(screen.getByRole('button', { name: 'Fix AI' }));
     expect(await screen.findByTestId('settings-panel-ai')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('settings-modal')).toBeNull());
 
-    // 3. update-available IPC renders Update button in NavRail and triggers openDownload
+    // 3. update-available IPC adds the Update word to the top bar and triggers openDownload
     act(() => {
       appCommandCb?.({
         type: 'update-available',
@@ -329,7 +328,7 @@ describe('App root shell — Phase 4 v0.14.3 integration', () => {
         },
       });
     });
-    const updateBtn = await screen.findByTestId('rail-utility-update');
+    const updateBtn = await screen.findByRole('button', { name: /^Update/ });
     fireEvent.click(updateBtn);
     await waitFor(() => {
       expect(openDownloadSpy).toHaveBeenCalledWith(

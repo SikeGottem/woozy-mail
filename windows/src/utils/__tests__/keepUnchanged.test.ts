@@ -1,6 +1,6 @@
 // A refresh that brings the same things back leaves the list and its items as the objects already drawn.
 import { describe, expect, it } from 'vitest';
-import { keepUnchanged, keepUnchangedByKey } from '../keepUnchanged';
+import { keepUnchanged, keepUnchangedByKey, sameAllDown } from '../keepUnchanged';
 
 const list = (): Array<{ id: string; title: string }> => [
   { id: 'a', title: 'One' },
@@ -42,5 +42,16 @@ describe('keepUnchangedByKey', () => {
     expect(after.a).toBe(before.a);
     expect(after.b).toEqual({ html: 'new' });
     expect(keepUnchangedByKey(before, {})).toEqual({});
+  });
+});
+
+describe('sameAllDown', () => {
+  it('compares what is inside, not which object it is', () => {
+    const row = (read: boolean): object => ({ id: 'a', thread: { read, messages: [{ id: 'm', to: [] }] }, brief: null });
+    expect(sameAllDown(row(true), row(true))).toBe(true);
+    expect(sameAllDown(row(true), row(false))).toBe(false);
+    expect(sameAllDown({ a: undefined }, { b: undefined })).toBe(false);
+    expect(sameAllDown([], {})).toBe(false);
+    expect(sameAllDown(null, {})).toBe(false);
   });
 });

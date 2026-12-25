@@ -11,6 +11,15 @@ export function sameValues(a: object, b: object): boolean {
   );
 }
 
+/** The same values all the way down. For plain data, as it comes over the bridge. */
+export function sameAllDown(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => key in b && sameAllDown((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
 /** `next`, with each item that says what it said in `previous` left as the object it was. The same list when none changed. */
 export function keepUnchanged<Item extends { readonly id: string }>(
   previous: readonly Item[],

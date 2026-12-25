@@ -1,14 +1,16 @@
 // Vitest component and integration tests for Windows email labelling UI, picker, L shortcut, optimistic rollback, unread counts, and theme/copy hygiene.
 import fs from 'node:fs';
 import path from 'node:path';
+import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BridgeClient, createBridgeClient } from '../../../bridge/client';
-import { AppProvider } from '../../../state/AppContext';
+import { AppProvider, useApp } from '../../../state/AppContext';
 import { FloodPane, ThemeProvider } from '../../../theme';
 import type { InboxRow, MailLabel, ThemeId } from '../../../types/models';
 import { CommandBar } from '../../command/CommandBar';
 import { ShortcutsSheet } from '../../command/ShortcutsSheet';
+import { UnfoldTopBar } from '../../unfold/UnfoldTopBar';
 import {
   MAIL_LABEL_SWATCHES,
   MailLabelPicker,
@@ -26,12 +28,45 @@ function renderMailWithClient(
   return render(
     <ThemeProvider initialThemeId={opts?.themeId ?? 'classic'} persist={false}>
       <AppProvider client={client}>
+        <UnfoldTopBar />
         <MailScreen initialWidth={opts?.initialWidth ?? 1320} />
+        <LabelProbe />
         {opts?.showCommandBar && <CommandBar open />}
         {opts?.showShortcuts && <ShortcutsSheet open />}
       </AppProvider>
     </ThemeProvider>
   );
+}
+
+/** Puts the bar on Mail, and says how many unread emails each label has. */
+function LabelProbe(): React.ReactElement {
+  const { setActivePlace, isBootstrapping, userLabelUnreadCounts } = useApp();
+  React.useEffect(() => {
+    if (!isBootstrapping) setActivePlace('mail');
+  }, [isBootstrapping, setActivePlace]);
+  return <span data-testid="unread-counts">{JSON.stringify(userLabelUnreadCounts)}</span>;
+}
+
+const CLIENTS = 'studio@woozy.example/Label_clients';
+const unreadIn = (key: string): number =>
+  (JSON.parse(screen.getByTestId('unread-counts').textContent ?? '{}') as Record<string, number>)[key] ?? 0;
+
+/** Walks the bar's Inbox menu, one label after another. */
+function pick(...path: string[]): void {
+  fireEvent.click(screen.getByTestId('mail-menu'));
+  for (const label of path) {
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-unfold-menu] [role^="menuitem"]')).filter((el) =>
+      (el.textContent ?? '').startsWith(label)
+    );
+    fireEvent.click(rows[rows.length - 1]);
+  }
+}
+
+/** Opens the label picker from the open email's More menu. */
+async function openPickerFromMore(): Promise<void> {
+  fireEvent.click(screen.getByTestId('more-actions-btn'));
+  fireEvent.click(await screen.findByText('Labels…', { selector: '[data-unfold-menu] *' }));
+  await screen.findByTestId('mail-label-picker');
 }
 
 afterEach(() => {
@@ -40,61 +75,32 @@ afterEach(() => {
 });
 
 describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Safety', () => {
-  it('renders MailLabelsSection with color dots, unread count badges, tooltips, filtering, and collapse/expand', async () => {
+  it('filters by a label from the Inbox menu, says which is on show, and renames one from Edit label', async () => {
     const client = createBridgeClient({ preferredMode: 'demo' });
     renderMailWithClient(client);
+    await screen.findByText('Nadia Okafor');
+    await screen.findByTestId('mail-menu');
 
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
-
-    // Seeded user labels appear in the sidebar section
-    const clientsBtn = screen.getByTestId('user-label-filter-studio@woozy.example/Label_clients');
-    expect(clientsBtn.textContent).toContain('Clients');
-    expect(clientsBtn.getAttribute('title')).toBe('Clients · 2 unread · 2 total');
-
-    // Unread count badge shows 2 prominently
-    const unreadBadge = screen.getByTestId('user-label-unread-studio@woozy.example/Label_clients');
-    expect(unreadBadge.textContent).toBe('2');
-
-    // Travel label has 0 unread and 1 total -> subtle total count shown
-    const travelBtn = screen.getByTestId('user-label-filter-alex@woozy.example/Label_travel');
-    expect(travelBtn.getAttribute('title')).toBe('Travel · 1 total');
-    expect(screen.getByTestId('user-label-total-alex@woozy.example/Label_travel').textContent).toBe('1');
-
-    // Clicking Clients filters inbox to Nadia + Maren and hides Dr. Hannah Cho
-    fireEvent.click(clientsBtn);
-    await waitFor(() => {
-      expect(screen.getByTestId('active-user-label-banner')).toBeTruthy();
-      expect(screen.queryByText('Dr. Hannah Cho')).toBeNull();
-    });
+    // Clients shows Nadia and Maren only, and the bar says so
+    pick('Labels', 'Clients');
+    await waitFor(() => expect(screen.queryByText('Dr. Hannah Cho')).toBeNull());
     expect(screen.getByText('Nadia Okafor')).toBeTruthy();
     expect(screen.getByText('Maren Holt')).toBeTruthy();
-    expect(clientsBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('mail-menu').textContent).toContain('Clients');
 
-    // Collapsing section while filtering shows compact active label indicator
-    fireEvent.click(screen.getByTestId('mail-labels-section-toggle'));
-    expect(screen.queryByTestId('user-labels-pill-list')).toBeNull();
-    expect(screen.getByTestId('mail-labels-collapsed-active')).toBeTruthy();
+    // Inbox brings everything back
+    pick('Inbox');
+    expect(await screen.findByText('Dr. Hannah Cho')).toBeTruthy();
+    expect(screen.getByTestId('mail-menu').textContent).toContain('Inbox');
 
-    // Expanding again and clicking Clients clears the filter
-    fireEvent.click(screen.getByTestId('mail-labels-section-toggle'));
-    fireEvent.click(screen.getByTestId('user-label-filter-studio@woozy.example/Label_clients'));
-    await waitFor(() => {
-      expect(screen.queryByTestId('active-user-label-banner')).toBeNull();
-      expect(screen.getByText('Dr. Hannah Cho')).toBeTruthy();
-    });
-
-    // Right-click a label pill -> Edit label… renames it cleanly
-    fireEvent.contextMenu(screen.getByTestId('user-label-filter-studio@woozy.example/Label_design'));
-    const labelMenu = await screen.findByRole('menu', { name: 'Label actions' });
-    fireEvent.click(within(labelMenu).getByRole('menuitem', { name: 'Edit label…' }));
-    const editInput = await screen.findByTestId('edit-label-name-input');
-    fireEvent.change(editInput, { target: { value: 'Brand Design' } });
-    fireEvent.submit(screen.getByTestId('sidebar-edit-label-form'));
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('user-label-filter-studio@woozy.example/Label_design').textContent
-      ).toContain('Brand Design');
-    });
+    // Edit label renames it
+    pick('Labels', 'Edit label', 'Design');
+    const card = await screen.findByRole('dialog', { name: 'Edit label' });
+    fireEvent.change(within(card).getByLabelText('Label name'), { target: { value: 'Brand Design' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit label' })).toBeNull());
+    pick('Labels', 'Brand Design');
+    expect(screen.getByTestId('mail-menu').textContent).toContain('Brand Design');
 
     client.dispose();
   });
@@ -104,50 +110,38 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
     renderMailWithClient(client);
 
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
-    expect(screen.getByTestId('user-label-unread-studio@woozy.example/Label_clients').textContent).toBe('2');
+    expect(unreadIn(CLIENTS)).toBe(2);
 
     // Opening Nadia marks her read -> Clients unread count drops from 2 to 1 immediately
     fireEvent.click(screen.getByTestId('inbox-row-studio@woozy.example/nadia'));
     await waitFor(() => {
-      expect(screen.getByTestId('user-label-unread-studio@woozy.example/Label_clients').textContent).toBe('1');
+      expect(unreadIn(CLIENTS)).toBe(1);
     });
 
-    // Press U to mark Nadia unread again -> Clients unread count returns to 2
+    // U marks Nadia unread and goes back to the list -> Clients unread count returns to 2
     fireEvent.keyDown(window, { key: 'u' });
     await waitFor(() => {
-      expect(screen.getByTestId('user-label-unread-studio@woozy.example/Label_clients').textContent).toBe('2');
+      expect(unreadIn(CLIENTS)).toBe(2);
     });
 
-    // Remove Clients label via ReadingPane hover × button -> unread count drops from 2 to 1
-    fireEvent.click(screen.getByTestId('remove-label-btn-Label_clients'));
-    await waitFor(() => {
-      expect(screen.getByTestId('user-label-unread-studio@woozy.example/Label_clients').textContent).toBe('1');
-    });
+    // Taking Clients off the open email takes it out of that label's list
+    fireEvent.click(screen.getByTestId('inbox-row-studio@woozy.example/nadia'));
+    fireEvent.click(await screen.findByTestId('remove-label-btn-Label_clients'));
+    await waitFor(() => expect(screen.queryByTestId('reading-pane-label-pill-Label_clients')).toBeNull());
+    expect(unreadIn(CLIENTS)).toBe(1);
 
     client.dispose();
   });
 
-  it('renders up to 2 user label pills + overflow badge on InboxRowItem and Labels… (never Delete/Trash) in row context menu', async () => {
+  it('offers Labels… (never Delete/Trash) in the menu of a line', async () => {
     const client = createBridgeClient({ preferredMode: 'demo' });
-    // Pre-apply a 3rd label to Maren (who already has Clients + Design) so overflow badge +1 renders
-    await client.mail.labelsApply({
-      threadKey: 'studio@woozy.example/fernhill',
-      addLabelIds: ['Label_invoices'],
-    });
-
     renderMailWithClient(client);
     expect(await screen.findByText('Maren Holt')).toBeTruthy();
 
     const fernhillRow = screen.getByTestId('inbox-row-studio@woozy.example/fernhill');
-    const pillsWrap = within(fernhillRow).getByTestId('row-user-labels-studio@woozy.example/fernhill');
-    // Shows 2 visible pills + "+1" overflow badge
-    expect(within(pillsWrap).getByTestId('row-user-label-Label_clients')).toBeTruthy();
-    expect(within(pillsWrap).getByTestId('row-user-label-Label_design')).toBeTruthy();
-    expect(within(pillsWrap).getByTestId('row-user-label-overflow-studio@woozy.example/fernhill').textContent).toBe('+1');
-
     // Right-click row opens context menu with Labels… and NEVER Delete or Trash
     fireEvent.contextMenu(fernhillRow);
-    const menu = await screen.findByRole('menu', { name: 'Email actions' });
+    const menu = (await screen.findByText('Labels…')).closest('[role="menu"]') as HTMLElement;
     expect(within(menu).getByRole('menuitem', { name: /Labels…/i })).toBeTruthy();
     expect(within(menu).queryByRole('menuitem', { name: /delete|trash/i })).toBeNull();
 
@@ -195,7 +189,7 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
     client.dispose();
   });
 
-  it('opens MailLabelPicker via toolbar button, + Label chip, and L shortcut (ignoring typing), supports search + Arrow/Enter/Esc, inline create + swatch, and blocks "Trash"', async () => {
+  it('opens MailLabelPicker via the More menu and L shortcut (ignoring typing), supports search + Arrow/Enter/Esc, inline create + swatch, and blocks "Trash"', async () => {
     const client = createBridgeClient({ preferredMode: 'demo' });
     const createSpy = vi.spyOn(client.mail, 'labelsCreate');
     renderMailWithClient(client);
@@ -203,15 +197,16 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
 
     // 1. Typing 'l' inside Search input MUST NOT open the label picker
-    fireEvent.click(screen.getByRole('button', { name: 'Search inbox' }));
-    const searchInput = await screen.findByPlaceholderText('Search inbox');
+    fireEvent.keyDown(window, { key: '/' });
+    const searchInput = await screen.findByTestId('inbox-search-input');
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: 'l' });
     expect(screen.queryByTestId('mail-label-picker')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Search inbox' })); // close empty search
+    fireEvent.keyDown(searchInput, { key: 'Escape' });
 
     // 2. Pressing L in the inbox list with selected thread opens picker WITHOUT marking unread thread read
-    fireEvent.keyDown(window, { key: 'j' }); // highlights first row (Nadia)
+    fireEvent.keyDown(window, { key: 'j' });
+    fireEvent.keyDown(window, { key: 'j' }); // the first that needs you (Nadia)
     fireEvent.keyDown(window, { key: 'l' });
     expect(await screen.findByTestId('mail-label-picker')).toBeTruthy();
     expect(screen.getByTestId('unread-dot-studio@woozy.example/nadia')).toBeTruthy();
@@ -222,10 +217,10 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
       expect(screen.queryByTestId('mail-label-picker')).toBeNull();
     });
 
-    // 3. Open Nadia thread and trigger picker from ReadingPane toolbar Labels button
+    // 3. Open Nadia thread and trigger picker from its More menu
     fireEvent.click(screen.getByTestId('inbox-row-studio@woozy.example/nadia'));
     await screen.findByTestId('reading-pane');
-    fireEvent.click(screen.getByTestId('toolbar-labels-btn'));
+    await openPickerFromMore();
     expect(await screen.findByTestId('mail-label-picker')).toBeTruthy();
 
     // Search filters account-scoped labels ("Design") and Enter toggles checkbox
@@ -268,10 +263,6 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
       expect(screen.queryByTestId('mail-label-picker')).toBeNull();
     });
     expect(screen.getByTestId('reading-pane')).toBeTruthy();
-
-    // 6. Triggering from `+ Label` chip in MailLabelBar also opens picker
-    fireEvent.click(screen.getByTestId('reading-pane-add-label-btn'));
-    expect(await screen.findByTestId('mail-label-picker')).toBeTruthy();
 
     client.dispose();
   });
@@ -433,12 +424,12 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
     renderMailWithClient(client);
 
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Search inbox' }));
-    const searchInput = await screen.findByPlaceholderText('Search inbox');
+    fireEvent.keyDown(window, { key: '/' });
+    const searchInput = await screen.findByTestId('inbox-search-input');
     fireEvent.change(searchInput, { target: { value: 'zzzz-no-match-9999' } });
 
     await waitFor(() => {
-      expect(screen.getByText(/Nothing here matches/i)).toBeTruthy();
+      expect(screen.getByText(/Nothing in your inbox matches/i)).toBeTruthy();
     });
     // EmptyState must NOT render a permanent Fetching spinner when activeUserLabelKey is null.
     expect(screen.queryByRole('status', { name: 'Fetching' })).toBeNull();
@@ -454,7 +445,7 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
     expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
     fireEvent.click(screen.getByTestId('inbox-row-studio@woozy.example/nadia'));
     await screen.findByTestId('reading-pane');
-    fireEvent.click(screen.getByTestId('toolbar-labels-btn'));
+    await openPickerFromMore();
     expect(await screen.findByTestId('mail-label-picker')).toBeTruthy();
 
     // Move focus from the search input to a checkbox button inside the picker (`isTypingTarget` is false)
@@ -573,7 +564,7 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
     fireEvent.click(screen.getByTestId('inbox-row-studio@woozy.example/nadia'));
     await screen.findByTestId('reading-pane');
 
-    fireEvent.click(screen.getByTestId('toolbar-labels-btn'));
+    await openPickerFromMore();
     const suggestedSection = await screen.findByTestId('label-picker-suggested-section');
     expect(within(suggestedSection).getByText('Suggested')).toBeTruthy();
     expect(within(suggestedSection).getByTestId('label-picker-suggested-pct-Label_design').textContent).toBe('78%');
@@ -595,37 +586,22 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
     client.dispose();
   });
 
-  it('renders AI sparkle badge on autoApply labels and saves Auto-apply with AI toggle + matching rule from Edit Label popover', async () => {
+  it('lets AI add a label by a rule of your own, set and kept in Edit label', async () => {
     const client = createBridgeClient({ preferredMode: 'demo' });
     const setAiRuleSpy = vi.spyOn(client.mail, 'labelsSetAiRule');
     renderMailWithClient(client);
+    await screen.findByText('Nadia Okafor');
+    await screen.findByTestId('mail-menu');
 
-    expect(await screen.findByText('Nadia Okafor')).toBeTruthy();
-
-    // Seeded Receipts label shows sparkle badge with expected tooltip
-    const receiptsBadge = screen.getByTestId('user-label-autoapply-badge-alex@woozy.example/Label_receipts');
-    expect(receiptsBadge.getAttribute('title')).toBe('Auto-applied by AI at high confidence');
-
-    // Design label does NOT have autoApply enabled initially
-    expect(screen.queryByTestId('user-label-autoapply-badge-studio@woozy.example/Label_design')).toBeNull();
-
-    // Right-click Design -> Edit label… -> enable Auto-apply with AI and set AI matching rule
-    fireEvent.contextMenu(screen.getByTestId('user-label-filter-studio@woozy.example/Label_design'));
-    const labelMenu = await screen.findByRole('menu', { name: 'Label actions' });
-    fireEvent.click(within(labelMenu).getByRole('menuitem', { name: 'Edit label…' }));
-
-    const toggle = (await screen.findByTestId('edit-label-autoapply-toggle')) as HTMLInputElement;
-    const ruleInput = screen.getByTestId('edit-label-airule-input') as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
-    expect(ruleInput.value).toBe('');
-    expect(
-      screen.getByText(/Auto-apply at ≥85% confidence \(e\.g\. Jev\); lower confidence shows a 1-click suggestion\./)
-    ).toBeTruthy();
-
-    fireEvent.click(toggle);
-    fireEvent.change(ruleInput, { target: { value: 'Brand proofs and campaign visual assets' } });
-    fireEvent.submit(screen.getByTestId('sidebar-edit-label-form'));
-
+    pick('Labels', 'Edit label', 'Design');
+    const card = await screen.findByRole('dialog', { name: 'Edit label' });
+    const auto = within(card).getByLabelText('Let AI add this label') as HTMLInputElement;
+    const rule = within(card).getByLabelText('What it is for') as HTMLInputElement;
+    expect(auto.checked).toBe(false);
+    expect(rule.value).toBe('');
+    fireEvent.click(auto);
+    fireEvent.change(rule, { target: { value: 'Brand proofs and campaign visual assets' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Save' }));
     await waitFor(() => {
       expect(setAiRuleSpy).toHaveBeenCalledWith({
         accountId: 'studio@woozy.example',
@@ -634,20 +610,13 @@ describe('Windows Email Labelling — UI, Picker, Shortcuts, Unread Counts & Saf
         aiRule: 'Brand proofs and campaign visual assets',
       });
     });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit label' })).toBeNull());
 
-    // Sparkle badge now appears on Design
-    expect(
-      await screen.findByTestId('user-label-autoapply-badge-studio@woozy.example/Label_design')
-    ).toBeTruthy();
-
-    // Re-opening Edit label… on Design shows persisted toggle & rule
-    fireEvent.contextMenu(screen.getByTestId('user-label-filter-studio@woozy.example/Label_design'));
-    const labelMenu2 = await screen.findByRole('menu', { name: 'Label actions' });
-    fireEvent.click(within(labelMenu2).getByRole('menuitem', { name: 'Edit label…' }));
-    expect(((await screen.findByTestId('edit-label-autoapply-toggle')) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByTestId('edit-label-airule-input') as HTMLInputElement).value).toBe(
-      'Brand proofs and campaign visual assets'
-    );
+    // Opening it again shows what was saved
+    pick('Labels', 'Edit label', 'Design');
+    const again = await screen.findByRole('dialog', { name: 'Edit label' });
+    expect((within(again).getByLabelText('Let AI add this label') as HTMLInputElement).checked).toBe(true);
+    expect((within(again).getByLabelText('What it is for') as HTMLInputElement).value).toBe('Brand proofs and campaign visual assets');
 
     client.dispose();
   });

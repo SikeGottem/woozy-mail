@@ -51,16 +51,16 @@ function renderWithApp(
 // MARK: - 1. Pure Helpers
 
 describe('composeHelpers', () => {
-  it('computes 4 future Send Later presets including Later today, Tomorrow 8:00 AM, Tomorrow 1:00 PM, Monday 8:00 AM', () => {
+  it('computes 4 future Send Later presets including Later today, Tomorrow morning, Tomorrow afternoon, Monday morning', () => {
     // Thursday, Dec 10, 2026 at 10:15 AM local
     const thursday = new Date(2026, 11, 10, 10, 15, 0, 0);
     const presets = computeSendLaterPresets(thursday, { morningHour: 8, laterHours: 3 });
 
     expect(presets.map((p) => p.label)).toEqual([
       'Later today',
-      'Tomorrow 8:00 AM',
-      'Tomorrow 1:00 PM',
-      'Monday 8:00 AM',
+      'Tomorrow morning',
+      'Tomorrow afternoon',
+      'Monday morning',
     ]);
     for (const p of presets) {
       expect(p.date.getTime()).toBeGreaterThan(thursday.getTime());
@@ -72,7 +72,7 @@ describe('composeHelpers', () => {
     expect(presets[3].date.getDate()).toBe(14);
   });
 
-  it('advances Monday 8:00 AM by a week when tomorrow is already Monday', () => {
+  it('advances Monday morning by a week when tomorrow is already Monday', () => {
     // Sunday, Dec 13, 2026 at 10:00 AM -> Tomorrow is Mon Dec 14, so Monday preset is Mon Dec 21
     const sunday = new Date(2026, 11, 13, 10, 0, 0, 0);
     const presets = computeSendLaterPresets(sunday, { morningHour: 8, laterHours: 3 });
@@ -122,16 +122,16 @@ describe('SendLaterPopover', () => {
     const dialog = screen.getByRole('dialog', { name: 'Send later' });
     expect(dialog.style.width).toBe('290px');
     expect(screen.getByRole('menuitem', { name: /Later today/i })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /Tomorrow 8:00 AM/i })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /Tomorrow 1:00 PM/i })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /Monday 8:00 AM/i })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Tomorrow morning/i })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Tomorrow afternoon/i })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Monday morning/i })).toBeTruthy();
     expect(screen.getByTestId('send-later-timezone').textContent).toContain('Australia/Sydney');
     expect(
       screen.getByText('Stays in Scheduled until it goes. Edit or cancel any time.')
     ).toBeTruthy();
 
     // Clicking a preset schedules immediately (no Undo hold)
-    fireEvent.click(screen.getByRole('menuitem', { name: /Tomorrow 8:00 AM/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Tomorrow morning/i }));
     await waitFor(() => expect(onSchedule).toHaveBeenCalledTimes(1));
     const scheduledIso = onSchedule.mock.calls[0][0] as string;
     expect(Date.parse(scheduledIso)).toBeGreaterThan(now.getTime());
@@ -163,7 +163,7 @@ describe('SendLaterPopover', () => {
     expect(onSchedule).not.toHaveBeenCalled();
 
     // Pick a future preset while body mentions "attached" with 0 files -> shows missing-attachment guard
-    fireEvent.click(screen.getByRole('menuitem', { name: /Tomorrow 1:00 PM/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Tomorrow afternoon/i }));
     expect(screen.getByText(/You mention an attachment, but no files are attached/i)).toBeTruthy();
     expect(onSchedule).not.toHaveBeenCalled();
 
@@ -212,7 +212,7 @@ describe('ReplyPane', () => {
     );
   }
 
-  it('never drafts automatically, has no duplicate close button, supports explicit AI direction chips, Quick Adjust keeping text visible, Voice Profile sign-off, and / snippets', async () => {
+  it('never drafts automatically, has no duplicate close button, drafts only when asked, supports Quick Adjust keeping text visible, Voice Profile sign-off, and / snippets', async () => {
     const client = new BridgeClient({ preferredMode: 'demo' });
     const rpcSpy = vi.spyOn(client, 'rpc');
 
@@ -231,9 +231,12 @@ describe('ReplyPane', () => {
     const editor = screen.getByLabelText('Your reply') as HTMLTextAreaElement;
     expect(editor.value).toBe('');
 
-    // Reply All / Reply to sender toggle works
-    fireEvent.click(screen.getByRole('button', { name: 'Reply recipients mode' }));
-    fireEvent.click(screen.getByRole('option', { name: /Reply to sender/i }));
+    // Who it goes to, and that nothing leaves by itself, is said under the actions
+    expect(pane.textContent).toContain('Nothing goes out until you press Send.');
+
+    // The quieter tools wait behind one word
+    expect(screen.queryByTestId('signoff-preview-text')).toBeNull();
+    fireEvent.click(within(pane).getByRole('button', { name: 'Writing options' }));
 
     // Voice profile sign-off preview is shown (account signature + Casual + Formal) and inserts on click
     expect(screen.getByTestId('signoff-preview-text').textContent?.length).toBeGreaterThan(0);
@@ -242,10 +245,10 @@ describe('ReplyPane', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Formal' }));
     expect(screen.getByTestId('signoff-preview-text').textContent).toContain('Kind Regards');
 
-    // Explicit click on a direction chip drafts a reply
-    const directionGroup = screen.getByRole('group', { name: 'Reply directions' });
-    const firstChip = within(directionGroup).getAllByRole('button')[0];
-    fireEvent.click(firstChip);
+    // Saying what to write, then asking for it, drafts a reply
+    fireEvent.change(screen.getByLabelText('Say what the reply should say'), { target: { value: 'Yes, tomorrow works' } });
+    expect(rpcSpy.mock.calls.filter(([method]) => method === 'mail.draftReply')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Draft it' }));
 
     await waitFor(() => expect(editor.value.length).toBeGreaterThan(10));
     const draftedValue = editor.value;
@@ -374,7 +377,7 @@ describe('ReplyPane', () => {
     fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true, shiftKey: true });
     expect(await screen.findByRole('dialog', { name: 'Send later' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('menuitem', { name: /Tomorrow 8:00 AM/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Tomorrow morning/i }));
     await waitFor(() => expect(screen.getByTestId('scheduled-count').textContent).toBe('1'));
   });
 });
@@ -407,7 +410,7 @@ describe('ComposeModal', () => {
     );
   }
 
-  it('supports From MenuWord, expandable Cc/Bcc, Subject, web file picker fallback, Missing Attachment guardrail, Save Draft, and Undo Send', async () => {
+  it('supports From MenuWord, expandable Cc/Bcc, Subject, web file picker fallback, Missing Attachment guardrail, and Close keeping the draft', async () => {
     renderWithApp(<ComposeHarness />);
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open composer' })).toBeTruthy());
@@ -417,7 +420,7 @@ describe('ComposeModal', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Open composer' }));
 
-    const dialog = await screen.findByRole('dialog', { name: 'New email' });
+    const dialog = await screen.findByRole('region', { name: 'New email' });
     expect(within(dialog).getByRole('button', { name: 'From' })).toBeTruthy();
 
     // Expand Cc and Bcc
@@ -448,10 +451,13 @@ describe('ComposeModal', () => {
     fireEvent.change(fileInput, { target: { files: [mockFile] } });
     expect(await within(dialog).findByRole('button', { name: 'Remove q4-summary.pdf' })).toBeTruthy();
 
-    // Save draft works cleanly
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save draft' }));
+    // Close keeps what was written: opening a new email again brings it back
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.getByTestId('compose-open').textContent).toBe('false'));
-    expect(screen.getByTestId('toast-texts').textContent).toContain('Draft saved');
+    expect(screen.queryByRole('region', { name: 'New email' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Open composer' }));
+    const again = await screen.findByRole('region', { name: 'New email' });
+    expect((within(again).getByLabelText('Subject') as HTMLInputElement).value).toBe('Q4 Summary');
   });
 
   it('detects Forward mode and renders Forward title with Fwd: subject', async () => {
@@ -461,7 +467,7 @@ describe('ComposeModal', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Open composer' }));
 
-    const dialog = await screen.findByRole('dialog', { name: 'Forward email' });
+    const dialog = await screen.findByRole('region', { name: 'Forward email' });
     expect(within(dialog).getByRole('heading', { name: 'Forward' })).toBeTruthy();
     const subjectInput = within(dialog).getByLabelText('Subject') as HTMLInputElement;
     expect(subjectInput.value.startsWith('Fwd:')).toBe(true);
@@ -728,7 +734,7 @@ describe('ScheduledListView', () => {
     expect(prefill.files?.[0]?.source.kind).toBe('forwarded');
   });
 
-  it('renders AIWriterPicker, WritingToneChips with Undo rewrite, modal Close button, subject validation, and AIHealthAlertBanner in ComposeModal', async () => {
+  it('renders AIWriterPicker, WritingToneChips with Undo rewrite, Close, subject validation, and AIHealthAlertBanner in ComposeModal', async () => {
     const client = new BridgeClient({ preferredMode: 'demo' });
 
     function ComposeV14Harness(): React.ReactElement {
@@ -748,7 +754,6 @@ describe('ScheduledListView', () => {
           <span data-testid="compose-open">{String(app.composeOpen)}</span>
           <div data-testid="toasts">{app.visibleToasts.map((t) => t.text).join('|')}</div>
           <ComposeModal
-            presentation="modal"
             aiHealthAlert={{
               id: 'compose-alert-1',
               providerName: 'Anthropic',
@@ -776,12 +781,16 @@ describe('ScheduledListView', () => {
     // AI Health banner renders & can be dismissed
     expect(within(modal).getByTestId('ai-health-alert-banner')).toBeTruthy();
 
-    // Header Close button exists in modal mode
-    expect(within(modal).getByRole('button', { name: 'Close and keep draft' })).toBeTruthy();
+    // It is a page of its own, with Close
+    expect(within(modal).getByRole('button', { name: 'Close' })).toBeTruthy();
 
     // Subject validation blocks sending without subject
     fireEvent.click(within(modal).getByRole('button', { name: 'Send' }));
     expect(await within(modal).findByText('Give it a subject.')).toBeTruthy();
+
+    // The writer and tones wait behind Writing options
+    expect(within(modal).queryByTestId('ai-writer-picker-trigger')).toBeNull();
+    fireEvent.click(within(modal).getByRole('button', { name: 'Writing options' }));
 
     // AI Writer Picker opens and lets user pick On-device AI
     fireEvent.click(within(modal).getByTestId('ai-writer-picker-trigger'));
@@ -828,16 +837,17 @@ describe('ScheduledListView', () => {
     expect(container.textContent).not.toContain('⌘');
     expect(container.textContent).not.toContain('Tell Claude');
 
-    // AI Writer Picker and Cross-Thread Past threads toggle present
+    // AI Writer Picker and Cross-Thread Past threads toggle present, behind Writing options
+    fireEvent.click(within(pane).getByRole('button', { name: 'Writing options' }));
     expect(within(pane).getByTestId('ai-writer-picker-trigger')).toBeTruthy();
     const pastThreadsToggle = within(pane).getByTestId('reply-cross-thread-toggle');
     expect(pastThreadsToggle.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(pastThreadsToggle);
     expect(pastThreadsToggle.getAttribute('aria-pressed')).toBe('false');
 
-    // Writing tone chips present (Shorter, Warmer, Direct, Polish)
-    expect(within(pane).getByRole('button', { name: 'Warmer' })).toBeTruthy();
-    expect(within(pane).getByRole('button', { name: 'Polish' })).toBeTruthy();
+    // What to change is offered over the words themselves
+    expect(within(pane).getByRole('button', { name: 'Shorter' })).toBeTruthy();
+    expect(within(pane).getByRole('button', { name: 'Friendlier' })).toBeTruthy();
   });
 
   it('shows To recipient line and Drafting a reply state on WaitingReplyCard', async () => {

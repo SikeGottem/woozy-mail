@@ -9,6 +9,7 @@ import type {
 } from '../../types/models';
 import type { PickedAttachment, WoozyPlatformAPI } from '../../../electron/ipcTypes';
 import { formatIsoDate, pad2 } from '../../utils/dateParser';
+import { formatTimeOfDay } from '../mail/mailHelpers';
 
 // MARK: - Attachment Thresholds & Formatting
 
@@ -230,10 +231,12 @@ export function getReplyRecipientsSummary(
   }
 
   const meLower = myEmail.toLowerCase();
-  const latestIncoming =
-    [...row.thread.messages].reverse().find((m) => !m.isFromMe) ??
-    row.thread.messages[row.thread.messages.length - 1];
-  const senderAddr = latestIncoming.replyTo[0] ?? latestIncoming.from;
+  const incoming = [...row.thread.messages].reverse().find((m) => !m.isFromMe);
+  const latestIncoming = incoming ?? row.thread.messages[row.thread.messages.length - 1];
+  // A thread that is all your own mail goes again to who it went to, not to you.
+  const senderAddr = incoming
+    ? (incoming.replyTo[0] ?? incoming.from)
+    : (latestIncoming.to[0] ?? latestIncoming.from);
   const senderName = firstNameOf(senderAddr);
   const senderLower = senderAddr.email.toLowerCase();
 
@@ -430,17 +433,8 @@ export function formatScheduledExact(
   const date = typeof dateOrIso === 'string' ? new Date(dateOrIso) : dateOrIso;
   if (!Number.isFinite(date.getTime())) return '';
 
-  const clock = formatClockLabel(date, is24Hour);
-  const todayIso = formatIsoDate(now);
-  const targetIso = formatIsoDate(date);
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  const tomorrowIso = formatIsoDate(tomorrow);
-
-  if (targetIso === todayIso) return `Today, ${clock}`;
-  if (targetIso === tomorrowIso) return `Tomorrow, ${clock}`;
-
   const yearSuffix = date.getFullYear() === now.getFullYear() ? '' : ` ${date.getFullYear()}`;
-  return `${WEEKDAY_SHORT[date.getDay()]} ${date.getDate()} ${MONTH_SHORT[date.getMonth()]}${yearSuffix}, ${clock}`;
+  return `${WEEKDAY_SHORT[date.getDay()]} ${date.getDate()} ${MONTH_SHORT[date.getMonth()]}${yearSuffix}, ${formatTimeOfDay(date, is24Hour)}`;
 }
 
 export interface SendLaterPreset {
@@ -452,7 +446,7 @@ export interface SendLaterPreset {
 
 /**
  * Computes the 4 smart Send Later presets strictly in the future:
- * `Later today`, `Tomorrow 8:00 AM`, `Tomorrow 1:00 PM`, and `Monday 8:00 AM`.
+ * `Later today`, `Tomorrow morning`, `Tomorrow afternoon`, and `Monday morning`.
  */
 export function computeSendLaterPresets(
   now: Date = new Date(),
@@ -496,7 +490,7 @@ export function computeSendLaterPresets(
   const tomorrowMorning = atDayHour(1, morningHour, 0);
   presets.push({
     id: 'tomorrowMorning',
-    label: `Tomorrow ${formatClockLabel(tomorrowMorning, is24Hour)}`,
+    label: 'Tomorrow morning',
     date: tomorrowMorning,
     detail: formatScheduledExact(tomorrowMorning, now, is24Hour),
   });
@@ -505,7 +499,7 @@ export function computeSendLaterPresets(
   const tomorrowAfternoon = atDayHour(1, 13, 0);
   presets.push({
     id: 'tomorrowAfternoon',
-    label: `Tomorrow ${formatClockLabel(tomorrowAfternoon, is24Hour)}`,
+    label: 'Tomorrow afternoon',
     date: tomorrowAfternoon,
     detail: formatScheduledExact(tomorrowAfternoon, now, is24Hour),
   });
@@ -520,7 +514,7 @@ export function computeSendLaterPresets(
   }
   presets.push({
     id: 'mondayMorning',
-    label: `Monday ${formatClockLabel(mondayMorning, is24Hour)}`,
+    label: 'Monday morning',
     date: mondayMorning,
     detail: formatScheduledExact(mondayMorning, now, is24Hour),
   });

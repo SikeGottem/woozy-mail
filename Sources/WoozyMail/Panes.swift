@@ -226,13 +226,13 @@ struct SendRow<Trailing: View>: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.s) {
+            HStack(spacing: Space.l) {
                 actions
                 Spacer(minLength: Space.s)
                 trailing
             }
             VStack(alignment: .leading, spacing: Space.s) {
-                Flow(spacing: Space.s, lineSpacing: Space.s) { actions }
+                Flow(spacing: Space.l, lineSpacing: Space.s) { actions }
                 HStack {
                     Spacer(minLength: 0)
                     trailing
@@ -242,18 +242,36 @@ struct SendRow<Trailing: View>: View {
     }
 
     @ViewBuilder private var actions: some View {
-        MailButton(title: title, icon: "paperplane", role: .primary, busy: busy, help: Verb.help(Verb.send, key: "⌘Return"), action: send)
+        MailButton(title: title, role: .primary, busy: busy, help: Verb.help(Verb.send, key: "⌘Return"), action: send)
             .disabled(!enabled && !busy)
             .accessibilityLabel(sendLabel ?? title)
             .accessibilityHint(sendHint)
         if let later {
             SendLaterButton(on: laterOn, action: later).disabled(!enabled || busy)
         }
-        TextButton(title: "Attach", tone: .quiet, size: .regular, icon: "paperclip", help: attachHelp, action: attach)
+        TextButton(title: "Attach", tone: .quiet, size: .regular, help: attachHelp, action: attach)
             .disabled(attachDisabled)
         if let toolsModel {
             WritingToolMenus(model: toolsModel, disabled: attachDisabled)
         }
+    }
+}
+
+/// A writing tool's name, drawn as the quiet doing words beside it are.
+private struct ToolWord: View {
+    var title: String
+    @Environment(\.ink) private var ink
+
+    var body: some View {
+        // A menu's label drops the theme's letter case and weight, so both are set on the words themselves.
+        Text(ink.style.label.uppercase ? title.uppercased() : title)
+            .font(ink.font(.body, .regular, role: .label))
+            .tracking(ink.tracking(.body, role: .label))
+            .underline(ink.style.links == .underlinedInk)
+            .foregroundStyle(ink.secondary)
+            .lineLimit(1)
+            .frame(minHeight: Height.regular)
+            .contentShape(Rectangle())
     }
 }
 
@@ -271,13 +289,9 @@ struct WritingToolMenus: View {
                     ForEach(FreeTimes.RangeChoice.allCases, id: \.self) { choice in
                         Button(choice.title) { _ = model.shareFreeTimes(choice) }
                     }
-                } label: {
-                    Label("Free times", systemImage: "calendar.badge.clock")
-                        .type(.body)
-                        .foregroundStyle(ink.secondary)
-                        .frame(minHeight: Height.regular)
-                }
-                .menuStyle(.borderlessButton)
+                } label: { ToolWord(title: "Free times") }
+                .menuStyle(.button)
+                .buttonStyle(FaceStyle(radius: 5, scales: false))
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .disabled(disabled)
@@ -296,13 +310,9 @@ struct WritingToolMenus: View {
                 }
                 Divider()
                 Button("Manage snippets…") { model.openSetup(page: .writing) }
-            } label: {
-                Label("Snippets", systemImage: "text.quote")
-                    .type(.body)
-                    .foregroundStyle(ink.secondary)
-                    .frame(minHeight: Height.regular)
-            }
-            .menuStyle(.borderlessButton)
+            } label: { ToolWord(title: "Snippets") }
+            .menuStyle(.button)
+            .buttonStyle(FaceStyle(radius: 5, scales: false))
             .menuIndicator(.hidden)
             .fixedSize()
             .disabled(disabled)

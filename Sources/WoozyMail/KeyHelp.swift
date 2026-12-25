@@ -65,7 +65,8 @@ enum KeyHelp {
         case .openEmail:
             return [
                 Section(title: "An open email", rows: [
-                    Row(caps: ["R"], words: "Reply", keys: [.r]),
+                    Row(caps: ["1", "2", "3", "4"], words: "Start that answer as a draft", keys: [.one, .two, .three, .four]),
+                    Row(caps: ["R"], words: "Write your own reply", keys: [.r]),
                     Row(caps: ["F"], words: "Forward", keys: [.f]),
                     Row(caps: ["T"], words: "Add a task from it", keys: [.t]),
                     Row(caps: ["E"], words: "Archive", keys: [.e]),

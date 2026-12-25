@@ -8,6 +8,7 @@ struct TasksSheet: View {
     @Bindable var model: AppModel
     var compact = false
     @Environment(\.ink) private var ink
+    @Environment(\.unfold) private var columns
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var adding = false
 
@@ -50,7 +51,7 @@ struct TasksSheet: View {
 
     // MARK: Toolbar
 
-    /// One row, 36 tall like the calendar's: the title, then the view switch and Add step at the trailing end. Short of room the
+    /// One row like the calendar's header: the title as the headline, then the view switch and Add step as words. Short of room the
     /// title goes first, then Add step's word.
     private var toolbar: some View {
         ViewThatFits(in: .horizontal) {
@@ -65,16 +66,23 @@ struct TasksSheet: View {
             if title || compact { heading }
             Spacer(minLength: 0)
             if projects.isOn {
-                Segmented(selection: projects.screen,
-                          options: ProjectsModel.Screen.allCases.map { .init(value: $0, title: $0.label, help: "Show as a \($0.label.lowercased())") },
-                          size: .regular, label: "Show the tasks as") { projects.screen = $0 }
-                MailButton(title: Verb.addStep, icon: "plus", role: .primary, iconOnly: !word, help: addHelp) { adding.toggle() }
+                HStack(spacing: 20) {
+                    ForEach(ProjectsModel.Screen.allCases, id: \.self) { screen in
+                        BarWord(title: screen.label, on: projects.screen == screen, help: "Show as a \(screen.label.lowercased())") { projects.screen = screen }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Show the tasks as")
+                BarWord(title: word ? Verb.addStep : Verb.add, on: adding, help: addHelp) { adding.toggle() }
+                    .accessibilityLabel(Verb.addStep)
                     .disabled(!canAdd)
+                    .opacity(canAdd ? 1 : 0.45)
+                    .padding(.leading, Space.xl)
             }
         }
-        .frame(height: Height.regular)
+        .frame(height: compact ? Height.regular : CalendarHeader.height - Space.m * 2)
         .padding(.leading, leading)
-        .padding(.trailing, compact ? Space.m : Space.l)
+        .padding(.trailing, columns.trailing)
         .padding(.vertical, Space.m)
         // A click on the toolbar's empty space closes the open step's card.
         .background(Color.clear.contentShape(Rectangle()).onTapGesture { projects.closeStep() })
@@ -101,7 +109,7 @@ struct TasksSheet: View {
     @ViewBuilder private var heading: some View {
         let face = HStack(spacing: Space.s) {
             if let project = titleProject { ProjectIcon(project: project, size: .column) }
-            Text(titleWords).type(.title, .bold).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.tail)
+            Text(titleWords).font(ink.headline(compact ? 20 : 26, .semibold)).roleCase(.display).foregroundStyle(ink.primary).lineLimit(1).truncationMode(.tail)
                 .accessibilityAddTraits(.isHeader)
             if compact && !isSnapshot {
                 Image(systemName: "chevron.down").icon(IconSize.control, .semibold).foregroundStyle(ink.secondary).accessibilityHidden(true)

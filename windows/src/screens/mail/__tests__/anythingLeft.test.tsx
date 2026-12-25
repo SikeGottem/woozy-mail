@@ -5,6 +5,7 @@ import { BridgeClient, createBridgeClient } from '../../../bridge/client';
 import { AppProvider } from '../../../state/AppContext';
 import { ThemeProvider } from '../../../theme';
 import type { LooseEndsResponse, MailAccount } from '../../../types/models';
+import { MailMenu } from '../../unfold/MailMenu';
 import { MailScreen, noReplyWords } from '../index';
 import { buildLeftHead, leftSummary, listNames } from '../looseEnds';
 
@@ -43,16 +44,27 @@ function head(over: Partial<Parameters<typeof buildLeftHead>[0]> = {}): ReturnTy
   });
 }
 
+async function pickList(name: string): Promise<void> {
+  fireEvent.click(screen.getByTestId('mail-menu'));
+  fireEvent.click(await screen.findByRole('menuitemradio', { name }));
+}
+
+/** The line an email's sender is on. */
+async function lineOf(sender: string): Promise<HTMLElement> {
+  return (await screen.findByText(sender)).closest('.unfold-band') as HTMLElement;
+}
+
 async function openLeft(client: BridgeClient): Promise<void> {
   render(
     <ThemeProvider initialThemeId="classic" persist={false}>
       <AppProvider client={client}>
+        <MailMenu />
         <MailScreen initialWidth={1320} />
       </AppProvider>
     </ThemeProvider>
   );
   await screen.findByText('Nadia Okafor');
-  fireEvent.click(screen.getByRole('tab', { name: /Anything left\?/ }));
+  await pickList('Anything left?');
   await screen.findByTestId('left-head');
 }
 
@@ -121,11 +133,9 @@ describe('"Anything left?" on screen', () => {
     const rpc = vi.spyOn(client, 'rpc');
     await openLeft(client);
 
-    expect(await screen.findByText('Waiting on you')).toBeTruthy();
-    expect(await screen.findByText("Haven't replied")).toBeTruthy();
-    expect(await screen.findByText('Unsent drafts')).toBeTruthy();
-    expect(screen.getByText('To Jonah')).toBeTruthy();
-    expect(screen.getByText('No reply in 6 days.')).toBeTruthy();
+    expect(await screen.findByText('To Jonah')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Waiting on you/ }).length).toBeGreaterThan(0);
+    expect(screen.getByText('No reply in 6 days')).toBeTruthy();
     expect(screen.getByText('Quote for the Tidepool store page')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Open in Gmail/ })).toBeTruthy();
     expect(screen.getByTestId('left-head').textContent).toMatch(/waiting on you.*haven't replied.*Checked /);
@@ -140,12 +150,13 @@ describe('"Anything left?" on screen', () => {
   it('Done waiting takes a silent thread off, and Undo puts it back', async () => {
     const client = createBridgeClient({ preferredMode: 'demo' });
     await openLeft(client);
-    const row = (await screen.findByText('To Jonah')).closest('[role="listitem"]') as HTMLElement;
-    // Only in Sent, so there is nothing to archive.
-    fireEvent.mouseEnter(row);
-    expect(within(row).queryByRole('button', { name: 'Archive' })).toBeNull();
-
-    fireEvent.click(within(row).getByRole('button', { name: 'Done waiting' }));
+    const line = await lineOf('To Jonah');
+    fireEvent.contextMenu(line);
+    const menu = await screen.findByRole('menu');
+    // Only in Sent, so there is nothing to archive or snooze.
+    expect(within(menu).queryByRole('menuitem', { name: 'Archive' })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: 'Snooze' })).toBeNull();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Done waiting' }));
     await waitFor(() => expect(screen.queryByText('To Jonah')).toBeNull());
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     expect(await screen.findByText('To Jonah')).toBeTruthy();
@@ -155,9 +166,7 @@ describe('"Anything left?" on screen', () => {
     const client = createBridgeClient({ preferredMode: 'demo' });
     const handled = vi.spyOn(client.mail, 'markHandled');
     await openLeft(client);
-    await screen.findByText('Waiting on you');
-    const row = (await screen.findByText('Nadia Okafor')).closest('[role="listitem"]') as HTMLElement;
-    fireEvent.click(within(row).getByRole('button', { name: 'No reply needed' }));
+    fireEvent.click(within(await lineOf('Nadia Okafor')).getByText('No reply needed'));
     await waitFor(() => expect(screen.queryByText('Nadia Okafor')).toBeNull());
     expect(handled).toHaveBeenCalledWith(expect.any(String), true);
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
@@ -173,6 +182,19 @@ describe('"Anything left?" on screen', () => {
     await waitFor(() => expect(screen.queryByText('Quote for the Tidepool store page')).toBeNull());
     expect(letGo).toHaveBeenCalledTimes(1);
     expect(await screen.findByText('Off this list. The draft is still in your mailbox')).toBeTruthy();
+  });
+
+  it('lets go of an open one from its actions, which closes it', async () => {
+    const client = createBridgeClient({ preferredMode: 'demo' });
+    const letGo = vi.spyOn(client.mail, 'setLetGo');
+    await openLeft(client);
+    fireEvent.click(within(await lineOf('To Jonah')).getByRole('button', { name: /To Jonah/ }));
+    const actions = await screen.findByRole('group', { name: 'Actions' });
+    expect(within(actions).queryByRole('button', { name: 'Archive' })).toBeNull();
+    fireEvent.click(within(actions).getByRole('button', { name: 'Done waiting' }));
+    await waitFor(() => expect(screen.queryByText('To Jonah')).toBeNull());
+    expect(letGo).toHaveBeenCalledWith(expect.any(String), true);
+    expect(screen.queryByRole('group', { name: 'Actions' })).toBeNull();
   });
 
   it('says so when the look fails, and Try again looks again', async () => {

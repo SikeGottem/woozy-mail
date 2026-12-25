@@ -127,6 +127,8 @@ struct FloatingMenuHost<MenuContent: View>: View {
             }
             content()
                 .frame(maxHeight: placed.maxHeight, alignment: .top)
+                // As tall as its words, not as the window: its height decides whether it opens under or over its button.
+                .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
                     if abs(newHeight - measuredHeight) > 0.5 { measuredHeight = newHeight }
                 }

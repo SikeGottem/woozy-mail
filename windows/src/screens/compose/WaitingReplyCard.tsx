@@ -19,7 +19,8 @@ import {
 } from '../../theme';
 import type { InboxRow, ParkedDraft, ScheduledSend } from '../../types/models';
 import { mentionsAttachment } from '../../utils/dateParser';
-import { formatScheduledExact, getReplyRecipientsSummary } from './composeHelpers';
+import { formatSnoozeUntil } from '../mail/mailHelpers';
+import { getReplyRecipientsSummary } from './composeHelpers';
 import {
   callV14WritingRewrite,
   useWritingTones,
@@ -575,7 +576,7 @@ export function ScheduledReplyLine({
                   ? 'Sending scheduled reply…'
                   : isFailed
                     ? "Your scheduled reply didn't go"
-                    : `Reply sends ${formatScheduledExact(item.sendAt, now, is24Hour)}`}
+                    : `Reply sends ${formatSnoozeUntil(item.sendAt, now, is24Hour)}`}
               </span>
             </div>
 

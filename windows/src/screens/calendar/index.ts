@@ -40,6 +40,7 @@ export {
   getLastUsedEventDuration,
   getSafeExternalUrl,
   getVisibleSpanDays,
+  GUTTER_GAP,
   HOUR_HEIGHT,
   isAnchorShowingToday,
   isSecondTimeZoneActive,

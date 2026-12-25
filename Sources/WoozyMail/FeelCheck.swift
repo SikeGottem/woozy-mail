@@ -10,6 +10,16 @@ enum Redraws {
     static private(set) var counts: [String: Int] = [:]
     static func note(_ name: String) { if on { counts[name, default: 0] += 1 } }
     static func reset() { counts = [:] }
+    /// Set by `--feel` before the window opens: each open email carries an empty view the check can find.
+    static var marksEmails = false
+}
+
+/// Stands behind an open email so the check can count how many are laid out and see where each is.
+final class OpenEmailMark: NSView {}
+
+struct OpenEmailMarker: NSViewRepresentable {
+    func makeNSView(context: Context) -> OpenEmailMark { OpenEmailMark() }
+    func updateNSView(_ view: OpenEmailMark, context: Context) {}
 }
 
 /// Times each stretch the main run loop is awake. A stretch longer than a frame is a frame the person could have seen dropped.
@@ -81,7 +91,7 @@ private final class Ticker: NSObject {
 private struct Look: Equatable {
     var listTop: CGFloat = 0
     var listHeight: CGFloat = 0
-    /// The email's scroll views, top to bottom: more than one means two emails are laid out at once.
+    /// The open emails: more than one means two are laid out at once.
     var readers: [CGRect] = []
     var readerTop: CGFloat = 0
     var readerContent: CGFloat = 0
@@ -104,7 +114,9 @@ func runFeelCheck(to file: URL) async -> Int32 {
     await calendar.refresh()
     await model.tasks.refresh()
 
-    let size = NSSize(width: 1440, height: 900)
+    // "1728x1117" measures it as large as a full screen.
+    let asked = ProcessInfo.processInfo.environment["WOOZY_MAIL_FEEL_SIZE"]?.split(separator: "x").compactMap { Double($0) } ?? []
+    let size = asked.count == 2 ? NSSize(width: asked[0], height: asked[1]) : NSSize(width: 1440, height: 900)
     let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: 60, y: 40), size: size),
                           styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     window.titlebarAppearsTransparent = true
@@ -114,6 +126,7 @@ func runFeelCheck(to file: URL) async -> Int32 {
     let panes = PaneStore()
     window.contentView = NSHostingView(rootView: RootView(model: model, panes: panes))
     window.setContentSize(size)
+    Redraws.marksEmails = true
     window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.normalWindow)) - 1)
     window.ignoresMouseEvents = true
     window.orderBack(nil)
@@ -143,9 +156,17 @@ func runFeelCheck(to file: URL) async -> Int32 {
         return found
     }
     func frame(_ view: NSView) -> CGRect { view.convert(view.bounds, to: nil) }
-    /// The list's scroll starts left of 100 points past the rail; the email's in the middle; the day strip's after it.
+    /// The list runs the width of the window, and the open email is in it.
     func list() -> NSScrollView? { scrollViews().first { frame($0).minX < 120 && frame($0).width > 250 && frame($0).height > 300 } }
-    func readers() -> [NSScrollView] { scrollViews().filter { let f = frame($0); return f.minX > 250 && f.width > 420 && f.minX < 700 } }
+    func readers() -> [NSView] {
+        var found: [NSView] = []
+        func walk(_ view: NSView) {
+            if view is OpenEmailMark { found.append(view) }
+            for child in view.subviews { walk(child) }
+        }
+        if let root = window.contentView { walk(root) }
+        return found
+    }
     /// Whether a view is drawn: neither it nor anything it sits in is hidden or clear.
     func seen(_ view: NSView) -> Bool {
         var next: NSView? = view
@@ -160,8 +181,8 @@ func runFeelCheck(to file: URL) async -> Int32 {
         if let list = list() { out.listTop = list.contentView.bounds.minY; out.listHeight = list.documentView?.frame.height ?? 0 }
         let reading = readers()
         out.readers = reading.map(frame)
-        out.readerTop = reading.last?.contentView.bounds.minY ?? 0
-        out.readerContent = reading.last?.documentView?.frame.height ?? 0
+        out.readerTop = reading.last.map { size.height - frame($0).maxY } ?? 0
+        out.readerContent = reading.last?.frame.height ?? 0
         out.cards = webViews().filter { seen($0) }.map { frame($0).height.rounded() }
         return out
     }
@@ -252,6 +273,8 @@ func runFeelCheck(to file: URL) async -> Int32 {
         model.openSelected()
         var stacked = 0, moves = 0, slowest = 0.0, jumps = 0
         var worst: [String] = []
+        // Where each email came to rest, and how tall it is.
+        var tops: [String] = []
         for index in 0..<24 {
             model.stepEmail(1)
             var last: Look?
@@ -272,10 +295,11 @@ func runFeelCheck(to file: URL) async -> Int32 {
                 if index == 1, tick == 4 { shot("open-mid"); report["scrollViewsReading"] = scrollViews().map { "\(frame($0)) holds \(Int($0.documentView?.frame.height ?? 0))" } }
             }
             moves += changes
+            if let last { tops.append("\(Int(last.readerTop)):\(Int(last.readerContent))") }
             slowest = max(slowest, settledAt)
             if changes > 0 { worst.append("\(index):\(changes)@\(Int(settledAt))ms") }
         }
-        return ["framesWithTwoEmails": stacked, "framesThatMoved": moves, "cardJumps": jumps, "slowestSettleMs": round(slowest), "detail": worst.joined(separator: " ")]
+        return ["framesWithTwoEmails": stacked, "tops": tops.joined(separator: " "), "framesThatMoved": moves, "cardJumps": jumps, "slowestSettleMs": round(slowest), "detail": worst.joined(separator: " ")]
     }
     await measure("emails, held key") {
         for _ in 0..<30 { model.stepEmail(1); await ticker.next(); await ticker.next(); await ticker.next() }
@@ -283,10 +307,14 @@ func runFeelCheck(to file: URL) async -> Int32 {
     }
     await measure("archive five and undo") {
         let before = look().listTop
-        for _ in 0..<5 { await model.archive(); for _ in 0..<24 { await ticker.next() } }
+        // Where the next email rests after each one goes.
+        var tops: [Int] = []
+        for _ in 0..<5 { await model.archive(); for _ in 0..<24 { await ticker.next() }; tops.append(Int(readers().last.map { size.height - frame($0).maxY } ?? -1)) }
+        shot("archived")
         model.undoArchive()
         for _ in 0..<40 { await ticker.next() }
-        return ["listMoved": round(Double(look().listTop - before))]
+        shot("archive-undone")
+        return ["tops": tops.map(String.init).joined(separator: " "), "listMoved": round(Double(look().listTop - before))]
     }
 
     // MARK: Syncs
@@ -319,7 +347,7 @@ func runFeelCheck(to file: URL) async -> Int32 {
     if let long = model.navigable.first(where: { $0.thread.messages.count > 3 }) { model.open(long.id) }
     await measure("sync while reading") {
         for _ in 0..<60 { await ticker.next() }
-        if let reader = readers().last { scroll(reader, to: 300) }
+        if let list = list() { scroll(list, to: list.contentView.bounds.minY + 300) }
         for _ in 0..<10 { await ticker.next() }
         Redraws.reset(); meter.reset()
         let before = look()
@@ -327,6 +355,7 @@ func runFeelCheck(to file: URL) async -> Int32 {
         let quiet = look()
         if let key = model.openKey { service.receive(on: key, body: "One more thing. Can you send the file again?") }
         for _ in 0..<40 { await ticker.next() }
+        shot("reply-after")
         let after = look()
         return ["scrollMoved": round(Double(quiet.readerTop - before.readerTop)), "scrollMovedOnReply": round(Double(after.readerTop - before.readerTop)),
                 "contentGrewOnReply": round(Double(after.readerContent - before.readerContent))]

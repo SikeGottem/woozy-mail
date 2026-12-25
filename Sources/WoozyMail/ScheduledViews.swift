@@ -8,13 +8,14 @@ struct SendLaterAnchorKey: PreferenceKey {
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
 }
 
-/// The clock beside Send: opens Send later. Quiet, so Send stays the one filled button.
+/// "Send later" beside Send, which opens its menu. A quiet word, so Send stays the one filled button.
 struct SendLaterButton: View {
     var on: Bool
     var action: () -> Void
 
     var body: some View {
-        IconButton(icon: "timer", label: "Send later", help: "Send later, ⌘⇧Return", on: on, action: action)
+        TextButton(title: "Send later", tone: .quiet, size: .regular, help: "Send later, ⌘⇧Return", action: action)
+            .accessibilityAddTraits(on ? .isSelected : [])
             .anchorPreference(key: SendLaterAnchorKey.self, value: .bounds) { $0 }
     }
 }

@@ -554,6 +554,7 @@ struct ComposeView: View {
     var compact = false
     var gutter: CGFloat = Edge.gutter
     @Environment(\.ink) private var ink
+    @Environment(\.unfold) private var columns
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: Focus?
@@ -572,7 +573,7 @@ struct ComposeView: View {
             toolbar
                 .frame(maxWidth: ReadingPane.column)
                 .padding(.horizontal, gutter)
-                .padding(.top, Space.l)
+                .padding(.top, Space.xxl)
                 .padding(.bottom, Space.m)
                 .frame(maxWidth: .infinity)
             if isSnapshot {
@@ -613,23 +614,15 @@ struct ComposeView: View {
         return text
     }
 
-    /// The title on the toolbar's line, with the close circle at its end (the way back, in a narrow window). Send is at the
+    /// The title on the toolbar's line, with Close at its end. Send is at the
     /// bottom, after the words, as in the reply.
     private var toolbar: some View {
-        GlassEffectContainer(spacing: Space.m) {
-            HStack(spacing: Space.m) {
-                if compact {
-                    GlassIconButton(icon: "chevron.left", label: "Back to inbox", help: "Back, Esc. What you typed is kept.") { compose.close() }
-                }
-                Text(compose.isForward ? "Forward" : Verb.newEmail).type(.title, .bold).foregroundStyle(ink.primary)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: Space.s)
-                if !compact {
-                    GlassIconButton(icon: "xmark", label: Verb.close, help: "Close, Esc. What you typed is kept.") { compose.close() }
-                }
-            }
-            .frame(height: Height.regular)
+        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+            Text(compose.isForward ? "Forward" : Verb.newEmail).font(ink.headline(columns.open, .semibold)).roleCase(.display).foregroundStyle(ink.primary)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: Space.s)
+            BarWord(title: Verb.close, key: "Esc", help: "Close, Esc. What you typed is kept.") { compose.close() }
         }
     }
 

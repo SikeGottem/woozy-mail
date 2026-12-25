@@ -6,8 +6,6 @@ import WoozyMailCore
 struct HomeScreen: View {
     @Bindable var model: AppModel
     var compact: Bool
-    /// The rail of places is at its left: the panel starts at the window's top like a sheet, with no gap on the rail's side.
-    var railed = false
     @Environment(\.ink) private var ink
     @Environment(\.accentHex) private var accentHex
     @Environment(\.isSnapshot) private var isSnapshot
@@ -17,8 +15,6 @@ struct HomeScreen: View {
         HomeLook.make(ink: ink, picked: AccentColour.parse(accentHex), picture: model.homeBackdrop.map { ($0.bright, $0.dark) })
     }
 
-    /// The panel starts under the title bar's switch.
-    static let top: CGFloat = 44
     private static let gap: CGFloat = 8
 
     var body: some View {
@@ -32,9 +28,7 @@ struct HomeScreen: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
         .shadows(ink.sheet.shadows, shape: shape)
-        .padding(.top, railed ? Self.gap : Self.top)
-        .padding(.leading, railed ? 0 : Self.gap)
-        .padding([.trailing, .bottom], Self.gap)
+        .padding(Self.gap)
         .ignoresSafeArea(edges: .top)
     }
 
@@ -346,6 +340,7 @@ private struct HomeCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([card.title, card.meta, card.pill?.words].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { open() }
     }
 }
 
@@ -440,6 +435,7 @@ private struct HomeListRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction { open() }
     }
 
     @ViewBuilder private var lead: some View {

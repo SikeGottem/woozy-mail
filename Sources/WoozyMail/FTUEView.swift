@@ -1230,7 +1230,7 @@ private struct FTUEWorkspaceStep: View {
                         icon: "calendar",
                         tint: ink.dots[1],
                         title: "Calendar",
-                        subtitle: "Day, week, and month views right beside your inbox.",
+                        subtitle: "Day, week, and month views, a click from your mail.",
                         on: prefs.showsCalendar,
                         enabled: true
                     ) { prefs.showsCalendar.toggle() }
@@ -1243,15 +1243,6 @@ private struct FTUEWorkspaceStep: View {
                         on: prefs.showsTasks,
                         enabled: model.projects.isOn
                     ) { prefs.showsTasks.toggle() }
-
-                    placeCard(
-                        icon: "sidebar.left",
-                        tint: ink.dots[3],
-                        title: "Active Projects in Rail",
-                        subtitle: "Pin active projects under Tasks for one-click access.",
-                        on: prefs.railProjects,
-                        enabled: model.projects.isOn && prefs.showsTasks
-                    ) { prefs.railProjects.toggle() }
                 }
 
                 // To-Do Bar global pill card
@@ -1304,46 +1295,11 @@ private struct FTUEWorkspaceStep: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .ftueCard(active: false)
 
-            // Inbox Layout Visual Wireframes
+            // Inbox layout
             VStack(alignment: .leading, spacing: Space.s) {
                 Text("Inbox layout")
                     .type(.note, .semibold)
                     .foregroundStyle(ink.primary)
-                if stageWidth < 460 {
-                    VStack(alignment: .leading, spacing: Space.m) {
-                        layoutToggleCard(
-                            title: "Second line in list",
-                            subtitle: "Shows the AI ask or subject under each sender.",
-                            on: prefs.secondLine,
-                            preview: AnyView(secondLineWireframe(on: prefs.secondLine))
-                        ) { prefs.secondLine.toggle() }
-
-                        layoutToggleCard(
-                            title: "Today beside mail",
-                            subtitle: "Keeps today's calendar & tasks strip visible in wide windows.",
-                            on: prefs.todayBesideMail,
-                            preview: AnyView(todayStripWireframe(on: prefs.todayBesideMail))
-                        ) { prefs.todayBesideMail.toggle() }
-                    }
-                } else {
-                    HStack(spacing: Space.m) {
-                        layoutToggleCard(
-                            title: "Second line in list",
-                            subtitle: "Shows the AI ask or subject under each sender.",
-                            on: prefs.secondLine,
-                            preview: AnyView(secondLineWireframe(on: prefs.secondLine))
-                        ) { prefs.secondLine.toggle() }
-
-                        layoutToggleCard(
-                            title: "Today beside mail",
-                            subtitle: "Keeps today's calendar & tasks strip visible in wide windows.",
-                            on: prefs.todayBesideMail,
-                            preview: AnyView(todayStripWireframe(on: prefs.todayBesideMail))
-                        ) { prefs.todayBesideMail.toggle() }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-
                 // Receipts & newsletters fold behavior
                 HStack(spacing: Space.m) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1460,74 +1416,6 @@ private struct FTUEWorkspaceStep: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .accessibilityAddTraits(on && enabled ? [.isButton, .isSelected] : .isButton)
-    }
-
-    private func layoutToggleCard(title: String, subtitle: String, on: Bool, preview: AnyView, toggle: @escaping () -> Void) -> some View {
-        Button {
-            withAnimation(Moves.snappy(reduce: reduceMotion)) { toggle() }
-        } label: {
-            VStack(alignment: .leading, spacing: Space.s) {
-                preview
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background(RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.control, style: .continuous).fill(ink.ground.base))
-                    .overlay(RoundedRectangle(cornerRadius: ink.style.squareShapes ? 0 : ink.radius.control, style: .continuous).strokeBorder(ink.rule, lineWidth: ink.hairline))
-                    .accessibilityHidden(true)
-
-                HStack {
-                    Text(title)
-                        .type(.note, .semibold)
-                        .foregroundStyle(ink.primary)
-                    Spacer(minLength: 0)
-                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                        .icon(IconSize.control)
-                        .foregroundStyle(on ? ink.accent : ink.rule)
-                }
-                Text(subtitle)
-                    .type(.small)
-                    .foregroundStyle(ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(Space.m)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .ftueCard(active: on)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-    }
-
-    private func secondLineWireframe(on: Bool) -> some View {
-        VStack(alignment: .leading, spacing: on ? 5 : 7) {
-            ForEach(0..<2, id: \.self) { idx in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Circle().fill(idx == 0 ? ink.accent : ink.dots[1]).frame(width: 4.5, height: 4.5)
-                        Capsule().fill(ink.primary.opacity(0.8)).frame(width: idx == 0 ? 54 : 44, height: 3)
-                        Spacer(minLength: 0)
-                        Capsule().fill(ink.secondary.opacity(0.4)).frame(width: 18, height: 2.5)
-                    }
-                    if on {
-                        Capsule().fill(ink.secondary.opacity(0.45)).frame(width: idx == 0 ? 94 : 76, height: 2.5)
-                            .padding(.leading, 9.5)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-    }
-
-    private func todayStripWireframe(on: Bool) -> some View {
-        HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 3).fill(ink.paper).frame(width: 34, height: 36)
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(ink.rule, lineWidth: 0.5))
-            RoundedRectangle(cornerRadius: 3).fill(ink.paper).frame(maxWidth: .infinity).frame(height: 36)
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(ink.rule, lineWidth: 0.5))
-            if on {
-                RoundedRectangle(cornerRadius: 3).fill(ink.accent.opacity(ink.isDark ? 0.25 : 0.16)).frame(width: 36, height: 36)
-                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(ink.accent.opacity(0.55), lineWidth: 0.75))
-            }
-        }
-        .padding(.horizontal, 10)
     }
 }
 
@@ -1939,7 +1827,6 @@ private struct FTUEReadyStep: View {
         let prefs = model.preferences
         var parts: [String] = ["Opens on \(prefs.opensOn.title)"]
         if model.showsHome { parts.append("Home on") }
-        if prefs.todayBesideMail { parts.append("Today strip") }
         parts.append(prefs.weekStart.title + " week")
         return parts.joined(separator: " · ") + "."
     }

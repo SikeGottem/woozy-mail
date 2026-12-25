@@ -1167,7 +1167,7 @@ enum SettingsSearchCatalog {
         SettingsSearchEntry(
             id: "general-home",
             title: "Home screen",
-            subtitle: "Show or hide the daily Home overview at the top of the sidebar",
+            subtitle: "Show or hide the daily Home overview first in the top bar",
             page: .general,
             icon: "house",
             keywords: ["home", "dashboard", "today", "briefing", "overview", "show home"]
@@ -1175,7 +1175,7 @@ enum SettingsSearchCatalog {
         SettingsSearchEntry(
             id: "general-places-calendar",
             title: "Show Calendar",
-            subtitle: "Keep Calendar in the sidebar places, View menu, and command bar",
+            subtitle: "Keep Calendar in the top bar, View menu, and command bar",
             page: .general,
             icon: "calendar",
             keywords: ["places", "sidebar", "rail", "hide calendar", "calendar"]
@@ -1183,7 +1183,7 @@ enum SettingsSearchCatalog {
         SettingsSearchEntry(
             id: "general-places-tasks",
             title: "Show Tasks & active projects",
-            subtitle: "Show Tasks and your active Woozy Todo projects in the sidebar",
+            subtitle: "Show Projects and your Woozy Todo tasks in the top bar",
             page: .general,
             icon: "checklist",
             keywords: ["places", "tasks", "todo", "projects", "rail", "sidebar", "woozy todo"]
@@ -1359,22 +1359,6 @@ enum SettingsSearchCatalog {
             page: .mail,
             icon: "newspaper",
             keywords: ["receipts", "newsletters", "folded", "open", "clutter", "section"]
-        ),
-        SettingsSearchEntry(
-            id: "mail-second-line",
-            title: "Second line in mail list",
-            subtitle: "Show the action summary or subject line under each sender",
-            page: .mail,
-            icon: "list.bullet.below.rectangle",
-            keywords: ["second line", "preview", "snippet", "subject", "list density", "compact"]
-        ),
-        SettingsSearchEntry(
-            id: "mail-today-strip",
-            title: "Today strip beside mail",
-            subtitle: "Show today's calendar alongside the open email in wide windows",
-            page: .mail,
-            icon: "sidebar.right",
-            keywords: ["today beside mail", "strip", "calendar", "wide", "layout", "one screen"]
         ),
         SettingsSearchEntry(
             id: "mail-snooze",

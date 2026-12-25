@@ -1,4 +1,4 @@
-// Scheduled Mail filter view listing every scheduled email with target send time, recipient, subject, snippet, account dot, live status (Scheduled / Waiting — account offline / Sending... / Didn't go), Edit, Send now, and Cancel (with Undo toast).
+// Scheduled Mail filter view listing every scheduled email with target send time, recipient, subject, snippet, live status (Scheduled / Waiting — account offline / Sending... / Didn't go), Edit, Send now, and Cancel (with Undo toast).
 import React, {
   useCallback,
   useEffect,
@@ -21,7 +21,6 @@ import {
 } from '../../components/ui';
 import { useApp } from '../../state';
 import {
-  accountDot,
   EDGE,
   ICON_SIZE,
   resolveRoleTypography,
@@ -587,7 +586,7 @@ export function ScheduledListView({
                       : undefined,
                   }}
                 >
-                  {/* Line 1: Account dot + Recipient + Target send time */}
+                  {/* Line 1: Recipient + Target send time */}
                   <div
                     style={{
                       display: 'flex',
@@ -596,15 +595,8 @@ export function ScheduledListView({
                       minWidth: 0,
                     }}
                   >
-                    {account && (
-                      <span
-                        title={`${account.label} (${account.email})`}
-                        style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
-                      >
-                        <Dot color={accountDot(ink, account.colorIndex)} size={8} />
-                      </span>
-                    )}
                     <span
+                      title={account ? `${account.label} (${account.email})` : undefined}
                       style={{
                         flex: 1,
                         minWidth: 0,
@@ -702,9 +694,10 @@ export function ScheduledListView({
                     </div>
                   )}
 
-                  {/* Line 4: Status badge */}
+                  {/* Line 4: how it stands, where that is news; its time already says it is scheduled */}
                   <div
-                    style={{
+                    className={statusText === 'Scheduled' ? 'unfold-spoken' : undefined}
+                    style={statusText === 'Scheduled' ? undefined : {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: SPACE.xs + 2,

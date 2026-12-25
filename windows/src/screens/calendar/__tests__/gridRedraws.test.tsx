@@ -25,6 +25,9 @@ vi.mock('../calendarHelpers', async (original) => {
   };
 });
 
+// The day's "4 tasks to do" reads the whole app; it is not part of what is counted here.
+vi.mock('../../unfold/TasksToDo', () => ({ TasksToDo: () => null, useTasksWord: () => null }));
+
 const { TimeGridView } = await import('../TimeGridView');
 const { MonthGridView } = await import('../MonthGridView');
 

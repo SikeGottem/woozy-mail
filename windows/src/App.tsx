@@ -1,4 +1,4 @@
-// Root desktop application shell for Woozy Mail (Windows): ErrorBoundary, ThemeProvider + AppProvider wiring, TitleBar, NavRail, active place screen, modals, ToastStack, and global keyboard router.
+// Root desktop application shell for Woozy Mail (Windows): ErrorBoundary, ThemeProvider + AppProvider wiring, Unfold's top bar, active place screen, modals, ToastStack, and global keyboard router.
 import React, {
   Component,
   useCallback,
@@ -14,7 +14,7 @@ import { ToastStack, type ToastItem as UiToastItem } from './components/ui';
 import { MailAccountsModal } from './screens/accounts';
 import { CalendarScreen } from './screens/calendar';
 import { CommandBar, ShortcutsSheet } from './screens/command';
-import { ComposeModal, ReplyPane } from './screens/compose';
+import { ComposeModal } from './screens/compose';
 import { FTUEModal } from './screens/ftue';
 import { HomeScreen, type HomeBackdropPicture } from './screens/home';
 import { MailScreen } from './screens/mail';
@@ -22,8 +22,9 @@ import { getShownQuotedMessageIds } from './screens/mail/EmailHtmlFrame';
 import { is24HourClock } from './screens/mail/mailHelpers';
 import { buildPrintableEmailHtml, printEmailDocument } from './screens/mail/printEmail';
 import { SettingsModal } from './screens/settings';
-import { NavRail, TitleBar } from './screens/shell';
 import { TasksScreen } from './screens/tasks';
+import { UnfoldFrame } from './screens/unfold/UnfoldKit';
+import { UnfoldTopBar } from './screens/unfold/UnfoldTopBar';
 import { AppProvider, useApp } from './state';
 import {
   ROOT_LAYOUT,
@@ -33,8 +34,7 @@ import {
   useTheme,
 } from './theme';
 import './theme/global.css';
-import type { AppPlace, InboxRow } from './types/models';
-import { WIDE_ROOM_BREAKPOINT } from './utils/paneMath';
+import type { AppPlace } from './types/models';
 import {
   detectShortcutPlatform,
   resolveShortcutAction,
@@ -338,7 +338,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
     }
   }, [app.isBootstrapping, app.bridgeMode, app.appearance, themeId, setThemeColour]);
 
-  // Track window width for compact <760px layout and TitleBar Today Strip awareness.
+  // Track window width for the compact <760px layout.
   const [windowWidth, setWindowWidth] = useState<number>(() =>
     typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1360
   );
@@ -353,12 +353,6 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
   }, []);
 
   const isCompact = windowWidth < ROOT_LAYOUT.compactBreakpoint;
-  const roomWidth = isCompact ? windowWidth : Math.max(360, windowWidth - 68);
-  const todayStripVisible =
-    app.activePlace === 'mail' &&
-    !isCompact &&
-    roomWidth >= WIDE_ROOM_BREAKPOINT &&
-    app.preferences.todayBesideMail;
 
   // Custom Home backdrop picture synced live with Settings › Appearance.
   const [homePicture, setHomePicture] = useState<HomeBackdropPicture | null>(() =>
@@ -417,7 +411,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
         accountsModalOpen: cur.accountsModalOpen,
         shortcutsOpen: cur.shortcutsOpen,
         commandBarOpen: cur.commandBarOpen,
-        composeOpen: cur.composeOpen,
+        composeOpen: cur.composeOpen && cur.activePlace === 'mail',
         openThreadKey: cur.openThreadKey,
         hasMailCursor: cur.selectedMailKey !== null,
         activeReadingPane: cur.activeReadingPane,
@@ -595,14 +589,6 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [platform]);
 
-  // Wire full rich ReplyPane into MailScreen's ReadingPane slot.
-  const renderDraftPane = useCallback(
-    (row: InboxRow): React.ReactNode => (
-      <ReplyPane row={row} aiHealthAlert={app.aiHealthAlert} />
-    ),
-    [app.aiHealthAlert]
-  );
-
   const handleReplayFtue = useCallback(() => {
     app.closeSettings();
     app.openFtue(true);
@@ -611,21 +597,6 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
   const handleInstallUpdate = useCallback(() => {
     void app.openUpdateDownload();
   }, [app]);
-
-  const navAiHealthState: 'healthy' | 'warning' | 'error' = app.aiHealthAlert
-    ? app.aiHealthAlert.fellBackToOnDevice === false
-      ? 'error'
-      : 'warning'
-    : app.brokenAiCount > 0 || app.engineStatus.state === 'failing'
-      ? 'error'
-      : app.engineStatus.state === 'signedOut'
-        ? 'warning'
-        : 'healthy';
-
-  const ftueNeedsAttention =
-    !app.isBootstrapping &&
-    app.status.mode === 'live' &&
-    (app.accounts.length === 0 || !app.ftueCompleted);
 
   // Adapt AppContext toasts (oldest -> newest order, since ToastStack reverses newest on top).
   const uiToasts: UiToastItem[] = useMemo(
@@ -651,7 +622,6 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
         return (
           <HomeScreen
             compact={isCompact}
-            railed={!isCompact}
             customPicture={homePicture}
             aiHealthAlert={app.aiHealthAlert}
             onDismissAiHealthAlert={(id) => void app.dismissAiHealthAlert(id)}
@@ -661,12 +631,13 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
         );
       case 'mail':
         return (
-          <MailScreen
-            compact={isCompact}
-            showToasts={false}
-            renderDraftPane={renderDraftPane}
-            aiHealthAlert={app.aiHealthAlert}
-          />
+          <div style={{ position: 'relative', display: 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
+            {/* The list keeps its place under a new email, out of sight and out of reach. */}
+            <div style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, visibility: app.composeOpen ? 'hidden' : undefined }}>
+              <MailScreen showToasts={false} aiHealthAlert={app.aiHealthAlert} />
+            </div>
+            <ComposeModal aiHealthAlert={app.aiHealthAlert} />
+          </div>
         );
       case 'calendar':
         return <CalendarScreen />;
@@ -727,17 +698,25 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
     [app]
   );
 
+  // Opening an email or another list puts the one being written away. What was typed is kept.
+  const mailView = `${app.openThreadKey ?? ''}|${app.mailFilter}|${app.accountFilter ?? ''}`;
+  const lastMailView = useRef(mailView);
+  useEffect(() => {
+    if (lastMailView.current === mailView) return;
+    lastMailView.current = mailView;
+    if (app.composeOpen) void app.closeCompose(false);
+  }, [mailView]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const hasModalOpen =
     app.ftueOpen ||
     app.settingsOpen ||
     app.accountsModalOpen ||
     app.shortcutsOpen ||
     app.commandBarOpen ||
-    app.composeOpen ||
     app.linkWarning !== null;
 
   return (
-    <div
+    <UnfoldFrame
       data-testid="woozy-app-shell"
       data-active-place={app.activePlace}
       data-maximized={app.isWindowMaximized ? 'true' : 'false'}
@@ -751,15 +730,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
         position: 'relative',
       }}
     >
-      {/* Top 36px frameless Windows titlebar */}
-      <TitleBar
-        compact={isCompact}
-        todayStripVisible={todayStripVisible}
-        updateVersion={app.updateAvailableVersion}
-        onInstallUpdate={handleInstallUpdate}
-        aiHealthAlert={app.aiHealthAlert}
-        platform={platform}
-      />
+      <UnfoldTopBar updateVersion={app.updateAvailableVersion} onInstallUpdate={handleInstallUpdate} />
 
       {/* Interactive Demo Mode banner in Electron (FTUE-01 + WIN-03) */}
       {showDemoModeBanner && (
@@ -905,7 +876,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
         </div>
       )}
 
-      {/* Main workspace row: optional 68px NavRail + active place viewport */}
+      {/* Main workspace row: the active place */}
       <div
         style={{
           display: 'flex',
@@ -917,16 +888,6 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
           position: 'relative',
         }}
       >
-        {!isCompact && (
-          <NavRail
-            updateVersion={app.updateAvailableVersion}
-            onInstallUpdate={handleInstallUpdate}
-            aiHealthState={navAiHealthState}
-            ftueNeedsAttention={ftueNeedsAttention}
-            platform={platform}
-          />
-        )}
-
         <div
           data-testid="woozy-stage"
           style={{
@@ -950,7 +911,6 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
       </div>
 
       {/* Application Overlays & Modals */}
-      <ComposeModal compact={isCompact} aiHealthAlert={app.aiHealthAlert} />
       <SettingsModal onReplayFtue={handleReplayFtue} />
       <MailAccountsModal />
       <FTUEModal
@@ -970,7 +930,7 @@ function AppShell({ initialPlace }: AppShellProps): React.ReactElement {
           style={{ position: 'fixed', zIndex: 200 }}
         />
       )}
-    </div>
+    </UnfoldFrame>
   );
 }
 

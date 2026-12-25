@@ -1,4 +1,4 @@
-// The one window's content: Home's dashboard panel, or the mail list (or the calendar's column, or the projects column) on the window's ground at the left, the Tasks screen's tree, table or board on its own sheet, then the open email and the calendar on white sheets, the one not in use narrowed to a strip, with the command bar over a veil and the toast under the sheet in use. The event form lives on the calendar's sheet, beside its slot.
+// The one window's content: the bar of places along the top, then Mail as one list whose lines open in place, the calendar, the Tasks screen or Home, with the command bar over a veil and the toast at the foot. The event form lives on the calendar's sheet, beside its slot.
 import SwiftUI
 import WoozyMailCore
 
@@ -40,111 +40,39 @@ private struct RootBody: View {
     var snapshotWidth: CGFloat?
     var reduceMotion: Bool
     @Environment(\.ink) private var ink
-    /// Under 760 points: one pane at a time, and no calendar column.
-    @State private var narrow = false
     /// Where the window's ground is, so a header's ground patch can line its wash up with it.
     @State private var groundFrame: CGRect = .zero
 
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 760
-            // The rail of places takes the left edge of every window wide enough for two panes; the panes get the rest.
-            let rail: CGFloat = compact ? 0 : NavRail.width
-            let room = geometry.size.width - rail
-            // Wide enough for both: mail and calendar share the screen, and the one not in use waits as a strip.
-            let both = room >= Self.bothWidth
-            // The system reserves its title strip in a live window. Stills and full-screen windows
-            // can have a smaller inset. Keep the controls clear without charging for the strip twice.
-            let hasTitleControls = compact || (model.mode == .mail && model.tasks.isOn && !model.showsTodayStrip)
-            let titleInset = hasTitleControls && model.mode != .home
-                ? max(0, TitleBarZoom.height + Space.xs - geometry.safeAreaInsets.top) : 0
-            HStack(alignment: .top, spacing: 0) {
-            if !compact {
-                // On the window's ground in its own ink, never a pane's flood.
-                NavRail(model: model, still: snapshotWidth != nil)
-                    // Over the panes: a list's header and footer patches hang past its leading edge.
-                    .zIndex(1)
-            }
-            Group {
-                if model.mode == .home {
-                    // Home is one panel at every width: three columns, or stacked when narrow.
-                    HomeScreen(model: model, compact: compact, railed: !compact)
-                } else if model.mode == .tasks {
-                    // Tasks is a screen of its own at every width: the projects on the ground, the open one on the sheet.
-                    tasksScreen(width: room, compact: compact)
-                } else if both {
-                    oneScreen(width: room)
-                } else if model.mode == .calendar {
-                    // The same two surfaces as mail: the month and calendars on the ground, the week on the sheet.
-                    if compact {
-                        WeekSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .background(SheetFill().ignoresSafeArea())
-                    } else {
-                        HStack(alignment: .top, spacing: 0) {
-                            CalendarColumn(model: model)
-                                .frame(width: width(.calendarColumn, room))
-                                .frame(maxHeight: .infinity, alignment: .top)
-                                .floodPane()
-                            onSheet(WeekSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
-                        }
-                    }
-                } else if compact {
-                    // One pane at a time: the list, or the open email with a way back.
-                    if model.screen == .inbox && !model.compose.isOpen {
-                        ListColumn(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .floodPane()
-                    } else {
-                        ReadingPane(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .background(SheetFill().ignoresSafeArea())
-                    }
-                } else {
-                    HStack(alignment: .top, spacing: 0) {
-                        ListColumn(model: model)
-                            .frame(width: width(.mailList, room))
-                            .frame(maxHeight: .infinity, alignment: .top)
-                            .floodPane()
-                        // No rule between the panes: the list sits on the window's ground and the email on a white sheet
-                        // laid on it, so the edge of the sheet is the divide.
-                        onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+            let room = geometry.size.width
+            // One bar along the top of every place, then the place itself across the whole window. The bar holds the window
+            // buttons, so it runs up under the title bar.
+            VStack(spacing: 0) {
+                UnfoldTopBar(model: model, still: snapshotWidth != nil).zIndex(1)
+                Group {
+                    switch model.mode {
+                    case .home: HomeScreen(model: model, compact: compact)
+                    case .tasks: tasksScreen(width: room, compact: compact)
+                    case .calendar: WeekSheet(model: model).background(SheetFill().ignoresSafeArea())
+                    case .mail: UnfoldMail(model: model)
                     }
                 }
-            }
-            .padding(.top, titleInset)
-            // The invisible drag handles in the gaps, below the title bar strip so its double-click still zooms.
-            .overlay(alignment: .topLeading) {
-                if snapshotWidth == nil && !compact && model.mode != .home {
-                    handles(width: room, both: both, top: max(0, TitleBarZoom.height - geometry.safeAreaInsets.top))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                // The invisible drag handles in the gaps.
+                .overlay(alignment: .topLeading) {
+                    if snapshotWidth == nil && !compact && model.mode == .tasks { handles(width: room) }
                 }
             }
-            .frame(width: room)
-            }
-            .onChange(of: compact, initial: true) { _, now in model.advanceAfterArchive = !now }
-            .onChange(of: both, initial: true) { _, now in model.oneScreen = now }
-            .onChange(of: compact, initial: true) { _, now in narrow = now }
-            // Three days when the week has little room: a narrow window, or an email open beside it.
-            .onChange(of: compact || (both && model.emailBesideShown), initial: true) { _, now in model.calendar.setNarrow(now) }
-        }
-        // Mail or Calendar, in the title bar beside the window buttons, where it is in reach from both.
-        .overlay(alignment: .topLeading) {
-            HStack(spacing: Space.s) {
-                // The capsule of words is the narrow window's switch; from two panes up the rail has the places.
-                if narrow { ModeSwitch(model: model) }
-                // In a window too narrow for the list to sit beside mail or in the calendar's column, it is behind one word.
-                // The Tasks screen has its own list, so the Today button stays away from it.
-                // With the Today strip switched off, wide Mail has no list of today's tasks either, so the button comes back there.
-                if model.tasks.isOn, model.mode != .tasks, model.mode != .home, model.mode == .mail ? !model.showsTodayStrip : narrow { TasksButton(model: model) }
-                // A newer version found without being asked for: one accent word that opens the updater's own window.
-                if narrow, let version = model.updateOffer {
-                    TextButton(title: Updates.buttonTitle(version), tone: .accent, help: "Install Woozy Mail \(version) and reopen it") { model.showUpdate() }
-                }
-            }
-                .padding(.leading, snapshotWidth == nil ? 82 : 20)
-                .padding(.top, snapshotWidth == nil ? 4 : 8)
-                .ignoresSafeArea(edges: .top)
-                .floodPane(fill: false)
+            .environment(\.unfold, UnfoldColumns.at(room))
+            .ignoresSafeArea(edges: .top)
+            // An archived email gives way to the next one in the same place, at every width.
+            .onAppear { model.advanceAfterArchive = true; model.oneScreen = false }
+            .onChange(of: compact, initial: true) { _, now in model.calendar.setNarrow(now) }
         }
         .frame(width: snapshotWidth)
-        // Stills are cut to their width. The live window is not: the sheet runs up past the safe area into the title bar.
+        // Stills are cut to their width. The live window is not: the bar runs up past the safe area into the title bar.
         .clipped(snapshotWidth != nil)
         .overlay { overlays }
         .environment(\.groundFrame, groundFrame)
@@ -154,60 +82,17 @@ private struct RootBody: View {
         .task { if snapshotWidth == nil { WebViews.warm() } }
     }
 
-    /// From this width on, mail and calendar are on one screen.
-    static let bothWidth: CGFloat = 1100
-    /// The open email when it is kept beside the week.
-    private static let besideWidth: CGFloat = 448
-
     /// A boundary's width in use at this window width.
     private func width(_ boundary: PaneBoundary, _ window: CGFloat) -> CGFloat {
         PaneMath.width(boundary, window: window, stored: panes.width(boundary))
     }
 
-    /// The wide layout's left column and, in Mail, the strip of a day: stored or computed, then kept inside the window.
-    private func oneScreenWidths(width: CGFloat) -> (left: CGFloat, strip: CGFloat) {
-        let event = model.openSuggestion != nil
-        if model.mode == .mail {
-            let wide = PaneMath.wideMail(window: width, list: panes.width(.mailListWide), strip: panes.width(.todayStrip), eventStrip: event,
-                                         hasStrip: model.preferences.todayBesideMail)
-            return (wide.list, wide.strip)
-        }
-        let beside = model.emailBesideShown
-        let left = PaneMath.width(.calendarColumn, window: width, stored: panes.width(.calendarColumn),
-                                  others: beside ? Self.besideWidth : 0, emailBeside: beside)
-        return (left, PaneMath.defaultWidth(.todayStrip, window: width, eventStrip: event))
-    }
-
-    /// The handles for the layout on show, each centred on a gap (or on the sheet's edge, where the ground has none).
-    @ViewBuilder private func handles(width: CGFloat, both: Bool, top: CGFloat) -> some View {
-        let mail = model.mode == .mail
-        ZStack(alignment: .topLeading) {
-            if model.mode == .tasks {
-                let col = self.width(.projects, width)
-                handle(.projects, at: col, current: col, range: PaneMath.range(.projects, window: width))
-            } else if both {
-                let (left, strip) = oneScreenWidths(width: width)
-                if mail {
-                    handle(.mailListWide, at: left, current: left, range: PaneMath.range(.mailListWide, window: width, others: strip))
-                    if model.preferences.todayBesideMail {
-                        handle(.todayStrip, at: width - strip - Self.sheetGap / 2, current: strip, direction: -1, gap: true,
-                               range: PaneMath.range(.todayStrip, window: width, others: left))
-                    }
-                } else {
-                    let beside = model.emailBesideShown
-                    handle(.calendarColumn, at: left, current: left,
-                           range: PaneMath.range(.calendarColumn, window: width, others: beside ? Self.besideWidth : 0, emailBeside: beside))
-                }
-            } else if model.mode == .calendar {
-                let col = self.width(.calendarColumn, width)
-                handle(.calendarColumn, at: col, current: col, range: PaneMath.range(.calendarColumn, window: width))
-            } else {
-                let list = self.width(.mailList, width)
-                handle(.mailList, at: list, current: list, range: PaneMath.range(.mailList, window: width))
-            }
-        }
-        .padding(.top, top)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    /// The handle for the layout on show, centred on the gap between its two panes.
+    @ViewBuilder private func handles(width: CGFloat) -> some View {
+        let boundary = PaneBoundary.projects
+        let column = self.width(boundary, width)
+        handle(boundary, at: column, current: column, range: PaneMath.range(boundary, window: width))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func handle(_ boundary: PaneBoundary, at x: CGFloat, current: CGFloat, direction: CGFloat = 1, gap: Bool = false,
@@ -217,51 +102,8 @@ private struct RootBody: View {
             .offset(x: x - PaneHandle.hit / 2)
     }
 
-    /// Both on one screen. On the ground at the left, the mail list or the calendar's own column. Then two sheets: the open
-    /// email, and the calendar, which is a strip of one day while mail is in use and the whole period once it is clicked.
-    /// The widths move with what is in use; nothing is swapped out from under the pointer except the left column.
-    private func oneScreen(width: CGFloat) -> some View {
-        let mail = model.mode == .mail
-        // The calendar's column gives a little room up while an email shares the screen with the week.
-        let (left, strip) = oneScreenWidths(width: width)
-        let email: CGFloat = mail ? width - left - strip : (model.emailBesideShown ? Self.besideWidth : 0)
-        let calendar = width - left - email
-        return HStack(alignment: .top, spacing: 0) {
-            ZStack(alignment: .topLeading) {
-                if mail {
-                    ListColumn(model: model).transition(.opacity)
-                } else {
-                    CalendarColumn(model: model).transition(.opacity)
-                }
-            }
-            .frame(width: left)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .floodPane()
-            if email > 0 {
-                onSheet(ReadingPane(model: model, compact: false).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
-                    .frame(width: email)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .leading)))
-            }
-            // Mail without its Today strip has no third pane: the email takes the room.
-            if !mail || model.preferences.todayBesideMail {
-                onSheet(ZStack(alignment: .top) {
-                    if mail {
-                        TodayStrip(model: model).transition(.opacity)
-                    } else {
-                        WeekSheet(model: model, shared: model.emailBesideShown).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .transition(.opacity)
-                    }
-                })
-                .frame(width: calendar)
-            }
-        }
-        .animation(Moves.spring(reduce: reduceMotion, 0.34), value: model.mode)
-        .animation(Moves.spring(reduce: reduceMotion, 0.34), value: model.emailBesideShown)
-        .animation(Moves.spring(reduce: reduceMotion, 0.3), value: model.openSuggestion == nil)
-    }
-
-    /// The Tasks screen: the projects column on the window's ground and the open project on the sheet; in a narrow window the
-    /// sheet alone, with the projects behind its title.
+    /// The Tasks screen: the projects column and the open project, a line between them; in a narrow window the
+    /// project alone, with the projects behind its title.
     @ViewBuilder private func tasksScreen(width: CGFloat, compact: Bool) -> some View {
         if compact {
             TasksSheet(model: model, compact: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -272,46 +114,11 @@ private struct RootBody: View {
                     .frame(width: self.width(.projects, width))
                     .frame(maxHeight: .infinity, alignment: .top)
                     .floodPane()
-                onSheet(TasksSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+                Rectangle().fill(ink.rule).frame(width: max(ink.hairline, 1)).accessibilityHidden(true)
+                TasksSheet(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
+            .background(SheetFill().ignoresSafeArea())
         }
-    }
-
-    /// The room left around the sheet, and its corner: the window's own corner less that room, so the two curves stay parallel.
-    private static let sheetGap: CGFloat = 8
-    private var sheet: RoundedRectangle { RoundedRectangle(cornerRadius: ink.radius.sheet, style: .continuous) }
-
-    /// Lays a pane on the white sheet: rounded, a hair of shadow, running up into the title bar.
-    private func onSheet(_ pane: some View) -> some View {
-        pane
-            .mask { sheet.fill(.black).padding(.top, Self.sheetGap).ignoresSafeArea(edges: .top) }
-            .overlay {
-                // A sheet whose edge is drawn line work keeps it over strips that cover the sheet (a toolbar, the tasks list).
-                if ink.sheet.edgeOnTop {
-                    sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth)
-                        .padding(.top, Self.sheetGap)
-                        .ignoresSafeArea(edges: .top)
-                        .allowsHitTesting(false)
-                }
-            }
-            .background {
-                sheet.fill(ink.sheet.glass ?? ink.paper)
-                    .overlay(sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth))
-                    .shadows(ink.sheet.shadows, shape: sheet)
-                    .overlay(alignment: .leading) { ColumnRule() }
-                    .padding(.top, Self.sheetGap)
-                    .ignoresSafeArea(edges: .top)
-            }
-            // A style of blocks draws the sheet's edge over the pane too, so a strip at its top never covers the outline.
-            .overlay {
-                if ink.style.outline != nil {
-                    sheet.strokeBorder(ink.sheet.edge, lineWidth: ink.sheet.edgeWidth)
-                        .padding(.top, Self.sheetGap)
-                        .ignoresSafeArea(edges: .top)
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding([.trailing, .bottom], Self.sheetGap)
     }
 
     @ViewBuilder private var overlays: some View {

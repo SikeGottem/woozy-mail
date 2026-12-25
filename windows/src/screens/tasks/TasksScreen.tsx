@@ -1,10 +1,8 @@
 // Complete 2-pane Tasks & Projects screen (ProjectsColumn | PaneResizeHandle | Project Sheet) coordinating Tree, Board, Table views, Flow direction, AI Sort/Plan proposals, and ProjectSheetModal.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
 import {
+  Dot,
   LineField,
-  MailButton,
-  MenuWord,
   PaneMath,
   PaneResizeHandle,
   Segmented,
@@ -13,8 +11,8 @@ import {
 import { useApp } from '../../state/AppContext';
 import { rgbaToCss } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
-import { FloodPane, useInk } from '../../theme/ThemeProvider';
-import { EDGE, HEIGHT, ICON_SIZE, ROOT_LAYOUT, SPACE } from '../../theme/types';
+import { useInk } from '../../theme/ThemeProvider';
+import { EDGE, HEIGHT, ROOT_LAYOUT, SPACE } from '../../theme/types';
 import type {
   Project,
   ProjectDetail,
@@ -26,6 +24,9 @@ import type {
 } from '../../types/models';
 import { computeFlowLayoutResult } from '../../utils/flowLayout';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
+import { BarWord, Chevron, useColumns } from '../unfold/UnfoldKit';
+import { anchorOf, UnfoldMenu } from '../unfold/UnfoldMenu';
+import { headlineStyle, pageFill, UNFOLD } from '../unfold/unfoldStyle';
 import { ProjectBoardView } from './ProjectBoardView';
 import { ProjectIconTile, TasksPulseStyles } from './ProjectIcon';
 import { ProjectsColumn } from './ProjectsColumn';
@@ -36,11 +37,16 @@ import {
   buildAllTaskRows,
   proposeProjectSort,
   proposeProjectSteps,
-  resolveProjectFnvDot,
   suggestProjectIcon,
   type ProjectPlanProposal,
   type ProposedNewStep,
 } from './tasksHelpers';
+
+const TASK_VIEWS: readonly (readonly [TasksViewMode, string])[] = [
+  ['tree', 'Tree'],
+  ['table', 'Table'],
+  ['board', 'Board'],
+];
 
 export interface TasksScreenProps {
   /** Forces compact single-pane mode (column hidden, title becomes project switcher). */
@@ -70,7 +76,10 @@ export function TasksScreen({
   const ink = useInk();
   const app = useApp();
 
+  const columns = useColumns();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const switchRef = useRef<HTMLButtonElement | null>(null);
+  const [switching, setSwitching] = useState(false);
   const [measuredWidth, setMeasuredWidth] = useState(containerWidthProp ?? 1252);
   const [showArchived, setShowArchived] = useState(false);
   const [archivedExtra, setArchivedExtra] = useState<Project[]>([]);
@@ -880,7 +889,6 @@ export function TasksScreen({
         app.commandBarOpen ||
         app.shortcutsOpen ||
         app.accountsModalOpen ||
-        app.composeOpen ||
         app.ftueOpen ||
         app.linkWarning !== null
       ) {
@@ -943,7 +951,6 @@ export function TasksScreen({
     app.commandBarOpen,
     app.shortcutsOpen,
     app.accountsModalOpen,
-    app.composeOpen,
     app.ftueOpen,
     app.linkWarning,
     app.selectedStepId,
@@ -967,13 +974,12 @@ export function TasksScreen({
     [app.bridge.projects]
   );
 
-  const titleTypo = resolveRoleTypography(ink, 'title', 700, 'display');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const noteSemiTypo = resolveRoleTypography(ink, 'note', 600, 'body');
 
   const sheetTitle =
     allTasksMode || (app.tasksView !== 'tree' && app.tableScope === 'all')
-      ? 'All Tasks / Inbox'
+      ? 'All tasks'
       : app.tasksView !== 'tree' && app.tableScope === 'loose'
         ? 'Not in a project'
         : selectedProject?.name ?? 'Tasks';
@@ -983,11 +989,23 @@ export function TasksScreen({
     (app.tasksView === 'tree' || app.tableScope === 'project') &&
     selectedProject !== null;
 
+  // With two or more steps left there is an order to improve; before that, steps to suggest.
+  const stepsLeft =
+    selectedDetail?.steps.filter((s) => !s.isIdea && s.status !== 'done' && s.status !== 'skipped').length ?? 0;
+  const planTitle = stepsLeft >= 2 ? 'Sort with AI' : 'Plan with AI';
+
   const summaryDonePart =
     headerStats.total === 0
       ? 'No steps yet'
       : `${headerStats.done} of ${headerStats.total} done`;
-  const summaryCanStartPart = `${headerStats.canStart} can start`;
+  const summaryCanStartPart =
+    headerStats.canStart > 0 ? `${headerStats.canStart} ${headerStats.doing ? 'more ' : ''}can start` : null;
+  // The title sits on the text edge of what is under it: the tree's margin, or the table and board's gutter.
+  const sheetLeading = isCompact
+    ? EDGE.gutterCompact
+    : app.tasksView === 'tree'
+      ? SPACE.xxl + SPACE.s
+      : EDGE.gutter;
 
   const editingProject =
     sheetModal.open && sheetModal.mode === 'edit'
@@ -1012,8 +1030,11 @@ export function TasksScreen({
       {/* Left Column: ProjectsColumn (hidden in compact breakpoint) */}
       {!isCompact && (
         <>
-          <FloodPane
+          <div
             style={{
+              ...pageFill(ink),
+              boxSizing: 'border-box',
+              borderRight: 'var(--unfold-rule)',
               width: projectsWidth,
               flexShrink: 0,
               height: '100%',
@@ -1049,7 +1070,7 @@ export function TasksScreen({
               }
               onReorderProjects={(orderedIds) => void handleReorderProjects(orderedIds)}
             />
-          </FloodPane>
+          </div>
 
           <PaneResizeHandle
             boundary="projects"
@@ -1060,6 +1081,7 @@ export function TasksScreen({
             onResize={(w) => app.setPaneWidth('projects', w, false)}
             onResizeEnd={(w) => app.setPaneWidth('projects', w, true)}
             onReset={() => app.resetPaneWidth('projects')}
+            style={{ marginLeft: -4, marginRight: -4 }}
           />
         </>
       )}
@@ -1067,128 +1089,151 @@ export function TasksScreen({
       {/* Right Pane: Project Sheet */}
       <main
         aria-label={sheetTitle}
-        className="woozy-sheet"
         style={{
+          ...pageFill(ink),
           flex: 1,
           minWidth: 0,
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
-          marginTop: ROOT_LAYOUT.sheetGap,
-          marginLeft: isCompact ? ROOT_LAYOUT.sheetGap : 0,
-          marginRight: ink.style.hardShadow
-            ? Math.max(ROOT_LAYOUT.sheetGap, ink.style.hardShadow.offset + 4)
-            : ROOT_LAYOUT.sheetGap,
-          marginBottom: ink.style.hardShadow
-            ? Math.max(ROOT_LAYOUT.sheetGap, ink.style.hardShadow.offset + 4)
-            : ROOT_LAYOUT.sheetGap,
         }}
       >
-        {/* Sheet Header Toolbar */}
+        {/* The project as the headline, then how to show it and Add step, as words */}
         <header
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: SPACE.xs,
-            padding: `${SPACE.m}px ${isCompact ? SPACE.m : SPACE.l}px ${SPACE.s}px ${
-              isCompact ? EDGE.gutterCompact : app.tasksView === 'tree' ? SPACE.xxl + SPACE.s : EDGE.gutter
-            }px`,
-            borderBottom: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
-            flexShrink: 0,
-          }}
+          style={{ paddingLeft: sheetLeading, paddingRight: columns.trailing, flexShrink: 0 }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) app.selectStep(null);
+            if (!(e.target as HTMLElement).closest('button, input, [role="menu"]')) app.selectStep(null);
           }}
         >
-          {/* Row 1: Project Identity + View Switch + Direction Switch + AI Action + Add Step */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               flexWrap: 'wrap',
-              gap: SPACE.m,
-              minHeight: HEIGHT.regular,
+              columnGap: SPACE.m,
+              minHeight: isCompact ? HEIGHT.regular : UNFOLD.header - SPACE.m * 2,
+              paddingTop: SPACE.m,
+              paddingBottom: SPACE.m,
             }}
           >
-            {/* Leading: Project tile + FNV-1a dot + Name (or switcher in compact) */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, minWidth: 0, flex: '1 1 180px' }}>
+              {showingProjectHeader && selectedProject && (
+                <ProjectIconTile project={selectedProject} size="column" />
+              )}
+              <h1
+                className="woozy-role-display"
+                style={{
+                  ...headlineStyle(ink, isCompact ? 20 : 26, 600),
+                  margin: 0,
+                  minWidth: 0,
+                  color: rgbaToCss(ink.primary),
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {isCompact ? (
+                  <button
+                    ref={switchRef}
+                    type="button"
+                    aria-label={`Switch project, ${sheetTitle}`}
+                    aria-haspopup="menu"
+                    aria-expanded={switching}
+                    title="Open another project"
+                    className="unfold-title-menu woozy-focusable"
+                    onClick={() => setSwitching((open) => !open)}
+                  >
+                    <span>{sheetTitle}</span>
+                    <Chevron />
+                  </button>
+                ) : (
+                  sheetTitle
+                )}
+              </h1>
+              {isCompact && switching && (
+                <UnfoldMenu
+                  label="Switch project"
+                  anchor={anchorOf(switchRef.current)}
+                  onClose={() => setSwitching(false)}
+                  items={[
+                    { label: 'All tasks', checked: allTasksMode, onSelect: handleSelectAllTasks },
+                    { kind: 'divider' },
+                    ...nonArchivedProjects.map((p) => ({
+                      label: p.name,
+                      checked: !allTasksMode && app.selectedProjectId === p.id,
+                      onSelect: () => handleSelectProject(p.id),
+                    })),
+                  ]}
+                />
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+              <div role="group" aria-label="Show the tasks as" style={{ display: 'flex', gap: isCompact ? SPACE.l : 20 }}>
+                {TASK_VIEWS.map(([view, title]) => (
+                  <BarWord
+                    key={view}
+                    title={title}
+                    on={app.tasksView === view}
+                    aria-pressed={app.tasksView === view}
+                    help={`Show as a ${title.toLowerCase()}`}
+                    onClick={() => handleSwitchView(view)}
+                  />
+                ))}
+              </div>
+              <BarWord
+                title={isCompact ? 'Add' : 'Add step'}
+                aria-label="Add step"
+                aria-expanded={addingHeaderStep}
+                on={addingHeaderStep}
+                help={
+                  showingProjectHeader && selectedProject
+                    ? `Add a step to ${selectedProject.name}`
+                    : 'Add a task in no project'
+                }
+                style={{ marginLeft: isCompact ? SPACE.l : SPACE.xl + SPACE.m }}
+                onClick={() => setAddingHeaderStep((o) => !o)}
+              />
+            </div>
+          </div>
+
+          {/* The tree's own line: its goal, how far along it is, which way it runs */}
+          {app.tasksView === 'tree' && (
             <div
+              data-testid="tasks-summary-line"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: SPACE.s,
-                minWidth: 0,
-                flex: '1 1 180px',
+                minHeight: HEIGHT.compact,
+                paddingTop: SPACE.xs,
+                paddingBottom: SPACE.s,
+                fontFamily: noteTypo.fontFamily,
+                fontSize: noteTypo.fontSizePx,
+                color: rgbaToCss(ink.secondary),
+                whiteSpace: 'nowrap',
               }}
             >
-              {showingProjectHeader && selectedProject && (
-                <ProjectIconTile project={selectedProject} size="column" />
+              {headerStats.goalTitle && (
+                <>
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    Goal:{' '}
+                    <span style={{ fontWeight: noteSemiTypo.fontWeight, color: rgbaToCss(ink.primary) }}>
+                      {headerStats.goalTitle}
+                    </span>
+                  </span>
+                  <Dot color={ink.secondary} size={3} />
+                </>
               )}
-
-              {isCompact ? (
-                <MenuWord
-                  label="Switch project"
-                  value={allTasksMode ? '__all__' : String(app.selectedProjectId ?? '')}
-                  title={sheetTitle}
-                  typeStyle="body"
-                  options={[
-                    { value: '__all__', label: 'All Tasks / Inbox' },
-                    ...nonArchivedProjects.map((p) => ({
-                      value: String(p.id),
-                      label: p.name,
-                      dot: resolveProjectFnvDot(ink, p.name),
-                    })),
-                  ]}
-                  onChange={(val) => {
-                    if (val === '__all__') handleSelectAllTasks();
-                    else handleSelectProject(Number(val));
-                  }}
-                />
-              ) : (
-                <h1
-                  className="woozy-role-display"
-                  style={{
-                    margin: 0,
-                    fontFamily: titleTypo.fontFamily,
-                    fontSize: titleTypo.fontSizePx,
-                    fontWeight: titleTypo.fontWeight,
-                    letterSpacing: titleTypo.letterSpacingPx,
-                    lineHeight: titleTypo.lineHeightCss,
-                    color: rgbaToCss(ink.primary),
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {sheetTitle}
-                </h1>
+              <span className="woozy-tabular-nums">{summaryDonePart}</span>
+              {summaryCanStartPart && (
+                <>
+                  <Dot color={ink.secondary} size={3} />
+                  <span className="woozy-tabular-nums">{summaryCanStartPart}</span>
+                </>
               )}
-            </div>
-
-            {/* Trailing Controls */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: SPACE.m,
-              }}
-            >
-              {/* View Mode Switch: Tree | Board | Table */}
-              <Segmented<TasksViewMode>
-                label="Tasks view"
-                size="regular"
-                value={app.tasksView}
-                options={[
-                  { value: 'tree', title: 'Tree', help: 'Show dependency flow tree' },
-                  { value: 'board', title: 'Board', help: 'Show 4-column Kanban board' },
-                  { value: 'table', title: 'Table', help: 'Show sortable table' },
-                ]}
-                onChange={handleSwitchView}
-              />
-
-              {/* Flow Direction 2-Glyph Segmented (→ / ↓) shown in Tree view */}
-              {app.tasksView === 'tree' && (
+              <div style={{ marginLeft: 'auto', paddingLeft: SPACE.s, display: 'flex', alignItems: 'center', gap: SPACE.s, flexShrink: 0 }}>
                 <Segmented<'horizontal' | 'vertical'>
                   label="Flow direction"
                   size="compact"
@@ -1209,98 +1254,25 @@ export function TasksScreen({
                   ]}
                   onChange={(axis) => void app.setFlowAxis(axis)}
                 />
-              )}
-
-              {/* Plan / Sort with AI quiet action (P-7: gated on canPlan) */}
-              {canPlan && (
-                <TextButton
-                  title="Plan / Sort with AI"
-                  tone="quiet"
-                  icon={<Sparkles size={ICON_SIZE.inline} strokeWidth={2} />}
-                  help="Review a suggested dependency order or plan steps (nothing changes until Apply)"
-                  onClick={handleTriggerAiPlanOrSort}
-                />
-              )}
-
-              {/* + Add step primary button */}
-              <MailButton
-                title="Add step"
-                icon="plus"
-                size="regular"
-                help={
-                  showingProjectHeader && selectedProject
-                    ? `Add a step to ${selectedProject.name}`
-                    : 'Add a task'
-                }
-                onClick={() => setAddingHeaderStep((o) => !o)}
-              />
+                {canPlan && (
+                  <TextButton
+                    title={planTitle}
+                    tone="accent"
+                    help={
+                      stepsLeft >= 2
+                        ? 'Ask for a better order. Nothing changes until you apply it.'
+                        : 'Ask for the steps. Nothing changes until you apply them.'
+                    }
+                    onClick={handleTriggerAiPlanOrSort}
+                  />
+                )}
+              </div>
             </div>
-          </div>
-
-          {/* Row 2: Summary line ("N of M done · K can start", plus Goal when present) */}
-          <div
-            data-testid="tasks-summary-line"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: SPACE.s,
-              minHeight: 22,
-            }}
-          >
-            {headerStats.goalTitle && (
-              <>
-                <span
-                  style={{
-                    fontFamily: noteTypo.fontFamily,
-                    fontSize: noteTypo.fontSizePx,
-                    color: rgbaToCss(ink.secondary),
-                  }}
-                >
-                  Goal:
-                </span>
-                <span
-                  style={{
-                    fontFamily: noteSemiTypo.fontFamily,
-                    fontSize: noteSemiTypo.fontSizePx,
-                    fontWeight: 600,
-                    color: rgbaToCss(ink.primary),
-                    maxWidth: 320,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {headerStats.goalTitle}
-                </span>
-                <span
-                  aria-hidden="true"
-                  style={{
-                    fontFamily: noteTypo.fontFamily,
-                    fontSize: noteTypo.fontSizePx,
-                    color: rgbaToCss(ink.secondary),
-                  }}
-                >
-                  ·
-                </span>
-              </>
-            )}
-
-            <span
-              className="woozy-tabular-nums"
-              style={{
-                fontFamily: noteTypo.fontFamily,
-                fontSize: noteTypo.fontSizePx,
-                color: rgbaToCss(ink.secondary),
-              }}
-            >
-              {summaryDonePart} · {summaryCanStartPart}
-            </span>
-          </div>
+          )}
 
           {/* Inline Header Add Step Line */}
           {addingHeaderStep && (
-            <div style={{ paddingTop: SPACE.xs, maxWidth: 480 }}>
+            <div style={{ paddingBottom: SPACE.s, maxWidth: 480 }}>
               <LineField
                 label="New step title"
                 value={headerStepTitle}
@@ -1351,8 +1323,7 @@ export function TasksScreen({
                 sheetModal.open ||
                 app.settingsOpen ||
                 app.commandBarOpen ||
-                app.composeOpen ||
-                app.shortcutsOpen ||
+                        app.shortcutsOpen ||
                 app.accountsModalOpen ||
                 app.linkWarning !== null
               }

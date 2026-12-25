@@ -35,6 +35,8 @@ import {
 
 const MONTH_EVENT_DND_MIME = 'application/x-woozy-month-event';
 
+import { openBandFill, wordsStyle } from '../unfold/unfoldStyle';
+
 export interface MonthGridViewProps {
   readonly anchorDate: Date;
   readonly now: Date;
@@ -251,7 +253,6 @@ export function MonthGridView({
     setOverflowDay({ day, anchor: toSheetRect(rect) })
   );
 
-  const noteTypo = resolveRoleTypography(ink, 'note', 400, 'label');
   const squareMarks = isSquareMark(ink);
 
   // Overflow popover placement
@@ -285,34 +286,17 @@ export function MonthGridView({
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
-          paddingLeft: SPACE.m,
-          paddingRight: SPACE.m,
-          paddingBottom: SPACE.s,
+          alignItems: 'center',
+          height: 36,
           flexShrink: 0,
         }}
       >
         {weekdayNames.map((name) => (
           <div
             key={name}
-            style={{
-              paddingLeft: SPACE.s,
-            }}
+            style={{ paddingLeft: SPACE.s + SPACE.hair, minWidth: 0 }}
           >
-            <span
-              className="woozy-role-label"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 26,
-                fontFamily: noteTypo.fontFamily,
-                fontSize: noteTypo.fontSizePx,
-                fontWeight: noteTypo.fontWeight,
-                letterSpacing: noteTypo.letterSpacingPx,
-                lineHeight: noteTypo.lineHeightCss,
-                color: rgbaToCss(ink.secondary),
-              }}
-            >
+            <span className="woozy-role-label" style={{ ...wordsStyle(ink, 15), color: rgbaToCss(ink.secondary) }}>
               {name}
             </span>
           </div>
@@ -349,9 +333,6 @@ export function MonthGridView({
           display: 'grid',
           gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
           gridTemplateRows: `repeat(${rowCount}, minmax(0, 1fr))`,
-          marginLeft: SPACE.m,
-          marginRight: SPACE.m,
-          marginBottom: SPACE.m,
           overflow: 'hidden',
         }}
       >
@@ -526,9 +507,7 @@ const MonthDayCell = memo(function MonthDayCell({
   const [hoverDayNum, setHoverDayNum] = useState(false);
   const [hoverMore, setHoverMore] = useState(false);
 
-  const numTypo = resolveRoleTypography(ink, 'note', isToday ? 600 : 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
-  const outline = ink.style.outline;
 
   return (
     <div
@@ -550,7 +529,7 @@ const MonthDayCell = memo(function MonthDayCell({
         padding: `${SPACE.xs}px ${SPACE.hair}px ${SPACE.xs}px ${SPACE.hair}px`,
         borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
         borderLeft: hasLeftBorder ? `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}` : 'none',
-        backgroundColor: isDropTarget ? rgbaToCss(ink.wash) : 'transparent',
+        ...(isDropTarget ? { backgroundColor: rgbaToCss(ink.wash) } : isToday ? openBandFill(ink) : null),
         outline: isDropTarget ? `1.5px solid ${rgbaToCss(ink.accent)}` : 'none',
         outlineOffset: -2,
         minWidth: 0,
@@ -560,7 +539,7 @@ const MonthDayCell = memo(function MonthDayCell({
       }}
     >
       {/* Day Number Button (switches to Day view) */}
-      <div style={{ paddingLeft: SPACE.s - SPACE.hair, flexShrink: 0 }}>
+      <div style={{ paddingLeft: SPACE.s, flexShrink: 0 }}>
         <button
           type="button"
           onClick={(e) => {
@@ -575,33 +554,16 @@ const MonthDayCell = memo(function MonthDayCell({
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            justifyContent: 'center',
-            width: 26,
+            minWidth: 26,
             height: 26,
             padding: 0,
-            borderRadius: squareMarks ? 0 : '9999px',
-            border:
-              isToday && ink.style.loud !== null && outline
-                ? `${Math.min(outline.width, 1.5)}px solid ${rgbaToCss(outline.colour)}`
-                : 'none',
-            backgroundColor: isToday
-              ? rgbaToCss(ink.accent)
-              : isFocused && !isToday
-                ? rgbaToCss(ink.wash)
-                : hoverDayNum
-                  ? rgbaToCss(ink.hover)
-                  : 'transparent',
-            fontFamily: numTypo.fontFamily,
-            fontSize: numTypo.fontSizePx,
-            fontWeight: numTypo.fontWeight,
-            lineHeight: 1,
-            color: isToday
-              ? rgbaToCss(ink.onAccent)
-              : !inMonth
-                ? rgbaToCss(ink.secondary)
-                : rgbaToCss(ink.primary),
+            border: 'none',
+            background: 'transparent',
+            ...wordsStyle(ink, 15, inMonth ? 600 : 400),
+            color: rgbaToCss(inMonth || hoverDayNum ? ink.primary : ink.secondary),
+            textDecoration: isFocused && !isToday ? 'underline' : 'none',
+            textUnderlineOffset: 3,
             cursor: 'pointer',
-            transition: 'background-color 120ms ease-out',
           }}
         >
           {day.getDate()}

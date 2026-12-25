@@ -44,14 +44,12 @@ import {
   QuietHoursBar,
   ReceiptsFoldDiagram,
   ReplyDefaultDiagram,
-  SecondLineWireframe,
   SettingsBadgePill,
   SettingsCardSection,
   SetupReadinessCard,
   SnoozeSlotCard,
   TaskbarBadgeMiniDiagram,
   TasksViewModeDiagram,
-  TodayBesideMailWireframe,
   TodoBarMiniIllustration,
   TreeFlowDiagram,
   VisualActionRow,
@@ -450,7 +448,7 @@ export function GeneralTab({
       <SettingsCardSection
         icon="home"
         title="Workspace & Windows startup"
-        subtitle="Pick where Woozy Mail opens, which places live in your rail, and Windows login/tray basics."
+        subtitle="Pick where Woozy Mail opens, which places are in the top bar, and Windows login/tray basics."
       >
         <VisualChoiceCardGrid<Preferences['opensOn']>
           label="Opens on"
@@ -500,7 +498,7 @@ export function GeneralTab({
           icon="home"
           title="Home screen"
           switchTitle="Show Home screen"
-          subtitle="A calm screen of today's top emails, schedule, and tasks at the top of the rail."
+          subtitle="A calm screen of today's top emails, schedule, and tasks, first in the top bar."
           checked={uiSettings.homeShown}
           onChange={(checked) => {
             void updateUiSettings({ homeShown: checked });
@@ -511,7 +509,7 @@ export function GeneralTab({
           icon="calendar"
           title="Calendar"
           switchTitle="Show Calendar"
-          subtitle="Turn off to hide Calendar from the rail, menus, and command bar."
+          subtitle="Turn off to hide Calendar from the top bar, menus, and command bar."
           checked={preferences.showsCalendar}
           onChange={(checked) => void updatePreferences({ showsCalendar: checked })}
         />
@@ -519,20 +517,10 @@ export function GeneralTab({
           icon="tasks"
           title="Tasks"
           switchTitle="Show Tasks"
-          subtitle="Turn off to hide Tasks & project trees from the rail."
+          subtitle="Turn off to hide Projects and your tasks from the top bar."
           checked={preferences.showsTasks}
           onChange={(checked) => void updatePreferences({ showsTasks: checked })}
         />
-        <VisualToggleRow
-          icon="layoutGrid"
-          title="Active projects in rail"
-          switchTitle="Show projects in rail"
-          subtitle="Quick jump to each active project tree right under Tasks."
-          checked={preferences.railProjects}
-          disabled={!preferences.showsTasks}
-          onChange={(checked) => void updatePreferences({ railProjects: checked })}
-        />
-
         <VisualCardDivider />
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.m, flexWrap: 'wrap' }}>
@@ -1163,53 +1151,9 @@ export function MailTab({ onNavigateTab }: SettingsTabNavCallbacks = {}): React.
       {/* Inbox Layout Wireframe Cards */}
       <SettingsCardSection
         icon="columns"
-        title="Inbox layout & list"
-        subtitle="Control how threads appear in the inbox list and side panels."
+        title="Inbox layout"
+        subtitle="What Mail shows first when it opens."
       >
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: SPACE.m }}>
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: SPACE.s,
-              padding: SPACE.m,
-              borderRadius: ink.style.squareShapes ? 0 : 8,
-              backgroundColor: rgbaToCss(ink.paper),
-              border: `1px solid ${rgbaToCss(ink.rule)}`,
-            }}
-          >
-            <SecondLineWireframe enabled={preferences.secondLine} />
-            <VisualToggleRow
-              title="Second line summary"
-              switchTitle="Show second line in the list"
-              subtitle="Shows what the email asks of you under each sender."
-              checked={preferences.secondLine}
-              onChange={(checked) => void updatePreferences({ secondLine: checked })}
-            />
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: SPACE.s,
-              padding: SPACE.m,
-              borderRadius: ink.style.squareShapes ? 0 : 8,
-              backgroundColor: rgbaToCss(ink.paper),
-              border: `1px solid ${rgbaToCss(ink.rule)}`,
-            }}
-          >
-            <TodayBesideMailWireframe enabled={preferences.todayBesideMail} />
-            <VisualToggleRow
-              title="Today strip beside Mail"
-              switchTitle="Show Today strip beside Mail"
-              subtitle="Shows today's events beside the open email in wide windows."
-              checked={preferences.todayBesideMail}
-              onChange={(checked) => void updatePreferences({ todayBesideMail: checked })}
-            />
-          </div>
-        </div>
-
         <VisualChoiceCardGrid<Preferences['receiptsStartOpen']>
           label="Receipts & newsletters fold"
           value={preferences.receiptsStartOpen}
@@ -1835,14 +1779,6 @@ export function TasksTab(): React.ReactElement {
             }}
           />
         </SettingRow>
-
-        <VisualToggleRow
-          icon="layoutGrid"
-          title="Active projects in sidebar rail"
-          switchTitle="Show active projects in rail"
-          checked={preferences.railProjects}
-          onChange={(checked) => void updatePreferences({ railProjects: checked })}
-        />
       </SettingsCardSection>
 
       {/* Floating To-Do Bar Card */}
