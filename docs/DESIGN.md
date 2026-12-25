@@ -257,7 +257,7 @@ A surface is never faded while it loads. Past and declined events fade their fil
 - Hover fills, focus rings and colour: ease out, 120 ms. Press: 80 ms, buttons scale to 0.96.
 - Appearing (a row, a banner, a busy label, a floating card or toast): fade plus a 4 pt rise on `Moves.spring` (0.26, no bounce). Leaving: fade only, 120 ms. A row leaving a list: its neighbours close the gap on one spring.
 - The only loops: `ProgressDot` breathing, the send countdown ring, and the Tasks tree's step in progress: every 2 s a `Stroke.ring` accent ring leaves its marker and grows 10 pt past it on each side (its frame grows, so the line stays thin) as it fades from 0.6, and the step's raised card (or its stage) takes an accent edge at 0.45 that fades by mid-beat. None of them runs under Reduce Motion or in a still, and the tree's stops while the app is in the background.
-- Never animated: the first draw of a screen, text size, rows already on screen when a batch lands below them, a grid while it fetches, anything that bounces. Under Reduce Motion everything is opacity only, 120 ms.
+- Never animated: the first draw of a screen, one email giving way to the next, text size, rows already on screen when a batch lands below them, a grid while it fetches, anything that bounces. Under Reduce Motion everything is opacity only, 120 ms.
 
 ## Themes
 

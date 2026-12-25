@@ -54,8 +54,10 @@ import type {
   InviteAnswer,
   MailAttachment,
   TaskPriority,
+  SanitizedMessageHtml,
 } from '../../types/models';
 import { formatIsoDate, mentionsAttachment, parseIsoDate } from '../../utils/dateParser';
+import { keepUnchangedByKey } from '../../utils/keepUnchanged';
 import { buildForwardPrefill } from '../compose/composeHelpers';
 import { getV14Prefs } from '../compose/v14WritingBridge';
 import { ScheduledReplyLine, WaitingReplyCard } from '../compose/WaitingReplyCard';
@@ -292,7 +294,10 @@ export function ReadingPane({
     const el = rootRef.current;
     if (!el) return;
     const measure = (): void => {
-      if (el.clientWidth > 0) setPaneWidth(el.clientWidth);
+      // Wider than the column and its margins, nothing in the pane depends on the width, so a drag there draws nothing again.
+      if (el.clientWidth > 0) {
+        setPaneWidth(Math.min(el.clientWidth, READING_COLUMN_MAX + 2 * EDGE.gutter));
+      }
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -373,9 +378,16 @@ export function ReadingPane({
     return openThreadDetail.invite;
   }, [row, openThreadDetail]);
 
+  // Every sync brings the open thread back as new objects. A message whose HTML is the same keeps the one it had, so a long
+  // email is not sanitised and laid out again while it is being read.
+  const drawnHtmlRef = useRef<Readonly<Record<string, SanitizedMessageHtml>>>({});
   const messagesHtml = useMemo(() => {
-    if (!row || !openThreadDetail || openThreadDetail.row.id !== row.id) return {};
-    return openThreadDetail.messagesHtml;
+    const latest =
+      !row || !openThreadDetail || openThreadDetail.row.id !== row.id
+        ? {}
+        : openThreadDetail.messagesHtml;
+    drawnHtmlRef.current = keepUnchangedByKey(drawnHtmlRef.current, latest);
+    return drawnHtmlRef.current;
   }, [row, openThreadDetail]);
 
   // Intercept zero-JS Electron main-process `email-link-click` & `hover-url` commands (P0 LinkSafety)
@@ -401,22 +413,29 @@ export function ReadingPane({
     return unsub;
   }, [messagesHtml, setLinkWarning]);
 
-  // Auto-scroll to newest message on long threads (>= 3 messages, matching EmailView.swift:503-541)
-  useEffect(() => {
-    if (!row || row.thread.messages.length < 3) return;
-    const raf = requestAnimationFrame(() => {
-      const scroller = scrollContainerRef.current;
-      const newestEl = newestMessageRef.current;
-      if (!scroller || !newestEl) return;
-      const scrollerRect = scroller.getBoundingClientRect();
-      const newestRect = newestEl.getBoundingClientRect();
-      const relativeTop = newestRect.top - scrollerRect.top + scroller.scrollTop;
-      if (scroller.clientHeight > 0 && relativeTop > scroller.clientHeight - 160) {
-        scroller.scrollTop = Math.max(0, relativeTop - 24);
-      }
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [openThreadKey, row?.thread.messages.length]);
+  // How many messages the thread had when it was opened. A reply landing while it is read goes below: it neither scrolls the
+  // pane nor folds what is being read (EmailView.swift, ThreadFold).
+  const shownKey = row?.id ?? null;
+  const messageCount = row?.thread.messages.length ?? 0;
+  const [opened, setOpened] = useState<{ key: string; count: number } | null>(null);
+  if (!shownKey && opened) setOpened(null);
+  if (shownKey && messageCount > 0 && opened?.key !== shownKey) {
+    setOpened({ key: shownKey, count: messageCount });
+  }
+  const openedCount = opened?.key === shownKey ? opened?.count ?? 0 : messageCount;
+
+  // Each email opens at its top, or a long thread (>= 3 messages) on its newest. Placed before it is painted, once per opening.
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    scroller.scrollTop = 0;
+    const newestEl = newestMessageRef.current;
+    if (openedCount < 3 || !newestEl) return;
+    const relativeTop = newestEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    if (scroller.clientHeight > 0 && relativeTop > scroller.clientHeight - 160) {
+      scroller.scrollTop = Math.max(0, relativeTop - 24);
+    }
+  }, [shownKey, openedCount]);
 
   const scheduledForThread = useMemo(
     () => (row ? scheduledSends.find((s) => s.threadKey === row.id) ?? null : null),
@@ -1037,7 +1056,7 @@ export function ReadingPane({
     + 3 * HEIGHT.regular + SPACE.m * 5 + (showTodayToggle ? HEIGHT.regular + SPACE.m : 0);
 
   const messages = row.thread.messages;
-  const foldableCount = messages.length >= 3 ? messages.length - 2 : 0;
+  const foldableCount = openedCount >= 3 ? openedCount - 2 : 0;
   const hasAnyFolded =
     foldableCount > 0 &&
     messages.slice(0, foldableCount).some((m) => !unfoldedMessages[m.id]);
@@ -1329,6 +1348,7 @@ export function ReadingPane({
       {/* Scrollable Email Reading Column */}
       <div
         ref={scrollContainerRef}
+        data-testid="reading-scroll"
         style={{
           flex: 1,
           minHeight: 0,
