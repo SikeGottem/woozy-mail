@@ -1,10 +1,56 @@
-<!-- Phase 1 of the visual and UX redesign: an audit of the app at 0.15.0 and three directions to choose between. Nothing here is built. -->
-# Redesign: audit and three directions
+<!-- Phase 1 of the visual and UX redesign: an audit of the app at 0.15.0 and the refined Unfold direction. Nothing here is built. -->
+# Redesign: Unfold
 
-State: waiting for Ethan to pick a direction. No app code has changed.
+State: Ethan chose Unfold to refine, and dropped Now line and Desks as confusing. This is the refined version, waiting for a yes before any app code changes.
 
-- `directions.html` is the mockup. Open it in a browser and switch direction, screen and theme. Unfold's rows and Now line's answers can be clicked.
-- `mock/` has the same screens as pictures. `now/` has the app today, on sample data at 1180, 760, 620 and 520 points wide.
+- `unfold.html` is the mockup. Open it in a browser and click around: emails open, replies draft, keys work, nothing sends.
+- `mock/unfold/` has the same screens as pictures. `now/` has the app today.
+- `directions.html` and the other pictures in `mock/` are the first round, kept for reference only.
+
+## How it works
+
+- **Mail is one list.** Click an email and that row becomes a card with the whole message in it. Click its title, the X or Esc to close it. The rest of the list stays where it was.
+- **The row you click doesn't move.** The card grows out from around it. If the email won't fit, the list scrolls just enough.
+- **Reply is always in reach.** The buttons stay at the bottom of the window on a long email, and the sender and title stay at the top.
+- **Suggested answers only start a draft.** The draft opens under their message and has its own Send.
+- **The calendar is a normal week.** Hours run down, days run across, and an event opens beside itself in the same white card.
+
+## What changed from the first Unfold, and why
+
+| Was | Now | Why |
+|---|---|---|
+| Full-width blue band, 35 point wide headline | White card on a quiet grey window, 22 point title in the system face | It read as a giant selection, not an opened email |
+| Four numbered answers with no send step shown | "Start a reply" buttons, then a draft with Send | A fresh reader thought "Yes, Friday works" would send at once |
+| "Write your own" as the last answer | A blue Reply button | People look for Reply |
+| No close, next or previous | X, up and down, plus Esc, J and K | There was no visible way out |
+| AI headline with nothing to say so | "AI summary of “December posts”" under the title | It looked like the sender's words |
+| Deadline underlined | Deadline highlighted, in the same colour as the due label | The underline looked like a link |
+| No headings, no unread mark | "Needs you", "Just for reading", unread dots, All and Unread | The grouping wasn't explained |
+| Sent, accounts and labels had no home | The Inbox menu in the toolbar | They couldn't be found |
+| Sideways week | Ordinary week grid | Slow to read, and no familiar way to add or move an event |
+
+## Rules for building it
+
+- One accent colour. Amber is only for deadlines. Red is only for the now line and Delete.
+- Type: 22 for titles, 16 for email text, 15 for rows and buttons, 14 for quiet detail. The calendar grid also uses 13.
+- Rows are 56 points tall with no lines between them. The column is 760 points wide at most, and email text stops at 640.
+- The card is the theme's sheet: its corner, edge and shadow come from the theme. The window is the theme's ground. All 20 themes can stay.
+- Opening takes about 0.3 seconds. With Reduce Motion the text only fades.
+- Threads show the newest message whole and fold the older ones. Newsletters keep their own design at full card width.
+- Focus goes to the title on open and back to the row on close.
+
+## What it costs
+
+- **Skimming a big inbox is slower than a split view.** About ten rows fit at 1180 by 800, and a long email hides the rest of the list. Next and previous cover it at around 20 emails. Past about 50, some people would want a list beside the email.
+- The Today column beside an open email goes. In its place are the "Next up" line and, on emails about a day, what's on that day.
+- Home folds into Mail, and the left rail goes.
+
+## Checked and not checked
+
+- Checked in a browser: opening, closing, J, K, E and Esc, drafting, sending, Undo, filters, the menu, opening an event and adding one.
+- Text contrast in the five mocked themes is 5.0 to 1 or better for the pairs measured (quiet text, buttons, due labels, highlights, past events).
+- Not drawn yet: Tasks, search results, compose, Settings and the To-Do Bar. The other 15 themes haven't been tried.
+- Not checked: VoiceOver, and how smoothly the opening runs in the real app with real HTML email.
 
 ## Audit of 0.15.0
 
@@ -25,72 +71,3 @@ Two plain bugs, worth fixing whichever way this goes:
 - Home's panel overlaps the green window button at 1180 wide (`now/home-1180.png`).
 
 What already works and stays: Needs you and Just for reading, the ask as the row's second line, deadlines only when quoted, the keyboard, one-click archive with Undo, and the project tree's logic.
-
-## In all three directions
-
-- The email stays in view while you answer it.
-- Suggested answers are on the email, one click each.
-- The brief stops being a box. Its ask becomes the headline and its quote is underlined in the email.
-- Actions are words with their key.
-- The left rail and the Labels block go. Labels move to Find and the filter keys, and Home folds into Mail.
-
-## 1. Unfold
-
-**The idea:** one column, and the thing you are in opens where it sits.
-
-| | |
-|---|---|
-| Layout | Full-width bands. An open email grows inside the list. The week is seven bands with time running left to right, and today is the tall one. |
-| Navigation | Three words at the top. Nothing slides in from the side. |
-| Type | Size says what needs you: wide 35 point for the open ask, 21 for the others, 15 for the rest. |
-| Density | Low. About five emails plus the receipts line, with one open. |
-| Motion | One move: a band grows and its neighbours slide. |
-| Themes | All 20 keep their colours and type. Sheets, glass and pane shadows have nothing left to draw on, so Bento, Amber Glass and the other glass themes lose most of their character. |
-| Good at | Narrow windows (same layout at any width) and a short inbox. It is closest to the original spec. |
-| Weak at | Seeing your day while you read. Sideways time makes short events and overlaps hard to label. |
-
-## 2. Now line (recommended)
-
-**The idea:** one line across the window is the present. Above it has happened. Below it hasn't yet.
-
-| | |
-|---|---|
-| Layout | Left: mail above the line, newest nearest to it, and the rest of today and this week below. Right: their email above the line, your answer below. In the week, past time is one tone and future time the other, and mail sits in the margin at the hour it came. |
-| Navigation | Mail and Week are two widths of the same timeline, so Home, the Today strip and the calendar's side column all go. |
-| Type | One quiet scale. Weight marks who needs you. |
-| Density | Medium. About eight emails and eight coming things at once. |
-| Motion | Only the line moves. It rises when you answer and drops when you read something long. |
-| Themes | All 20 stay, and each gains a job: its ground colour is the past and its sheet colour is what's open. Every theme needs one new line colour and a contrast check. |
-| Good at | Deciding when you'll do something while you read what's asked. It removes the most repetition. |
-| Weak at | Newest mail is at the bottom, like a chat, which takes getting used to. A long newsletter needs the line to drop out of the way. |
-
-Rules it needs: anyone who still needs you stays next to the line however old the email is, and search results use a plain list.
-
-## 3. Desks
-
-**The idea:** you work for people, not in apps. Each client, class or project is a row with its mail, dates and jobs side by side.
-
-| | |
-|---|---|
-| Layout | A grid. Mail shows what they want, what's coming up and what's yours to do. The week is the same rows against days, with a strip on top for free time. |
-| Navigation | By name. Now, Week, Month and Steps change the columns and keep the rows. |
-| Type | Condensed, 13 to 17 points in the grid. |
-| Density | High. The whole week for seven clients without scrolling. |
-| Motion | Almost none. |
-| Themes | Best with about 12. Wide or oversized type (Terminal, Neubrutal, Broadsheet and similar) fights the narrow columns, so those would become colour only. |
-| Good at | "What's going on with Fernhill?" |
-| Weak at | It must know which client every email and event belongs to. The app only guesses this for emails with a brief, so events need new matching and some will land in the wrong row. Clock time is harder to read. |
-
-## Recommendation
-
-**Now line.** The app's advantage over other mail clients is that it holds the ask, the deadline and the calendar together. This is the only direction whose layout is that fact. It fixes the worst problem (answering blind) and the repetition with one rule, and it gives the 20 themes a reason to exist.
-
-The main risk is newest-at-the-bottom. The first piece of phase 2 should be the mail screen running on `--demo`, for Ethan to use before the old layout is removed.
-
-Pick Unfold instead if calm matters more than seeing the calendar. Desks is the most useful idea for client work but the most guesswork, and it could be added later as a view inside Projects.
-
-## Not checked yet
-
-- Contrast in the mockups has not been measured. The theme tests will hold it in phase 2.
-- Narrow widths, long threads, search results and the To-Do Bar are not mocked in the new directions.
-- Windows has no matching wide or condensed system face at every weight, so Unfold and Desks would look a little different there. Now line doesn't depend on it.
