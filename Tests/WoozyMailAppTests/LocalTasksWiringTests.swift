@@ -27,10 +27,9 @@ import WoozyTodoCore
         DatabaseProjects(database: root.appendingPathComponent("woozy.db"), home: root, mayCreate: true)
     }
 
+    /// Counts turns on the main actor, not seconds: with the whole suite running, one turn can take most of a second.
     func waitFor(_ condition: () -> Bool) async -> Bool {
-        let clock = ContinuousClock()
-        let end = clock.now.advanced(by: .seconds(3))
-        while clock.now < end {
+        for _ in 0..<400 {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -98,7 +97,7 @@ import WoozyTodoCore
         #expect(tasks.staleSince == nil, "the database is always current")
         var undo: (() -> Void)?
         tasks.toast = { _, action, _, run in if action == "Undo" { undo = run } }
-        tasks.tick(tasks.items[0])
+        tasks.tick(try #require(tasks.items.first))
         #expect(await waitFor { tasks.items.isEmpty && undo != nil })
         undo?()
         #expect(await waitFor { tasks.items.map(\.title) == ["Water the plants"] })

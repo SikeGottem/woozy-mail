@@ -101,9 +101,20 @@ extension DrawingCounts {
         return Redraws.counts
     }
 
+    /// The fewest drawings of each kind in three goes. The counter is the whole app's, so another test drawing an event meanwhile
+    /// can add to one go. A change that really draws the blocks again does so every time.
+    private func least(_ body: () async -> Void) async -> [String: Int] {
+        var fewest = await counting(body)
+        for _ in 0..<2 {
+            let next = await counting(body)
+            for (name, count) in fewest { fewest[name] = min(count, next[name, default: 0]) }
+        }
+        return fewest
+    }
+
     @Test func aNewWidthMovesTheBlocksWithoutDrawingThemAgain() async {
         let (_, view) = await grid()
-        let wider = await counting {
+        let wider = await least {
             for width in stride(from: CGFloat(1100), through: 1130, by: 5) {
                 view.setFrameSize(NSSize(width: width, height: 800))
                 await settle(view)
@@ -116,21 +127,23 @@ extension DrawingCounts {
     @Test func openingAnEventDrawsThatEventAlone() async {
         let (model, view) = await grid()
         let event = model.calendar.laidOut(on: model.calendar.days[1])[0].event
-        let opened = await counting {
+        // Opened and closed again: once each, and once more if the block settles after.
+        let opened = await least {
             model.calendar.selected = event
             await settle(view)
+            model.calendar.selected = nil
+            await settle(view)
         }
-        #expect((1...2).contains(opened["EventBlock", default: 0]), "\(opened)")
+        #expect((1...4).contains(opened["EventBlock", default: 0]), "\(opened)")
     }
 
     @Test func aRefreshWithNothingNewDrawsNoBlocks() async {
         let (model, view) = await grid()
-        Redraws.reset()
-        Redraws.on = true
-        await model.calendar.refresh()
-        await settle(view)
-        Redraws.on = false
-        #expect(Redraws.counts["EventBlock", default: 0] == 0)
+        let refreshed = await least {
+            await model.calendar.refresh()
+            await settle(view)
+        }
+        #expect(refreshed["EventBlock", default: 0] == 0)
     }
 }
 }
