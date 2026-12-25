@@ -285,6 +285,10 @@ func freshBrief(_ row: InboxRow) -> Brief? {
 struct InboxGroups: Equatable {
     /// He wrote last and nobody has answered by the time he set ("Remind me if no reply"): first, above everything.
     var noReply: [InboxRow] = []
+    /// "Anything left?" only: people waiting on him, longest first.
+    var owed: [InboxRow] = []
+    /// "Anything left?" only: people who haven't answered him, longest first.
+    var silent: [InboxRow] = []
     /// Someone is waiting (replied ones stay, dimmed).
     var need: [InboxRow] = []
     /// Claude hasn't read these (or its brief is out of date): sender and subject, in the main list.
@@ -303,7 +307,7 @@ struct InboxGroups: Equatable {
     var awaitingBrief: Int { unread.filter { !$0.thread.isReplied }.count }
 
     /// Every row the keyboard can move through, top to bottom. Bulk rows only when the fold is open.
-    func navigable(bulkOpen: Bool) -> [InboxRow] { noReply + main + fyi + (bulkOpen ? bulk : []) }
+    func navigable(bulkOpen: Bool) -> [InboxRow] { noReply + owed + silent + main + fyi + (bulkOpen ? bulk : []) }
 }
 
 /// True for a row drawn under Needs you: someone is waiting, it is not folded with receipts, and he has not marked it handled.

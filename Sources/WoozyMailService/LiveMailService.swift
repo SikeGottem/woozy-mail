@@ -1181,6 +1181,79 @@ public actor LiveMailService: MailService {
 
     private func keptRows(_ found: [MailThread]) -> [InboxRow] { rows(kept: found) }
 
+    // MARK: Anything left?
+
+    /// Every account at once: its recent inbox (past the newest 50 the list holds), its recent sent mail and its unsent drafts.
+    /// What it reads is kept like a search result, without moving a thread in or out of the inbox. An account that failed, or was
+    /// read only in part, is named in `problems`, so the answer never passes for more than it saw.
+    public func looseEnds() async -> LooseEndsCheck {
+        let providers = providerList
+        struct Look: Sendable {
+            var accountID: String
+            var threads: [MailThread] = []
+            var inInbox: Set<String> = []
+            var cutShort = false
+            /// Nil when this mailbox's drafts can't be listed.
+            var drafts: [UnsentDraft]? = []
+            var problem: String?
+            var readAny = false
+        }
+        let looks = await withTaskGroup(of: Look.self) { group in
+            for provider in providers {
+                group.addTask { [provider] in
+                    var look = Look(accountID: provider.account.id)
+                    for query in [LookingForLooseEnds.inboxQuery, LookingForLooseEnds.sentQuery] {
+                        do {
+                            let read = try await provider.searchReading(query, limit: LookingForLooseEnds.limit)
+                            look.threads += read.threads
+                            if query == LookingForLooseEnds.inboxQuery { look.inInbox = Set(read.threads.map(\.id)) }
+                            look.readAny = true
+                            if read.cutShort || read.threads.count + read.missed >= LookingForLooseEnds.limit { look.cutShort = true }
+                            if read.missed > 0 { look.problem = look.problem ?? "\(read.missed) emails couldn't be read." }
+                        } catch { look.problem = Self.short(error) }
+                    }
+                    do { look.drafts = try await provider.unsentDrafts(limit: LookingForLooseEnds.draftLimit) }
+                    catch { look.problem = look.problem ?? Self.short(error) }
+                    return look
+                }
+            }
+            var all: [String: Look] = [:]
+            for await look in group { all[look.accountID] = look }
+            return all
+        }
+        var check = LooseEndsCheck(at: now())
+        var found: [MailThread] = []
+        var seen: Set<String> = []
+        // An account removed while this was out is left out of it.
+        for provider in providers {
+            guard let look = looks[provider.account.id], let account = accounts[look.accountID] else { continue }
+            if look.readAny { check.checked.append(account) }
+            if let problem = look.problem {
+                check.problems[look.accountID] = problem
+                Log.failure("loose ends", "\(account.label) was not read whole: \(problem)")
+            }
+            if look.cutShort { check.cutShort.insert(look.accountID) }
+            if let drafts = look.drafts { check.drafts += drafts } else { check.draftsUnread.insert(look.accountID) }
+            for var thread in look.threads where !thread.messages.isEmpty {
+                thread.accountID = look.accountID
+                if look.inInbox.contains(thread.id) { check.inInbox.insert(thread.key) }
+                if seen.insert(thread.key).inserted { found.append(thread) }
+            }
+        }
+        let rules = store.senderRules()
+        check.rows = rows(kept: found).map { row in
+            var row = row
+            (row.thread, row.senderRule) = InboxRow.applying(rules, to: row.thread)
+            return row
+        }
+        check.letGo = store.letGo()
+        return check
+    }
+
+    public func setLetGo(threadKey: String, messageID: String?) async throws {
+        try store.setLetGo(threadKey: threadKey, messageID: messageID)
+    }
+
     private func accountLabel(for accountID: String) -> String {
         accounts[accountID]?.label ?? "an account"
     }

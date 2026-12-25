@@ -155,6 +155,8 @@ extension BridgeServer {
             let archived = await service.archived()
             if let row = archived.first(where: { $0.id == threadKey }) { return row }
         }
+        // Found by "Anything left?" past the newest the inbox holds, or in Sent.
+        if let row = looseEndsCheck?.rows.first(where: { $0.id == threadKey }) { return row }
         return nil
     }
 
@@ -295,6 +297,7 @@ extension BridgeServer {
         let threadKey = try RPCParams.requiredString("threadKey", in: params)
         guard let service = mailService else { throw BridgeRPCError.storeUnavailable("Mail service is still starting.") }
         try await service.archive(threadKey: threadKey)
+        looseEndsDone[threadKey] = Date()
         syncDemoSnapshotIfNeeded()
         await emitMailUpdatedNow(reason: "mutation")
         return .object(["ok": .bool(true), "threadKey": .string(threadKey)])
@@ -304,6 +307,7 @@ extension BridgeServer {
         let threadKey = try RPCParams.requiredString("threadKey", in: params)
         guard let service = mailService else { throw BridgeRPCError.storeUnavailable("Mail service is still starting.") }
         try await service.unarchive(threadKey: threadKey)
+        looseEndsDone[threadKey] = nil
         syncDemoSnapshotIfNeeded()
         await emitMailUpdatedNow(reason: "mutation")
         return .object(["ok": .bool(true), "threadKey": .string(threadKey)])
@@ -918,6 +922,7 @@ extension BridgeServer {
         }
 
         try? settings.deleteReplyDraft(threadKey: threadKey)
+        looseEndsDone[threadKey] = Date()
         syncDemoSnapshotIfNeeded()
         let newMessageID = (await findRow(threadKey: threadKey))?.thread.lastMessage?.id ?? ""
         await emitMailUpdatedNow(reason: "mutation")
@@ -1135,6 +1140,87 @@ extension BridgeServer {
         syncDemoSnapshotIfNeeded()
         await emitMailUpdatedNow(reason: "mutation")
         return .object(["ok": .bool(true), "threadKey": .string(threadKey)])
+    }
+
+    // MARK: - Anything left?
+
+    /// Who is waiting on him, who hasn't answered him, and mailbox drafts never sent. With `look` it reads every mailbox (reads
+    /// only); without, it sorts what the last look and the inbox hold now, at once. `lookedAt` is null until a look has come back,
+    /// and `problems` names every account that could not be read whole.
+    func handleMailLooseEnds(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        let look = params["look"]?.boolValue ?? false
+        guard let service = mailService else { throw BridgeRPCError.storeUnavailable("Mail service is still starting.") }
+        if look {
+            let started = Date()
+            var check = await service.looseEnds()
+            // Nothing could be reached: what was found last time stays, with why.
+            if check.checked.isEmpty, let kept = looseEndsCheck, !kept.checked.isEmpty {
+                check.rows = kept.rows; check.inInbox = kept.inInbox; check.drafts = kept.drafts; check.letGo = kept.letGo
+            }
+            looseEndsCheck = check
+            looseEndsDone = looseEndsDone.filter { $0.value >= started }
+        }
+        syncDemoSnapshotIfNeeded()
+        let snapshot = latestMailSnapshot
+        let check = looseEndsCheck
+        // An account removed since the look is left out.
+        let known = Set((await service.accounts()).map(\.id))
+        let handled = settings.allHandledMarks()
+        let inbox = Set(snapshot.rows.map(\.id))
+        let found = (check?.rows ?? []).filter { !inbox.contains($0.id) && looseEndsDone[$0.id] == nil && known.contains($0.account.id) }
+        let rows = (snapshot.rows + found).map { row in
+            var row = row
+            if let mark = handled[row.id] { row.handled = mark }
+            return row
+        }
+        let leaving = Set(snapshot.snoozed.map(\.id)).union(settings.listScheduled().compactMap(\.threadKey))
+        let ends = LookingForLooseEnds.find(
+            rows: rows, inInbox: inbox.union(check?.inInbox ?? []),
+            drafts: (check?.drafts ?? []).filter { known.contains($0.accountID) },
+            letGo: check?.letGo ?? [:], followUps: snapshot.followUps, leaving: leaving, now: Date())
+        func wire(_ row: InboxRow) -> AnyCodable { BridgeWire.inboxRow(row, handledMessageID: handled[row.id]) }
+        return .object([
+            "owed": .array(ends.owed.map(wire)),
+            "silent": .array(ends.silent.map(wire)),
+            "drafts": .array(ends.drafts.map { draft in
+                .object([
+                    "id": .string(draft.id),
+                    "accountId": .string(draft.accountID),
+                    "to": .array(draft.to.map(AnyCodable.string)),
+                    "subject": .string(draft.subject),
+                    "savedAt": .optDate(draft.savedAt),
+                    "webUrl": .optString(draft.webURL?.absoluteString),
+                    "version": .string(draft.version),
+                ])
+            }),
+            "checked": .array((check?.checked ?? []).filter { known.contains($0.id) }.map { .string($0.id) }),
+            "problems": .object((check?.problems ?? [:]).filter { known.contains($0.key) }.mapValues { .string(BridgeScrub.message($0)) }),
+            "cutShort": .array((check?.cutShort ?? []).intersection(known).sorted().map(AnyCodable.string)),
+            "draftsUnread": .array((check?.draftsUnread ?? []).intersection(known).sorted().map(AnyCodable.string)),
+            "lookedAt": .optDate(check?.at),
+            "days": .int(LookingForLooseEnds.days),
+            "limit": .int(LookingForLooseEnds.limit),
+        ])
+    }
+
+    /// Nothing more is needed on a thread (up to its newest message) or a draft (this saving of it), or with `on` false, takes that
+    /// back. Kept on this computer. Nothing is archived, sent or changed in the mailbox.
+    func handleMailSetLetGo(_ params: [String: AnyCodable]) async throws -> AnyCodable {
+        let key = try RPCParams.requiredString("key", in: params)
+        let on = try RPCParams.requiredBool("on", in: params)
+        guard let service = mailService else { throw BridgeRPCError.storeUnavailable("Mail service is still starting.") }
+        var version: String?
+        if on {
+            if let draft = looseEndsCheck?.drafts.first(where: { $0.id == key }) {
+                version = draft.version
+            } else {
+                version = await findRow(threadKey: key)?.thread.lastMessage?.id
+            }
+            guard version != nil else { throw BridgeRPCError.notFound("'\(key)' was not found.") }
+        }
+        try await service.setLetGo(threadKey: key, messageID: version)
+        looseEndsCheck?.letGo[key] = version
+        return .object(["ok": .bool(true), "key": .string(key)])
     }
 
     func handleMailSetSenderRule(_ params: [String: AnyCodable]) async throws -> AnyCodable {

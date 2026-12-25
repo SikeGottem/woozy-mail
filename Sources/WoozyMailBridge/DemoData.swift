@@ -25,6 +25,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
     private var events: [String: EventLink] = [:]
     private var snoozes: [String: Snooze] = [:]
     private var followUps: [String: FollowUp] = [:]
+    /// What "Anything left?" was told needs nothing more.
+    private var letGo: [String: String] = [:]
     private var senderRules: [String: SenderRule] = [:]
     private var userLabels: [MailLabel] = []
     private var dismissedSuggestions: Set<String> = []
@@ -487,6 +489,31 @@ final class DemoMailService: MailService, @unchecked Sendable {
     func clearFollowUp(threadKey: String) async {
         lock.withLock { followUps[threadKey] = nil }
         publish()
+    }
+
+    /// The inbox, what was sent, and one draft left in Gmail.
+    func looseEnds() async -> LooseEndsCheck {
+        lock.withLock {
+            let at = clock()
+            let visible = accountList.filter { !hiddenAccounts.contains($0.id) }
+            var check = LooseEndsCheck(checked: visible, letGo: letGo, at: at)
+            check.inInbox = Set(threads.map(\.key))
+            check.rows = (threads + sentThreads).compactMap { thread in
+                visible.first { $0.id == thread.accountID }.map {
+                    InboxRow(thread: thread, account: $0, brief: briefs[thread.key], link: links[thread.key], event: events[thread.key])
+                }
+            }
+            if visible.contains(where: { $0.id == Self.freelance.id }) {
+                check.drafts = [UnsentDraft(id: "\(Self.freelance.id)/draft-tidepool", accountID: Self.freelance.id, to: ["Marek Nowak"],
+                                            subject: "Quote for the Tidepool store page", savedAt: at.addingTimeInterval(-5 * 86_400),
+                                            webURL: URL(string: "https://mail.google.com/mail/u/0/#drafts"))]
+            }
+            return check
+        }
+    }
+
+    func setLetGo(threadKey: String, messageID: String?) async throws {
+        lock.withLock { letGo[threadKey] = messageID }
     }
 
     func projects() async -> [String] {
@@ -1273,6 +1300,15 @@ final class DemoMailService: MailService, @unchecked Sendable {
         )
         let sentInvoice = MailThread(id: "sent-fernhill", accountID: Self.freelance.id, subject: "Invoice 0151, rebrand stage 2", messages: [sentInvoiceMsg])
         sentThreads.append(sentInvoice)
+        let sentPreviewMsg = MailMessage(
+            id: "sent-saltline-1", threadID: "sent-saltline",
+            from: MailAddress(name: "Alex Chen", email: Self.personal.email),
+            to: [MailAddress(name: "Jonah", email: "jonah@saltline.example")],
+            subject: "Saltline homepage first look", date: ago(60 * 24 * 6),
+            bodyText: "Hey Jonah,\n\nFirst pass of the homepage is up on the preview link. Tell me what you think.\n\nCheers,\nAlex C",
+            snippet: "First pass of the homepage is up on the preview link.", isFromMe: true
+        )
+        sentThreads.append(MailThread(id: "sent-saltline", accountID: Self.personal.id, subject: "Saltline homepage first look", messages: [sentPreviewMsg]))
         followUps[sentInvoice.key] = FollowUp(threadKey: sentInvoice.key, due: now.addingTimeInterval(2 * 86_400), since: sentInvoiceMsg.date)
 
         lastSync = now

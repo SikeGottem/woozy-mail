@@ -65,6 +65,7 @@ import {
   type Invitation,
   type InviteAnswer,
   type ListedAccount,
+  type LooseEndsResponse,
   type MailAccount,
   type MailAddress,
   type MailAttachment,
@@ -110,6 +111,7 @@ import {
   type ThreadDetailResponse,
   type TodoTask,
   type UiPersistenceSettings,
+  type UnsentDraft,
   type VoiceProfile,
   type WritingRewriteResult,
   type WritingToneStarter,
@@ -130,6 +132,10 @@ import {
 } from '../utils/flowLayout';
 import { buildHomeSnapshot } from '../utils/homeContent';
 import { sanitizeEmailHtml } from '../utils/htmlSanitizer';
+
+/** How far back "Anything left?" goes, and the days of silence before an email counts as unanswered (LooseEnds.swift). */
+const LOOSE_ENDS_DAYS = 60;
+const LOOSE_ENDS_QUIET_DAYS = 3;
 
 type NotificationListener = (notification: BridgeNotification) => void;
 
@@ -1035,6 +1041,10 @@ export class DemoBridgeAdapter {
   private followUps = new Map<string, FollowUp>();
   private senderRules = new Map<string, SenderRule>();
   private handledMarks = new Map<string, string>();
+  /** What "Anything left?" was told needs nothing more. */
+  private letGo = new Map<string, string>();
+  private mailboxDrafts: UnsentDraft[] = [];
+  private lookedForLooseEndsAt: string | null = null;
   private scheduledSends: ScheduledSend[] = [];
   private savedDrafts: SavedDrafts = { replies: {}, newEmail: null };
   private lastMailSync: string;
@@ -1305,6 +1315,10 @@ export class DemoBridgeAdapter {
         return this.handleMailSetFollowUp(params) as TResult;
       case 'mail.clearFollowUp':
         return this.handleMailClearFollowUp(params) as TResult;
+      case 'mail.looseEnds':
+        return this.handleMailLooseEnds(params) as TResult;
+      case 'mail.setLetGo':
+        return this.handleMailSetLetGo(params) as TResult;
       case 'mail.setSenderRule':
         return this.handleMailSetSenderRule(params) as TResult;
       case 'mail.labels.list':
@@ -2724,6 +2738,95 @@ export class DemoBridgeAdapter {
     this.followUps.delete(threadKey);
     this.emitMailUpdated('mutation');
     return { ok: true, threadKey };
+  }
+
+  /** The same rules as WoozyMailCore's LookingForLooseEnds, over the demo mail. */
+  private handleMailLooseEnds(params: Record<string, unknown>): LooseEndsResponse {
+    const now = Date.now();
+    const oldest = now - LOOSE_ENDS_DAYS * 86_400_000;
+    if (params.look === true) this.lookedForLooseEndsAt = new Date(now).toISOString();
+    const looked = this.lookedForLooseEndsAt !== null;
+    const inInbox = new Set(this.inboxThreads.map((t) => t.key));
+    const archived = new Set(this.archivedThreads.map((t) => t.key));
+    const scheduled = new Set(this.scheduledSends.map((s) => s.threadKey));
+    const seen = new Set<string>();
+    const owed: InboxRow[] = [];
+    const silent: InboxRow[] = [];
+    for (const thread of [...this.inboxThreads, ...(looked ? this.sentThreads : [])]) {
+      if (seen.has(thread.key) || archived.has(thread.key) || scheduled.has(thread.key)) continue;
+      seen.add(thread.key);
+      const row = this.toInboxRow(thread);
+      const last = thread.messages[thread.messages.length - 1];
+      if (!row || !last || (row.snooze && Date.parse(row.snooze.until) > now)) continue;
+      const lastIncoming = [...thread.messages].reverse().find((m) => !m.isFromMe);
+      const sentAt = Date.parse(last.date);
+      const reminder =
+        row.followUp && !(lastIncoming && Date.parse(lastIncoming.date) > Date.parse(row.followUp.since))
+          ? row.followUp
+          : null;
+      if (reminder && Date.parse(reminder.due) > now) continue;
+      const open = sentAt >= oldest && this.letGo.get(thread.key) !== last.id;
+      if (last.isFromMe) {
+        const quiet = now - sentAt >= LOOSE_ENDS_QUIET_DAYS * 86_400_000;
+        const waits = !lastIncoming || last.bodyText.includes('?');
+        if (reminder || (open && quiet && waits && !row.thread.isBulk)) {
+          silent.push({
+            ...row,
+            followUp: { threadKey: thread.key, due: new Date(now).toISOString(), since: last.date },
+          });
+        }
+      } else if (
+        open &&
+        inInbox.has(thread.key) &&
+        !row.isHandled &&
+        (!row.thread.isBulk || row.thread.isStarred) &&
+        row.brief?.kind === 'needsYou'
+      ) {
+        owed.push(row);
+      }
+    }
+    const older = (a: InboxRow, b: InboxRow): number =>
+      Date.parse(a.thread.lastDate) - Date.parse(b.thread.lastDate) || a.id.localeCompare(b.id);
+    const visible = this.accounts.filter((a) => !this.hiddenAccounts.has(a.id)).map((a) => a.id);
+    return {
+      owed: owed.sort(older),
+      silent: silent.sort(older),
+      drafts: looked
+        ? deepClone(
+            this.mailboxDrafts.filter(
+              (d) =>
+                visible.includes(d.accountId) &&
+                Date.parse(d.savedAt) >= oldest &&
+                this.letGo.get(d.id) !== d.version
+            )
+          )
+        : [],
+      checked: looked ? visible : [],
+      problems: {},
+      cutShort: [],
+      draftsUnread: [],
+      lookedAt: this.lookedForLooseEndsAt,
+      days: LOOSE_ENDS_DAYS,
+      limit: 100,
+    };
+  }
+
+  private handleMailSetLetGo(params: Record<string, unknown>): { ok: true; key: string } {
+    const key = String(params.key ?? '');
+    if (params.on !== true) {
+      this.letGo.delete(key);
+      return { ok: true, key };
+    }
+    const messages = this.findThreadAnywhere(key)?.messages ?? [];
+    const version =
+      this.mailboxDrafts.find((d) => d.id === key)?.version ?? messages[messages.length - 1]?.id;
+    if (!version) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `'${key}' was not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    this.letGo.set(key, version);
+    return { ok: true, key };
   }
 
   private handleMailSetSenderRule(params: Record<string, unknown>): {
@@ -6727,6 +6830,31 @@ export class DemoBridgeAdapter {
       due: agoIso(15),
       since: agoIso(4320),
     });
+
+    // 10b. Sent six days ago and never answered, and a draft left in Gmail: both only in "Anything left?"
+    addThread({
+      id: 'sent-saltline',
+      account: personal,
+      name: 'Alex Chen',
+      email: personal.email,
+      subject: 'Saltline homepage first look',
+      minutesAgo: 60 * 24 * 6,
+      unread: false,
+      body: ['First pass of the homepage is up on the preview link. Tell me what you think.'],
+      target: 'sent',
+    }).messages[0].to = [makeAddr('Jonah', 'jonah@saltline.example')];
+    const draftSavedAt = agoIso(60 * 24 * 5);
+    this.mailboxDrafts = [
+      {
+        id: `${freelance.id}/draft-tidepool`,
+        accountId: freelance.id,
+        to: ['Marek Nowak'],
+        subject: 'Quote for the Tidepool store page',
+        savedAt: draftSavedAt,
+        webUrl: 'https://mail.google.com/mail/u/0/#drafts',
+        version: String(Math.floor(Date.parse(draftSavedAt) / 1000)),
+      },
+    ];
 
     // 11. Archived thread
     addThread({

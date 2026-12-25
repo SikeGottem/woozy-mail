@@ -53,6 +53,7 @@ import {
   type MailBriefSingleResult,
   type MailDraftParams,
   type MailDraftResult,
+  type LooseEndsResponse,
   type MailLabel,
   type MailLabelsApplyResponse,
   type MailLabelsListResponse,
@@ -1036,6 +1037,11 @@ export class BridgeClient {
       this.rpc<{ ok: true; followUp: FollowUp }>('mail.setFollowUp', { threadKey, due }),
     clearFollowUp: (threadKey: string) =>
       this.rpc<{ ok: true; threadKey?: string }>('mail.clearFollowUp', { threadKey }),
+    /** With `look` every mailbox is read (reads only); without, what is already known is sorted again at once. */
+    looseEnds: (look: boolean) => this.rpc<LooseEndsResponse>('mail.looseEnds', { look }),
+    /** "Nothing more is needed" on a thread or a draft, or takes that back. Changes nothing in the mailbox. */
+    setLetGo: (key: string, on: boolean) =>
+      this.rpc<{ ok: true; key: string }>('mail.setLetGo', { key, on }),
     setSenderRule: (address: string, rule: SenderRule | null) =>
       this.rpc<{ ok: true; address?: string; rule?: SenderRule | null }>('mail.setSenderRule', {
         address,

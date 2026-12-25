@@ -240,7 +240,8 @@ export function TabRow({
     }
 
     const measuredMore = moreMeasureRef.current?.offsetWidth ?? 0;
-    const moreReserve = Math.max(88, measuredMore > 0 ? measuredMore + ICON_SIZE.inline + SPACE.xs + 6 : 88);
+    // As wide as it is drawn, so a tab that fits is not folded away.
+    const moreReserve = measuredMore > 0 ? measuredMore + ICON_SIZE.inline + SPACE.xs + 6 : 88;
     let used = 0;
     let fit = 0;
     for (let i = 0; i < widths.length; i++) {

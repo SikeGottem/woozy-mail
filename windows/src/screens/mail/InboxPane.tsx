@@ -42,6 +42,8 @@ import {
   type BriefLabel,
 } from '../compose/v14WritingBridge';
 import { computeRowSurface } from '../shell/shellChrome';
+import { LeftDraftList, LeftHeadView, OwedActions } from './AnythingLeft';
+import { buildLeftHead, type LeftDraft } from './looseEnds';
 import { resolveLabelSwatchColor, resolveLabelsForRow } from './labelPalette';
 import { MailLabelPill } from './MailLabelPill';
 import { MailLabelsSection } from './MailLabelsSection';
@@ -60,8 +62,10 @@ import {
   getRowImportance,
   getSmartLabelMeta,
   groupInboxRows,
+  groupLeftRows,
   is24HourClock,
   isPromoAutoFoldedRow,
+  noReplyWords,
   openExternalUrlSafely,
   rowPrimaryAddress,
   rowSenderDisplay,
@@ -107,6 +111,11 @@ export interface InboxPaneProps {
 
 const FILTER_TABS: readonly TabItem[] = [
   { id: 'all', title: 'All', help: 'Your inbox' },
+  {
+    id: 'left',
+    title: 'Anything left?',
+    help: "Who's waiting on you, who hasn't replied, and drafts never sent",
+  },
   { id: 'needsYou', title: 'Needs you', help: 'Emails waiting on you' },
   { id: 'unread', title: 'Unread', help: 'Show unread mail' },
   { id: 'important', title: 'Important', help: 'Show important mail' },
@@ -118,6 +127,7 @@ const FILTER_TABS: readonly TabItem[] = [
 ];
 
 type InboxRowSection =
+  | 'owed'
   | 'noReply'
   | 'needsYou'
   | 'waiting'
@@ -219,6 +229,13 @@ export function InboxPane({
     snoozedRows,
     archivedRows,
     filteredMailRows,
+    looseEnds,
+    looseEndsLooking,
+    looseEndsFailure,
+    lookForLeft,
+    noReplyNeeded,
+    draftNotNeeded,
+    composeDraft,
     followUps,
     openThreadKey,
     selectedMailKey,
@@ -493,6 +510,9 @@ export function InboxPane({
       case 'archived':
         source = archivedRows;
         break;
+      case 'left':
+        source = [...(looseEnds?.owed ?? []), ...(looseEnds?.silent ?? [])];
+        break;
       case 'needsYou':
         source = mailRows.filter(
           (r) =>
@@ -528,7 +548,7 @@ export function InboxPane({
       return source.filter((r) => r.account.id === accountFilter);
     }
     return [...source];
-  }, [mailFilter, snoozedRows, archivedRows, mailRows, accountFilter, promoAutoFold]);
+  }, [mailFilter, snoozedRows, archivedRows, mailRows, looseEnds, accountFilter, promoAutoFold]);
 
   const operatorAwareRows = useMemo(() => {
     const trimmed = searchQuery.trim();
@@ -551,7 +571,7 @@ export function InboxPane({
       return mailFilter === 'needsYou' ? tabBaseRows : filteredMailRows;
     }
     if (parsedQuery.hasOperators && !isMailQueryEmpty(parsedQuery)) {
-      const inInbox = mailFilter !== 'archived' && mailFilter !== 'sent';
+      const inInbox = mailFilter === 'left' ? null : mailFilter !== 'archived' && mailFilter !== 'sent';
       return tabBaseRows.filter((r) =>
         matchesMailQuery(r, parsedQuery, { inInbox, now, labelNamesByID })
       );
@@ -707,6 +727,7 @@ export function InboxPane({
 
       if (lower === 'e') {
         event.preventDefault();
+        if (mailFilter === 'left' && !mailRows.some((r) => r.id === targetKey)) return;
         if (targetRow && isArchivedRow(targetRow)) void unarchiveThread(targetKey);
         else void archiveThread(targetKey);
       } else if (lower === 'r') {
@@ -743,6 +764,8 @@ export function InboxPane({
     setSelectedMailKey,
     selectThread,
     isArchivedRow,
+    mailFilter,
+    mailRows,
     archiveThread,
     unarchiveThread,
     startReply,
@@ -825,6 +848,99 @@ export function InboxPane({
     [groups.everythingElse, promoAutoFold]
   );
 
+  const showsLeft = mailFilter === 'left' && !activeUserLabel;
+  const leftOwedKeys = useMemo(() => new Set((looseEnds?.owed ?? []).map((r) => r.id)), [looseEnds]);
+  const { owed: leftOwed, silent: leftSilent } = groupLeftRows(showsLeft ? displayRows : [], leftOwedKeys);
+
+  // Unsent writing: here first, then the mailboxes'. A reply left on an email already listed is marked on its row instead.
+  const leftDrafts = useMemo<LeftDraft[]>(() => {
+    if (!showsLeft || activeLabelFilter) return [];
+    const mine = (id: string): boolean => !accountFilter || id === accountFilter;
+    const listed = new Set([...(looseEnds?.owed ?? []), ...(looseEnds?.silent ?? [])].map((r) => r.id));
+    const out: LeftDraft[] = [];
+    const written =
+      composeDraft.to.trim() || composeDraft.subject.trim() || composeDraft.body.trim() || composeDraft.files.length > 0;
+    if (written && mine(composeDraft.accountId)) {
+      const to = composeDraft.to.trim();
+      out.push({
+        kind: 'newEmail',
+        id: 'new-email',
+        name: to ? `To ${to}` : 'New email',
+        subject: composeDraft.subject.trim() || 'No subject',
+      });
+    }
+    for (const key of Object.keys(parkedDrafts)) {
+      if (listed.has(key) || scheduledByThread.has(key)) continue;
+      const row = [...mailRows, ...snoozedRows, ...archivedRows].find((r) => r.id === key);
+      if (!row || !mine(row.account.id)) continue;
+      out.push({
+        kind: 'reply',
+        id: `reply-${key}`,
+        name: `To ${rowPrimaryAddress(row).displayName}`,
+        subject: row.thread.subject || 'No subject',
+        row,
+      });
+    }
+    for (const draft of looseEnds?.drafts ?? []) {
+      if (!mine(draft.accountId)) continue;
+      out.push({
+        kind: 'mailbox',
+        id: draft.id,
+        name: draft.to.length > 0 ? `To ${draft.to.join(', ')}` : 'To no one yet',
+        subject: draft.subject || 'No subject',
+        draft,
+        account: accounts.find((a) => a.id === draft.accountId) ?? null,
+      });
+    }
+    const words = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return out.filter((d) => words.every((w) => `${d.name} ${d.subject}`.toLowerCase().includes(w)));
+  }, [
+    showsLeft,
+    activeLabelFilter,
+    accountFilter,
+    looseEnds,
+    composeDraft,
+    parkedDrafts,
+    scheduledByThread,
+    mailRows,
+    snoozedRows,
+    archivedRows,
+    accounts,
+    searchQuery,
+  ]);
+
+  const leftHead = buildLeftHead({
+    check: looseEnds,
+    failure: looseEndsFailure,
+    looking: looseEndsLooking,
+    accounts,
+    accountFilter,
+    owed: leftOwed.length,
+    silent: leftSilent.length,
+    drafts: leftDrafts.length,
+  });
+
+  const openLeftDraft = useCallback(
+    (draft: LeftDraft) => {
+      if (draft.kind === 'newEmail') openCompose();
+      else if (draft.kind === 'reply') {
+        const key = draft.row.id;
+        void selectThread(key).then(() => startReply(key));
+      } else if (draft.draft.webUrl) void openExternalUrlSafely(draft.draft.webUrl);
+    },
+    [openCompose, selectThread, startReply]
+  );
+
+  const filterTabs = useMemo<readonly TabItem[]>(
+    () =>
+      FILTER_TABS.map((tab) =>
+        tab.id === 'left'
+          ? { ...tab, busy: mailFilter === 'left' && looseEndsLooking && Boolean(looseEnds?.lookedAt) }
+          : tab
+      ),
+    [mailFilter, looseEndsLooking, looseEnds?.lookedAt]
+  );
+
   const remoteExtraRows = useMemo(() => {
     if (!searchQuery.trim() || !effectiveRemoteRows) return [];
     const localIds = new Set(displayRows.map((r) => r.id));
@@ -834,7 +950,9 @@ export function InboxPane({
   const searchPlaceholder =
     mailFilter === 'all' || mailFilter === 'unread'
       ? 'Search inbox'
-      : `Search ${mailFilter === 'needsYou' ? 'needs you' : mailFilter}`;
+      : mailFilter === 'left'
+        ? "Search what's left"
+        : `Search ${mailFilter === 'needsYou' ? 'needs you' : mailFilter}`;
 
   const titleTypo = resolveRoleTypography(ink, 'title', 700, 'display');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
@@ -895,6 +1013,8 @@ export function InboxPane({
     switch (mailFilter) {
       case 'all':
         return accounts.length === 0 ? 'No mail account yet.' : 'All clear.';
+      case 'left':
+        return 'Nothing left.';
       case 'needsYou':
         return 'Nobody is waiting on you.';
       case 'unread':
@@ -946,6 +1066,8 @@ export function InboxPane({
     const scheduled = scheduledByThread.get(row.id) ?? null;
     const followUp = row.followUp ?? followUps[row.id] ?? null;
     const archivedRow = isArchivedRow(row);
+    // Found in Sent, or past the newest the inbox holds: not a row the list can archive.
+    const foundOnly = mailFilter === 'left' && !archivedRow && !mailRows.some((r) => r.id === row.id);
     const promoFolded = section === 'bulk' && isPromoAutoFoldedRow(row, promoAutoFold);
     const rowUserLabels = resolveLabelsForRow(row, userLabels);
 
@@ -962,6 +1084,7 @@ export function InboxPane({
           section={section}
           filter={mailFilter}
           isArchivedRow={archivedRow}
+          canArchive={!foundOnly && !(mailFilter === 'left' && archivedRow)}
           isOpen={isOpen}
           isSelected={isSelected}
           showAccountDot={showAccountDotOnRows}
@@ -983,6 +1106,7 @@ export function InboxPane({
             void selectThread(row.id).then(() => startReply(row.id));
           }}
           onDoneWaiting={() => void clearFollowUp(row.id)}
+          onNoReplyNeeded={() => void noReplyNeeded(row.id)}
           onAlwaysShowSender={() => {
             const email = rowPrimaryAddress(row).email;
             void setSenderRule(email, 'show');
@@ -1143,7 +1267,7 @@ export function InboxPane({
         >
           <TabRow
             label="Mail filters"
-            items={FILTER_TABS}
+            items={filterTabs}
             value={mailFilter}
             onChange={(id) => setMailFilter(id as MailFilter)}
             spacing={SPACE.xs}
@@ -1428,7 +1552,40 @@ export function InboxPane({
               />
             </div>
           ) : displayRows.length === 0 && remoteExtraRows.length === 0 && effectiveSearchingRemote ? null
-            : displayRows.length === 0 && remoteExtraRows.length === 0 ? (
+            : showsLeft && !(searchQuery.trim() && displayRows.length === 0 && leftDrafts.length === 0) && !activeLabelFilter ? (
+            <>
+              {!searchQuery.trim() && (
+                <LeftHeadView head={leftHead} onTryAgain={() => void lookForLeft(true)} />
+              )}
+              {leftOwed.length > 0 && (
+                <>
+                  <SectionHeader
+                    title="Waiting on you"
+                    count={leftOwed.length}
+                    style={{ paddingLeft: marginLeft, paddingTop: SPACE.m }}
+                  />
+                  {leftOwed.map((row) => renderRow(row, 'owed'))}
+                </>
+              )}
+              {leftSilent.length > 0 && (
+                <>
+                  <SectionHeader
+                    title="Haven't replied"
+                    count={leftSilent.length}
+                    style={{ paddingLeft: marginLeft, paddingTop: SPACE.m }}
+                  />
+                  {leftSilent.map((row) => renderRow(row, 'noReply'))}
+                </>
+              )}
+              <LeftDraftList
+                drafts={leftDrafts}
+                now={now}
+                is24Hour={is24}
+                onOpen={openLeftDraft}
+                onNotNeeded={(id) => void draftNotNeeded(id)}
+              />
+            </>
+          ) : displayRows.length === 0 && remoteExtraRows.length === 0 ? (
             <div style={{ paddingLeft: marginLeft, paddingRight: SPACE.m, paddingTop: SPACE.l }}>
               <EmptyState
                 title={emptyWords}
@@ -1575,7 +1732,16 @@ export function InboxPane({
           ) : (
             <>
               {displayRows.map((row) =>
-                renderRow(row, mailFilter === 'needsYou' ? 'needsYou' : 'flat')
+                renderRow(
+                  row,
+                  mailFilter === 'needsYou'
+                    ? 'needsYou'
+                    : showsLeft
+                      ? leftOwedKeys.has(row.id)
+                        ? 'owed'
+                        : 'noReply'
+                      : 'flat'
+                )
               )}
 
               {/* Snoozed PC-only calm disclaimer */}
@@ -1780,8 +1946,19 @@ export function InboxPane({
                           }}
                         />
                       )}
+                      {mailFilter === 'left' && leftOwedKeys.has(contextMenu.row.id) && (
+                        <ContextMenuItem
+                          label="No reply needed"
+                          onClick={() => {
+                            const r = contextMenu.row;
+                            setContextMenu(null);
+                            void noReplyNeeded(r.id);
+                          }}
+                        />
+                      )}
                       {(() => {
                         const rowArchived = isArchivedRow(contextMenu.row);
+                        if (mailFilter === 'left' && !mailRows.some((r) => r.id === contextMenu.row.id)) return null;
                         return (
                           <ContextMenuItem
                             label={rowArchived ? 'Move to inbox' : 'Archive'}
@@ -1848,7 +2025,8 @@ export function InboxPane({
                             void unsnoozeThread(r.id);
                           }}
                         />
-                      ) : !isArchivedRow(contextMenu.row) ? (
+                      ) : !isArchivedRow(contextMenu.row) &&
+                        (mailFilter !== 'left' || mailRows.some((r) => r.id === contextMenu.row.id)) ? (
                         <ContextMenuItem
                           label="Snooze…"
                           shortcut="B"
@@ -1938,6 +2116,7 @@ interface InboxRowItemProps {
   readonly section: InboxRowSection;
   readonly filter: MailFilter;
   readonly isArchivedRow: boolean;
+  readonly canArchive: boolean;
   readonly isOpen: boolean;
   readonly isSelected: boolean;
   readonly showAccountDot: boolean;
@@ -1957,6 +2136,7 @@ interface InboxRowItemProps {
   readonly onWakeNow: () => void;
   readonly onNudge: () => void;
   readonly onDoneWaiting: () => void;
+  readonly onNoReplyNeeded: () => void;
   readonly onAlwaysShowSender: () => void;
   readonly onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
@@ -1966,6 +2146,7 @@ function InboxRowItem({
   section,
   filter,
   isArchivedRow,
+  canArchive,
   isOpen,
   isSelected,
   showAccountDot,
@@ -1985,6 +2166,7 @@ function InboxRowItem({
   onWakeNow,
   onNudge,
   onDoneWaiting,
+  onNoReplyNeeded,
   onAlwaysShowSender,
   onContextMenu,
 }: InboxRowItemProps): React.ReactElement {
@@ -2000,10 +2182,12 @@ function InboxRowItem({
 
   const smartLabel = smartAutoSort ? getSmartLabelMeta(row) : null;
   const importance = smartAutoSort ? getRowImportance(row) : null;
-  const showHighImportanceIcon = importance === 'high' && section === 'needsYou';
+  /** Someone is waiting: drawn with how much it matters. */
+  const asks = section === 'needsYou' || section === 'owed';
+  const showHighImportanceIcon = importance === 'high' && asks;
   // Hide redundant "Action" capsule when already inside Needs you (InboxView.swift:678)
   const showSmartLabelPill = Boolean(
-    smartLabel && !(smartLabel.id === 'action' && section === 'needsYou')
+    smartLabel && !(smartLabel.id === 'action' && asks)
   );
 
   const isUnread = row.thread.isUnread;
@@ -2161,18 +2345,20 @@ function InboxRowItem({
                 onToggleStar();
               }}
             />
-            <IconButton
-              icon={
-                isArchivedRow ? <InboxIcon size={14} strokeWidth={1.85} /> : 'archivebox'
-              }
-              label={isArchivedRow ? 'Move to inbox' : 'Archive'}
-              help={isArchivedRow ? 'Move to inbox' : 'Archive, E'}
-              glyph={surface.foregroundOverride}
-              onClick={(e) => {
-                e.stopPropagation();
-                onArchive();
-              }}
-            />
+            {canArchive && (
+              <IconButton
+                icon={
+                  isArchivedRow ? <InboxIcon size={14} strokeWidth={1.85} /> : 'archivebox'
+                }
+                label={isArchivedRow ? 'Move to inbox' : 'Archive'}
+                help={isArchivedRow ? 'Move to inbox' : 'Archive, E'}
+                glyph={surface.foregroundOverride}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onArchive();
+                }}
+              />
+            )}
           </div>
         ) : (
           <div
@@ -2344,7 +2530,7 @@ function InboxRowItem({
             {isFollowUpRow ? (
               <>
                 <span style={{ fontWeight: 600, color: rgbaToCss(primaryFg) }}>
-                  No reply yet.{' '}
+                  {noReplyWords(filter === 'left' ? followUp : null, now)}{' '}
                 </span>
                 <span>{row.thread.subject}</span>
               </>
@@ -2451,6 +2637,8 @@ function InboxRowItem({
           />
         </div>
       )}
+
+      {section === 'owed' && <OwedActions onReply={onNudge} onNoReplyNeeded={onNoReplyNeeded} />}
 
       {/* Waiting follow-up inline actions (Nudge / Done waiting) */}
       {isFollowUpRow && (

@@ -93,9 +93,17 @@ public protocol MailProvider: Sendable {
     func updateLabel(id: String, name: String, colorHex: String?) async throws -> MailLabel
     /// Adds and/or removes user labels on a thread. Must reject TRASH/SPAM/DRAFT via `MailLabelSafety.validateMutation`.
     func modifyLabels(threadID: String, add: [String], remove: [String]) async throws
+    /// Like `search`, and says how many of the threads found could not be read. For lists that must not pass for whole.
+    func searchReading(_ query: String, limit: Int) async throws -> SearchReading
+    /// Emails started in the mailbox and never sent, newest first, or nil when this mailbox's drafts can't be listed. Reads only.
+    func unsentDrafts(limit: Int) async throws -> [UnsentDraft]?
 }
 
 public extension MailProvider {
+    func searchReading(_ query: String, limit: Int) async throws -> SearchReading {
+        SearchReading(threads: try await search(query, limit: limit))
+    }
+    func unsentDrafts(limit: Int) async throws -> [UnsentDraft]? { nil }
     /// A provider with no progressive read delivers its whole search as one batch.
     func searchProgressively(_ query: String, limit: Int) -> AsyncThrowingStream<[MailThread], Error> {
         AsyncThrowingStream { continuation in
@@ -295,6 +303,11 @@ public protocol MailService: AnyObject, Sendable {
     func setLabelAIRule(accountID: String, labelID: String, autoApply: Bool, aiRule: String?) async throws -> MailLabel
     /// Persists dismissal of a suggested user label on `threadKey` so it is never re-suggested or auto-applied.
     func dismissSuggestedLabel(threadKey: String, labelID: String) async throws
+    /// "Anything left?": looks through every account's recent inbox and sent mail and its unsent drafts, and says which it could
+    /// not read. Only when he opens or refreshes that list. Reads only.
+    func looseEnds() async -> LooseEndsCheck
+    /// Done waiting or Nothing needed on a thread, up to `messageID`; nil takes it back. Kept on this Mac, nothing is sent.
+    func setLetGo(threadKey: String, messageID: String?) async throws
 }
 
 public extension MailService {
@@ -326,6 +339,11 @@ public extension MailService {
         throw MailError("AI label rules aren't supported here right now.")
     }
     func dismissSuggestedLabel(threadKey: String, labelID: String) async throws {}
+    /// A stand-in that can't look says it checked nothing, so no list is ever called finished by it.
+    func looseEnds() async -> LooseEndsCheck { LooseEndsCheck(at: Date()) }
+    func setLetGo(threadKey: String, messageID: String?) async throws {
+        throw MailError("That can't be kept here right now.")
+    }
     /// A service that keeps no reminders (stand-ins in tests) says so in plain words.
     func setFollowUp(_ followUp: FollowUp) async throws {
         throw MailError("Reminders can't be kept here right now.")

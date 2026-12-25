@@ -925,6 +925,20 @@
       ]
     },
     {
+      "macos": "Sources/WoozyMail/AnythingLeft.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/AnythingLeft.tsx",
+        "windows/src/screens/mail/looseEnds.ts",
+        "windows/src/screens/mail/InboxPane.tsx",
+        "windows/src/state/useLooseEnds.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
       "macos": "Sources/WoozyMail/FollowUps.swift",
       "area": "Mail",
       "kind": "ui",

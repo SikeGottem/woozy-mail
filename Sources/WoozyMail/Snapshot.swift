@@ -728,6 +728,36 @@ func stageCases() -> [StageCase] {
             model.filter = .sent
             await model.loadSent()
         },
+        // Who is waiting on him, who hasn't answered him, and what he never sent.
+        StageCase(name: "inbox-filter-left") { model, _ in
+            model.filter = .left
+            await model.lookForLeft(force: true)
+        },
+        StageCase(name: "inbox-filter-left-dark", dark: true, height: 1240) { model, _ in
+            model.filter = .left
+            await model.lookForLeft(force: true)
+        },
+        // Before the mailboxes have answered: what this Mac already knows, under a line saying the rest is on its way.
+        StageCase(name: "inbox-filter-left-checking") { model, _ in
+            model.filter = .left
+            await model.lookForLeft(force: true)
+            model.leftCheck = nil
+            model.leftLooking = true
+        },
+        // One mailbox didn't answer: it is named, so a short list never passes for the whole.
+        StageCase(name: "inbox-filter-left-problem") { model, service in
+            service.looseEndProblems = [SampleMailService.northfield.id: "Could not reach Outlook."]
+            model.accounts = await service.accounts()
+            model.filter = .left
+            await model.lookForLeft(force: true)
+        },
+        StageCase(name: "inbox-filter-left-nothing") { model, _ in
+            model.filter = .left
+            await model.lookForLeft(force: true)
+            for row in model.leftEnds.owed { model.leftCheck?.letGo[row.id] = row.thread.lastMessage?.id }
+            for row in model.leftEnds.silent { model.leftCheck?.letGo[row.id] = row.thread.lastMessage?.id }
+            model.leftCheck?.drafts = []
+        },
         StageCase(name: "inbox-filter-snoozed") { model, service in
             let options = SnoozeTimes.options(now: snapshotNow)
             await model.snooze(until: options[1].date, maren)

@@ -416,3 +416,14 @@ private func signedInProvider(_ http: FakeHTTP, tokens: HTTPResponse...) -> Outl
     #expect(OutlookBodyCleaner.clean(html, isHTML: true) == "Yes.")
     #expect(OutlookBodyCleaner.quoted(html, isHTML: true)?.contains("Are you free Friday?") == true)
 }
+
+@Test func unsentDraftsComeFromTheDraftsFolderWithoutTheirText() async throws {
+    let http = FakeHTTP()
+    let provider = signedInProvider(http)
+    http.on("GET", "/me/mailFolders/drafts/messages", page([draft]))
+    let drafts = try #require(try await provider.unsentDrafts(limit: 10))
+    #expect(drafts.map(\.to) == [["Alex Chen"]] && drafts.first?.subject == "RE: Economics group report")
+    #expect(drafts.first?.webURL != nil)
+    let asked = try #require(http.requests.first { $0.url.absoluteString.contains("mailFolders/drafts") }).url.absoluteString
+    #expect(!asked.contains("body"))
+}
