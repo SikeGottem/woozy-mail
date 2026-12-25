@@ -1677,7 +1677,9 @@ struct BridgeV14ParityTests {
         _ = await rpc(server, "ftue.complete")
 
         try await Task.sleep(nanoseconds: 80_000_000)
+        // In the order they were sent: the collector can note them down in another.
         let notes = await collector.all().filter { $0.method == "settings.updated" }
+            .sorted { ($0.params?["seq"]?.intValue ?? 0) < ($1.params?["seq"]?.intValue ?? 0) }
         #expect(notes.count >= 5)
 
         let firstNote = try #require(notes.first)

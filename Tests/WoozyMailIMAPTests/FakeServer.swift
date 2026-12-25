@@ -18,6 +18,9 @@ final class FakeLink {
     fileprivate var connection: NWConnection
     fileprivate weak var server: FakeServer?
     fileprivate var secure: Bool
+    /// Set after STARTTLS: where the front connection's bytes go from then on. Kept here, not by the connection's address, which a
+    /// later connection can be given again.
+    fileprivate var relay: NWConnection?
     init(connection: NWConnection, server: FakeServer, secure: Bool) {
         self.connection = connection; self.server = server; self.secure = secure
     }
@@ -144,12 +147,10 @@ final class FakeServer: @unchecked Sendable {
         receive(connection, session: session, secure: secure)
     }
 
-    private var relays: [ObjectIdentifier: NWConnection] = [:]
-
     private func receive(_ connection: NWConnection, session: FakeSession, secure: Bool) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, done, error in
             guard let self else { return }
-            if let target = relays[ObjectIdentifier(connection)] {
+            if !secure, let target = session.link.relay {
                 // A front turned relay: these bytes are the TLS handshake and records, passed on untouched.
                 if let data, !data.isEmpty {
                     _relayed.append(data)
@@ -178,7 +179,7 @@ final class FakeServer: @unchecked Sendable {
         guard !stopping, let tlsListener, tlsListener.port != nil else { front.cancel(); return }
         let inner = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(tlsListener.port!.rawValue))!, using: .tcp)
         pendingTLS.append(session)
-        relays[ObjectIdentifier(front)] = inner
+        session.link.relay = inner
         inner.start(queue: queue)
         pump(inner, front)
     }
