@@ -20,7 +20,6 @@ enum LocalSearch {
     /// Kept threads of these accounts that match, newest first. Reads only.
     static func threads(in store: MailStore, query: MailQuery, accounts: Set<String>, limit: Int, now: Date) -> [MailThread] {
         guard applies(query), limit > 0, !accounts.isEmpty else { return [] }
-        let candidates = store.candidateThreads(containing: prefilterTerms(query), accounts: accounts, since: query.earliest(now: now), limit: candidateLimit)
         let labelNamesByAccount: [String: [String: String]]
         if !query.labels.isEmpty || !query.excludedLabels.isEmpty {
             let lowerAccounts = Set(accounts.map { $0.lowercased() })
@@ -32,11 +31,11 @@ enum LocalSearch {
         } else {
             labelNamesByAccount = [:]
         }
-        let found = candidates.filter { candidate in
-            let names = labelNamesByAccount[candidate.thread.accountID.lowercased()] ?? [:]
-            return accounts.contains(candidate.thread.accountID) && !candidate.thread.messages.isEmpty
-                && query.matches(candidate.thread, inInbox: candidate.inInbox, now: now, labelNamesByID: names)
+        let found = store.candidateThreads(containing: prefilterTerms(query), accounts: accounts, since: query.earliest(now: now),
+                                           limit: candidateLimit, wanted: limit) { thread, inInbox in
+            accounts.contains(thread.accountID) && !thread.messages.isEmpty
+                && query.matches(thread, inInbox: inInbox, now: now, labelNamesByID: labelNamesByAccount[thread.accountID.lowercased()] ?? [:])
         }
-        return Array(found.prefix(limit).map(\.thread))
+        return found.map(\.thread)
     }
 }

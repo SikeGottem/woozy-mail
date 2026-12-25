@@ -81,12 +81,25 @@ extension AppModel {
     }
 
     /// Done waiting: the reminder goes, and the thread leaves No reply yet. Undo puts the same reminder back, come back or not.
+    /// "Anything left?" lets go of it too, until someone writes on it again.
     func doneWaiting(_ target: String? = nil) async {
-        guard let key = target ?? followUpMenu.key ?? actionKey, let before = followUp(key) else { return }
+        guard let key = target ?? followUpMenu.key ?? actionKey else { return }
+        let before = followUp(key)
+        guard before != nil || isLeftSilent(key) else { return }
         closeFollowUpMenu()
-        await service.clearFollowUp(threadKey: key)
+        let newest = row(key)?.thread.lastMessage?.id
+        do {
+            if let newest { try await keepLetGo(key, newest) }
+        } catch where before == nil {
+            showToast("Still waiting: \(error.localizedDescription)", duration: .seconds(4))
+            return
+        } catch {}
+        if before != nil { await service.clearFollowUp(threadKey: key) }
         showToast("Done waiting", action: Verb.undo, duration: undoTime) { [weak self] in
-            Task { await self?.putBack(before, key: key) }
+            Task {
+                try? await self?.keepLetGo(key, nil)
+                if let before { await self?.putBack(before, key: key) }
+            }
         }
     }
 

@@ -757,6 +757,25 @@ export function rowSenderDisplay(row: InboxRow, filter: MailFilter): string {
   return rowPrimaryAddress(row).displayName;
 }
 
+/** "No reply in 3 days.", counted from when he wrote (Core FollowingUp.words). */
+export function noReplyWords(followUp: { readonly since: string } | null, now: Date): string {
+  const days = followUp ? Math.floor((now.getTime() - Date.parse(followUp.since)) / 86_400_000) : 0;
+  if (!(days >= 1)) return 'No reply yet.';
+  if (days === 1) return 'No reply in a day.';
+  return days < 14 ? `No reply in ${days} days.` : `No reply in ${Math.floor(days / 7)} weeks.`;
+}
+
+/** "Anything left?" rows in the order they are drawn: who is waiting on him, then who hasn't answered (Labels.swift InboxGroups.owed / silent). */
+export function groupLeftRows(
+  rows: readonly InboxRow[],
+  owedKeys: ReadonlySet<string>
+): { readonly owed: InboxRow[]; readonly silent: InboxRow[] } {
+  return {
+    owed: rows.filter((r) => owedKeys.has(r.id)),
+    silent: rows.filter((r) => !owedKeys.has(r.id)),
+  };
+}
+
 export interface GroupedInboxSections {
   /** Active follow-up reminders ("Remind me if no reply"): always first. */
   readonly noReply: InboxRow[];

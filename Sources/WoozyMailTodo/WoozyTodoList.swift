@@ -1,4 +1,4 @@
-// Reads Woozy Todo's Today lane from the state file its pill reads, and ticks or adds a task through its engine on a click.
+// Reads Woozy Todo's Today lane and its untouched tasks from the state file its pill reads, and ticks or adds a task through its engine on a click.
 import Foundation
 import WoozyMailCore
 import WoozyTodoCore
@@ -31,18 +31,43 @@ extension WoozyTodoBridge: TaskListSource {
         guard let plan = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw MailError("Woozy Todo's list couldn't be read.")
         }
-        let lane = (plan["lanes"] as? [String: Any])?["today"] as? [[String: Any]] ?? []
-        let tasks = lane.compactMap { row -> TodoItem? in
-            guard (row["kind"] as? String ?? "task") == "task", let id = Self.int(row["id"]) else { return nil }
-            let title = (row["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else { return nil }
-            func text(_ key: String) -> String? { (row[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
-            return TodoItem(id: id, title: title, dueDate: text("due_date"), dueTime: text("due_time"),
-                            minutesLate: Self.int(row["minutes_late"]), project: text("project"),
-                            inProgress: row["status"] as? String == "in_progress", section: text("section"),
-                            estimatedMinutes: Self.int(row["estimated_minutes"]).flatMap { $0 > 0 ? $0 : nil })
+        let lanes = plan["lanes"] as? [String: Any]
+        let tasks = (lanes?["today"] as? [[String: Any]] ?? []).compactMap(item)
+        return TodoDay(tasks: tasks, asOf: (plan["generated_at"] as? String).flatMap(time), pile: readPile(plan, later: lanes?["later"] as? [[String: Any]] ?? []))
+    }
+
+    /// The pile out of the engine's Later lane. A step waiting on another, a subtask or a task with subtasks, one that repeats and one
+    /// already waiting for a yes to be dropped are none of them just lying there.
+    private static func readPile(_ plan: [String: Any], later: [[String: Any]]) -> [TodoItem] {
+        func filled(_ value: Any?) -> Bool {
+            switch value {
+            case nil, is NSNull: false
+            case let text as String: !text.isEmpty
+            case let list as [Any]: !list.isEmpty
+            case let number as NSNumber: number != 0
+            default: true
+            }
         }
-        return TodoDay(tasks: tasks, asOf: (plan["generated_at"] as? String).flatMap(time))
+        let asked = (plan["pending_confirmations"] as? [[String: Any]] ?? [])
+            .filter { $0["tool"] as? String == "cancel_task" }
+            .compactMap { $0["summary"] as? String }
+        return TaskPile.pile(later.compactMap { row in
+            guard !["waits_on", "blocked_reason", "parent_id", "subtasks", "recurring"].contains(where: { filled(row[$0]) }),
+                  var task = item(row), !asked.contains(where: { $0.hasPrefix("Cancel task “\(task.title)”.") }) else { return nil }
+            task.untouchedDays = int(row["untouched_days"])
+            return task
+        })
+    }
+
+    private static func item(_ row: [String: Any]) -> TodoItem? {
+        guard (row["kind"] as? String ?? "task") == "task", let id = Self.int(row["id"]) else { return nil }
+        let title = (row["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        func text(_ key: String) -> String? { (row[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        return TodoItem(id: id, title: title, dueDate: text("due_date"), dueTime: text("due_time"),
+                        minutesLate: Self.int(row["minutes_late"]), project: text("project"),
+                        inProgress: row["status"] as? String == "in_progress", section: text("section"),
+                        estimatedMinutes: Self.int(row["estimated_minutes"]).flatMap { $0 > 0 ? $0 : nil })
     }
 
     /// The engine's time stamps: ISO 8601 with an offset, with or without fractions of a second.

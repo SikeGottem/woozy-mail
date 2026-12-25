@@ -45,6 +45,7 @@ struct TasksList: View {
                 .padding(.bottom, Space.s)
             }
             CatchUpLine(tasks: tasks, margin: margin, style: style, now: model.now)
+            PileLine(tasks: tasks, margin: margin, style: style, now: model.now)
             ForEach(tasks.items) { item in
                 row(item)
                     .draggableTask(item, tasks: tasks)

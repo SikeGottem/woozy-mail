@@ -60,15 +60,59 @@ public struct GmailAPIProvider: MailProvider {
     }
 
     public func search(_ query: String, limit: Int) async throws -> [MailThread] {
+        try await searchReading(query, limit: limit).threads
+    }
+
+    public func searchReading(_ query: String, limit: Int) async throws -> SearchReading {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty, limit > 0 else { return [] }
+        guard !words.isEmpty, limit > 0 else { return SearchReading(threads: []) }
         try checkCooldown()
         let hits = try await listThreads(query: words, limit: limit)
-        guard !hits.isEmpty else { return [] }
-        let (threads, _, firstError) = await fetchThreads(hits)
+        guard !hits.isEmpty else { return SearchReading(threads: []) }
+        let (threads, failed, firstError) = await fetchThreads(hits)
         try Task.checkCancellation()
         if threads.isEmpty, let firstError { throw firstError }
-        return threads
+        return SearchReading(threads: threads, missed: failed.count)
+    }
+
+    /// Who each draft is to, its subject and when it was saved: Gmail's `metadata` format, which leaves the text out.
+    public func unsentDrafts(limit: Int) async throws -> [UnsentDraft]? {
+        guard limit > 0 else { return [] }
+        let url = GoogleURLBuilder.url("\(Self.apiBase)/drafts", [("maxResults", String(limit))])
+        let response = try await authorizedRequest(method: "GET", url: url, respectCooldown: true)
+        struct Listing: Decodable {
+            struct Item: Decodable { var message: GmailAPIMessage? }
+            var drafts: [Item]?
+        }
+        guard let listing = try? JSONDecoder().decode(Listing.self, from: response.body) else {
+            throw MailError("Gmail returned something unreadable for your drafts.")
+        }
+        let ids = (listing.drafts ?? []).compactMap { $0.message?.id }
+        var drafts: [UnsentDraft] = []
+        for start in stride(from: 0, to: ids.count, by: Self.concurrency) {
+            let batch = Array(ids[start..<min(start + Self.concurrency, ids.count)])
+            drafts += try await withThrowingTaskGroup(of: UnsentDraft?.self) { group in
+                for id in batch { group.addTask { try await self.draftSummary(messageID: id) } }
+                var read: [UnsentDraft] = []
+                for try await draft in group { if let draft { read.append(draft) } }
+                return read
+            }
+        }
+        return drafts.sorted { $0.savedAt > $1.savedAt }
+    }
+
+    /// Nil when it was sent or thrown out between the listing and this read.
+    private func draftSummary(messageID: String) async throws -> UnsentDraft? {
+        let url = GoogleURLBuilder.url("\(Self.apiBase)/messages/\(GoogleURLBuilder.encode(try Self.validateID(messageID)))", [
+            ("format", "metadata"), ("metadataHeaders", "To"), ("metadataHeaders", "Subject"),
+        ])
+        let response = try await authorizedRawRequest(method: "GET", url: url, respectCooldown: true)
+        if response.status == 404 { return nil }
+        guard let message = try? JSONDecoder().decode(GmailAPIMessage.self, from: try verifyResponse(response).body) else {
+            throw MailError("Gmail returned something unreadable for a draft.")
+        }
+        guard (message.labelIds ?? ["DRAFT"]).contains("DRAFT") else { return nil }
+        return GmailParsing.draft(message, id: messageID, account: account)
     }
 
     public func searchProgressively(_ query: String, limit: Int) -> AsyncThrowingStream<[MailThread], Error> {

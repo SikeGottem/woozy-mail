@@ -1,4 +1,5 @@
 // The local SQLite cache behind the inbox: threads, Claude's briefs, thread-to-task links, snoozes, follow-up reminders and sync facts, stored as versioned JSON blobs.
+import Dispatch
 import Foundation
 import WoozyMailCore
 
@@ -22,19 +23,35 @@ final class MailStore {
     private var storedInboxThreads: [String: MailThread] = [:]
     /// Per-account digest of HTML blobs already persisted in `html_bodies`, so unchanged polls skip re-binding up to 1.5MB blobs.
     private var storedHTMLDigests: [String: [String: ContentDigest]] = [:]
+    // MARK: Decoded copies
+
+    /// Rows already decoded, so publishing a snapshot after every star, archive, brief or poll does not decode the whole inbox
+    /// again. This store writes the file and updates these together; a rollback drops them (`onRollback`), and so does a write
+    /// by any other connection (`dropCopiesIfChangedElsewhere`). For briefs and links a stored nil means "known to have none".
+    private var threadCopies: [String: MailThread] = [:]
+    private var threadCopyBytes = 0
+    private var briefCopies: [String: Brief?] = [:]
+    private var linkCopies: [String: TaskLink?] = [:]
+    private var eventCopies: [String: EventLink?] = [:]
+    private var snoozeCopy: [String: Snooze]?
+    private var followUpCopy: [String: FollowUp]?
+    private var ruleCopy: [String: SenderRule]?
+    private var labelCopy: [MailLabel]?
+    private var labelCountCopy: [String: Int]?
+    private var labelUnreadCopy: [String: Int]?
+    private var seenDataVersion: Int64?
+    /// The threads the last inbox read returned: the ones worth keeping when the copies grow past their limits.
+    private var inboxKeys: Set<String> = []
+    private static let maxThreadCopies = 1200
+    private static let maxThreadCopyBytes = 24 * 1024 * 1024
+    private static let maxSmallCopies = 4000
+    /// Fewer rows than this are decoded one after another; more are spread over the cores.
+    private static let parallelDecodeFrom = 24
+
     private let ftsEnabled = SQLiteConnection.supportsFTS5
     private var ftsReady = false
     private var contactsReady = false
     private var labelsReady = false
-
-    /// Lightweight probe used by `labelUnreadCountsThrowing` so unread counts never decode full message bodies.
-    private struct UnreadEnvelope: Decodable {
-        struct Payload: Decodable {
-            var isUnread: Bool
-        }
-        var v: Int
-        var value: Payload
-    }
 
     /// Each blob carries the layout version it was written with; a blob from another version is skipped, never guessed at.
     private struct Envelope<Value: Codable>: Codable {
@@ -49,7 +66,15 @@ final class MailStore {
     init(path: String) throws {
         db = try SQLiteConnection(path: path)
         try migrate()
+        db.onRollback = { [unowned self] in self.invalidateInMemoryCaches() }
+        seenDataVersion = try db.dataVersion()
     }
+
+    /// True for a stored thread that is unread, read from its JSON by SQLite. The same words make the `threads_unread` index and
+    /// ask for it, so SQLite keeps the answer up to date itself and no email is decoded to count unread ones.
+    private static let unreadCondition = """
+    CASE WHEN json_valid(json) THEN json_extract(json, '$.v') = \(schemaVersion) AND json_extract(json, '$.value.isUnread') = 1 ELSE 0 END
+    """
 
     private func migrate() throws {
         try db.transaction {
@@ -61,6 +86,7 @@ final class MailStore {
             CREATE INDEX IF NOT EXISTS threads_inbox ON threads (in_inbox, last_date DESC);
             CREATE INDEX IF NOT EXISTS threads_account_inbox ON threads (account_id, in_inbox, last_date DESC);
             CREATE INDEX IF NOT EXISTS threads_last_date ON threads (last_date DESC);
+            CREATE INDEX IF NOT EXISTS threads_unread ON threads (key) WHERE \(Self.unreadCondition);
             CREATE TABLE IF NOT EXISTS briefs (
                 thread_key TEXT PRIMARY KEY, message_id TEXT NOT NULL, json TEXT NOT NULL, generated_at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS task_links (thread_key TEXT PRIMARY KEY, task_id INTEGER NOT NULL, json TEXT NOT NULL);
@@ -72,6 +98,7 @@ final class MailStore {
             CREATE TABLE IF NOT EXISTS snoozes (
                 thread_key TEXT PRIMARY KEY, until REAL NOT NULL, snoozed_at REAL NOT NULL, woke INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS follow_ups (thread_key TEXT PRIMARY KEY, due REAL NOT NULL, since REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS let_go (thread_key TEXT PRIMARY KEY, message_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS contacts (
                 account_id TEXT NOT NULL, email TEXT NOT NULL, name TEXT, raw_email TEXT NOT NULL,
                 last_date REAL NOT NULL, is_bulk INTEGER NOT NULL DEFAULT 0, has_incoming INTEGER NOT NULL DEFAULT 0,
@@ -162,6 +189,130 @@ final class MailStore {
         }
     }
 
+    /// Forgets every decoded copy when another connection has written to the file since the last look. Asked before each cached
+    /// read, and before a write is compared with the copy it replaces.
+    private func dropCopiesIfChangedElsewhere() throws {
+        let version = try db.dataVersion()
+        if let seen = seenDataVersion, seen != version { dropCopies() }
+        seenDataVersion = version
+    }
+
+    private func dropCopies() {
+        storedInboxThreads.removeAll(keepingCapacity: true)
+        storedHTMLDigests.removeAll(keepingCapacity: true)
+        threadCopies.removeAll(keepingCapacity: true)
+        threadCopyBytes = 0
+        briefCopies.removeAll(keepingCapacity: true)
+        linkCopies.removeAll(keepingCapacity: true)
+        eventCopies.removeAll(keepingCapacity: true)
+        snoozeCopy = nil
+        followUpCopy = nil
+        ruleCopy = nil
+        labelCopy = nil
+        dropLabelCounts()
+    }
+
+    private func dropLabelCounts() {
+        labelCountCopy = nil
+        labelUnreadCopy = nil
+    }
+
+    private static func copyBytes(_ thread: MailThread) -> Int {
+        thread.messages.reduce(400) { $0 + $1.bodyText.utf8.count + ($1.quotedText?.utf8.count ?? 0) + 400 }
+    }
+
+    /// Keeps a decoded thread. Past the limits, everything but the inbox is let go.
+    private func keepCopy(_ thread: MailThread) {
+        if let old = threadCopies.updateValue(thread, forKey: thread.key) { threadCopyBytes -= Self.copyBytes(old) }
+        threadCopyBytes += Self.copyBytes(thread)
+        guard threadCopies.count > Self.maxThreadCopies || threadCopyBytes > Self.maxThreadCopyBytes else { return }
+        threadCopies = threadCopies.filter { inboxKeys.contains($0.key) && $0.key != thread.key }
+        threadCopyBytes = threadCopies.values.reduce(0) { $0 + Self.copyBytes($1) }
+        // An inbox too big to keep whole is read from the file each time, as before.
+        if threadCopyBytes > Self.maxThreadCopyBytes {
+            threadCopies.removeAll()
+            threadCopyBytes = 0
+        }
+    }
+
+    private func forgetCopy(_ key: String) {
+        if let old = threadCopies.removeValue(forKey: key) { threadCopyBytes -= Self.copyBytes(old) }
+    }
+
+    private static func trim<Value>(_ copies: inout [String: Value]) {
+        if copies.count > maxSmallCopies { copies.removeAll(keepingCapacity: true) }
+    }
+
+    /// Decodes rows in the order given, over the cores when there are many. A row that can't be read is nil.
+    private func decodeThreads(_ rows: [String?]) -> [MailThread?] {
+        guard rows.count >= Self.parallelDecodeFrom else { return rows.map { decode(MailThread.self, $0) } }
+        let parts = min(max(2, ProcessInfo.processInfo.activeProcessorCount), (rows.count + 7) / 8)
+        let size = (rows.count + parts - 1) / parts
+        var decoded = [MailThread?](repeating: nil, count: rows.count)
+        decoded.withUnsafeMutableBufferPointer { buffer in
+            // Each part writes only its own places, and the call returns when all are done.
+            nonisolated(unsafe) let places = buffer
+            DispatchQueue.concurrentPerform(iterations: parts) { part in
+                let decoder = JSONDecoder()
+                let start = part * size
+                for index in start..<max(start, min(start + size, rows.count)) {
+                    guard let json = rows[index],
+                          let envelope = try? decoder.decode(Envelope<MailThread>.self, from: Data(json.utf8)),
+                          envelope.v == Self.schemaVersion else { continue }
+                    places[index] = envelope.value
+                }
+            }
+        }
+        return decoded
+    }
+
+    /// The stored threads with these keys, from the copies where they are kept and the file otherwise.
+    private func loadThreads(_ keys: [String]) throws -> [String: MailThread] {
+        guard !keys.isEmpty else { return [:] }
+        try dropCopiesIfChangedElsewhere()
+        var result: [String: MailThread] = Dictionary(minimumCapacity: keys.count)
+        var missing: [String] = []
+        for key in keys {
+            if let copy = threadCopies[key] { result[key] = copy } else { missing.append(key) }
+        }
+        for chunk in Self.chunked(missing) {
+            let rows = try db.rows("SELECT json FROM threads WHERE key IN (\(Self.placeholders(chunk.count)))", chunk.map(SQLValue.text)) { $0.text(0) }
+            for thread in decodeThreads(rows) {
+                guard let thread else { continue }
+                result[thread.key] = thread
+                keepCopy(thread)
+            }
+        }
+        return result
+    }
+
+    private func loadThreadsInOrder(_ keys: [String]) throws -> [MailThread] {
+        let found = try loadThreads(keys)
+        return keys.compactMap { found[$0] }
+    }
+
+    /// Values of a one-row-per-thread table for these keys, from the copies where they are kept and the file otherwise.
+    private func loadSmall<Value: Codable>(_ keys: [String], from table: String, copies: inout [String: Value?], key keyOf: (Value) -> String) throws -> [String: Value] {
+        guard !keys.isEmpty else { return [:] }
+        var result: [String: Value] = [:]
+        var missing: [String] = []
+        for key in keys {
+            if let known = copies[key] { result[key] = known } else { missing.append(key) }
+        }
+        guard !missing.isEmpty else { return result }
+        Self.trim(&copies)
+        for chunk in Self.chunked(missing) {
+            let rows = try db.rows("SELECT json FROM \(table) WHERE thread_key IN (\(Self.placeholders(chunk.count)))", chunk.map(SQLValue.text)) { $0.text(0) }
+            for key in chunk { copies[key] = .some(nil) }
+            for json in rows {
+                guard let value = decode(Value.self, json) else { continue }
+                result[keyOf(value)] = value
+                copies[keyOf(value)] = value
+            }
+        }
+        return result
+    }
+
     private static func chunked(_ keys: [String]) -> [[String]] {
         guard !keys.isEmpty else { return [] }
         var chunks: [[String]] = []
@@ -209,9 +360,20 @@ final class MailStore {
 
     /// Clears in-memory write-skip caches after a rolled-back transaction so subsequent syncs always reconcile against `mail.db`.
     private func invalidateInMemoryCaches() {
-        storedInboxThreads.removeAll(keepingCapacity: true)
-        storedHTMLDigests.removeAll(keepingCapacity: true)
+        dropCopies()
         labelsReady = false
+    }
+
+    /// After a thread row was written: keeps the copy in step, and says whether what search and contacts are built from changed.
+    private func noteStored(_ thread: MailThread) throws -> Bool {
+        try dropCopiesIfChangedElsewhere()
+        let old = threadCopies[thread.key]
+        if old?.isUnread != thread.isUnread || old?.labelIDs != thread.labelIDs, old == nil || !thread.labelIDs.isEmpty || !old!.labelIDs.isEmpty {
+            dropLabelCounts()
+        }
+        keepCopy(thread)
+        guard let old else { return true }
+        return old.subject != thread.subject || old.isBulk != thread.isBulk || old.accountID != thread.accountID || old.messages != thread.messages
     }
 
     /// `fromSearch` marks a thread this cache has not seen before as found by a search, so it stays out of the Archived list
@@ -279,7 +441,7 @@ final class MailStore {
         } else {
             storedInboxThreads.removeValue(forKey: thread.key)
         }
-        if changed {
+        if changed, try noteStored(thread) {
             try indexThreadMetadata(thread)
         }
     }
@@ -321,7 +483,7 @@ final class MailStore {
                 if storedInboxThreads[stripped.key] != nil {
                     storedInboxThreads[stripped.key] = stripped
                 }
-                if changed {
+                if changed, try noteStored(stripped) {
                     try indexThreadMetadata(stripped)
                 }
             }
@@ -351,6 +513,7 @@ final class MailStore {
     func replaceInbox(accountID: String, with threads: [MailThread], protecting: Set<String> = [], windowFull: Bool = false) throws {
         do {
             try db.transaction {
+                try dropCopiesIfChangedElsewhere()
                 let existing = try db.rows(
                     "SELECT key, in_inbox, last_date FROM threads WHERE account_id = ? AND in_inbox != 0",
                     [.text(accountID)]
@@ -440,6 +603,8 @@ final class MailStore {
             try db.run("DELETE FROM briefs WHERE thread_key IN (\(keys))", [.text(accountID)])
             try db.run("DELETE FROM snoozes WHERE thread_key IN (\(keys))", [.text(accountID)])
             try db.run("DELETE FROM follow_ups WHERE thread_key IN (\(keys))", [.text(accountID)])
+            // By prefix: it holds drafts too, which are not in `threads`.
+            try db.run("DELETE FROM let_go WHERE substr(thread_key, 1, length(?1) + 1) = ?1 || '/'", [.text(accountID)])
             if ftsEnabled {
                 try db.run("DELETE FROM threads_fts WHERE rowid IN (SELECT rowid FROM threads WHERE account_id = ?)", [.text(accountID)])
             }
@@ -454,30 +619,15 @@ final class MailStore {
             )
             try db.run("DELETE FROM threads WHERE account_id = ?", [.text(accountID)])
         }
-        storedInboxThreads = storedInboxThreads.filter { $0.value.accountID != accountID }
-        storedHTMLDigests[accountID] = nil
+        dropCopies()
     }
 
     func thread(key: String) -> MailThread? {
-        read("read thread", default: nil) {
-            let json = try db.rows("SELECT json FROM threads WHERE key = ?", [.text(key)]) { $0.text(0) }.first ?? nil
-            return decode(MailThread.self, json)
-        }
+        read("read thread", default: nil) { try loadThreads([key])[key] }
     }
 
     func threadsThrowing(keys: [String]) throws -> [String: MailThread] {
-        guard !keys.isEmpty else { return [:] }
-        var result: [String: MailThread] = [:]
-        for chunk in Self.chunked(keys) {
-            let placeholders = Self.placeholders(chunk.count)
-            let rows = try db.rows("SELECT key, json FROM threads WHERE key IN (\(placeholders))", chunk.map(SQLValue.text)) {
-                ($0.text(0) ?? "", $0.text(1))
-            }
-            for (key, json) in rows {
-                if let decoded = decode(MailThread.self, json) { result[key] = decoded }
-            }
-        }
-        return result
+        try loadThreads(keys)
     }
 
     func bodyHTML(threadKey: String, messageID: String) -> String? {
@@ -518,17 +668,13 @@ final class MailStore {
     /// In-inbox threads, newest first. `withOlder` adds the threads with these keys that are older than the fetch reaches
     /// (see `replaceInbox`): a snoozed thread stays findable so it can wake, however much mail has come since.
     func inboxThreadsThrowing(withOlder keys: Set<String> = []) throws -> [MailThread] {
-        let rows = try db.rows("SELECT json FROM threads WHERE in_inbox IN (1, 3) ORDER BY last_date DESC") { $0.text(0) }
-        var threads = rows.compactMap { decode(MailThread.self, $0) }
-        guard !keys.isEmpty else { return threads }
+        var wanted = try db.rows("SELECT key FROM threads WHERE in_inbox IN (1, 3) ORDER BY last_date DESC") { $0.text(0) ?? "" }
         for chunk in Self.chunked(keys.sorted()) {
             let placeholders = Self.placeholders(chunk.count)
-            let older = try db.rows("SELECT json FROM threads WHERE in_inbox = 2 AND key IN (\(placeholders))", chunk.map(SQLValue.text)) {
-                $0.text(0)
-            }
-            threads += older.compactMap { decode(MailThread.self, $0) }
+            wanted += try db.rows("SELECT key FROM threads WHERE in_inbox = 2 AND key IN (\(placeholders))", chunk.map(SQLValue.text)) { $0.text(0) ?? "" }
         }
-        return threads
+        inboxKeys = Set(wanted)
+        return try loadThreadsInOrder(wanted)
     }
 
     func inboxThreads(withOlder keys: Set<String> = []) -> [MailThread] {
@@ -577,17 +723,15 @@ final class MailStore {
     /// Threads that have left the inbox and are still kept, newest first.
     func archivedThreads(limit: Int) -> [MailThread] {
         read("read archivedThreads", default: []) {
-            let rows = try db.rows("SELECT json FROM threads WHERE in_inbox = 0 AND searched = 0 ORDER BY last_date DESC LIMIT ?",
-                                   [.int(Int64(limit))]) { $0.text(0) }
-            return rows.compactMap { decode(MailThread.self, $0) }
+            try loadThreadsInOrder(db.rows("SELECT key FROM threads WHERE in_inbox = 0 AND searched = 0 ORDER BY last_date DESC LIMIT ?",
+                                           [.int(Int64(limit))]) { $0.text(0) ?? "" })
         }
     }
 
     /// Every kept thread, newest first.
     func recentThreads(limit: Int) -> [MailThread] {
         read("read recentThreads", default: []) {
-            let rows = try db.rows("SELECT json FROM threads ORDER BY last_date DESC LIMIT ?", [.int(Int64(limit))]) { $0.text(0) }
-            return rows.compactMap { decode(MailThread.self, $0) }
+            try loadThreadsInOrder(db.rows("SELECT key FROM threads ORDER BY last_date DESC LIMIT ?", [.int(Int64(limit))]) { $0.text(0) ?? "" })
         }
     }
 
@@ -597,13 +741,12 @@ final class MailStore {
         let lower = email.lowercased()
         guard !lower.isEmpty, limit > 0 else { return [] }
         return read("read recentHistory", default: []) {
-            let rows = try db.rows(
-                "SELECT json FROM threads WHERE key != ? ORDER BY last_date DESC LIMIT 120",
+            let recent = try loadThreadsInOrder(db.rows(
+                "SELECT key FROM threads WHERE key != ? ORDER BY last_date DESC LIMIT 120",
                 [.text(threadKey)]
-            ) { $0.text(0) }
+            ) { $0.text(0) ?? "" })
             var matched: [MailThread] = []
-            for raw in rows {
-                guard let thread = decode(MailThread.self, raw) else { continue }
+            for thread in recent {
                 let involves = thread.messages.contains { msg in
                     msg.from.email.caseInsensitiveCompare(lower) == .orderedSame
                         || msg.to.contains { $0.email.caseInsensitiveCompare(lower) == .orderedSame }
@@ -637,10 +780,9 @@ final class MailStore {
     func recentSentSamples(limit: Int = 3) -> [String] {
         guard limit > 0 else { return [] }
         return read("read recentSentSamples", default: []) {
-            let rows = try db.rows("SELECT json FROM threads ORDER BY last_date DESC LIMIT 80") { $0.text(0) }
+            let recent = try loadThreadsInOrder(db.rows("SELECT key FROM threads ORDER BY last_date DESC LIMIT 80") { $0.text(0) ?? "" })
             var samples: [String] = []
-            for raw in rows {
-                guard let thread = decode(MailThread.self, raw) else { continue }
+            for thread in recent {
                 for msg in thread.messages.reversed() where msg.isFromMe {
                     let body = BodyText.plain(msg.bodyText)
                         .replacingOccurrences(of: "\r\n", with: "\n")
@@ -662,6 +804,7 @@ final class MailStore {
     /// Removes cached briefs for current inbox threads so the active AI scanner can freshly sort and label them.
     func clearInboxBriefs() throws {
         try db.run("DELETE FROM briefs WHERE thread_key IN (SELECT key FROM threads WHERE in_inbox IN (1, 3))")
+        briefCopies.removeAll()
     }
 
     // MARK: Search index (FTS5)
@@ -727,45 +870,59 @@ final class MailStore {
 
     /// Kept threads matching `terms` (via FTS5 with diacritic folding) and optional `accounts` / `since`, newest first. Reads only.
     func candidateThreads(containing terms: [String], accounts: Set<String> = [], since: Date?, limit: Int) -> [(thread: MailThread, inInbox: Bool?)] {
+        candidateThreads(containing: terms, accounts: accounts, since: since, limit: limit, wanted: limit) { _, _ in true }
+    }
+
+    /// The first `wanted` of those that also pass `keeps`. Only the newest `limit` are looked at, and they are read a batch at a
+    /// time, so a search that has its answers early never decodes the rest.
+    func candidateThreads(containing terms: [String], accounts: Set<String> = [], since: Date?, limit: Int, wanted: Int,
+                          where keeps: (MailThread, Bool?) -> Bool) -> [(thread: MailThread, inInbox: Bool?)] {
         read("read candidateThreads", default: []) {
             try ensureFTSIndexed()
+            // Row ids only, straight from the date index: a word half the mailbox uses must not pull all that mail through a sort.
             var values: [SQLValue] = []
-            let sql: String
+            var query = "SELECT rowid FROM threads INDEXED BY threads_last_date WHERE 1"
             if ftsEnabled, let match = Self.ftsMatchQuery(for: terms) {
-                var query = "SELECT t.json, t.in_inbox FROM threads_fts f JOIN threads t ON t.rowid = f.rowid WHERE threads_fts MATCH ?"
+                query += " AND rowid IN (SELECT rowid FROM threads_fts WHERE threads_fts MATCH ?)"
                 values.append(.text(match))
-                if !accounts.isEmpty {
-                    let sortedAccounts = accounts.sorted()
-                    query += " AND t.account_id IN (\(Self.placeholders(sortedAccounts.count)))"
-                    values += sortedAccounts.map(SQLValue.text)
-                }
-                if let since {
-                    query += " AND t.last_date >= ?"
-                    values.append(.double(since.timeIntervalSince1970))
-                }
-                query += " ORDER BY t.last_date DESC LIMIT ?"
-                values.append(.int(Int64(limit)))
-                sql = query
-            } else {
-                var query = "SELECT json, in_inbox FROM threads WHERE 1"
-                if !accounts.isEmpty {
-                    let sortedAccounts = accounts.sorted()
-                    query += " AND account_id IN (\(Self.placeholders(sortedAccounts.count)))"
-                    values += sortedAccounts.map(SQLValue.text)
-                }
-                if let since {
-                    query += " AND last_date >= ?"
-                    values.append(.double(since.timeIntervalSince1970))
-                }
-                query += " ORDER BY last_date DESC LIMIT ?"
-                values.append(.int(Int64(limit)))
-                sql = query
             }
-            let rows = try db.rows(sql, values) { ($0.text(0), $0.int(1)) }
-            // 2 is a thread older than the fetch reaches: whether it is still in the inbox is not known.
-            return rows.compactMap { json, inInbox in decode(MailThread.self, json).map { ($0, inInbox == 2 ? nil : (inInbox == 1 || inInbox == 3)) } }
+            if let since {
+                query += " AND last_date >= ?"
+                values.append(.double(since.timeIntervalSince1970))
+            }
+            if !accounts.isEmpty {
+                let sortedAccounts = accounts.sorted()
+                query += " AND account_id IN (\(Self.placeholders(sortedAccounts.count)))"
+                values += sortedAccounts.map(SQLValue.text)
+            }
+            query += " ORDER BY last_date DESC LIMIT ?"
+            values.append(.int(Int64(limit)))
+            let rowids = try db.rows(query, values) { $0.int(0) }
+
+            var found: [(thread: MailThread, inInbox: Bool?)] = []
+            var start = 0
+            while start < rowids.count, found.count < wanted {
+                let batch = rowids[start..<min(start + Self.searchBatch, rowids.count)]
+                start += Self.searchBatch
+                var rows: [Int64: (key: String, flag: Int64)] = [:]
+                for row in try db.rows("SELECT rowid, key, in_inbox FROM threads WHERE rowid IN (\(Self.placeholders(batch.count)))", batch.map(SQLValue.int), {
+                    (rowid: $0.int(0), key: $0.text(1) ?? "", flag: $0.int(2))
+                }) { rows[row.rowid] = (row.key, row.flag) }
+                let threads = try loadThreads(rows.values.map(\.key))
+                for rowid in batch {
+                    guard let row = rows[rowid], let thread = threads[row.key] else { continue }
+                    // 2 is a thread older than the fetch reaches: whether it is still in the inbox is not known.
+                    let inInbox: Bool? = row.flag == 2 ? nil : (row.flag == 1 || row.flag == 3)
+                    guard keeps(thread, inInbox) else { continue }
+                    found.append((thread, inInbox))
+                    if found.count == wanted { break }
+                }
+            }
+            return found
         }
     }
+
+    private static let searchBatch = 64
 
     // MARK: Contacts & sent habits
 
@@ -900,13 +1057,11 @@ final class MailStore {
         INSERT INTO briefs (thread_key, message_id, json, generated_at) VALUES (?, ?, ?, ?)
         ON CONFLICT(thread_key) DO UPDATE SET message_id = excluded.message_id, json = excluded.json, generated_at = excluded.generated_at
         """, [.text(brief.threadKey), .text(brief.messageID), .text(try encode(brief)), .double(brief.generatedAt.timeIntervalSince1970)])
+        briefCopies[brief.threadKey] = brief
     }
 
     func brief(threadKey: String) -> Brief? {
-        read("read brief", default: nil) {
-            let json = try db.rows("SELECT json FROM briefs WHERE thread_key = ?", [.text(threadKey)]) { $0.text(0) }.first ?? nil
-            return decode(Brief.self, json)
-        }
+        read("read brief", default: nil) { try briefsThrowing(for: [threadKey])[threadKey] }
     }
 
     func briefedMessageID(threadKey: String) -> String? {
@@ -937,16 +1092,8 @@ final class MailStore {
     }
 
     func briefsThrowing(for keys: [String]) throws -> [String: Brief] {
-        guard !keys.isEmpty else { return [:] }
-        var result: [String: Brief] = [:]
-        for chunk in Self.chunked(keys) {
-            let placeholders = Self.placeholders(chunk.count)
-            let rows = try db.rows("SELECT json FROM briefs WHERE thread_key IN (\(placeholders))", chunk.map(SQLValue.text)) { $0.text(0) }
-            for json in rows {
-                if let brief = decode(Brief.self, json) { result[brief.threadKey] = brief }
-            }
-        }
-        return result
+        try dropCopiesIfChangedElsewhere()
+        return try loadSmall(keys, from: "briefs", copies: &briefCopies, key: \.threadKey)
     }
 
     func briefs(for keys: [String]) -> [String: Brief] {
@@ -968,26 +1115,18 @@ final class MailStore {
         INSERT INTO task_links (thread_key, task_id, json) VALUES (?, ?, ?)
         ON CONFLICT(thread_key) DO UPDATE SET task_id = excluded.task_id, json = excluded.json
         """, [.text(link.threadKey), .int(Int64(link.taskID)), .text(try encode(link))])
+        linkCopies[link.threadKey] = link
     }
 
     func link(threadKey: String) -> TaskLink? {
         read("read link", default: nil) {
-            let json = try db.rows("SELECT json FROM task_links WHERE thread_key = ?", [.text(threadKey)]) { $0.text(0) }.first ?? nil
-            return decode(TaskLink.self, json)
+            try linksThrowing(for: [threadKey])[threadKey]
         }
     }
 
     func linksThrowing(for keys: [String]) throws -> [String: TaskLink] {
-        guard !keys.isEmpty else { return [:] }
-        var result: [String: TaskLink] = [:]
-        for chunk in Self.chunked(keys) {
-            let placeholders = Self.placeholders(chunk.count)
-            let rows = try db.rows("SELECT json FROM task_links WHERE thread_key IN (\(placeholders))", chunk.map(SQLValue.text)) { $0.text(0) }
-            for json in rows {
-                if let link = decode(TaskLink.self, json) { result[link.threadKey] = link }
-            }
-        }
-        return result
+        try dropCopiesIfChangedElsewhere()
+        return try loadSmall(keys, from: "task_links", copies: &linkCopies, key: \.threadKey)
     }
 
     func links(for keys: [String]) -> [String: TaskLink] {
@@ -1004,6 +1143,7 @@ final class MailStore {
 
     func deleteLink(threadKey: String) throws {
         try db.run("DELETE FROM task_links WHERE thread_key = ?", [.text(threadKey)])
+        linkCopies[threadKey] = .some(nil)
     }
 
     // MARK: Event links
@@ -1013,26 +1153,18 @@ final class MailStore {
         INSERT INTO event_links (thread_key, json) VALUES (?, ?)
         ON CONFLICT(thread_key) DO UPDATE SET json = excluded.json
         """, [.text(link.threadKey), .text(try encode(link))])
+        eventCopies[link.threadKey] = link
     }
 
     func eventLink(threadKey: String) -> EventLink? {
         read("read eventLink", default: nil) {
-            let json = try db.rows("SELECT json FROM event_links WHERE thread_key = ?", [.text(threadKey)]) { $0.text(0) }.first ?? nil
-            return decode(EventLink.self, json)
+            try eventLinksThrowing(for: [threadKey])[threadKey]
         }
     }
 
     func eventLinksThrowing(for keys: [String]) throws -> [String: EventLink] {
-        guard !keys.isEmpty else { return [:] }
-        var result: [String: EventLink] = [:]
-        for chunk in Self.chunked(keys) {
-            let placeholders = Self.placeholders(chunk.count)
-            let rows = try db.rows("SELECT json FROM event_links WHERE thread_key IN (\(placeholders))", chunk.map(SQLValue.text)) { $0.text(0) }
-            for json in rows {
-                if let link = decode(EventLink.self, json) { result[link.threadKey] = link }
-            }
-        }
-        return result
+        try dropCopiesIfChangedElsewhere()
+        return try loadSmall(keys, from: "event_links", copies: &eventCopies, key: \.threadKey)
     }
 
     func eventLinks(for keys: [String]) -> [String: EventLink] {
@@ -1049,6 +1181,7 @@ final class MailStore {
 
     func deleteEventLink(threadKey: String) throws {
         try db.run("DELETE FROM event_links WHERE thread_key = ?", [.text(threadKey)])
+        eventCopies[threadKey] = .some(nil)
     }
 
     // MARK: Snoozes
@@ -1059,6 +1192,7 @@ final class MailStore {
         ON CONFLICT(thread_key) DO UPDATE SET until = excluded.until, snoozed_at = excluded.snoozed_at, woke = excluded.woke
         """, [.text(snooze.threadKey), .double(snooze.until.timeIntervalSince1970), .double(snooze.snoozedAt.timeIntervalSince1970),
               .int(snooze.woke ? 1 : 0)])
+        snoozeCopy = nil
     }
 
     func snooze(threadKey: String) -> Snooze? {
@@ -1071,11 +1205,15 @@ final class MailStore {
     }
 
     func snoozesThrowing() throws -> [String: Snooze] {
+        try dropCopiesIfChangedElsewhere()
+        if let snoozeCopy { return snoozeCopy }
         let rows = try db.rows("SELECT thread_key, until, snoozed_at, woke FROM snoozes") { row in
             Snooze(threadKey: row.text(0) ?? "", until: Date(timeIntervalSince1970: row.double(1)),
                    snoozedAt: Date(timeIntervalSince1970: row.double(2)), woke: row.int(3) == 1)
         }
-        return Dictionary(rows.map { ($0.threadKey, $0) }, uniquingKeysWith: { _, last in last })
+        let all = Dictionary(rows.map { ($0.threadKey, $0) }, uniquingKeysWith: { _, last in last })
+        snoozeCopy = all
+        return all
     }
 
     /// Thread key to its snooze.
@@ -1085,6 +1223,7 @@ final class MailStore {
 
     func deleteSnooze(threadKey: String) throws {
         try db.run("DELETE FROM snoozes WHERE thread_key = ?", [.text(threadKey)])
+        snoozeCopy = nil
     }
 
     // MARK: Follow-ups
@@ -1094,6 +1233,7 @@ final class MailStore {
         INSERT INTO follow_ups (thread_key, due, since) VALUES (?, ?, ?)
         ON CONFLICT(thread_key) DO UPDATE SET due = excluded.due, since = excluded.since
         """, [.text(followUp.threadKey), .double(followUp.due.timeIntervalSince1970), .double(followUp.since.timeIntervalSince1970)])
+        followUpCopy = nil
     }
 
     func followUp(threadKey: String) -> FollowUp? {
@@ -1105,10 +1245,14 @@ final class MailStore {
     }
 
     func followUpsThrowing() throws -> [String: FollowUp] {
+        try dropCopiesIfChangedElsewhere()
+        if let followUpCopy { return followUpCopy }
         let rows = try db.rows("SELECT thread_key, due, since FROM follow_ups") { row in
             FollowUp(threadKey: row.text(0) ?? "", due: Date(timeIntervalSince1970: row.double(1)), since: Date(timeIntervalSince1970: row.double(2)))
         }
-        return Dictionary(rows.map { ($0.threadKey, $0) }, uniquingKeysWith: { _, last in last })
+        let all = Dictionary(rows.map { ($0.threadKey, $0) }, uniquingKeysWith: { _, last in last })
+        followUpCopy = all
+        return all
     }
 
     /// Thread key to its "Remind me if no reply".
@@ -1118,6 +1262,26 @@ final class MailStore {
 
     func deleteFollowUp(threadKey: String) throws {
         try db.run("DELETE FROM follow_ups WHERE thread_key = ?", [.text(threadKey)])
+        followUpCopy = nil
+    }
+
+    /// Thread key to the newest message he said needs nothing more ("Anything left?").
+    func letGo() -> [String: String] {
+        read("read letGo", default: [:]) {
+            let rows = try db.rows("SELECT thread_key, message_id FROM let_go") { ($0.text(0) ?? "", $0.text(1) ?? "") }
+            return Dictionary(rows, uniquingKeysWith: { _, last in last })
+        }
+    }
+
+    func setLetGo(threadKey: String, messageID: String?) throws {
+        guard let messageID else {
+            try db.run("DELETE FROM let_go WHERE thread_key = ?", [.text(threadKey)])
+            return
+        }
+        try db.run("""
+        INSERT INTO let_go (thread_key, message_id) VALUES (?, ?)
+        ON CONFLICT(thread_key) DO UPDATE SET message_id = excluded.message_id
+        """, [.text(threadKey), .text(messageID)])
     }
 
     /// Persists woken snoozes and clears answered follow-ups in one transaction.
@@ -1130,6 +1294,7 @@ final class MailStore {
                 try db.run("DELETE FROM follow_ups WHERE thread_key IN (\(placeholders))", chunk.map(SQLValue.text))
             }
         }
+        followUpCopy = nil
     }
 
     // MARK: Labels
@@ -1156,6 +1321,7 @@ final class MailStore {
             }
             try setMeta("labels_indexed", "1")
         }
+        dropLabelCounts()
         labelsReady = true
     }
 
@@ -1172,6 +1338,7 @@ final class MailStore {
             [.text(threadKey)]
         ) { $0.text(0) ?? "" })
         guard currentRemote != desiredRemote else { return }
+        dropLabelCounts()
         for removed in currentRemote.subtracting(desiredRemote) {
             try db.run(
                 "DELETE FROM thread_labels WHERE thread_key = ? AND label_id = ? AND is_local_only = 0",
@@ -1208,7 +1375,9 @@ final class MailStore {
                 )
             }
         }
-        return try db.rows("""
+        try dropCopiesIfChangedElsewhere()
+        if let labelCopy { return labelCopy }
+        let all = try db.rows("""
         SELECT id, account_id, name, color_hex, is_local_only, auto_apply, ai_rule
         FROM labels
         ORDER BY name COLLATE NOCASE ASC, account_id ASC, id ASC
@@ -1224,6 +1393,8 @@ final class MailStore {
                 aiRule: row.text(6)
             )
         }
+        labelCopy = all
+        return all
     }
 
     func labels(for accountID: String? = nil) -> [MailLabel] {
@@ -1233,6 +1404,7 @@ final class MailStore {
     func replaceRemoteLabels(accountID: String, with remote: [MailLabel], now: Date) throws {
         let acct = accountID.lowercased()
         let timestamp = now.timeIntervalSince1970
+        labelCopy = nil
         try db.withinTransaction {
             let existingRows = try db.rows(
                 "SELECT id, color_hex, auto_apply, ai_rule FROM labels WHERE account_id = ? AND is_local_only = 0",
@@ -1269,6 +1441,7 @@ final class MailStore {
         let acct = label.accountID.lowercased()
         let colorHex = MailLabel.normalizedHex(label.colorHex)
         let aiRule = MailLabelAI.validateRule(label.aiRule)
+        labelCopy = nil
         try db.run("""
         INSERT INTO labels (account_id, id, name, color_hex, is_local_only, auto_apply, ai_rule, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1288,6 +1461,7 @@ final class MailStore {
         let acct = accountID.lowercased()
         let trimmedID = labelID.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanRule = MailLabelAI.validateRule(aiRule)
+        labelCopy = nil
         return try db.withinTransaction {
             let existing = try db.rows("""
             SELECT id, account_id, name, color_hex, is_local_only
@@ -1364,6 +1538,8 @@ final class MailStore {
         do {
             try db.withinTransaction {
                 try ensureLabelsIndexed()
+                labelCopy = nil
+                dropLabelCounts()
                 try db.run("DELETE FROM labels WHERE account_id = ? AND id = ?", [.text(acct), .text(oldID)])
                 try upsertLabel(updated, now: now)
 
@@ -1387,6 +1563,7 @@ final class MailStore {
                         let encoded = try encode(thread)
                         try db.run("UPDATE threads SET json = ? WHERE key = ?", [.text(encoded), .text(row.key)])
                         storedInboxThreads.removeValue(forKey: row.key)
+                        forgetCopy(row.key)
                     }
                 }
                 try db.run(
@@ -1415,6 +1592,7 @@ final class MailStore {
         let cleanIDs = MailLabelSafety.normalizeUserLabelIDs(ids)
         guard !cleanIDs.isEmpty else { return }
         let localFlag: Int64 = isLocalOnly ? 1 : 0
+        labelCopy = nil
         let timestamp = now.timeIntervalSince1970
         try db.withinTransaction {
             for id in cleanIDs {
@@ -1467,6 +1645,8 @@ final class MailStore {
                     """, [.text(threadKey), .text(acct), .text(id), .int(isLocal)])
                 }
                 storedInboxThreads.removeValue(forKey: threadKey)
+                keepCopy(thread)
+                dropLabelCounts()
             }
         } catch {
             invalidateInMemoryCaches()
@@ -1478,66 +1658,59 @@ final class MailStore {
         guard limit > 0 else { return [] }
         try ensureLabelsIndexed()
         let acct = accountID.lowercased()
-        let rows = try db.rows("""
-        SELECT t.json FROM threads t
+        let keys = try db.rows("""
+        SELECT t.key FROM threads t
         INNER JOIN thread_labels tl ON tl.thread_key = t.key
         WHERE tl.account_id = ? AND tl.label_id = ?
         ORDER BY t.last_date DESC
         LIMIT ?
-        """, [.text(acct), .text(labelID), .int(Int64(limit))]) { $0.text(0) }
-        return rows.compactMap { decode(MailThread.self, $0) }
+        """, [.text(acct), .text(labelID), .int(Int64(limit))]) { $0.text(0) ?? "" }
+        return try loadThreadsInOrder(keys)
     }
 
     func labelCountsThrowing() throws -> [String: Int] {
         try ensureLabelsIndexed()
+        try dropCopiesIfChangedElsewhere()
+        if let labelCountCopy { return labelCountCopy }
+        let counts = try countLabels(where: "1")
+        labelCountCopy = counts
+        return counts
+    }
+
+    func labelUnreadCountsThrowing() throws -> [String: Int] {
+        try ensureLabelsIndexed()
+        try dropCopiesIfChangedElsewhere()
+        if let labelUnreadCopy { return labelUnreadCopy }
+        let counts = try countLabels(where: Self.unreadCondition)
+        labelUnreadCopy = counts
+        return counts
+    }
+
+    /// Kept threads per label, by `MailLabel.key`, among those `condition` (on the thread) is true for.
+    private func countLabels(where condition: String) throws -> [String: Int] {
         let rows = try db.rows("""
         SELECT tl.account_id, tl.label_id, COUNT(*)
         FROM thread_labels tl
-        INNER JOIN threads t ON t.key = tl.thread_key
+        INNER JOIN threads ON threads.key = tl.thread_key
+        WHERE \(condition)
         GROUP BY tl.account_id, tl.label_id
         """) {
             (accountID: $0.text(0) ?? "", labelID: $0.text(1) ?? "", count: Int($0.int(2)))
         }
         var result: [String: Int] = [:]
         result.reserveCapacity(rows.count)
-        for row in rows where row.count > 0 {
-            result["\(row.accountID)/\(row.labelID)"] = row.count
-        }
+        for row in rows where row.count > 0 { result["\(row.accountID)/\(row.labelID)"] = row.count }
         return result
-    }
-
-    func labelUnreadCountsThrowing() throws -> [String: Int] {
-        try ensureLabelsIndexed()
-        let threadRows = try db.rows("""
-        SELECT DISTINCT t.key, t.json
-        FROM threads t
-        INNER JOIN thread_labels tl ON tl.thread_key = t.key
-        """) { (key: $0.text(0) ?? "", json: $0.text(1)) }
-        guard !threadRows.isEmpty else { return [:] }
-        var unreadKeys: Set<String> = []
-        unreadKeys.reserveCapacity(threadRows.count)
-        for row in threadRows {
-            guard let json = row.json,
-                  let env = try? decoder.decode(UnreadEnvelope.self, from: Data(json.utf8)),
-                  env.v == Self.schemaVersion,
-                  env.value.isUnread else { continue }
-            unreadKeys.insert(row.key)
-        }
-        guard !unreadKeys.isEmpty else { return [:] }
-        let pairs = try db.rows("SELECT thread_key, account_id, label_id FROM thread_labels") {
-            (key: $0.text(0) ?? "", accountID: $0.text(1) ?? "", labelID: $0.text(2) ?? "")
-        }
-        var counts: [String: Int] = [:]
-        for pair in pairs where unreadKeys.contains(pair.key) {
-            counts["\(pair.accountID)/\(pair.labelID)", default: 0] += 1
-        }
-        return counts
     }
 
     // MARK: Sender rules
 
     func senderRulesThrowing() throws -> [String: SenderRule] {
-        decode([String: SenderRule].self, try metaThrowing("sender_rules")) ?? [:]
+        try dropCopiesIfChangedElsewhere()
+        if let ruleCopy { return ruleCopy }
+        let rules = decode([String: SenderRule].self, try metaThrowing("sender_rules")) ?? [:]
+        ruleCopy = rules
+        return rules
     }
 
     /// Lowercased address to the user's rule for it.
@@ -1548,6 +1721,7 @@ final class MailStore {
     func setSenderRule(_ rule: SenderRule?, for address: String) throws {
         var rules = try senderRulesThrowing()
         rules[address.lowercased()] = rule
+        ruleCopy = nil
         try setMeta("sender_rules", rules.isEmpty ? nil : encode(rules))
     }
 

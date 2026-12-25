@@ -359,7 +359,7 @@ final class AppModel {
     }
     /// What the list is narrowed to. Search and filters only hide rows; they never change mail.
     enum ListFilter: String, CaseIterable {
-        case all = "All", unread = "Unread", important = "Important", starred = "Starred", snoozed = "Snoozed", scheduled = "Scheduled", sent = "Sent", archived = "Archived"
+        case all = "All", left = "Anything left?", unread = "Unread", important = "Important", starred = "Starred", snoozed = "Snoozed", scheduled = "Scheduled", sent = "Sent", archived = "Archived"
         /// The filters that fold into More when the line is short of room.
         static let more: [ListFilter] = [.snoozed, .scheduled, .sent, .archived]
         /// The list's one heading for a flat filter, which shows its rows newest first without the inbox's groups.
@@ -376,7 +376,7 @@ final class AppModel {
             case .starred: .starred
             case .sent: .sent
             case .archived: .archived
-            case .all, .unread, .snoozed, .scheduled: nil
+            case .all, .left, .unread, .snoozed, .scheduled: nil
             }
         }
     }
@@ -406,6 +406,7 @@ final class AppModel {
             if filter == .archived || filter == .starred || filter == .important { Task { await loadArchived() } }
             // Gmail is asked for everything it has starred, marked important, sent or archived, not just what this Mac has seen.
             if let list = filter.list { Task { await loadLabel(list) } }
+            if filter == .left { Task { await lookForLeft() } }
             if searching { scheduleAutoSearch() }
         }
     }
@@ -439,13 +440,14 @@ final class AppModel {
     @ObservationIgnored private var archivedRowsByID: [String: InboxRow] = [:]
     @ObservationIgnored private var searchResultsByID: [String: InboxRow] = [:]
     @ObservationIgnored private var sentRowsByID: [String: InboxRow] = [:]
+    @ObservationIgnored private var leftRowsByID: [String: InboxRow] = [:]
     @ObservationIgnored private var starredRowsByID: [String: InboxRow] = [:]
     @ObservationIgnored private var importantRowsByID: [String: InboxRow] = [:]
     @ObservationIgnored private var archivedMailRowsByID: [String: InboxRow] = [:]
 
     @ObservationIgnored private var snapshotVersion = 0
     @ObservationIgnored private var allGroupsVersion = 0
-    @ObservationIgnored private var groupsVersion = 0
+    @ObservationIgnored private(set) var groupsVersion = 0
     @ObservationIgnored private var commandVersion = 0
 
     @ObservationIgnored private var cachedAllGroups: (version: Int, value: InboxGroups)?
@@ -495,6 +497,7 @@ final class AppModel {
         if let row = archivedRowsByID[key] { return row }
         if let row = searchResultsByID[key] { return row }
         if let row = sentRowsByID[key] { return row }
+        if let row = leftRowsByID[key] { return row }
         if let row = starredRowsByID[key] { return row }
         if let row = importantRowsByID[key] { return row }
         if let row = archivedMailRowsByID[key] { return row }
@@ -541,16 +544,18 @@ final class AppModel {
         guard inboxOverride[key] == nil else { return false }
         _ = snapshot
         if snapshotRowsByID[key] != nil || snoozedByID[key] != nil { return false }
-        _ = archivedRows; _ = searchResults; _ = sentRows; _ = starredRows; _ = importantRows; _ = archivedMailRows; _ = userLabelRows
+        _ = archivedRows; _ = searchResults; _ = sentRows; _ = starredRows; _ = importantRows; _ = archivedMailRows; _ = userLabelRows; _ = leftCheck
         return archivedRowsByID[key] != nil || searchResultsByID[key] != nil || sentRowsByID[key] != nil
             || starredRowsByID[key] != nil || importantRowsByID[key] != nil || archivedMailRowsByID[key] != nil
-            || userLabelRowsByID[key] != nil
+            || userLabelRowsByID[key] != nil || leftRowsByID[key] != nil
     }
 
     /// Mail that is in Sent and nowhere else: a thread the user wrote that never left, or came to, the inbox. It is not archived
     /// mail, so it is offered no Move to inbox.
     func isSentOnly(_ key: String) -> Bool {
-        _ = sentRows; _ = archivedRows; _ = archivedMailRows
+        _ = sentRows; _ = archivedRows; _ = archivedMailRows; _ = leftCheck
+        // Found by "Anything left?", in Sent or already in an inbox past the newest the list holds: neither is archived mail.
+        if leftRowsByID[key] != nil, archivedRowsByID[key] == nil, archivedMailRowsByID[key] == nil { return true }
         return sentRowsByID[key] != nil && archivedRowsByID[key] == nil && archivedMailRowsByID[key] == nil
     }
 
@@ -693,6 +698,18 @@ final class AppModel {
     var handledMarks: [String: HandledMark] = [:] { didSet { allGroupsVersion += 1; groupsVersion += 1; commandVersion += 1 } }
     /// Where the marks are kept. Nil in the demo, tests and pictures unless a test hands one in.
     let handledStore: HandledStore?
+
+    // MARK: Anything left? (AnythingLeft.swift)
+
+    /// What the last look at every mailbox brought back. Nil until one has.
+    var leftCheck: LooseEndsCheck? { didSet { leftRowsByID = Self.indexRows(leftCheck?.rows ?? []); groupsVersion += 1 } }
+    /// A look is under way.
+    var leftLooking = false
+    /// Threads archived, snoozed or answered here since that look, and when: they stay out until a later look has seen them.
+    var leftDone: [String: Date] = [:] { didSet { groupsVersion += 1 } }
+    @ObservationIgnored var leftGeneration = 0
+    @ObservationIgnored private var leftGoing: Set<String> = []
+    @ObservationIgnored var cachedLeft: (version: Int, value: LooseEnds)?
 
     // MARK: Search of all mail and the Sent list
 
@@ -960,6 +977,8 @@ final class AppModel {
 
     /// True when a reply was typed on this thread and not sent: its row says "Draft kept".
     func hasKeptDraft(_ key: String) -> Bool { parkedDrafts[key] != nil }
+    /// The threads with a reply typed and left.
+    var keptDraftKeys: [String] { parkedDrafts.keys.sorted() }
     /// The words of the reply left on this email, when there is one.
     func keptDraftText(_ key: String) -> String? { parkedDrafts[key]?.text }
     /// The reply left on this email, with what is known about it.
@@ -1302,6 +1321,8 @@ final class AppModel {
             if let list = filter.list {
                 Task { await loadLabel(list, force: true) }
             }
+            leftCheck = nil
+            if filter == .left { Task { await lookForLeft(force: true) } }
         }
     }
 
@@ -1347,6 +1368,9 @@ final class AppModel {
         }
         if !hiddenKeys.isEmpty {
             let filtered = hiddenKeys.filter { present.contains($0) && (archivingKeys.contains($0) || snoozingKeys.contains($0)) }
+            if leftCheck != nil {
+                for key in hiddenKeys where !present.contains(key) { leftDone[key] = now }
+            }
             if filtered != hiddenKeys { hiddenKeys = filtered }
         }
         if !inboxOverride.isEmpty {
@@ -1413,6 +1437,7 @@ final class AppModel {
         case .starred: _ = archivedRows; _ = starredRows
         case .important: _ = archivedRows; _ = importantRows; _ = importantState
         case .sent: _ = sentRows
+        case .left: _ = leftCheck; _ = leftDone; noteOutgoing()
         case .all, .unread, .snoozed, .scheduled: break
         }
         let operators = Self.listOperators(listQuery)
@@ -1421,6 +1446,12 @@ final class AppModel {
         let computed = computeGroups(operators: operators)
         cachedGroups = (groupsVersion, nowSec, computed)
         return computed
+    }
+
+    /// Replies scheduled or held for Undo send change what "Anything left?" lists, and nothing else the groups show.
+    func noteOutgoing() {
+        let going = Set(heldSends.map(\.key) + scheduled.items.map { "\($0.id)" })
+        if going != leftGoing { leftGoing = going; groupsVersion += 1 }
     }
 
     private func computeGroups(operators: MailQuery?) -> InboxGroups {
@@ -1481,6 +1512,9 @@ final class AppModel {
             return InboxGroups(fyi: snapshot.snoozed.filter { inboxOverride[$0.id] == nil }.map(withLink).filter(keep))
         case .sent:
             return InboxGroups(fyi: sentRows.map(withLink).filter(keep))
+        case .left:
+            let ends = leftEnds
+            return InboxGroups(owed: ends.owed.filter(keep), silent: ends.silent.filter(keep))
         case .scheduled:
             // Scheduled emails are not threads: the list draws them itself (ScheduledList).
             return InboxGroups()
@@ -1565,6 +1599,7 @@ final class AppModel {
     var paneSubline: String {
         if filter == .all { return sublineText }
         if filter == .scheduled { return scheduledSubline }
+        if filter == .left { return leftHead.title }
         if let list = filter.list, labelRows(list).isEmpty, labelState(list) == .looking || labelState(list) == .idle { return "Getting \(list.mailWords)" }
         let rows = groups.navigable(bulkOpen: true)
         guard !rows.isEmpty else { return filter == .unread ? "Nothing unread." : "Nothing here." }
@@ -1612,6 +1647,8 @@ final class AppModel {
         if let row = searchResultsByID[key] { return withLink(row) }
         _ = sentRows
         if let row = sentRowsByID[key] { return withLink(row) }
+        _ = leftCheck
+        if let row = leftRowsByID[key] { return withLink(row) }
         _ = starredRows
         if let row = starredRowsByID[key] { return withLink(row) }
         _ = importantRows
@@ -1739,9 +1776,11 @@ final class AppModel {
     func nextNeeding(after key: String?) -> String? {
         // Inside a filter, N goes through the unread rows the list is showing, not the inbox's Needs you.
         let rows = hasMailScope ? navigable : allGroups.need
+        // Everything in "Anything left?" is waiting on something, read or not.
+        let anyRow = filter == .left && !searching && selectedLabelKey == nil
         let start = key.flatMap { key in rows.firstIndex { $0.id == key } }.map { $0 + 1 } ?? 0
         let ordered = rows[min(start, rows.count)...] + rows[..<min(start, rows.count)]
-        return ordered.first { $0.id != key && $0.thread.isUnread }?.id
+        return ordered.first { $0.id != key && (anyRow || $0.thread.isUnread) }?.id
     }
 
     /// N: opens the next unread email that needs you, after the open one (from the list, the first). False when there is none,
@@ -1902,23 +1941,28 @@ final class AppModel {
         }
     }
 
+    /// Messages among the newest already prepared ahead, whether or not their page is still kept. Without this, a page let go to
+    /// make room was built again at the next sync, which let another go, and so on for as long as the app was open.
+    @ObservationIgnored private var preparedAhead: Set<String> = []
     /// The one task preparing pages ahead of time, so two syncs in a row don't both walk the inbox.
     @ObservationIgnored private var preparing: Task<Void, Never>?
     /// What that task has still to do, soonest needed first.
     @ObservationIgnored private var toPrepare: [(key: String, id: String)] = []
 
-    /// Prepares the page of every designed email in the inbox before any is opened, newest first, so opening one shows it at
-    /// once instead of text first and its layout a moment later. Only the stored HTML is read: nothing is fetched from a
-    /// sender until the email is really opened. `soon` puts these ahead of what is still waiting.
+    /// Prepares the pages of the newest designed emails in the inbox before any is opened, so opening one shows it at once
+    /// instead of text first and its layout a moment later. Each is built ahead once; older ones when they are opened. Only the
+    /// stored HTML is read: nothing is fetched from a sender until the email is really opened. `soon` is for the emails about to
+    /// be opened: they go ahead of what is still waiting, and are built again if their page was let go.
     func preparePages(for rows: [InboxRow], soon: Bool = false) {
         guard soon || toPrepare.isEmpty else { return }
-        // Half of what is kept, so preparing ahead can never fill the store, empty it and start over.
-        let wanted = rows.flatMap { row in
-            row.thread.messages.filter { !$0.isFromMe && !pagesChecked.contains($0.id) }.map { (key: row.id, id: $0.id) }
-        }.prefix(Self.pagesKept / 2)
+        let newest = Array(rows.lazy.flatMap { row in
+            row.thread.messages.lazy.filter { !$0.isFromMe }.map { (key: row.id, id: $0.id) }
+        }.prefix(Self.pagesAhead))
+        if !soon { preparedAhead.formIntersection(newest.map(\.id)) }
+        let wanted = newest.filter { !pagesChecked.contains($0.id) && (soon || !preparedAhead.contains($0.id)) }
         guard !wanted.isEmpty else { return }
         let ids = Set(wanted.map(\.id))
-        toPrepare = Array((Array(wanted) + toPrepare.filter { !ids.contains($0.id) }).prefix(Self.pagesKept / 2))
+        toPrepare = Array((wanted + toPrepare.filter { !ids.contains($0.id) }).prefix(Self.pagesAhead))
         guard preparing == nil else { return }
         let service = self.service
         preparing = Task { [weak self] in
@@ -1926,6 +1970,7 @@ final class AppModel {
                 let item = self.toPrepare.removeFirst()
                 // Opened meanwhile: `loadPages` already has it.
                 guard !self.pagesChecked.contains(item.id) else { continue }
+                self.preparedAhead.insert(item.id)
                 await self.preparePage(threadKey: item.key, messageID: item.id, service: service)
                 guard !Task.isCancelled else { return }
                 self.noteChecked(item.id, in: item.key)
@@ -1936,6 +1981,8 @@ final class AppModel {
 
     /// Byte- and count-bounded LRU cache limits for prepared HTML pages. Never evicts messages in `openRow`.
     private static let pagesKept = 50
+    /// How many of the newest messages are prepared ahead: fewer than are kept, so opened emails have room too.
+    static let pagesAhead = 40
     private static let pagesMaxBytes = 32 * 1024 * 1024
 
     private func storePreparedPage(_ built: PreparedPage, for messageID: String) {
@@ -2662,6 +2709,7 @@ final class AppModel {
             showSentToast(name.map { "Sent to \($0)" } ?? "Sent", key: key)
             if held == nil { releaseFocus() }
             labelLoadedAt[.sent] = nil
+            leftDone[key] = now
             if filter == .sent { Task { await loadSent(force: true) } }
             return true
         } catch {
@@ -3118,6 +3166,7 @@ final class AppModel {
                 await self?.loadLabel(list, force: true)
             }
         }
+        if filter == .left { await lookForLeft(force: true) }
         if let labelKey = selectedLabelKey {
             await loadUserLabel(labelKey, force: true)
         }
@@ -3278,6 +3327,10 @@ final class AppModel {
         items.append(filter == .unread
             ? CommandItem(id: "filter", label: "Show all mail", hint: "", action: .filterAll, search: "filter unread")
             : CommandItem(id: "filter", label: "Show only unread", hint: "", action: .filterUnread, search: "filter unread"))
+        if filter != .left {
+            items.append(CommandItem(id: "filter-left", label: "Anything left?", hint: "", action: .filter(.left),
+                                     search: "waiting on you reply owe unanswered no reply unsent drafts loose ends inbox zero filter list"))
+        }
         for other in [ListFilter.important, .starred, .snoozed, .scheduled, .sent, .archived] where other != filter {
             items.append(CommandItem(id: "filter-\(other.rawValue)", label: "Show \(other.rawValue.lowercased())", hint: "", action: .filter(other),
                                      search: "filter list \(other.rawValue)"))

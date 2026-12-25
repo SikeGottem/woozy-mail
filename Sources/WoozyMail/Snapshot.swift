@@ -29,6 +29,8 @@ struct StageCase {
     var projects: (@MainActor () async -> ProjectsModel)?
     /// Today's list also holds three tasks from earlier days, for the catch-up pictures.
     var earlierTasks = false
+    /// Puts the sample pile under the Today list.
+    var piledTasks = false
     /// Live captures only: panes already dragged to these widths, with their handle hints drawn so the places can be checked.
     var paneWidths: [PaneBoundary: CGFloat] = [:]
     var drive: @MainActor (AppModel, SampleMailService) async -> Void = { _, _ in }
@@ -476,6 +478,9 @@ func stageCases() -> [StageCase] {
         },
         StageCase(name: "tasks-catch-up-line", liveOnly: true, earlierTasks: true) { model, _ in model.show(.calendar) },
         StageCase(name: "tasks-catch-up-pass", liveOnly: true, earlierTasks: true) { model, _ in await stageCatchUpPass(model) },
+        StageCase(name: "tasks-pile-line", liveOnly: true, earlierTasks: true, piledTasks: true) { model, _ in model.show(.calendar) },
+        StageCase(name: "tasks-pile-pass", liveOnly: true, piledTasks: true) { model, _ in stagePilePass(model) },
+        StageCase(name: "tasks-pile-pass-dark", dark: true, liveOnly: true, piledTasks: true) { model, _ in stagePilePass(model) },
         StageCase(name: "calendar-task-drag", liveOnly: true) { model, _ in stageTaskDrag(model) },
         StageCase(name: "calendar-task-dropped", liveOnly: true) { model, _ in await stageTaskDropped(model) },
         StageCase(name: "calendar-failed", liveOnly: true) { model, _ in
@@ -727,6 +732,36 @@ func stageCases() -> [StageCase] {
         StageCase(name: "inbox-filter-sent-dark", dark: true) { model, _ in
             model.filter = .sent
             await model.loadSent()
+        },
+        // Who is waiting on him, who hasn't answered him, and what he never sent.
+        StageCase(name: "inbox-filter-left") { model, _ in
+            model.filter = .left
+            await model.lookForLeft(force: true)
+        },
+        StageCase(name: "inbox-filter-left-dark", dark: true, height: 1240) { model, _ in
+            model.filter = .left
+            await model.lookForLeft(force: true)
+        },
+        // Before the mailboxes have answered: what this Mac already knows, under a line saying the rest is on its way.
+        StageCase(name: "inbox-filter-left-checking") { model, _ in
+            model.filter = .left
+            await model.lookForLeft(force: true)
+            model.leftCheck = nil
+            model.leftLooking = true
+        },
+        // One mailbox didn't answer: it is named, so a short list never passes for the whole.
+        StageCase(name: "inbox-filter-left-problem") { model, service in
+            service.looseEndProblems = [SampleMailService.northfield.id: "Could not reach Outlook."]
+            model.accounts = await service.accounts()
+            model.filter = .left
+            await model.lookForLeft(force: true)
+        },
+        StageCase(name: "inbox-filter-left-nothing") { model, _ in
+            model.filter = .left
+            await model.lookForLeft(force: true)
+            for row in model.leftEnds.owed { model.leftCheck?.letGo[row.id] = row.thread.lastMessage?.id }
+            for row in model.leftEnds.silent { model.leftCheck?.letGo[row.id] = row.thread.lastMessage?.id }
+            model.leftCheck?.drafts = []
         },
         StageCase(name: "inbox-filter-snoozed") { model, service in
             let options = SnoozeTimes.options(now: snapshotNow)
