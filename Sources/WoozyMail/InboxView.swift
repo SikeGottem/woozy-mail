@@ -257,6 +257,7 @@ struct ListColumn: View {
     private var searchPrompt: String {
         switch model.filter {
         case .all, .unread: "Search inbox"
+        case .left: "Search what's left"
         default: "Search \(model.filter.rawValue.lowercased())"
         }
     }
@@ -273,12 +274,14 @@ struct ListColumn: View {
             return list == .important ? "Getting what Gmail marks important" : "Getting \(list.mailWords)"
         }
         if model.searching {
-            let place = model.filter == .all || model.filter == .unread ? "in your inbox" : model.filter.rawValue.lowercased()
+            let place = model.filter == .all || model.filter == .unread ? "in your inbox" : model.filter == .left ? "left" : model.filter.rawValue.lowercased()
             return "Nothing \(place) matches “\(model.listQuery)”."
         }
         if let list = model.filter.list, case .failed(let why) = model.labelState(list) { return why }
         switch model.filter {
         case .all: return model.isFirstSync ? "Getting your mail" : model.headlineText
+        // Its own head says this, with what was checked (LeftHead).
+        case .left: return model.leftHead.title
         case .unread: return "Nothing unread."
         case .starred: return "Nothing starred."
         case .important: return "Nothing is marked important in Gmail."
@@ -305,7 +308,8 @@ struct ListColumn: View {
     private var rows: some View {
         let groups = model.groups
         // Scheduled draws its own list, with its own empty words.
-        let nothing = groups.main.isEmpty && groups.fyi.isEmpty && groups.bulk.isEmpty && model.filter != .scheduled
+        let left = model.showsLeft
+        let nothing = groups.navigable(bulkOpen: true).isEmpty && model.filter != .scheduled && !(left && (!model.searching || !model.leftDrafts.isEmpty))
         let list = model.filter.list
         return LazyVStack(alignment: .leading, spacing: Space.hair) {
             // Labels can grow to many lines. Only the date, scope and search field need to stay pinned.
@@ -329,6 +333,18 @@ struct ListColumn: View {
                     .padding(.leading, Edge.text - Edge.box)
                     .padding(.trailing, Space.m)
                     .padding(.top, Space.m)
+            }
+            if left {
+                if !model.searching { LeftHeadView(model: model) }
+                if !groups.owed.isEmpty {
+                    SectionHeader(title: "Waiting on you", count: groups.owed.count).padding(.leading, Edge.text - Edge.box)
+                    ForEach(groups.owed) { row in rowView(row, style: .owed) }
+                }
+                if !groups.silent.isEmpty {
+                    SectionHeader(title: "Haven't replied", count: groups.silent.count).padding(.leading, Edge.text - Edge.box)
+                    ForEach(groups.silent) { row in rowView(row, style: .noReply) }
+                }
+                LeftDraftList(model: model)
             }
             if !groups.noReply.isEmpty {
                 SectionHeader(title: "No reply yet", count: groups.noReply.count).padding(.leading, Edge.text - Edge.box)
@@ -654,7 +670,7 @@ struct CommandHint: View {
 /// they want (or the subject). Unread is heavy and black, read is light and grey. The open row is white like the sheet beside
 /// it. Archive comes in over the time on hover; a right click gives the rest.
 struct InboxRowView: View {
-    enum Style { case need, unread, fyi, bulk, noReply }
+    enum Style { case need, unread, fyi, bulk, noReply, owed }
 
     var model: AppModel
     var row: InboxRow
@@ -669,6 +685,10 @@ struct InboxRowView: View {
     private var sender: MailAddress { row.thread.lastIncoming?.from ?? row.thread.messages.first?.from ?? MailAddress(email: row.account.email) }
     private var unread: Bool { row.thread.isUnread }
     /// Answered mail and receipts step back; everything else is full strength.
+    /// Someone is waiting: drawn with when it is due and how much it matters.
+    private var asks: Bool { style == .need || style == .owed }
+    /// Has its two doing words on a line of their own under the second line.
+    private var hasActions: Bool { style == .noReply || style == .owed }
     private var dim: Bool { (replied && style != .noReply) || style == .bulk }
 
     /// The slot kept at the end of the second line for Wake now, in Snoozed only. Star and archive need none: on hover they
@@ -691,7 +711,7 @@ struct InboxRowView: View {
         let open = state.isOpen
         let now = model.now
         let timeText = timeLabel(row.thread.lastDate, now: now)
-        let dueLabel: DeadlineLabel? = (style == .need ? brief?.deadline.flatMap { deadlineLabel($0, now: now) } : nil)
+        let dueLabel: DeadlineLabel? = (asks ? brief?.deadline.flatMap { deadlineLabel($0, now: now) } : nil)
         let snooze = state.snooze
         let scheduled = state.scheduledReply
         Button { model.open(row.id) } label: {
@@ -731,14 +751,14 @@ struct InboxRowView: View {
                                     .accessibilityHidden(true)
                             }
                             if let brief = freshBrief(row) {
-                                if brief.importance == .high, style == .need {
+                                if brief.importance == .high, asks {
                                     Image(systemName: "exclamationmark.circle.fill")
                                         .icon(IconSize.inline)
                                         .foregroundStyle(ink.accentGlyph)
                                         .help("High importance")
                                         .accessibilityLabel("High importance")
                                 }
-                                if let label = brief.label, !(label == .action && style == .need) {
+                                if let label = brief.label, !(label == .action && asks) {
                                     Text(label.displayName)
                                         .type(.tiny, .medium, role: .label)
                                         .foregroundStyle(ink.secondary)
@@ -807,8 +827,9 @@ struct InboxRowView: View {
                             }
                         }
                     }
-                    // Nudge and Done waiting get a line of their own under it, so the second line keeps its width.
-                    if style == .noReply { Color.clear.frame(height: Height.compact) }
+                    // Nudge and Done waiting (Reply and No reply needed) get a line of their own under it, so the second line keeps
+                    // its width.
+                    if hasActions { Color.clear.frame(height: Height.compact) }
                 }
             }
             .padding(.trailing, Space.m)
@@ -859,8 +880,10 @@ struct InboxRowView: View {
         }
         .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { state.hasSnoozeMenu ? [row.id: $0] : [:] }
         .overlay(alignment: .bottomLeading) {
-            if style == .noReply {
-                NoReplyActions(model: model, key: row.id)
+            if hasActions {
+                Group {
+                    if style == .owed { OwedActions(model: model, key: row.id) } else { NoReplyActions(model: model, key: row.id) }
+                }
                     .padding(.leading, Edge.text - Edge.box)
                     .padding(.bottom, Space.m - Space.xs)
                     .environment(\.ink, overlayInk)
@@ -888,6 +911,7 @@ struct InboxRowView: View {
             if state.canToggleHandled {
                 Button(row.isHandled ? Verb.markNotHandled : Verb.markHandled) { model.toggleHandled(row.id) }
             }
+            if style == .owed, !state.canToggleHandled { Button("No reply needed") { Task { await model.noReplyNeeded(row.id) } } }
             if style == .noReply {
                 Button("Nudge") { model.nudge(row.id) }
                 Button("Done waiting") { Task { await model.doneWaiting(row.id) } }
@@ -938,6 +962,10 @@ struct InboxRowView: View {
             if style == .noReply {
                 Button("Nudge") { model.nudge(row.id) }
                 Button("Done waiting") { Task { await model.doneWaiting(row.id) } }
+            }
+            if style == .owed {
+                Button(Verb.reply) { model.reply(to: row.id) }
+                Button("No reply needed") { Task { await model.noReplyNeeded(row.id) } }
             }
             if state.offersHandled {
                 Button(Verb.markHandled) { model.markHandled(row.id) }
@@ -1028,13 +1056,13 @@ struct InboxRowView: View {
         if let scheduled { parts.append(SendLaterTimes.replySends(scheduled.sendAt, now: now)) }
         parts.append(name)
         switch style {
-        case .need, .fyi: parts.append(title)
+        case .need, .fyi, .owed: parts.append(title)
         case .noReply: parts.append(row.thread.subject)
         case .unread: parts.append(replied ? row.thread.subject : "Not sorted yet. \(row.thread.subject)")
         case .bulk: parts.append(row.thread.subject)
         }
         if let label = dueLabel { parts.append(label.spoken) }
-        if style == .need || style == .fyi { parts.append("Subject: \(row.thread.subject)") }
+        if asks || style == .fyi { parts.append("Subject: \(row.thread.subject)") }
         parts.append(row.account.accountWords)
         if replied { parts.append("replied") }
         if let link = row.link { parts.append(link.done ? "task done in \(state.todoName)" : "task in \(state.todoName)") }
@@ -1058,18 +1086,22 @@ struct FilterLine: View {
         ViewThatFits(in: .horizontal) {
             line(spacing: 0) { ForEach(AppModel.ListFilter.allCases, id: \.self) { tab($0) } }
             line(spacing: 0) {
-                ForEach([AppModel.ListFilter.all, .unread, .important, .starred], id: \.self) { tab($0) }
+                ForEach([AppModel.ListFilter.all, .left, .unread, .important, .starred], id: \.self) { tab($0) }
                 more(AppModel.ListFilter.more)
             }
             // Narrower still: a little less air between them, so Important and Starred both stay in reach.
             line(spacing: -Space.xs) {
-                ForEach([AppModel.ListFilter.all, .unread, .important, .starred], id: \.self) { tab($0) }
+                ForEach([AppModel.ListFilter.all, .left, .unread, .important, .starred], id: \.self) { tab($0) }
                 more(AppModel.ListFilter.more)
             }
             // With the account menu in a narrow column: Important and Starred fold into More too.
             line(spacing: -Space.xs) {
-                ForEach([AppModel.ListFilter.all, .unread], id: \.self) { tab($0) }
+                ForEach([AppModel.ListFilter.all, .left, .unread], id: \.self) { tab($0) }
                 more([.important, .starred] + AppModel.ListFilter.more)
+            }
+            line(spacing: -Space.xs) {
+                ForEach([AppModel.ListFilter.all, .left], id: \.self) { tab($0) }
+                more([.unread, .important, .starred] + AppModel.ListFilter.more)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1107,10 +1139,10 @@ struct FilterLine: View {
     }
 
     /// A background refresh of the list on show: its old rows stay, and a dot sits beside its tab.
-    private var refreshingList: Bool { model.filter.list.map(model.isRefreshing) ?? false }
+    private var refreshingList: Bool { model.filter.list.map(model.isRefreshing) ?? (model.filter == .left && model.leftLooking && model.leftCheck != nil) }
 
     private func tab(_ filter: AppModel.ListFilter) -> some View {
-        Tab(title: filter.rawValue, on: model.filter == filter, help: filter == .all ? "Your inbox" : "Show \(filter.rawValue.lowercased())",
+        Tab(title: filter.rawValue, on: model.filter == filter, help: filter == .all ? "Your inbox" : filter == .left ? "Who's waiting on you, who hasn't replied, and drafts never sent" : "Show \(filter.rawValue.lowercased())",
             busy: model.filter == filter && refreshingList) {
             model.filter = filter
         }

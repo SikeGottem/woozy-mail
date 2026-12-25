@@ -65,6 +65,7 @@ import {
   type Invitation,
   type InviteAnswer,
   type ListedAccount,
+  type LooseEndsResponse,
   type MailAccount,
   type MailAddress,
   type MailAttachment,
@@ -110,6 +111,7 @@ import {
   type ThreadDetailResponse,
   type TodoTask,
   type UiPersistenceSettings,
+  type UnsentDraft,
   type VoiceProfile,
   type WritingRewriteResult,
   type WritingToneStarter,
@@ -130,6 +132,10 @@ import {
 } from '../utils/flowLayout';
 import { buildHomeSnapshot } from '../utils/homeContent';
 import { sanitizeEmailHtml } from '../utils/htmlSanitizer';
+
+/** How far back "Anything left?" goes, and the days of silence before an email counts as unanswered (LooseEnds.swift). */
+const LOOSE_ENDS_DAYS = 60;
+const LOOSE_ENDS_QUIET_DAYS = 3;
 
 type NotificationListener = (notification: BridgeNotification) => void;
 
@@ -853,6 +859,8 @@ interface InternalTaskRecord {
   originUrl: string | null;
   stickyNote: string | null;
   archived: boolean;
+  /** Days since anyone touched it. Any change to the task clears it. */
+  untouchedDays?: number | null;
 }
 
 interface InternalProjectRecord {
@@ -1035,6 +1043,10 @@ export class DemoBridgeAdapter {
   private followUps = new Map<string, FollowUp>();
   private senderRules = new Map<string, SenderRule>();
   private handledMarks = new Map<string, string>();
+  /** What "Anything left?" was told needs nothing more. */
+  private letGo = new Map<string, string>();
+  private mailboxDrafts: UnsentDraft[] = [];
+  private lookedForLooseEndsAt: string | null = null;
   private scheduledSends: ScheduledSend[] = [];
   private savedDrafts: SavedDrafts = { replies: {}, newEmail: null };
   private lastMailSync: string;
@@ -1305,6 +1317,10 @@ export class DemoBridgeAdapter {
         return this.handleMailSetFollowUp(params) as TResult;
       case 'mail.clearFollowUp':
         return this.handleMailClearFollowUp(params) as TResult;
+      case 'mail.looseEnds':
+        return this.handleMailLooseEnds(params) as TResult;
+      case 'mail.setLetGo':
+        return this.handleMailSetLetGo(params) as TResult;
       case 'mail.setSenderRule':
         return this.handleMailSetSenderRule(params) as TResult;
       case 'mail.labels.list':
@@ -2724,6 +2740,95 @@ export class DemoBridgeAdapter {
     this.followUps.delete(threadKey);
     this.emitMailUpdated('mutation');
     return { ok: true, threadKey };
+  }
+
+  /** The same rules as WoozyMailCore's LookingForLooseEnds, over the demo mail. */
+  private handleMailLooseEnds(params: Record<string, unknown>): LooseEndsResponse {
+    const now = Date.now();
+    const oldest = now - LOOSE_ENDS_DAYS * 86_400_000;
+    if (params.look === true) this.lookedForLooseEndsAt = new Date(now).toISOString();
+    const looked = this.lookedForLooseEndsAt !== null;
+    const inInbox = new Set(this.inboxThreads.map((t) => t.key));
+    const archived = new Set(this.archivedThreads.map((t) => t.key));
+    const scheduled = new Set(this.scheduledSends.map((s) => s.threadKey));
+    const seen = new Set<string>();
+    const owed: InboxRow[] = [];
+    const silent: InboxRow[] = [];
+    for (const thread of [...this.inboxThreads, ...(looked ? this.sentThreads : [])]) {
+      if (seen.has(thread.key) || archived.has(thread.key) || scheduled.has(thread.key)) continue;
+      seen.add(thread.key);
+      const row = this.toInboxRow(thread);
+      const last = thread.messages[thread.messages.length - 1];
+      if (!row || !last || (row.snooze && Date.parse(row.snooze.until) > now)) continue;
+      const lastIncoming = [...thread.messages].reverse().find((m) => !m.isFromMe);
+      const sentAt = Date.parse(last.date);
+      const reminder =
+        row.followUp && !(lastIncoming && Date.parse(lastIncoming.date) > Date.parse(row.followUp.since))
+          ? row.followUp
+          : null;
+      if (reminder && Date.parse(reminder.due) > now) continue;
+      const open = sentAt >= oldest && this.letGo.get(thread.key) !== last.id;
+      if (last.isFromMe) {
+        const quiet = now - sentAt >= LOOSE_ENDS_QUIET_DAYS * 86_400_000;
+        const waits = !lastIncoming || last.bodyText.includes('?');
+        if (reminder || (open && quiet && waits && !row.thread.isBulk)) {
+          silent.push({
+            ...row,
+            followUp: { threadKey: thread.key, due: new Date(now).toISOString(), since: last.date },
+          });
+        }
+      } else if (
+        open &&
+        inInbox.has(thread.key) &&
+        !row.isHandled &&
+        (!row.thread.isBulk || row.thread.isStarred) &&
+        row.brief?.kind === 'needsYou'
+      ) {
+        owed.push(row);
+      }
+    }
+    const older = (a: InboxRow, b: InboxRow): number =>
+      Date.parse(a.thread.lastDate) - Date.parse(b.thread.lastDate) || a.id.localeCompare(b.id);
+    const visible = this.accounts.filter((a) => !this.hiddenAccounts.has(a.id)).map((a) => a.id);
+    return {
+      owed: owed.sort(older),
+      silent: silent.sort(older),
+      drafts: looked
+        ? deepClone(
+            this.mailboxDrafts.filter(
+              (d) =>
+                visible.includes(d.accountId) &&
+                Date.parse(d.savedAt) >= oldest &&
+                this.letGo.get(d.id) !== d.version
+            )
+          )
+        : [],
+      checked: looked ? visible : [],
+      problems: {},
+      cutShort: [],
+      draftsUnread: [],
+      lookedAt: this.lookedForLooseEndsAt,
+      days: LOOSE_ENDS_DAYS,
+      limit: 100,
+    };
+  }
+
+  private handleMailSetLetGo(params: Record<string, unknown>): { ok: true; key: string } {
+    const key = String(params.key ?? '');
+    if (params.on !== true) {
+      this.letGo.delete(key);
+      return { ok: true, key };
+    }
+    const messages = this.findThreadAnywhere(key)?.messages ?? [];
+    const version =
+      this.mailboxDrafts.find((d) => d.id === key)?.version ?? messages[messages.length - 1]?.id;
+    if (!version) {
+      throw new BridgeRpcError(RPC_ERROR_CODE.NOT_FOUND, `'${key}' was not found.`, {
+        errorType: 'NOT_FOUND',
+      });
+    }
+    this.letGo.set(key, version);
+    return { ok: true, key };
   }
 
   private handleMailSetSenderRule(params: Record<string, unknown>): {
@@ -4975,6 +5080,7 @@ export class DemoBridgeAdapter {
       originSender: rec.originSender,
       originUrl: rec.originUrl,
       stickyNote: rec.stickyNote,
+      untouchedDays: rec.untouchedDays ?? null,
     };
   }
 
@@ -5032,6 +5138,25 @@ export class DemoBridgeAdapter {
       })
       .map((t) => this.toTodoTask(t));
 
+    // The same rule as TaskPile.swift: not started, no date, not pinned or held up by another step, and left alone a week.
+    const isOpen = (id: number): boolean => {
+      const other = this.tasks.get(id);
+      return other !== undefined && !other.archived && (other.status === 'todo' || other.status === 'in_progress');
+    };
+    const pile = allRecs
+      .filter(
+        (t) =>
+          t.status === 'todo' &&
+          t.dueDate === null &&
+          t.recurring === null &&
+          t.section !== 'today' &&
+          t.section !== 'someday' &&
+          (t.untouchedDays ?? 0) >= 7 &&
+          !t.after.some(isOpen)
+      )
+      .sort((a, b) => (b.untouchedDays ?? 0) - (a.untouchedDays ?? 0) || a.id - b.id)
+      .map((t) => this.toTodoTask(t));
+
     const projects = Array.from(this.projects.values())
       .filter((p) => p.status !== 'archived')
       .map((p) => this.toProjectSummary(p));
@@ -5042,6 +5167,7 @@ export class DemoBridgeAdapter {
       available: true,
       today,
       all,
+      pile,
       projects,
       lastUndoChangeId: this.lastUndoChangeId,
       error: null,
@@ -5220,7 +5346,7 @@ export class DemoBridgeAdapter {
     return { ok: true, taskId, task: this.toTodoTask(rec) };
   }
 
-  private handleTasksUpdate(params: Record<string, unknown>): { ok: true; task: TodoTask } {
+  private handleTasksUpdate(params: Record<string, unknown>): { ok: true; task: TodoTask; changeId: string } {
     const taskId = Number(params.taskId);
     const rec = this.tasks.get(taskId);
     if (!rec) {
@@ -5240,9 +5366,11 @@ export class DemoBridgeAdapter {
     if (params.section !== undefined) rec.section = typeof params.section === 'string' ? params.section : null;
     if (params.description !== undefined) rec.description = typeof params.description === 'string' ? params.description : null;
     if (params.recurring !== undefined) rec.recurring = typeof params.recurring === 'string' ? params.recurring : null;
-    this.recordUndo(taskId, before, rec);
+    if (typeof params.isIdea === 'boolean') rec.isIdea = params.isIdea;
+    rec.untouchedDays = null;
+    const changeId = this.recordUndo(taskId, before, rec);
     this.emitTasksUpdated('mutation');
-    return { ok: true, task: this.toTodoTask(rec) };
+    return { ok: true, task: this.toTodoTask(rec), changeId };
   }
 
   private handleTasksDelete(params: Record<string, unknown>): {
@@ -6728,6 +6856,31 @@ export class DemoBridgeAdapter {
       since: agoIso(4320),
     });
 
+    // 10b. Sent six days ago and never answered, and a draft left in Gmail: both only in "Anything left?"
+    addThread({
+      id: 'sent-saltline',
+      account: personal,
+      name: 'Alex Chen',
+      email: personal.email,
+      subject: 'Saltline homepage first look',
+      minutesAgo: 60 * 24 * 6,
+      unread: false,
+      body: ['First pass of the homepage is up on the preview link. Tell me what you think.'],
+      target: 'sent',
+    }).messages[0].to = [makeAddr('Jonah', 'jonah@saltline.example')];
+    const draftSavedAt = agoIso(60 * 24 * 5);
+    this.mailboxDrafts = [
+      {
+        id: `${freelance.id}/draft-tidepool`,
+        accountId: freelance.id,
+        to: ['Marek Nowak'],
+        subject: 'Quote for the Tidepool store page',
+        savedAt: draftSavedAt,
+        webUrl: 'https://mail.google.com/mail/u/0/#drafts',
+        version: String(Math.floor(Date.parse(draftSavedAt) / 1000)),
+      },
+    ];
+
     // 11. Archived thread
     addThread({
       id: 'archived-lease',
@@ -6945,6 +7098,7 @@ export class DemoBridgeAdapter {
         originUrl: t.originUrl ?? null,
         stickyNote: t.stickyNote ?? null,
         archived: false,
+        untouchedDays: t.untouchedDays ?? null,
       });
     };
 
@@ -6953,11 +7107,11 @@ export class DemoBridgeAdapter {
     addTask({ id: 2, title: 'Order parts', status: 'done', sortOrder: 1, projectId: 1, after: [1] });
     addTask({ id: 3, title: 'Print the base and shoulder', status: 'done', sortOrder: 2, projectId: 1, after: [2] });
     addTask({ id: 4, title: 'Wire the servo driver to the Pi', status: 'in_progress', priority: 'high', sortOrder: 3, projectId: 1, after: [3], section: 'today', stickyNote: 'Check 5V logic level shifter pinout' });
-    addTask({ id: 5, title: 'Write the inverse kinematics', sortOrder: 4, projectId: 1, after: [1] });
+    addTask({ id: 5, title: 'Write the inverse kinematics', sortOrder: 4, projectId: 1, after: [1], untouchedDays: 9 });
     addTask({ id: 6, title: "Calibrate each servo's range", sortOrder: 5, projectId: 1, after: [4] });
     addTask({ id: 7, title: 'First reach test', sortOrder: 6, projectId: 1, after: [6, 5] });
     addTask({ id: 8, title: 'Design the gripper', sortOrder: 7, projectId: 1, after: [9] });
-    addTask({ id: 9, title: 'Measure what it should lift', sortOrder: 8, projectId: 1 });
+    addTask({ id: 9, title: 'Measure what it should lift', sortOrder: 8, projectId: 1, untouchedDays: 12 });
     addTask({ id: 10, title: 'Pick up a cup and put it down', dueDate: dayStr(12), sortOrder: 9, projectId: 1, after: [7, 8] });
     addTask({ id: 11, title: 'Mount a camera', sortOrder: 10, isIdea: true, projectId: 1 });
     addTask({ id: 12, title: 'Voice control?', sortOrder: 11, isIdea: true, projectId: 1 });
@@ -6975,7 +7129,7 @@ export class DemoBridgeAdapter {
     addTask({ id: 31, title: 'Logo sketches', status: 'done', sortOrder: 1, projectId: 3, after: [30] });
     addTask({ id: 32, title: 'Fernhill signage proof', status: 'in_progress', priority: 'high', dueDate: dayStr(0), sortOrder: 2, projectId: 3, after: [31], section: 'today' });
     addTask({ id: 33, title: 'Print the signage', sortOrder: 3, projectId: 3, after: [32] });
-    addTask({ id: 34, title: 'Write the brand guide', sortOrder: 4, projectId: 3, after: [31] });
+    addTask({ id: 34, title: 'Write the brand guide', sortOrder: 4, projectId: 3, after: [31], untouchedDays: 18 });
     addTask({ id: 35, title: 'Hand over the files', sortOrder: 5, projectId: 3, after: [33, 34] });
 
     // Site studio (depends on loose task #52 -> creates outside stub!)

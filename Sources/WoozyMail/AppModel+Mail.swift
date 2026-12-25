@@ -108,6 +108,10 @@ extension AppModel {
         for index in archivedRows.indices where archivedRows[index].id == key { change(&archivedRows[index]) }
         for index in searchResults.indices where searchResults[index].id == key { change(&searchResults[index]) }
         for index in sentRows.indices where sentRows[index].id == key { change(&sentRows[index]) }
+        if let index = leftCheck?.rows.firstIndex(where: { $0.id == key }), var row = leftCheck?.rows[index] {
+            change(&row)
+            leftCheck?.rows[index] = row
+        }
         for index in starredRows.indices where starredRows[index].id == key { change(&starredRows[index]) }
         for index in importantRows.indices where importantRows[index].id == key { change(&importantRows[index]) }
         for index in archivedMailRows.indices where archivedMailRows[index].id == key { change(&archivedMailRows[index]) }
@@ -137,7 +141,7 @@ extension AppModel {
     /// What goes in front of the words, so a search inside a filter stays inside it.
     static func searchPrefix(_ filter: ListFilter) -> String {
         switch filter {
-        case .all, .snoozed, .scheduled: ""
+        case .all, .left, .snoozed, .scheduled: ""
         case .unread: "is:unread "
         case .important: "is:important "
         case .starred: "is:starred "

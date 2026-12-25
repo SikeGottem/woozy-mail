@@ -57,6 +57,7 @@ export function MailScreen({
     archivedRows,
     snoozedRows,
     remoteSearchRows,
+    mailFilter,
     searchQuery,
     searchOpen,
     setSearchOpen,
@@ -449,6 +450,8 @@ export function MailScreen({
       switch (lower) {
         case 'e':
           event.preventDefault();
+          // Found by "Anything left?" in Sent: there is nothing in the inbox to archive.
+          if (mailFilter === 'left' && !mailRows.some((r) => r.id === targetKey)) break;
           if (isArchivedKey(targetKey)) void unarchiveThread(targetKey);
           else void archiveThread(targetKey);
           break;
@@ -587,6 +590,8 @@ export function MailScreen({
     openNextNeeding,
     orderedRows,
     inbox.scope,
+    mailFilter,
+    mailRows,
     nextUnread,
     selectedRow,
     selectedMailKey,

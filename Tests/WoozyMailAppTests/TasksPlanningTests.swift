@@ -10,14 +10,17 @@ private final class PlanningList: TaskListSource, @unchecked Sendable {
     private let lock = NSLock()
     private var tasks: [TodoItem]
     private var calls: [String] = []
+    private var pile: [TodoItem]
     var refusal: String?
     var blocks = true
+    /// Answers a drop as Woozy Todo's engine does.
+    var asksFirst = false
 
-    init(_ tasks: [TodoItem]) { self.tasks = tasks }
+    init(_ tasks: [TodoItem], pile: [TodoItem] = []) { self.tasks = tasks; self.pile = pile }
 
     var log: [String] { lock.withLock { calls } }
 
-    func today() async throws -> TodoDay { lock.withLock { TodoDay(tasks: tasks, asOf: snapshotNow) } }
+    func today() async throws -> TodoDay { lock.withLock { TodoDay(tasks: tasks, asOf: snapshotNow, pile: pile) } }
     func complete(id: Int) async throws -> String? { lock.withLock { calls.append("complete \(id)") }; return nil }
     func add(title: String) async throws -> CreatedTask { CreatedTask(id: 99, title: title) }
     func undo(changeID: String) async throws { lock.withLock { calls.append("undo \(changeID)") } }
@@ -27,7 +30,23 @@ private final class PlanningList: TaskListSource, @unchecked Sendable {
             calls.append("move \(id) \(day ?? "none") \(section ?? "-")\(clearsTime ? " notime" : "")")
             if let refusal { throw MailError(refusal) }
             if let index = tasks.firstIndex(where: { $0.id == id }) { tasks[index].dueDate = day }
+            pile.removeAll { $0.id == id }
             return "m-\(id)"
+        }
+    }
+
+    func moveToIdeas(id: Int) async throws -> String? {
+        lock.withLock { calls.append("ideas \(id)"); pile.removeAll { $0.id == id } }
+        return "i-\(id)"
+    }
+
+    func drop(id: Int) async throws -> TaskDrop {
+        try lock.withLock {
+            calls.append("drop \(id)")
+            if let refusal { throw MailError(refusal) }
+            if asksFirst { return .waitsForYes }
+            pile.removeAll { $0.id == id }
+            return .dropped(changeID: "d-\(id)")
         }
     }
 
@@ -168,6 +187,80 @@ private let today = "2026-11-26"
         #expect(await waitFor { list.log.contains("move 2 2026-12-24 this_week") && list.log.contains("move 4 none -") })
         #expect(model.catchUp == nil)
         #expect(model.earlier.map(\.id) == [3], "skipped is still there for next time")
+    }
+
+    private var piled: PlanningList {
+        PlanningList([TodoItem(id: 1, title: "Today's", dueDate: today)], pile: [
+            TodoItem(id: 11, title: "Library card", untouchedDays: 23),
+            TodoItem(id: 12, title: "Brand guide", project: "Fernhill", untouchedDays: 18),
+            TodoItem(id: 13, title: "Print shop", untouchedDays: 12),
+            TodoItem(id: 14, title: "Old laptop", untouchedDays: 9),
+        ])
+    }
+
+    @Test func thePileGoesOneAtATimeToTodayADayIdeasOrOffTheList() async {
+        let list = piled
+        let (model, notes, action) = await make(list)
+        #expect(model.pile.map(\.id) == [11, 12, 13, 14])
+        #expect(!list.log.contains { !$0.isEmpty }, "nothing moves by itself")
+        model.openPile()
+        #expect(model.pilePosition?.of == 4)
+
+        model.clear(.today)
+        #expect(model.pileTask?.id == 12, "on to the next at once")
+        #expect(await waitFor { list.log.contains("move 11 2026-11-26 -") && notes().count == 1 })
+        model.togglePileDay()
+        model.clear(.day("2026-12-24"))
+        #expect(model.pilePass?.picking == false)
+        #expect(await waitFor { list.log.contains("move 12 2026-12-24 -") && notes().count == 2 })
+        model.clear(.ideas)
+        #expect(await waitFor { list.log.contains("ideas 13") && notes().last?.0 == "Ideas: Print shop" })
+
+        // Undone while the pass is open: it comes back to be decided again, though the list now counts it as touched.
+        action()?()
+        #expect(await waitFor { list.log.contains("undo i-13") && model.pileTask?.id == 13 })
+        #expect(model.pile.map(\.id).sorted() == [13, 14])
+        model.skipPile()
+        model.clear(.drop)
+        #expect(await waitFor { notes().last?.0 == "Dropped: Old laptop" })
+        #expect(notes().last?.1 == "Undo")
+        #expect(model.pilePass == nil, "the pass closes at the end")
+        #expect(!list.log.contains { $0.hasPrefix("complete") })
+    }
+
+    @Test func aDropWoozyTodoHoldsForAYesSaysSoAndIsNotAskedTwice() async {
+        let list = piled
+        list.asksFirst = true
+        let (model, notes, _) = await make(list)
+        model.openPile()
+        model.clear(.drop)
+        #expect(await waitFor { notes().count == 1 })
+        #expect(notes().last?.0 == "Not dropped yet. Confirm it in Woozy Todo: Library card")
+        #expect(notes().last?.1 == nil, "nothing changed, so nothing to undo")
+        #expect(model.pile.map(\.id) == [12, 13, 14])
+    }
+
+    @Test func aDropThatFailsComesBack() async {
+        let list = piled
+        list.refusal = "Task 11 is not open."
+        let (model, notes, _) = await make(list)
+        model.openPile()
+        model.clear(.drop)
+        #expect(await waitFor { notes().last?.0 == "Couldn't drop it. Task 11 is not open." })
+        #expect(model.pileTask?.id == 11)
+        #expect(model.pile.count == 4)
+    }
+
+    @Test func onlyOnePassIsOpenAndThePileSaysHowLong() async {
+        let list = PlanningList([TodoItem(id: 3, title: "From long ago", dueDate: "2026-11-10")], pile: [TodoItem(id: 11, title: "Card", untouchedDays: 23)])
+        let (model, _, _) = await make(list)
+        model.openCatchUp()
+        model.openPile()
+        #expect(model.catchUp == nil && model.pilePass != nil)
+        model.openCatchUp()
+        #expect(model.catchUp != nil && model.pilePass == nil)
+        #expect(ClearPile.untouchedWords(9) == "Idle 9 days")
+        #expect(ClearPile.untouchedWords(23) == "Idle 3 weeks")
     }
 
     @Test func aRefusedMoveComesBackWithTheListsWords() async {

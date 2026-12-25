@@ -73,6 +73,7 @@ import {
   type InboxRow,
   type InviteAnswer,
   type ListedAccount,
+  type LooseEndsResponse,
   type MailAccount,
   type MailAddress,
   type MailBriefSingleResult,
@@ -118,6 +119,7 @@ import {
   type WritingTonePreset,
   type WritingToneStarter,
 } from '../types/models';
+import { useLooseEnds } from './useLooseEnds';
 import { stepCalendarAnchor } from '../utils/calendarLayout';
 import { formatIsoDate, mentionsAttachment, parseIsoDate } from '../utils/dateParser';
 import { computeFlowLayoutResult } from '../utils/flowLayout';
@@ -512,6 +514,13 @@ export interface AppContextValue {
   snoozedRows: InboxRow[];
   archivedRows: InboxRow[];
   filteredMailRows: InboxRow[];
+  /** "Anything left?": what the last look found, narrowed to what is still open right now. */
+  looseEnds: LooseEndsResponse | null;
+  looseEndsLooking: boolean;
+  looseEndsFailure: string | null;
+  lookForLeft: (force?: boolean) => Promise<void>;
+  noReplyNeeded: (threadKey: string) => Promise<void>;
+  draftNotNeeded: (draftId: string) => Promise<void>;
   needsYouCount: number;
   accounts: MailAccount[];
   contacts: MailAddress[];
@@ -729,6 +738,8 @@ export interface AppContextValue {
   setTasksView: (view: TasksViewMode) => void;
   todayTasks: TodoTask[];
   allTasks: TodoTask[];
+  /** Tasks with no date that have sat untouched, for "Clear the pile". */
+  taskPile: TodoTask[];
   projects: Project[];
   projectDetails: Record<number, ProjectDetail>;
   looseSteps: ProjectStep[];
@@ -1132,6 +1143,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const [tasksView, setTasksViewState] = useState<TasksViewMode>('tree');
   const [todayTasks, setTodayTasks] = useState<TodoTask[]>([]);
   const [allTasks, setAllTasks] = useState<TodoTask[]>([]);
+  const [taskPile, setTaskPile] = useState<TodoTask[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectDetails, setProjectDetails] = useState<Record<number, ProjectDetail>>({});
   const [looseSteps, setLooseSteps] = useState<ProjectStep[]>([]);
@@ -1504,6 +1516,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       if (settingsRes.preferences.openingFilter === 'lastUsed') {
         if (
           storedMailFilter === 'all' ||
+          storedMailFilter === 'left' ||
           storedMailFilter === 'needsYou' ||
           storedMailFilter === 'unread' ||
           storedMailFilter === 'important' ||
@@ -1607,6 +1620,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           }
           setTodayTasks(tasksSnap.today);
           setAllTasks(tasksSnap.all);
+          setTaskPile(tasksSnap.pile ?? []);
           applyProjectsSnapshot(projectsSnap);
           stickyNoteRef.current = stickyRes;
           setStickyNote(stickyRes);
@@ -1720,6 +1734,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
         setTodayTasks(tasksSnap.today);
         setAllTasks(tasksSnap.all);
+        setTaskPile(tasksSnap.pile ?? []);
         applyProjectsSnapshot(projectsSnap);
         stickyNoteRef.current = stickyRes;
         setStickyNote(stickyRes);
@@ -1911,6 +1926,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
     const unsubTasks = client.on('tasks.updated', (ev) => {
       setTodayTasks(ev.tasks.today);
+      setTaskPile(ev.tasks.pile ?? []);
       // Issue #6 defense: if a push notification omitted done tasks (includeDone: false), preserve prior done tasks and re-sync.
       const pushIncludesDone = ev.tasks.all.some(
         (t) => t.status === 'done' || t.status === 'skipped'
@@ -1931,6 +1947,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             if (active) {
               setTodayTasks(full.today);
               setAllTasks(full.all);
+              setTaskPile(full.pile ?? []);
             }
           })
           .catch(() => {});
@@ -2402,6 +2419,45 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     [mailRows, promoAutoFoldEnabled]
   );
 
+  const {
+    looseEnds: foundLooseEnds,
+    looseEndsLooking,
+    looseEndsFailure,
+    lookForLeft,
+    keepLetGo,
+  } = useLooseEnds(client, mailFilter === 'left', accounts.map((a) => a.id).join(' '), [
+    mailRows,
+    snoozedRows,
+    scheduledSends,
+    followUps,
+  ]);
+
+  // The bridge sorts; what was done here a moment ago counts at once.
+  const looseEnds = useMemo<LooseEndsResponse | null>(() => {
+    if (!foundLooseEnds) return null;
+    const leaving = new Set<string>([
+      ...snoozedRows.map((r) => r.id),
+      ...scheduledSends.map((s) => s.threadKey ?? ''),
+      ...pendingSends.map((p) => p.threadKey ?? ''),
+    ]);
+    const archived = new Set(archivedRows.map((r) => r.id));
+    const inbox = new Map(mailRows.map((r) => [r.id, r]));
+    const current = (rows: readonly InboxRow[]): InboxRow[] =>
+      rows
+        .filter((r) => !leaving.has(r.id))
+        .map((r) => {
+          const live = inbox.get(r.id);
+          return live ? { ...live, followUp: r.followUp } : r;
+        });
+    return {
+      ...foundLooseEnds,
+      owed: current(foundLooseEnds.owed).filter((r) => !r.isHandled && !archived.has(r.id)),
+      silent: current(foundLooseEnds.silent),
+    };
+  }, [foundLooseEnds, mailRows, snoozedRows, archivedRows, scheduledSends, pendingSends]);
+  const looseEndsRef = useRef<LooseEndsResponse | null>(null);
+  looseEndsRef.current = looseEnds;
+
   const filteredMailRows = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     let base: InboxRow[];
@@ -2409,6 +2465,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       base = snoozedRows;
     } else if (mailFilter === 'archived') {
       base = archivedRows;
+    } else if (mailFilter === 'left') {
+      base = [...(looseEnds?.owed ?? []), ...(looseEnds?.silent ?? [])];
     } else if (mailFilter === 'sent') {
       base = mailRows.filter((r) => r.thread.isReplied || r.thread.messages.some((m) => m.isFromMe));
     } else if (mailFilter === 'scheduled') {
@@ -2453,6 +2511,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     mailRows,
     snoozedRows,
     archivedRows,
+    looseEnds,
     scheduledSends,
     mailFilter,
     accountFilter,
@@ -2680,6 +2739,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   const refreshMail = useCallback(async () => {
     setStatus((prev) => ({ ...prev, syncing: true }));
+    if (mailFilterRef.current === 'left') void lookForLeft(true);
     try {
       await client.mail.refresh();
       const [snap, sched, healthRes] = await Promise.all([
@@ -2698,7 +2758,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     } finally {
       setStatus((prev) => ({ ...prev, syncing: false }));
     }
-  }, [client, applyMailSnapshot, pushToast]);
+  }, [client, applyMailSnapshot, pushToast, lookForLeft]);
 
   const searchAllMail = useCallback(
     async (explicitQuery?: string) => {
@@ -2870,7 +2930,9 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       remoteSearchRowsRef.current?.find((r) => r.id === threadKey) ??
       (openThreadDetailRef.current?.row.id === threadKey
         ? openThreadDetailRef.current.row
-        : undefined);
+        : undefined) ??
+      looseEndsRef.current?.owed.find((r) => r.id === threadKey) ??
+      looseEndsRef.current?.silent.find((r) => r.id === threadKey);
     if (inMain) return inMain;
     for (const rows of Object.values(userLabelRowsRef.current)) {
       const hit = rows.find((r) => r.id === threadKey);
@@ -3516,16 +3578,69 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     [client, pushToast]
   );
 
+  /** Done waiting: the reminder goes, and "Anything left?" lets go of the thread until someone writes on it again. */
   const clearFollowUp = useCallback(
     async (threadKey: string) => {
+      const before = followUps[threadKey] ?? null;
       try {
-        await client.mail.clearFollowUp(threadKey);
-        pushToast({ text: 'Done waiting', tone: 'done' });
+        try {
+          await keepLetGo(threadKey, true);
+        } catch (err) {
+          if (!before) throw err;
+        }
+        if (before) await client.mail.clearFollowUp(threadKey);
+        pushToast({
+          text: 'Done waiting',
+          tone: 'done',
+          action: 'Undo',
+          durationMs: preferencesRef.current.undoSeconds * 1000,
+          onAction: () => {
+            void keepLetGo(threadKey, false).catch(() => {});
+            if (before) void client.mail.setFollowUp(threadKey, before.due).catch(() => {});
+          },
+        });
       } catch (err) {
         pushToast({ text: err instanceof Error ? err.message : 'Could not clear reminder.', tone: 'failed' });
       }
     },
-    [client, pushToast]
+    [client, followUps, keepLetGo, pushToast]
+  );
+
+  const letGo = useCallback(
+    async (key: string, words: string) => {
+      try {
+        await keepLetGo(key, true);
+        pushToast({
+          text: words,
+          tone: 'done',
+          action: 'Undo',
+          durationMs: preferencesRef.current.undoSeconds * 1000,
+          onAction: () => {
+            void keepLetGo(key, false).catch(() => {});
+          },
+        });
+      } catch (err) {
+        pushToast({ text: `Not kept: ${err instanceof Error ? err.message : 'try again.'}`, tone: 'failed' });
+      }
+    },
+    [keepLetGo, pushToast]
+  );
+
+  /** An email under Needs you is marked handled, so the inbox agrees; any other is only let go of. Nothing is archived or sent. */
+  const noReplyNeeded = useCallback(
+    async (threadKey: string) => {
+      const inInbox = mailRowsRef.current.find((r) => r.id === threadKey);
+      if (inInbox && isRowNeedsYouLocal(inInbox, promoAutoFoldEnabled)) return toggleHandled(threadKey);
+      const row = findRowEverywhere(threadKey);
+      const from = [...(row?.thread.messages ?? [])].reverse().find((m) => !m.isFromMe)?.from.displayName;
+      await letGo(threadKey, from ? `No reply needed to ${from}` : 'No reply needed');
+    },
+    [findRowEverywhere, letGo, promoAutoFoldEnabled, toggleHandled]
+  );
+
+  const draftNotNeeded = useCallback(
+    (draftId: string) => letGo(draftId, 'Off this list. The draft is still in your mailbox'),
+    [letGo]
   );
 
   const setSenderRule = useCallback(
@@ -4769,6 +4884,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       ]);
       setTodayTasks(tSnap.today);
       setAllTasks(tSnap.all);
+      setTaskPile(tSnap.pile ?? []);
       applyProjectsSnapshot(pSnap);
     } catch (err) {
       pushToast({ text: err instanceof Error ? err.message : 'Could not refresh tasks.', tone: 'failed' });
@@ -4882,7 +4998,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       try {
         const res = await client.tasks.softArchive(taskId);
         pushToast({
-          text: 'Task archived',
+          text: res.mode === 'waitsForYes' ? 'Not archived yet. Confirm it in Woozy Todo.' : 'Task archived',
           tone: 'done',
           action: res.changeId ? 'Undo' : undefined,
           onAction: res.changeId ? () => void undoTaskChange(res.changeId!) : undefined,
@@ -5780,6 +5896,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       setActiveUserLabelKeyState(null);
       if (
         filter === 'all' ||
+        filter === 'left' ||
         filter === 'needsYou' ||
         filter === 'unread' ||
         filter === 'important' ||
@@ -5977,6 +6094,12 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     snoozedRows,
     archivedRows,
     filteredMailRows,
+    looseEnds,
+    looseEndsLooking,
+    looseEndsFailure,
+    lookForLeft,
+    noReplyNeeded,
+    draftNotNeeded,
     needsYouCount,
     accounts,
     contacts,
@@ -6127,6 +6250,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     setTasksView,
     todayTasks,
     allTasks,
+    taskPile,
     projects,
     projectDetails,
     looseSteps,

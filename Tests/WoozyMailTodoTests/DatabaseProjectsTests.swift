@@ -54,6 +54,33 @@ func message(_ body: () async throws -> Void) async -> String? {
 
     // MARK: Reading
 
+    @Test func thePileIsWhatHasSatUndatedAndEachWayOutUndoes() async throws {
+        let ids = try await robotArm()
+        let loose = try await store.addStep(projectID: nil, title: "Renew the library card", after: [], idea: false).id
+        let idea = try await store.addStep(projectID: nil, title: "Voice control?", after: [], idea: true).id
+        #expect(try await store.today().pile.isEmpty, "new tasks are not a pile")
+
+        let later = Date().addingTimeInterval(10 * 86_400)
+        let old = temp.store(now: { later })
+        var pile = try await old.today().pile
+        #expect(Set(pile.map(\.id)) == [ids.pick, loose], "not the steps waiting on another, nor the idea \(idea)")
+        #expect(pile.first { $0.id == ids.pick }?.project == "Robot arm")
+        #expect((9...11).contains(pile.first?.untouchedDays ?? 0))
+
+        guard case .dropped(let dropID?) = try await old.drop(id: loose) else { Issue.record("no change to undo"); return }
+        #expect(try temp.texts("SELECT status FROM tasks WHERE id = \(loose)") == ["skipped"], "kept, never deleted")
+        #expect(try await old.today().pile.map(\.id) == [ids.pick])
+        try await old.undo(changeID: dropID)
+        pile = try await old.today().pile
+        #expect(Set(pile.map(\.id)) == [ids.pick, loose], "Undo puts it back as it was, untouched")
+
+        let ideaChange = try #require(try await old.moveToIdeas(id: loose))
+        #expect(try temp.texts("SELECT section FROM tasks WHERE id = \(loose)") == ["someday"])
+        #expect(try await old.today().pile.map(\.id) == [ids.pick])
+        try await old.undo(changeID: ideaChange)
+        #expect(try await old.today().pile.count == 2)
+    }
+
     @Test func aNewDatabaseIsMadeAndReadsEmpty() async throws {
         #expect(try await store.projects(includeArchived: true).isEmpty)
         #expect(try await store.looseTasks().isEmpty)

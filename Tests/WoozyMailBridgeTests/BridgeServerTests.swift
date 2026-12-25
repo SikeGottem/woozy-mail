@@ -1237,6 +1237,10 @@ struct BridgeContractParityTests {
         #expect(softArchived.result?["archived"]?.boolValue == true)
         #expect(softArchived.result?["mode"]?.stringValue == "softArchived")
 
+        #expect(updatedTask.result?["changeId"]?.stringValue != nil, "a change made for the person can be undone")
+        let snapshot = await rpc(server, "tasks.snapshot")
+        #expect(snapshot.result?["pile"]?.arrayValue?.isEmpty == true, "nothing here has sat for a week")
+
         // Dissolve project (UX-003).
         let dissolved = await rpc(server, "projects.dissolve", ["projectId": .int(pid)])
         #expect(dissolved.error == nil)

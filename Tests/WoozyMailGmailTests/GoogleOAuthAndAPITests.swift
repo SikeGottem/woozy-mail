@@ -672,6 +672,32 @@ private func sendRawLoopbackTCP(port: UInt16, payload: String) throws -> String 
         #expect(newID == "sent-99")
     }
 
+    @Test func listsUnsentDraftsFromHeadersAndCountsThreadsItCouldNotRead() async throws {
+        let http = MockGoogleHTTP { req in
+            let url = req.url.absoluteString
+            if url.contains("oauth2.googleapis.com/token") { return GoogleHTTPResponse(status: 200, json: #"{"access_token":"AT-live","expires_in":3600}"#) }
+            if url.contains("/drafts") { return GoogleHTTPResponse(status: 200, json: #"{"drafts":[{"id":"d-1","message":{"id":"m-9","threadId":"t-9"}}]}"#) }
+            if url.contains("/messages/m-9") {
+                return GoogleHTTPResponse(status: 200, json: #"{"id":"m-9","threadId":"t-9","labelIds":["DRAFT"],"internalDate":"1765440000000","payload":{"headers":[{"name":"To","value":"Maren Vale <maren@example.com>"},{"name":"Subject","value":"Sponsor pack"}]}}"#)
+            }
+            if url.contains("/threads?") { return GoogleHTTPResponse(status: 200, json: #"{"threads":[{"id":"t-1"},{"id":"t-2"}]}"#) }
+            if url.contains("/threads/t-1") {
+                return GoogleHTTPResponse(status: 200, json: #"{"id":"t-1","messages":[{"id":"m-1","threadId":"t-1","labelIds":["INBOX"],"internalDate":"1765440000000","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"maren@example.com"}],"body":{"data":"SGk="}}}]}"#)
+            }
+            return GoogleHTTPResponse(status: 404, json: "{}")
+        }
+        let provider = GmailAPIProvider(account: account, auth: makeAuth(http: http), http: http)
+        let drafts = try #require(try await provider.unsentDrafts(limit: 10))
+        #expect(drafts.map(\.to) == [["Maren Vale"]])
+        #expect(drafts.first?.subject == "Sponsor pack")
+        #expect(drafts.first?.savedAt == Date(timeIntervalSince1970: 1_765_440_000))
+        #expect(drafts.first?.webURL?.absoluteString.hasSuffix("#drafts") == true)
+        #expect(http.requests.contains { $0.url.absoluteString.contains("format=metadata") }, "a draft's text is not read")
+
+        let reading = try await provider.searchReading("in:inbox", limit: 10)
+        #expect(reading.threads.map(\.id) == ["t-1"] && reading.missed == 1)
+    }
+
     @Test func retries401TracksRateLimitsAndClassifiesServerErrors() async throws {
         final class Counter: @unchecked Sendable {
             private let lock = NSLock()

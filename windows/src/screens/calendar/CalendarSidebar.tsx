@@ -12,6 +12,7 @@ import {
   Tick,
 } from '../../components/ui';
 import { useApp } from '../../state/AppContext';
+import { ClearPile } from '../../components/tasks/ClearPile';
 import {
   calendarMark,
   eventEdge,
@@ -880,6 +881,7 @@ export function CalendarSidebar({
                   )}
                 </div>
               )}
+              <ClearPile margin={rowMargin} />
               {openTasks.length === 0 ? (
                 <div
                   style={{

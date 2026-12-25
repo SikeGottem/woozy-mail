@@ -53,7 +53,7 @@ func calendarSource(for accounts: [MailAccount], home: URL = MailHome.url(), goo
 /// the task database the two share.
 @MainActor
 func makeTasks(arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment) -> TasksModel {
-    if arguments.contains("--demo") { return TasksModel(source: SampleTaskList(now: Date())) }
+    if arguments.contains("--demo") { return TasksModel(source: SampleTaskList(now: Date(), pile: true)) }
     return TasksModel(source: TasksBackend.taskList(environment: environment))
 }
 
@@ -522,6 +522,8 @@ final class LaunchingMailService: DueWakingMailService, @unchecked Sendable {
     func unsnooze(threadKey: String) async { await live.unsnooze(threadKey: threadKey) }
     func setFollowUp(_ followUp: FollowUp) async throws { try await live.setFollowUp(followUp) }
     func clearFollowUp(threadKey: String) async { await live.clearFollowUp(threadKey: threadKey) }
+    func looseEnds() async -> LooseEndsCheck { await live.looseEnds() }
+    func setLetGo(threadKey: String, messageID: String?) async throws { try await live.setLetGo(threadKey: threadKey, messageID: messageID) }
     func projects() async -> [String] { await live.projects() }
     func setSenderRule(_ rule: SenderRule?, for address: String) async { await live.setSenderRule(rule, for: address) }
     func bodyHTML(threadKey: String, messageID: String) async -> String? { await live.bodyHTML(threadKey: threadKey, messageID: messageID) }

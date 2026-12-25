@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import WoozyMailCore
 
-/// The pass while it is open: the tasks from earlier it set out with, in order, and where it has got to.
+/// A pass while it is open, through tasks from earlier or the pile: the tasks it set out with, in order, and where it has got to.
 struct CatchUpPass: Equatable {
     var ids: [Int]
     var index = 0
@@ -33,6 +33,7 @@ extension TasksModel {
     func openCatchUp() {
         let ids = earlier.map(\.id)
         guard !ids.isEmpty else { return }
+        closePile()
         catchUp = CatchUpPass(ids: ids)
     }
 

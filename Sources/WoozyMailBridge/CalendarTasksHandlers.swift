@@ -438,6 +438,7 @@ extension BridgeServer {
                 "available": .bool(true),
                 "today": .array(today),
                 "all": .array(all),
+                "pile": .array(try await demo.today().pile.map { BridgeWire.todoItem($0) }),
                 "projects": .array(projects.map(BridgeWire.projectSummary)),
                 "lastUndoChangeId": .optString(demo.latestUndoChangeID() ?? lastUndoChangeID),
                 "error": .null,
@@ -451,6 +452,7 @@ extension BridgeServer {
                 "available": .bool(false),
                 "today": .array([]),
                 "all": .array([]),
+                "pile": .array([]),
                 "projects": .array([]),
                 "lastUndoChangeId": .optString(lastUndoChangeID),
                 "error": .optString(todoError ?? "Task backend is unavailable."),
@@ -497,6 +499,7 @@ extension BridgeServer {
             "available": .bool(true),
             "today": .array(todayJSON),
             "all": .array(allJSON),
+            "pile": .array(todayDay.pile.map { BridgeWire.todoItem($0) }),
             "projects": .array(projects.map(BridgeWire.projectSummary)),
             "lastUndoChangeId": .optString(lastUndoChangeID),
             "error": .null,
@@ -718,7 +721,7 @@ extension BridgeServer {
             )
             lastUndoChangeID = updated.changeID
             await emitTasksUpdated(reason: "mutation")
-            return .object(["ok": .bool(true), "task": updated.task])
+            return .object(["ok": .bool(true), "task": updated.task, "changeId": .optString(updated.changeID)])
         }
 
         if let db = databaseProjects {
@@ -741,7 +744,7 @@ extension BridgeServer {
                 throw BridgeRPCError.notFound("Task \(taskId) was not found.")
             }
             await emitTasksUpdated(reason: "mutation")
-            return .object(["ok": .bool(true), "task": Self.serializeStoreFullTask(full)])
+            return .object(["ok": .bool(true), "task": Self.serializeStoreFullTask(full), "changeId": .optString(cid)])
         }
 
         guard let source = projectSource else {
@@ -757,7 +760,7 @@ extension BridgeServer {
         await emitTasksUpdated(reason: "mutation")
         let hydrated = (try? await taskListSource?.today().tasks)?.first(where: { $0.id == taskId }).map { BridgeWire.todoItem($0) }
             ?? .object(["id": .int(taskId)])
-        return .object(["ok": .bool(true), "task": hydrated])
+        return .object(["ok": .bool(true), "task": hydrated, "changeId": .optString(lastChange)])
     }
 
     func handleTasksDelete(_ params: [String: AnyCodable]) async throws -> AnyCodable {
@@ -809,7 +812,21 @@ extension BridgeServer {
             ])
         }
 
-        throw BridgeRPCError.storeUnavailable("Soft-archiving existing tasks requires undo changeId on the current backend.")
+        guard let source = taskListSource else { throw BridgeRPCError.storeUnavailable("Task backend is unavailable.") }
+        // Woozy Todo's engine keeps a drop for a yes of its own. Until then the task is where it was, and the answer says so.
+        let outcome = try await source.drop(id: taskId)
+        var dropped = false
+        var cid: String?
+        if case .dropped(let change) = outcome { dropped = true; cid = change }
+        if let cid { lastUndoChangeID = cid }
+        await emitTasksUpdated(reason: "mutation")
+        return .object([
+            "deleted": .bool(dropped),
+            "archived": .bool(dropped),
+            "mode": .string(dropped ? "softArchived" : "waitsForYes"),
+            "taskId": .int(taskId),
+            "changeId": .optString(cid),
+        ])
     }
 
     func handleTasksUndo(_ params: [String: AnyCodable]) async throws -> AnyCodable {

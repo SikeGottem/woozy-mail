@@ -17,10 +17,14 @@ final class SampleTaskList: TaskListSource, @unchecked Sendable {
     /// Where a task dropped on the calendar shows as a block, in the demo and the pictures.
     private let calendar: SampleCalendarSource?
     private var undoMoves: [String: (TodoItem, Int)] = [:]
+    private var pile: [TodoItem] = []
+    private var undoPile: [String: [TodoItem]] = [:]
+    /// Answers a drop the way Woozy Todo's engine does: kept for a yes there, and nothing changed.
+    var asksBeforeDropping = false
     private var blocks: [String: String] = [:]
 
-    /// `earlier` adds three tasks from days gone by, for the catch-up pictures.
-    init(now: Date, calendar: SampleCalendarSource? = nil, earlier: Bool = false) {
+    /// `earlier` adds three tasks from days gone by, for the catch-up pictures; `pile` adds four with no day that nobody has touched.
+    init(now: Date, calendar: SampleCalendarSource? = nil, earlier: Bool = false, pile hasPile: Bool = false) {
         self.now = now
         self.calendar = calendar
         let today = LocalTime.dayString(now)
@@ -36,12 +40,20 @@ final class SampleTaskList: TaskListSource, @unchecked Sendable {
             TodoItem(id: 903, title: "Economics quiz prep", dueDate: today),
             TodoItem(id: 904, title: "Pick a shop icon for Kofi", estimatedMinutes: 45),
         ]
+        if hasPile {
+            pile = [
+                TodoItem(id: 911, title: "Renew the library card", section: "this_week", untouchedDays: 23),
+                TodoItem(id: 912, title: "Write the brand guide", project: "Fernhill", section: "this_week", untouchedDays: 18),
+                TodoItem(id: 913, title: "Look up a cheaper print shop for the zine", project: "Tidepool zine", section: "this_week", untouchedDays: 12),
+                TodoItem(id: 914, title: "Back up the old laptop", section: "this_week", untouchedDays: 9),
+            ]
+        }
     }
 
     func today() async throws -> TodoDay {
         try lock.withLock {
             if let failure { throw MailError(failure) }
-            return TodoDay(tasks: tasks, asOf: now.addingTimeInterval(-age))
+            return TodoDay(tasks: tasks, asOf: now.addingTimeInterval(-age), pile: pile)
         }
     }
 
@@ -69,6 +81,11 @@ final class SampleTaskList: TaskListSource, @unchecked Sendable {
                 tasks.removeAll { $0.id == before.id }
                 tasks.insert(before, at: min(index, tasks.count))
             }
+            if let before = undoPile.removeValue(forKey: changeID) {
+                let back = Set(before.map(\.id))
+                tasks.removeAll { back.contains($0.id) }
+                pile = before
+            }
             return blocks.removeValue(forKey: changeID)
         }
         if let block { calendar?.remove(eventID: block) }
@@ -76,6 +93,12 @@ final class SampleTaskList: TaskListSource, @unchecked Sendable {
 
     func reschedule(id: Int, day: String?, section: String?, clearsTime: Bool) async throws -> String? {
         lock.withLock {
+            if let (change, item) = takeFromPile(id) {
+                if let day, day <= LocalTime.dayString(now) {
+                    tasks.append(TodoItem(id: item.id, title: item.title, dueDate: day, project: item.project, section: item.section))
+                }
+                return change
+            }
             guard let index = tasks.firstIndex(where: { $0.id == id }) else { return nil }
             counter += 1
             let change = "sample-move-\(counter)"
@@ -92,6 +115,21 @@ final class SampleTaskList: TaskListSource, @unchecked Sendable {
             }
             return change
         }
+    }
+
+    /// Called with the lock held.
+    private func takeFromPile(_ id: Int) -> (change: String, item: TodoItem)? {
+        guard let index = pile.firstIndex(where: { $0.id == id }) else { return nil }
+        counter += 1
+        let change = "sample-pile-\(counter)"
+        undoPile[change] = pile
+        return (change, pile.remove(at: index))
+    }
+
+    func moveToIdeas(id: Int) async throws -> String? { lock.withLock { takeFromPile(id)?.change } }
+
+    func drop(id: Int) async throws -> TaskDrop {
+        lock.withLock { asksBeforeDropping ? .waitsForYes : .dropped(changeID: takeFromPile(id)?.change) }
     }
 
     var canBlockTime: Bool { true }
