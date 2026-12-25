@@ -451,6 +451,52 @@ describe('AppContext state, live sync & preference fixes', () => {
     demoClient.dispose();
   });
 
+  it('has the next email in hand before it is opened, but never one prepared under other privacy settings', async () => {
+    const demoClient = new BridgeClient({ preferredMode: 'demo' });
+    await demoClient.connect();
+    const asked: Array<Record<string, unknown>> = [];
+    let hold = false;
+    const preload: WoozyPreloadApi = {
+      isElectron: true,
+      rpc: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === 'system.hello') return MOCK_HELLO as T;
+        if (method === 'mail.markRead') throw new Error('only opening an email may mark it read');
+        if (method === 'mail.thread') {
+          asked.push(params ?? {});
+          if (hold) return new Promise<T>(() => {});
+        }
+        return demoClient.rpc<T>(method, params);
+      },
+    };
+    const client = new BridgeClient({ preferredMode: 'electron', preload });
+    const { getApp } = renderWithApp(client);
+    await waitFor(() => expect(getApp().isBootstrapping).toBe(false));
+    await act(async () => {
+      await getApp().updatePreferences({ marksReadOnOpen: false });
+    });
+    const [first, second, third] = getApp().filteredMailRows.map((r) => r.id);
+
+    await act(async () => {
+      await getApp().selectThread(first);
+    });
+    await waitFor(() => expect(asked.map((a) => a.threadKey)).toEqual([first, second, third]));
+    expect(asked.slice(1).every((a) => a.readBriefIfMissing === false)).toBe(true);
+    await act(async () => {});
+
+    // The bridge answers nothing from here on: what shows was in hand.
+    hold = true;
+    act(() => void getApp().selectThread(second));
+    expect(getApp().openThreadDetail?.row.id).toBe(second);
+
+    await act(async () => {
+      await getApp().updatePreferences({ blockTrackers: !getApp().preferences.blockTrackers });
+    });
+    act(() => void getApp().selectThread(third));
+    expect(getApp().openThreadDetail?.row.id).not.toBe(third);
+    client.dispose();
+    demoClient.dispose();
+  });
+
   it('scopes AppProvider(scope="todobar") to skip mail/calendar/accounts bootstrap and badge updates (UX-019)', async () => {
     const calledMethods: string[] = [];
     const demoClient = new BridgeClient({ preferredMode: 'demo' });

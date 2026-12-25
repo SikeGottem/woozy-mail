@@ -14,6 +14,9 @@ struct HTMLBody: View {
     var showQuotes = false
     @Environment(\.ink) private var ink
     @State private var height: CGFloat
+    /// False until the page has been laid out once. The card is not drawn before that: it used to stand there empty at a guessed
+    /// height and then jump to its real one.
+    @State private var laidOut = false
 
     init(page: String, key: String, showQuotes: Bool = false) {
         self.page = page
@@ -23,13 +26,19 @@ struct HTMLBody: View {
     }
 
     var body: some View {
-        WebBody(page: page, showQuotes: showQuotes, height: $height)
+        WebBody(page: page, showQuotes: showQuotes, height: $height, laidOut: $laidOut)
             .onChange(of: height) { _, now in WebViews.rememberHeight(now, for: key) }
             .frame(height: height)
             .frame(maxWidth: .infinity)
             .background(Color.white)
             .clipShape(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: ink.radius.card, style: .continuous).strokeBorder(ink.rule, lineWidth: Stroke.edge(ink)))
+            .opacity(laidOut ? 1 : 0)
+            // A page that is slow to say so is shown anyway.
+            .task {
+                try? await Task.sleep(for: .milliseconds(400))
+                laidOut = true
+            }
             .accessibilityLabel("Email in the sender's layout")
     }
 }
@@ -38,8 +47,9 @@ private struct WebBody: NSViewRepresentable {
     var page: String
     var showQuotes = false
     @Binding var height: CGFloat
+    @Binding var laidOut: Bool
 
-    func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
+    func makeCoordinator() -> Coordinator { Coordinator(height: $height, laidOut: $laidOut) }
 
     func makeNSView(context: Context) -> PassThroughWebView {
         PageTiming.mark("web view asked for")
@@ -47,7 +57,7 @@ private struct WebBody: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.onWidthChange = { [weak coordinator = context.coordinator] in coordinator?.measureSoon() }
         view.links.onMessage = { [weak coordinator = context.coordinator] body in coordinator?.linkMessage(body) }
-        view.heights.onHeight = { [weak coordinator = context.coordinator] measured in coordinator?.applyMeasuredHeight(measured) }
+        view.heights.onHeight = { [weak coordinator = context.coordinator] measured in coordinator?.applyMeasuredHeight(measured, laidOut: true) }
         context.coordinator.view = view
         return view
     }
@@ -57,6 +67,7 @@ private struct WebBody: NSViewRepresentable {
         guard context.coordinator.loaded != page else { context.coordinator.applyQuotes(); return }
         context.coordinator.cancelPending()
         context.coordinator.loaded = page
+        Redraws.note("page load")
         view.loadHTMLString(page, baseURL: nil)
     }
 
@@ -76,6 +87,7 @@ private struct WebBody: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         var height: Binding<CGFloat>
+        var laidOut: Binding<Bool>
         var loaded: String?
         var quotesShown = false
         private var quotesApplied = false
@@ -84,7 +96,10 @@ private struct WebBody: NSViewRepresentable {
         weak var view: PassThroughWebView?
         private var measureTask: Task<Void, Never>?
 
-        init(height: Binding<CGFloat>) { self.height = height }
+        init(height: Binding<CGFloat>, laidOut: Binding<Bool>) {
+            self.height = height
+            self.laidOut = laidOut
+        }
 
         func cancelPending() {
             measureTask?.cancel()
@@ -143,7 +158,7 @@ private struct WebBody: NSViewRepresentable {
         /// Every image is in (or has failed): one fallback measurement confirms the final height.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             PageTiming.mark("page finished")
-            measure()
+            measure(laidOut: true)
             scheduleFallbackMeasure()
         }
 
@@ -165,20 +180,22 @@ private struct WebBody: NSViewRepresentable {
             }
         }
 
-        func applyMeasuredHeight(_ raw: Double) {
+        /// `laidOut` when the whole page has been read: measured as it commits, it may still be only its first part.
+        func applyMeasuredHeight(_ raw: Double, laidOut done: Bool = false) {
             guard raw > 0 else { return }
             let next = min(max(CGFloat(raw), 60), 30_000)
             PageTiming.mark("height \(Int(next))")
             if abs(next - height.wrappedValue) > 1 { height.wrappedValue = next }
+            if done, !laidOut.wrappedValue { laidOut.wrappedValue = true }
         }
 
-        private func measure() {
+        private func measure(laidOut done: Bool = false) {
             // Asked by the app, not by the page: this runs although the page's own scripts are off.
             guard let view else { return }
             Task { @MainActor [weak self, weak view] in
                 guard let self, let view,
                       let number = try? await view.evaluateJavaScript("document.body ? Math.ceil(document.body.getBoundingClientRect().height) : 0", in: nil, contentWorld: .defaultClient) as? NSNumber else { return }
-                self.applyMeasuredHeight(number.doubleValue)
+                self.applyMeasuredHeight(number.doubleValue, laidOut: done)
             }
         }
     }

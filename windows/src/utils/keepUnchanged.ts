@@ -28,6 +28,23 @@ export function keepUnchanged<Item extends { readonly id: string }>(
   return changed ? kept : previous;
 }
 
+/** `keepUnchanged` for things held by key. */
+export function keepUnchangedByKey<Item extends object>(
+  previous: Readonly<Record<string, Item>>,
+  next: Readonly<Record<string, Item>>
+): Readonly<Record<string, Item>> {
+  if (previous === next) return previous;
+  const keys = Object.keys(next);
+  let changed = keys.length !== Object.keys(previous).length;
+  const kept: Record<string, Item> = {};
+  for (const key of keys) {
+    const same = key in previous && sameValues(previous[key], next[key]);
+    if (!same) changed = true;
+    kept[key] = same ? previous[key] : next[key];
+  }
+  return changed ? kept : previous;
+}
+
 /** `keepUnchanged` against what was last drawn. */
 export function useUnchanged<Item extends { readonly id: string }>(
   items: readonly Item[]

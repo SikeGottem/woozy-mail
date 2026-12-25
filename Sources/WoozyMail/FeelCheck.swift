@@ -146,6 +146,15 @@ func runFeelCheck(to file: URL) async -> Int32 {
     /// The list's scroll starts left of 100 points past the rail; the email's in the middle; the day strip's after it.
     func list() -> NSScrollView? { scrollViews().first { frame($0).minX < 120 && frame($0).width > 250 && frame($0).height > 300 } }
     func readers() -> [NSScrollView] { scrollViews().filter { let f = frame($0); return f.minX > 250 && f.width > 420 && f.minX < 700 } }
+    /// Whether a view is drawn: neither it nor anything it sits in is hidden or clear.
+    func seen(_ view: NSView) -> Bool {
+        var next: NSView? = view
+        while let one = next {
+            if one.isHidden || one.alphaValue < 0.01 || (one.layer?.opacity ?? 1) < 0.01 { return false }
+            next = one.superview
+        }
+        return true
+    }
     func look() -> Look {
         var out = Look()
         if let list = list() { out.listTop = list.contentView.bounds.minY; out.listHeight = list.documentView?.frame.height ?? 0 }
@@ -153,7 +162,7 @@ func runFeelCheck(to file: URL) async -> Int32 {
         out.readers = reading.map(frame)
         out.readerTop = reading.last?.contentView.bounds.minY ?? 0
         out.readerContent = reading.last?.documentView?.frame.height ?? 0
-        out.cards = webViews().map { frame($0).height.rounded() }
+        out.cards = webViews().filter { seen($0) }.map { frame($0).height.rounded() }
         return out
     }
     func round(_ value: Double) -> Double { (value * 10).rounded() / 10 }
@@ -241,7 +250,7 @@ func runFeelCheck(to file: URL) async -> Int32 {
         if let list = list() { scroll(list, to: 0) }
         model.selectedKey = model.navigable.first?.id
         model.openSelected()
-        var stacked = 0, moves = 0, slowest = 0.0
+        var stacked = 0, moves = 0, slowest = 0.0, jumps = 0
         var worst: [String] = []
         for index in 0..<24 {
             model.stepEmail(1)
@@ -253,6 +262,8 @@ func runFeelCheck(to file: URL) async -> Int32 {
                 await ticker.next()
                 let seen = look()
                 if seen.readers.count > 1 { stacked += 1; if stacked == 1 { report["twoEmailsWere"] = seen.readers.map { "\($0)" } } }
+                // A designed email that was already drawn changed height under the reader.
+                if let last, !last.cards.isEmpty, last.cards.count == seen.cards.count, last.cards != seen.cards { jumps += 1 }
                 if let last, last.cards != seen.cards || abs(last.readerContent - seen.readerContent) > 1 || last.readers.last != seen.readers.last {
                     changes += 1
                     settledAt = (CFAbsoluteTimeGetCurrent() - began) * 1000
@@ -264,7 +275,7 @@ func runFeelCheck(to file: URL) async -> Int32 {
             slowest = max(slowest, settledAt)
             if changes > 0 { worst.append("\(index):\(changes)@\(Int(settledAt))ms") }
         }
-        return ["framesWithTwoEmails": stacked, "framesThatMoved": moves, "slowestSettleMs": round(slowest), "detail": worst.joined(separator: " ")]
+        return ["framesWithTwoEmails": stacked, "framesThatMoved": moves, "cardJumps": jumps, "slowestSettleMs": round(slowest), "detail": worst.joined(separator: " ")]
     }
     await measure("emails, held key") {
         for _ in 0..<30 { model.stepEmail(1); await ticker.next(); await ticker.next(); await ticker.next() }

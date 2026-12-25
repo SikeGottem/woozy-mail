@@ -5,8 +5,12 @@ import Testing
 @testable import WoozyMail
 import WoozyMailCalendar
 
+/// Every suite that counts drawing. The counter is one for the whole app, so they take turns.
+@Suite(.serialized) enum DrawingCounts {}
+
+extension DrawingCounts {
 @MainActor
-@Suite(.serialized) struct CalendarSmooth {
+@Suite struct CalendarSmooth {
     private let day = CalendarModel.monday(of: snapshotNow)
 
     private func placed() -> [CalendarModel.Placed] {
@@ -128,4 +132,5 @@ import WoozyMailCalendar
         Redraws.on = false
         #expect(Redraws.counts["EventBlock", default: 0] == 0)
     }
+}
 }

@@ -1,6 +1,6 @@
 // A refresh that brings the same things back leaves the list and its items as the objects already drawn.
 import { describe, expect, it } from 'vitest';
-import { keepUnchanged } from '../keepUnchanged';
+import { keepUnchanged, keepUnchangedByKey } from '../keepUnchanged';
 
 const list = (): Array<{ id: string; title: string }> => [
   { id: 'a', title: 'One' },
@@ -31,5 +31,16 @@ describe('keepUnchanged', () => {
   it('notices a field added', () => {
     const before: Array<{ id: string; title?: string }> = [{ id: 'a' }];
     expect(keepUnchanged(before, [{ id: 'a', title: undefined }])).not.toBe(before);
+  });
+});
+
+describe('keepUnchangedByKey', () => {
+  it('keeps each entry that says the same, and the record when all do', () => {
+    const before = { a: { html: 'one' }, b: { html: 'two' } };
+    expect(keepUnchangedByKey(before, { a: { html: 'one' }, b: { html: 'two' } })).toBe(before);
+    const after = keepUnchangedByKey(before, { a: { html: 'one' }, b: { html: 'new' } });
+    expect(after.a).toBe(before.a);
+    expect(after.b).toEqual({ html: 'new' });
+    expect(keepUnchangedByKey(before, {})).toEqual({});
   });
 });
