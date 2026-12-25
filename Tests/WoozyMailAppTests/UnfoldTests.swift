@@ -165,6 +165,35 @@ private func busy(_ from: Date, _ to: Date, free: Bool = false, response: String
         #expect(!model.navigable.contains { $0.id == nadia })
     }
 
+    /// A reply puts its brief out of date, which moves it below the asks. That must not take it from under whoever is reading it.
+    @Test func theOpenEmailKeepsItsPlaceUntilItCloses() throws {
+        let sample = SampleMailService(now: snapshotNow, draftDelay: .zero)
+        let model = AppModel(service: sample, clock: { snapshotNow })
+        model.autoDraft = false
+        model.apply(sample.current)
+        let before = model.navigable.map(\.id)
+        let key = try #require(before.first)
+        model.open(key)
+        #expect(model.navigable.map(\.id) == before)
+        sample.receive(on: key, body: "One more thing.")
+        model.apply(sample.current)
+        #expect(model.navigable.map(\.id) == before)
+        model.back()
+        #expect(model.navigable.map(\.id) != before)
+        #expect(Set(model.navigable.map(\.id)) == Set(before))
+    }
+
+    @Test func aHeldEmailGoesAfterTheLineItFollowedAndNeverStaysFolded() {
+        let rows = SampleMailService(now: snapshotNow).current.rows
+        let (a, b, c, d) = (rows[0], rows[1], rows[2], rows[3])
+        let before = InboxGroups(need: [a, b, c])
+        #expect(InboxGroups(need: [d, a, c], fyi: [b]).holding(b.id, asIn: before) == InboxGroups(need: [d, a, b, c]))
+        #expect(InboxGroups(need: [b, c]).holding(b.id, asIn: before) == InboxGroups(need: [b, c]), "the line above it went")
+        #expect(InboxGroups(need: [d, b, c]).holding(a.id, asIn: before) == InboxGroups(need: [d, b, c]), "it is gone from the list")
+        let folded = InboxGroups(need: [a], bulk: [b, c])
+        #expect(InboxGroups(need: [b, a], bulk: [c]).holding(b.id, asIn: folded) == InboxGroups(need: [b, a], bulk: [c]), "Archive all takes what is folded")
+    }
+
     @Test func anythingLeftSaysWhichWayEachOneIsWaiting() async {
         let (model, spy) = makeModel()
         #expect(!model.isLeftOwed(nadia), "only in that list")

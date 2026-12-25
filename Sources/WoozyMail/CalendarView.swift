@@ -304,8 +304,6 @@ struct WeekSheet: View {
     @State private var position = ScrollPosition(edge: .top)
     /// False until the grid has taken its opening scroll, so the first report (the top, before it) is not kept as where it was.
     @State private var settled = false
-    /// The width the day columns share, measured from the grid: a column is this over the number of days on show.
-    @State private var stripWidth: CGFloat = 0
     /// The height the hours are seen through.
     @State private var roomHeight: CGFloat = 0
 
@@ -333,21 +331,19 @@ struct WeekSheet: View {
         reduceMotion ? .opacity : .push(from: calendar.slideDirection > 0 ? .trailing : .leading)
     }
 
-    /// One day column's width. Fixed, not flexible, so a sideways scroll can slide the columns under the sheet's edge.
-    private var dayWidth: CGFloat { stripWidth / CGFloat(max(calendar.days.count, 1)) }
-
     private func dayStrip<Cell: View>(@ViewBuilder cell: @escaping (Date) -> Cell) -> some View {
-        DayStrip(calendar: calendar, dayWidth: dayWidth, slide: slide, cell: cell)
+        DayStrip(calendar: calendar, days: calendar.stripDays, shown: calendar.days.count, serial: calendar.jumpSerial, slide: slide, cell: cell)
     }
 
     var body: some View {
+        let _ = Redraws.note("WeekSheet")
         VStack(spacing: 0) {
             CalendarHeader(model: model)
             failure
             // Never faded while it fetches: what was loaded stays at full strength, and a dot beside the title says more is coming.
             Group {
                 if calendar.span == .month {
-                    MonthSheet(model: model, slide: slide)
+                    MonthSheet(model: model, days: calendar.days, periodStart: calendar.periodStart, slide: slide)
                 } else {
                     timeGrid
                 }
@@ -547,11 +543,8 @@ struct WeekSheet: View {
             dayStrip { day in
                 DayColumn(model: model, day: day, wide: calendar.span == .day)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                stripWidth = width
-                calendar.dayWidth = width / CGFloat(max(calendar.days.count, 1))
-            }
-            .onChange(of: calendar.days.count) { _, count in calendar.dayWidth = stripWidth / CGFloat(max(count, 1)) }
+            // Noted for the drags that work in points. The columns take their width from the layout, so this draws nothing again.
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { calendar.stripWidth = $0 }
         }
         .padding(.top, Self.above)
         .background(alignment: .top) {
@@ -657,29 +650,58 @@ struct FormCatcher: View {
 /// its own view so a scroll redraws only this row, not the whole sheet.
 private struct DayStrip<Cell: View>: View {
     var calendar: CalendarModel
-    /// Zero until the grid has been measured; the columns share the width evenly until then.
-    var dayWidth: CGFloat
+    /// Handed in, not read from the model: a grid fading out after a change of view is still alive, and reading the model it
+    /// would build the new view's days (all 42 for Month) while it leaves.
+    var days: [Date]
+    var shown: Int
+    var serial: Int
     var slide: AnyTransition
     @ViewBuilder var cell: (Date) -> Cell
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            if dayWidth > 0 {
-                ForEach(calendar.stripDays, id: \.self) { day in
-                    cell(day).frame(width: dayWidth)
-                }
-            } else {
-                ForEach(calendar.days, id: \.self) { day in
-                    cell(day).frame(maxWidth: .infinity)
-                }
-            }
+        DayStripLayout(shown: shown, moved: calendar.scrollFraction) {
+            ForEach(days, id: \.self) { day in cell(day) }
         }
-        .offset(x: -CGFloat(calendar.scrollFraction) * dayWidth)
-        .id(calendar.jumpSerial)
+        .id(serial)
         .transition(slide)
         // Takes the width it is given, however wide the columns inside are, and cuts off what runs past it.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
         .clipped()
+    }
+}
+
+/// Days side by side, each an even share of the width: `shown` of them fill it and any more run past the trailing edge, all
+/// moved left by `moved` days. The width comes straight from the layout, so the columns are right on the first pass; measuring
+/// the grid and drawing it again with the answer laid every event out twice at each step of a window resize.
+struct DayStripLayout: Layout {
+    var shown: Int
+    var moved: Double
+
+    var animatableData: Double {
+        get { moved }
+        set { moved = newValue }
+    }
+
+    static func column(_ width: CGFloat, shown: Int) -> CGFloat { max(0, width) / CGFloat(max(shown, 1)) }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 0, height: 0)).width
+        let cell = ProposedViewSize(width: Self.column(width, shown: shown), height: proposal.height)
+        return CGSize(width: width, height: subviews.map { $0.sizeThatFits(cell).height }.max() ?? 0)
+    }
+
+    /// Nothing outside lines up with a guide in here. The default asks every view inside for its guides at each layout.
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let column = Self.column(bounds.width, shown: shown)
+        // The row's own height, so every day's tint and line run its whole length.
+        // The row's own height, so every day's tint and line run its whole length.
+        let cell = ProposedViewSize(width: column, height: bounds.height)
+        for (index, day) in subviews.enumerated() {
+            day.place(at: CGPoint(x: bounds.minX + (CGFloat(index) - CGFloat(moved)) * column, y: bounds.minY), anchor: .topLeading, proposal: cell)
+        }
     }
 }
 
@@ -728,60 +750,137 @@ private struct DayColumn: View {
     /// Day view: one column the width of the sheet, so every block shows its time and place.
     var wide = false
     @Environment(\.ink) private var ink
+    /// How many lanes the column's width has room for: with the events themselves, all that decides which blocks lie over others.
+    @State private var lanes: Int
+
+    init(model: AppModel, day: Date, wide: Bool = false) {
+        self.model = model
+        self.day = day
+        self.wide = wide
+        _lanes = State(initialValue: Lanes.fitting(in: model.calendar.dayWidth))
+    }
 
     private var calendar: CalendarModel { model.calendar }
 
     var body: some View {
-        let isToday = day == LocalTime.calendar.startOfDay(for: calendar.now)
+        let _ = Redraws.note("DayColumn")
+        let now = calendar.now
+        let today = LocalTime.calendar.startOfDay(for: now)
+        let isToday = day == today
         let hour = WeekSheet.hourHeight
-        GeometryReader { geometry in
-            ZStack(alignment: .topLeading) {
-                EmptyTime(calendar: calendar, day: day, isToday: isToday, columnWidth: geometry.size.width)
-                if isToday {
-                    Rectangle().fill(ink.red).frame(height: 2)
-                        .offset(y: CGFloat(CalendarModel.wallHours(of: calendar.now, on: day)) * hour - 1)
+        // Read here once and handed down as plain answers, so opening an event or a minute passing draws the one or two blocks
+        // it changes and not the whole week.
+        let openID = calendar.selected?.id
+        let editingID = calendar.editingID
+        let movingID = calendar.movingEventID
+        // Laid out with room kept for a new event the form is filling in; its ghost is drawn in that room.
+        let laidOut = calendar.laidOut(on: day)
+        let slots = Lanes.slots(for: laidOut, in: Lanes.width(fitting: lanes))
+        let spots = laidOut.map { DayEventsLayout.Spot(placed: $0, day: day, hour: hour) }
+        ZStack(alignment: .topLeading) {
+            EmptyTime(calendar: calendar, day: day, isToday: isToday)
+            // The line for now, under the events. The one it crosses draws it behind its own words.
+            if isToday {
+                Rectangle().fill(ink.red).frame(height: 2)
+                    .offset(y: CGFloat(CalendarModel.wallHours(of: now, on: day)) * hour - 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            // A stack of their own, so a later event lies over the one it overlaps but never over the ghosts or the now line.
+            DayEventsLayout(placed: laidOut, spots: spots) {
+                ForEach(Array(zip(laidOut, spots)).filter { $0.0.id != CalendarModel.formSlotID }, id: \.0.id) { placed, spot in
+                    let slot = slots[placed.id]
+                    // Faded while it is being dragged, or while the form changes it (its ghost shows the new times on top).
+                    let faded = movingID == placed.id || editingID == placed.id
+                    EventBlock(model: model, event: placed.event, color: calendar.color(of: placed.event), height: spot.height, wide: wide,
+                               cascaded: slot?.liesOver ?? false, open: openID == placed.id, past: placed.event.end < now,
+                               today: today, changeable: calendar.canChange(placed.event),
+                               nowAt: placed.event.start < now && placed.event.end > now && isToday ? CGFloat(CalendarModel.wallHours(of: now, on: day)) * hour - spot.top : nil)
+                        .opacity(faded ? 0.35 : 1)
+                        .layoutValue(key: DayEventsLayout.EventID.self, value: placed.id)
+                        // A later event in a cascade lies over the one it overlaps.
+                        .zIndex(slot?.layer ?? 0)
+                }
+                // Where the open event's card or the form sits beside. One marker for the column: a preference on every block
+                // was gathered again from all of them at each step of a resize.
+                if let id = laidOut.first(where: { $0.id == openID || $0.id == editingID })?.id {
+                    Color.clear
+                        .anchorPreference(key: EventAnchorKey.self, value: .bounds) { [id: $0] }
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
-                }
-                // Laid out with room kept for a new event the form is filling in; its ghost is drawn in that room.
-                let laidOut = calendar.laidOut(on: day)
-                let slots = Lanes.slots(for: laidOut, in: geometry.size.width)
-                // A stack of their own, so a later event lies over the one it overlaps but never over the ghosts or the now line.
-                ZStack(alignment: .topLeading) {
-                    ForEach(laidOut.filter { $0.id != CalendarModel.formSlotID }) { placed in
-                        let lane = slots[placed.id] ?? Lanes.slot(placed, among: laidOut, in: geometry.size.width)
-                        let top = CGFloat(CalendarModel.wallHours(of: placed.start, on: day)) * hour
-                        let height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - CalendarModel.wallHours(of: placed.start, on: day)) * hour - 2, 18)
-                        // Faded while it is being dragged, or while the form changes it (its ghost shows the new times on top).
-                        let faded = calendar.movingEventID == placed.event.id || calendar.editingID == placed.event.id
-                        EventBlock(model: model, event: placed.event, height: height, wide: wide,
-                                   cascaded: lane.liesOver,
-                                   columnWidth: geometry.size.width)
-                            .frame(width: lane.width, height: height, alignment: .topLeading)
-                            .opacity(faded ? 0.35 : 1)
-                            .offset(x: lane.x, y: top)
-                            // A later event in a cascade lies over the one it overlaps.
-                            .zIndex(lane.layer)
-                    }
-                }
-                SketchGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
-                FormGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
-                SuggestedSlot(model: model, day: day, columnWidth: geometry.size.width)
-                TaskDropGhost(tasks: model.tasks, day: day, columnWidth: geometry.size.width, hourHeight: hour, color: calendar.homeColor)
-                MoveGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
-                if isToday {
-                    ink.mark.fill(ink.red).frame(width: 10, height: 10)
-                        .offset(x: -5, y: CGFloat(CalendarModel.wallHours(of: calendar.now, on: day)) * hour - 5)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                        .layoutValue(key: DayEventsLayout.EventID.self, value: id)
                 }
             }
-            // A task dragged out of the Today list lands here as a block (TasksPlanningViews.swift).
-            .onDrop(of: TaskDropDelegate.types, delegate: TaskDropDelegate(tasks: model.tasks, day: day, hourHeight: hour))
+            GeometryReader { geometry in
+                ZStack(alignment: .topLeading) {
+                    SketchGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
+                    FormGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
+                    SuggestedSlot(model: model, day: day, columnWidth: geometry.size.width)
+                    TaskDropGhost(tasks: model.tasks, day: day, columnWidth: geometry.size.width, hourHeight: hour, color: calendar.homeColor)
+                    MoveGhost(calendar: calendar, day: day, columnWidth: geometry.size.width)
+                }
+            }
+            if isToday {
+                ink.mark.fill(ink.red).frame(width: 10, height: 10)
+                    .offset(x: -5, y: CGFloat(CalendarModel.wallHours(of: now, on: day)) * hour - 5)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
         }
         .frame(maxWidth: .infinity)
         .frame(height: 24 * hour)
-        .overlay(alignment: .leading) { DayLine().zIndex(-1) }
+        // A task dragged out of the Today list lands here as a block (TasksPlanningViews.swift).
+        .onDrop(of: TaskDropDelegate.types, delegate: TaskDropDelegate(tasks: model.tasks, day: day, hourHeight: hour))
+        .onGeometryChange(for: Int.self) { Lanes.fitting(in: $0.size.width) } action: { lanes = $0 }
+        .overlay(alignment: .leading) { DayLine() }
+    }
+}
+
+/// Places a day's events by time down the column and by lane across it. The lanes are worked out from the width while laying
+/// out, so a new width moves the blocks without building the column again, as reading the width in the body did.
+struct DayEventsLayout: Layout {
+    struct EventID: LayoutValueKey { static let defaultValue = "" }
+
+    /// Where an event sits down the column. Fixed by its times, so the calendar maths is done once and not at every width.
+    struct Spot: Equatable {
+        var top: CGFloat
+        var height: CGFloat
+
+        init(placed: CalendarModel.Placed, day: Date, hour: CGFloat) {
+            let start = CalendarModel.wallHours(of: placed.start, on: day)
+            top = CGFloat(start) * hour
+            height = max(CGFloat(CalendarModel.wallHours(of: placed.end, on: day) - start) * hour - 2, 18)
+        }
+    }
+
+    var placed: [CalendarModel.Placed]
+    var spots: [Spot]
+
+    /// Each event's frame in a column `width` wide, by id.
+    static func frames(_ placed: [CalendarModel.Placed], spots: [Spot], in width: CGFloat) -> [String: CGRect] {
+        let slots = Lanes.slots(for: placed, in: width)
+        var out: [String: CGRect] = [:]
+        for (event, spot) in zip(placed, spots) {
+            guard let slot = slots[event.id] else { continue }
+            out[event.id] = CGRect(x: slot.x, y: spot.top, width: slot.width, height: spot.height)
+        }
+        return out
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    /// Nothing outside lines up with a guide in here. The default asks every view inside for its guides at each layout.
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = Self.frames(placed, spots: spots, in: bounds.width)
+        for view in subviews {
+            guard let frame = frames[view[EventID.self]] else { continue }
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
     }
 }
 
@@ -797,7 +896,6 @@ private struct EmptyTime: View {
     var calendar: CalendarModel
     var day: Date
     var isToday: Bool
-    var columnWidth: CGFloat
     @Environment(\.ink) private var ink
     @State private var hoverMinutes: Int?
 
@@ -830,7 +928,7 @@ private struct EmptyTime: View {
                 HoverLine(minutes: minutes, day: day).offset(y: CGFloat(minutes) / 60 * hour)
             }
         }
-        .frame(width: columnWidth, height: 24 * hour)
+        .frame(height: 24 * hour)
     }
 }
 
@@ -1048,6 +1146,13 @@ enum Lanes {
         let spread = (room - each) / CGFloat(columns - 1)
         return (inset + CGFloat(column) * spread, max(each - 2, 12))
     }
+
+    /// How many events fit side by side at 56 points each. Two widths with the same answer squeeze the same runs, so which
+    /// blocks lie over others changes only when this does.
+    static func fitting(in width: CGFloat, inset: CGFloat = 2) -> Int { Int(max(width - 2 * inset, 0) / (minimum + 2)) }
+
+    /// A width with room for exactly `count` lanes.
+    static func width(fitting count: Int, inset: CGFloat = 2) -> CGFloat { 2 * inset + (CGFloat(count) + 0.5) * (minimum + 2) }
 
     /// Whether an even share of the column would leave each event under 56 points.
     private static func squeezed(_ columns: Int, in width: CGFloat, inset: CGFloat) -> Bool {
@@ -1348,15 +1453,12 @@ struct EventBlockFace: View {
         let tint = ink.eventTint(color, look.fill * (hovering ? 1.3 : 1))
         let range = (look.spoken == "maybe" ? "Maybe, " : "") + spokenRange(event.start, event.end)
         let mark = printed?.mark ?? color
-        ViewThatFits(in: .vertical) {
-            if wide {
-                words(look, ink: ink, lines: 3, details: [[range, event.location].compactMap { $0 }.joined(separator: ", ")])
-            } else {
-                words(look, ink: ink, lines: 3, details: [range])
-            }
-            if height < 2 * WeekSheet.hourHeight - 10 { oneLine(look, ink: ink) }
-            words(look, ink: ink, lines: 3, details: [])
-            words(look, ink: ink, lines: 1, details: [])
+        let dashed = look.dashed && !open
+        EventWordsLayout(short: height < 2 * WeekSheet.hourHeight - 10, lines: height > 34 ? 2 : 1) {
+            Text(event.title).font(ink.words(13, .semibold)).foregroundStyle(past ? ink.secondary : ink.primary).strikethrough(look.struck).lineLimit(3)
+            Text(wide ? [range, event.location].compactMap { $0 }.joined(separator: ", ") : range)
+                .font(ink.words(13)).monospacedDigit().foregroundStyle(past ? ink.secondary : ink.primary).lineLimit(1)
+            Text(FreeWords.time(event.start)).font(ink.words(13)).monospacedDigit().foregroundStyle(past ? ink.secondary : ink.primary).lineLimit(1)
         }
         .loudWords(ink)
         .background { if nowAt != nil { shape.fill(tint).background(shape.fill(ink.paper)) } }
@@ -1367,39 +1469,92 @@ struct EventBlockFace: View {
             if let nowAt { Rectangle().fill(ink.red).frame(height: 2).offset(y: nowAt - 1) }
         }
         .background(shape.fill(tint).background(shape.fill(ink.paper)))
-        .eventRules(color, dashed: look.dashed && !open)
+        .eventRules(color, dashed: dashed)
+        // A loud style dashes the block's own outline instead (`eventRules`).
         .overlay {
-            if look.dashed && !open {
-                // A loud style dashes the block's own outline instead (`eventRules`).
-                if ink.style.loud == nil { shape.strokeBorder(mark, style: StrokeStyle(lineWidth: Stroke.outline, dash: EventLook.dash)) }
-            } else {
-                shape.strokeBorder(open ? ink.eventEdge(mark) : (printed?.edge ?? color.opacity(ink.increaseContrast && !event.isFree && ink.style.loud == nil ? 0.9 : 0)),
-                                   lineWidth: open ? ink.eventRingWidth : Stroke.outline)
-            }
+            shape.strokeBorder(dashed ? (ink.style.loud == nil ? mark : .clear)
+                                   : open ? ink.eventEdge(mark) : (printed?.edge ?? color.opacity(ink.increaseContrast && !event.isFree && ink.style.loud == nil ? 0.9 : 0)),
+                               style: StrokeStyle(lineWidth: open ? ink.eventRingWidth : Stroke.outline, dash: dashed ? EventLook.dash : []))
         }
         .overlay { if cascaded { shape.strokeBorder(ink.style.loud == nil ? pageInk.paper : ink.eventEdge(pageInk.paper), lineWidth: 1) } }
         .clipShape(shape)
         .hardShadow(ink, shape: shape, on: ink.eventStands(look.fill))
     }
+}
 
-    /// A short event: its name and when it starts on one line, "Gym 7 am". Short of room the time goes first.
-    private func oneLine(_ look: EventLook, ink: MailInk) -> some View {
-        let colour = past ? ink.secondary : ink.primary
-        let title = Text(event.title).font(ink.words(13, .semibold)).strikethrough(look.struck)
-        return ViewThatFits(in: .horizontal) {
-            Text("\(title)  \(Text(FreeWords.time(event.start)).font(ink.words(13)).monospacedDigit())").foregroundStyle(colour).lineLimit(1).fixedSize()
-            title.foregroundStyle(colour).lineLimit(height > 34 ? 2 : 1).fixedSize(horizontal: false, vertical: true)
+/// An event block's words: the title in up to three lines with the time under it; for a short event with no room for that, the
+/// title and when it starts on one line, "Gym 7 am"; else the title alone, else the title on one line. One set of words measured
+/// against the room, where a `ViewThatFits` kept five copies of them alive in every block.
+struct EventWordsLayout: Layout {
+    static let gap: CGFloat = 1
+    /// Between a title and the start time beside it.
+    static let beside: CGFloat = 7
+
+    /// Under about two hours tall: the start may go beside the title.
+    var short = false
+    /// The most lines a short event's title takes when its start does not fit beside it.
+    var lines = 3
+
+    enum Fit: Equatable { case titleAndDetail, titleAndStart, title, oneLine }
+
+    static func fit(title: CGFloat, detail: CGFloat, room: CGFloat?) -> Fit {
+        guard let room else { return .titleAndDetail }
+        if title + gap + detail <= room { return .titleAndDetail }
+        return title <= room ? .title : .oneLine
+    }
+
+    private struct Words {
+        var fit: Fit
+        var title: CGSize
+        var titleRoom: CGFloat?
+        var other: CGSize
+    }
+
+    /// `subviews` are the title, the time it takes, and when it starts.
+    private func measure(_ subviews: Subviews, width: CGFloat?, room: CGFloat?) -> Words {
+        let title = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        let detail = subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        let fit = Self.fit(title: title.height, detail: detail.height, room: room)
+        if fit == .titleAndDetail { return Words(fit: fit, title: title, titleRoom: nil, other: detail) }
+        if short, let room {
+            let line = subviews[0].sizeThatFits(.unspecified)
+            let start = subviews[2].sizeThatFits(.unspecified)
+            if line.height <= room, line.width + Self.beside + start.width <= width ?? .infinity {
+                return Words(fit: .titleAndStart, title: line, titleRoom: nil, other: start)
+            }
+            let most = line.height * CGFloat(lines) + 1
+            let cut = title.height <= most ? title : subviews[0].sizeThatFits(ProposedViewSize(width: width, height: most))
+            if cut.height <= room { return Words(fit: .title, title: cut, titleRoom: most, other: .zero) }
+        }
+        if fit == .title { return Words(fit: fit, title: title, titleRoom: nil, other: .zero) }
+        // No height at all still gives a line of text its one line.
+        return Words(fit: .oneLine, title: subviews[0].sizeThatFits(ProposedViewSize(width: width, height: 0)), titleRoom: 0, other: .zero)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let words = measure(subviews, width: proposal.width, room: proposal.height)
+        switch words.fit {
+        case .titleAndDetail: return CGSize(width: max(words.title.width, words.other.width), height: words.title.height + Self.gap + words.other.height)
+        case .titleAndStart: return CGSize(width: words.title.width + Self.beside + words.other.width, height: max(words.title.height, words.other.height))
+        case .title, .oneLine: return words.title
         }
     }
 
-    private func words(_ look: EventLook, ink: MailInk, lines: Int, details: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(event.title).font(ink.words(13, .semibold)).foregroundStyle(past ? ink.secondary : ink.primary).strikethrough(look.struck)
-                .lineLimit(lines).fixedSize(horizontal: false, vertical: true)
-            ForEach(details, id: \.self) { line in
-                Text(line).font(ink.words(13)).monospacedDigit().foregroundStyle(past ? ink.secondary : ink.primary).lineLimit(1)
-            }
-        }
+    /// Nothing outside lines up with a guide in here. The default asks every view inside for its guides at each layout.
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let words = measure(subviews, width: proposal.width, room: proposal.height)
+        let line = ProposedViewSize(width: proposal.width, height: nil)
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: words.fit == .titleAndStart ? .unspecified : ProposedViewSize(width: proposal.width, height: words.titleRoom))
+        // What there is no room for is left below the block, which clips it.
+        let away: CGFloat = 10_000
+        let below = words.fit == .titleAndDetail ? words.title.height + Self.gap : away
+        subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + below), anchor: .topLeading, proposal: line)
+        let start = words.fit == .titleAndStart ? CGPoint(x: bounds.minX + words.title.width + Self.beside, y: bounds.minY) : CGPoint(x: bounds.minX, y: bounds.minY + away)
+        subviews[2].place(at: start, anchor: .topLeading, proposal: .unspecified)
     }
 }
 
@@ -1407,22 +1562,28 @@ struct EventBlockFace: View {
 /// by its bottom edge to a new length.
 private struct EventBlock: View {
     @Environment(\.ink) private var ink
-    @Bindable var model: AppModel
+    /// For what a click or a drag does. Nothing in the body reads it: all that decides how the block looks comes in below, so a
+    /// block whose answers are the same is not drawn again.
+    let model: AppModel
     var event: CalendarEvent
+    var color: Color
     var height: CGFloat
     var wide = false
     var cascaded = false
-    var columnWidth: CGFloat
+    var open = false
+    var past = false
+    /// The start of today, for the words of the day in the tooltip.
+    var today: Date
+    var changeable = false
+    /// How far down the line for now crosses it, when it does.
+    var nowAt: CGFloat?
     @State private var hovering = false
 
     var body: some View {
+        let _ = Redraws.note("EventBlock")
         let calendar = model.calendar
         let look = EventLook.of(event, dark: false)
-        let changeable = calendar.canChange(event)
-        let open = calendar.selected?.id == event.id
-        let needsAnchor = open || calendar.editingID == event.id
-        EventBlockFace(event: event, color: calendar.color(of: event), height: height, past: event.end < calendar.now,
-                       open: open, hovering: hovering, wide: wide, cascaded: cascaded, nowAt: nowAt)
+        EventBlockFace(event: event, color: color, height: height, past: past, open: open, hovering: hovering, wide: wide, cascaded: cascaded, nowAt: nowAt)
             .overlay(alignment: .bottom) {
                 if changeable {
                     // The bottom edge: drag it to change the length.
@@ -1434,15 +1595,10 @@ private struct EventBlock: View {
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: ink.radius.compact, style: .continuous))
-            .background {
-                if needsAnchor {
-                    Color.clear.anchorPreference(key: EventAnchorKey.self, value: .bounds) { [event.id: $0] }
-                }
-            }
             .onHover { hovering = $0 }
             .onTapGesture { calendar.open(event) }
             .gesture(drag(.move), isEnabled: changeable)
-            .help("\(event.title), \(eventTimeWords(event, now: calendar.now))\(event.location.map { ", \($0)" } ?? "")")
+            .help("\(event.title), \(eventTimeWords(event, now: today))\(event.location.map { ", \($0)" } ?? "")")
             .eventMenu(model, event)
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
@@ -1450,19 +1606,11 @@ private struct EventBlock: View {
             .accessibilityAction { calendar.open(event) }
     }
 
-    /// Where the line for now crosses this block.
-    private var nowAt: CGFloat? {
-        let now = model.calendar.now
-        guard event.start < now, event.end > now else { return nil }
-        let day = LocalTime.calendar.startOfDay(for: now)
-        return CGFloat(CalendarModel.wallHours(of: now, on: day) - CalendarModel.wallHours(of: event.start, on: day)) * WeekSheet.hourHeight
-    }
-
     /// The drag is a thin shell: the model works out the time and writes it on release.
     private func drag(_ kind: CalendarModel.MoveKind) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
-                model.calendar.moveChanged(event, translation: value.translation, columnWidth: columnWidth, hourHeight: WeekSheet.hourHeight, kind: kind)
+                model.calendar.moveChanged(event, translation: value.translation, columnWidth: model.calendar.dayWidth, hourHeight: WeekSheet.hourHeight, kind: kind)
             }
             .onEnded { _ in Task { await model.calendar.moveEnded() } }
     }

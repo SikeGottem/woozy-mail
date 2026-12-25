@@ -93,6 +93,28 @@ export function groupUnfoldRows(
   };
 }
 
+const GROUPS = ['noReply', 'owed', 'silent', 'need', 'unread', 'fyi', 'bulk'] as const;
+
+/**
+ * `now` with the row `key` where it was in `before`: in the same group, after the same line. A reply, or being read, must not take
+ * an email from under the person reading it. It never stays among the folded ones it has left, as "Archive all" acts on those.
+ */
+export function holdOpenRow(now: UnfoldGroups, key: string, before: UnfoldGroups): UnfoldGroups {
+  const home = (groups: UnfoldGroups): (typeof GROUPS)[number] | undefined => GROUPS.find((g) => groups[g].some((r) => r.id === key));
+  const was = home(before);
+  const is = home(now);
+  if (!was || !is || (was === 'bulk' && is !== 'bulk')) return now;
+  const row = now[is].find((r) => r.id === key)!;
+  const out = { ...now, [is]: now[is].filter((r) => r.id !== key) };
+  const old = before[was].map((r) => r.id);
+  const at = old.indexOf(key);
+  const places = new Map(out[was].map((r, index) => [r.id, index]));
+  const above = old.slice(0, at).reverse().find((id) => places.has(id));
+  const below = old.slice(at + 1).find((id) => places.has(id));
+  const index = above !== undefined ? places.get(above)! + 1 : below !== undefined ? places.get(below)! : 0;
+  return { ...out, [was]: [...out[was].slice(0, index), row, ...out[was].slice(index)] };
+}
+
 // MARK: The line
 
 export interface LineState {

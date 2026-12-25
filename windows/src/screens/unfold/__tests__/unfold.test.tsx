@@ -7,7 +7,7 @@ import { AppProvider, useApp } from '../../../state/AppContext';
 import { resolveInk, ThemeProvider } from '../../../theme';
 import { THEMES } from '../../../theme/themes';
 import { STANDARD_LOOK } from '../../../theme/types';
-import type { CalendarEvent } from '../../../types/models';
+import type { CalendarEvent, InboxRow } from '../../../types/models';
 import { SHORTCUT_CATALOG } from '../../../utils/shortcuts';
 import { FTUEWorkspaceStep } from '../../ftue/FTUESteps';
 import { SETTINGS_SEARCH_CATALOG } from '../../settings/SettingsSearchCatalog';
@@ -15,7 +15,7 @@ import { GeneralTab, MailTab, TasksTab } from '../../settings/SettingsTabs';
 import { CalendarHeader } from '../CalendarHeader';
 import { UnfoldTopBar } from '../UnfoldTopBar';
 import { columnsAt, openTint } from '../unfoldStyle';
-import { freeTodayWords } from '../unfoldWords';
+import { freeTodayWords, holdOpenRow, type UnfoldGroups } from '../unfoldWords';
 
 afterEach(cleanup);
 
@@ -130,6 +130,27 @@ describe('settings that went with the old layout', () => {
     for (const entry of SETTINGS_SEARCH_CATALOG) {
       expect([entry.title, entry.subtitle, ...entry.keywords].join(' ')).not.toMatch(GONE);
     }
+  });
+});
+
+describe('the open email keeps its place', () => {
+  const row = (id: string): InboxRow => ({ id }) as InboxRow;
+  const groups = (some: Partial<Record<keyof UnfoldGroups, string>>): UnfoldGroups => {
+    const of = (ids = ''): InboxRow[] => ids.split('').map(row);
+    return { owed: [], silent: [], noReply: [], need: of(some.need), unread: [], fyi: of(some.fyi), bulk: of(some.bulk) };
+  };
+  const before = groups({ need: 'abc' });
+
+  it('after the line it followed, whatever group it is in now', () => {
+    expect(holdOpenRow(groups({ need: 'dac', fyi: 'b' }), 'b', before)).toEqual(groups({ need: 'dabc' }));
+    expect(holdOpenRow(groups({ need: 'bac' }), 'b', before)).toEqual(before);
+    expect(holdOpenRow(groups({ need: 'bc' }), 'b', before)).toEqual(groups({ need: 'bc' }));
+  });
+
+  it('but not once it has left the list, and never among the folded ones it left', () => {
+    expect(holdOpenRow(groups({ need: 'dbc' }), 'a', before)).toEqual(groups({ need: 'dbc' }));
+    const now = groups({ need: 'ba', bulk: 'c' });
+    expect(holdOpenRow(now, 'b', groups({ need: 'a', bulk: 'bc' }))).toEqual(now);
   });
 });
 

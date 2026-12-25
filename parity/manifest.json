@@ -1114,6 +1114,20 @@
       ]
     },
     {
+      "macos": "Sources/WoozyMail/FeelCheck.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "macOS smoothness measurement (--feel) on synthetic data; Windows counts grid redraws in vitest (gridRedraws.test.tsx)."
+    },
+    {
+      "macos": "Sources/WoozyMail/SampleCrowd.swift",
+      "area": "Snapshots & Staging",
+      "kind": "macos-only",
+      "windows": [],
+      "notes": "Synthetic large inbox and busy calendar for --feel."
+    },
+    {
       "macos": "Sources/WoozyMail/LiveShots.swift",
       "area": "Snapshots & Staging",
       "kind": "macos-only",

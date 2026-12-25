@@ -57,15 +57,22 @@ struct UnfoldMail: View {
                     .onScrollGeometryChange(for: ScrollPlace.self) { ScrollPlace(offset: $0.contentOffset.y + $0.contentInsets.top, height: $0.containerSize.height) } action: { _, now in
                         places.scroll = now
                     }
-                    .onChange(of: model.openKey) { was, now in
-                        hold(now ?? was, opened: now != nil, proxy)
-                        spokenLine = now ?? was
+                    .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting { places.opened = nil; places.settling = nil } }
+                    .onChange(of: openPlace) { was, now in
+                        if was.key != now.key {
+                            hold(now.key ?? was.key, opened: now.key != nil, swapped: was.key != nil && now.key != nil, proxy)
+                            spokenLine = now.key ?? was.key
+                        } else if let key = now.key {
+                            // Mail came in above it, or a reply moved it up the list: what is being read stays where it is.
+                            keep(key, proxy)
+                        }
                     }
                     .onChange(of: model.selectedKey) { _, key in
                         guard let key, model.openKey == nil, model.cursorShown else { return }
                         withAnimation(Moves.spring(reduce: reduceMotion, 0.2)) { proxy.scrollTo(key) }
                     }
                     .onChange(of: model.pane) { _, pane in
+                        places.opened = nil
                         // The draft opens under the email; bring it into view if it is below the window.
                         guard pane == .draft else {
                             // The draft closed: an email that fits the window again goes back to its place, headline first.
@@ -89,19 +96,74 @@ struct UnfoldMail: View {
 
     /// Keeps the line that was clicked where it is on screen while another closes above it, then moves only as far as the opened
     /// email needs to fit.
-    private func hold(_ key: String?, opened: Bool, _ proxy: ScrollViewProxy) {
+    private func hold(_ key: String?, opened: Bool, swapped: Bool = false, _ proxy: ScrollViewProxy) {
         guard let key else { return }
+        let motion = swapped ? nil : Unfold.motion(reduce: reduceMotion)
         let height = max(places.scroll.height, 1)
-        guard let frame = places.lines[key] else {
-            withAnimation(Unfold.motion(reduce: reduceMotion)) { proxy.scrollTo(key, anchor: .top) }
-            return
-        }
-        let was = min(max(frame.minY - places.scroll.offset, 0), max(height - Unfold.header, 0))
+        // A line past the edge has no place yet: it opens at the top.
+        let was = places.lines[key].map { min(max($0.minY - places.scroll.offset, 0), max(height - Unfold.header, 0)) } ?? 0
+        func fitted(_ tall: CGFloat) -> CGFloat { opened ? min(was, max(height - tall, 0)) : was }
         DispatchQueue.main.async {
-            let tall = opened ? (places.lines[key]?.height ?? 0) : 0
-            let y = opened ? min(was, max(height - tall, 0)) : was
-            withAnimation(Unfold.motion(reduce: reduceMotion)) { proxy.scrollTo(Self.top(key), anchor: UnitPoint(x: 0, y: y / height)) }
+            let y = fitted(places.lines[key]?.height ?? 0)
+            guard let motion else { return put(key, at: y, proxy) }
+            places.settling = nil
+            places.rest = nil
+            withAnimation(motion) { places.lines[key] == nil ? proxy.scrollTo(key, anchor: .top) : proxy.scrollTo(Self.top(key), anchor: UnitPoint(x: 0, y: y / height)) }
         }
+        guard opened else { places.opened = nil; return }
+        // A designed email's height comes a moment later: it is fitted again then, unless the list was scrolled first.
+        places.opened = LinePlaces.Opened(key: key, at: .now) { tall in put(key, at: fitted(tall), proxy) }
+    }
+
+    /// Keeps the open email where it is on screen while lines above it come and go.
+    private func keep(_ key: String, _ proxy: ScrollViewProxy) {
+        guard let frame = places.lines[key] else { return }
+        let y = frame.minY - places.scroll.offset
+        DispatchQueue.main.async { put(key, at: y, proxy) }
+    }
+
+    /// Puts a line `y` below the top of the window, at once.
+    private func put(_ key: String, at y: CGFloat, _ proxy: ScrollViewProxy) {
+        jump(key, to: y, proxy)
+        places.settling = y
+        places.rest = nil
+        settle(key, at: y, proxy)
+    }
+
+    private func jump(_ key: String, to y: CGFloat, _ proxy: ScrollViewProxy) {
+        var still = Transaction()
+        still.disablesAnimations = true
+        let seen = places.scroll.offset..<(places.scroll.offset + max(places.scroll.height, 1))
+        let drawn = places.lines[key].map { $0.maxY > seen.lowerBound && $0.minY < seen.upperBound } ?? false
+        withTransaction(still) {
+            // The mark at a line's top is only there once the line is drawn; until then the line itself is gone to.
+            if drawn { proxy.scrollTo(Self.top(key), anchor: UnitPoint(x: 0, y: y / max(places.scroll.height, 1))) } else { proxy.scrollTo(key, anchor: .top) }
+        }
+    }
+
+    /// The lines out of sight are only guessed at until they are drawn, so a jump past them can land short, and can be moved again
+    /// as they are. It is looked at over the next few frames and put right.
+    private func settle(_ key: String, at y: CGFloat, _ proxy: ScrollViewProxy) {
+        for wait in [0, 16, 33, 66, 120] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(wait)) {
+                guard model.openKey == key, places.settling == y, places.rest == nil else { return }
+                if let frame = places.lines[key], abs(frame.minY - places.scroll.offset - y) < 1 {
+                    if wait == 120 { places.rest = places.scroll.offset }
+                    return
+                }
+                jump(key, to: y, proxy)
+            }
+        }
+    }
+
+    private struct OpenPlace: Equatable {
+        var key: String?
+        var index: Int?
+    }
+
+    private var openPlace: OpenPlace {
+        guard let key = model.openKey else { return OpenPlace() }
+        return OpenPlace(key: key, index: model.navigable.firstIndex { $0.id == key })
     }
 
     static func top(_ key: String) -> String { "top of \(key)" }
@@ -111,9 +173,11 @@ struct UnfoldMail: View {
     @ViewBuilder private var lines: some View {
         if isSnapshot { VStack(spacing: 0) { allLines } } else {
             LazyVStack(spacing: 0) { allLines }
-                .animation(Unfold.motion(reduce: reduceMotion), value: model.openKey)
+                // Going from one open email to the next swaps at once: fading would lay both out, one over the other.
+                .animation(Unfold.motion(reduce: reduceMotion), value: model.openKey == nil)
                 .animation(Unfold.motion(reduce: reduceMotion), value: model.pane)
-                .animation(Moves.spring(reduce: reduceMotion), value: model.navigable.map(\.id))
+                // With an email open, lines above it come and go without moving it, so there is nothing to follow.
+                .animation(model.openKey == nil ? Moves.spring(reduce: reduceMotion) : nil, value: model.navigable.map(\.id))
         }
     }
 
@@ -285,6 +349,28 @@ final class LinePlaces {
     static let space = "unfold lines"
     var lines: [String: CGRect] = [:]
     var scroll = ScrollPlace(offset: 0, height: 0)
+    var opened: Opened?
+    /// How far down the open email is being put, until the list is scrolled by hand.
+    var settling: CGFloat?
+    /// Where the list came to rest after that.
+    var rest: CGFloat?
+
+    /// The email that just opened, and how to fit it again once its height is known.
+    struct Opened {
+        var key: String
+        var at: ContinuousClock.Instant
+        var fit: (CGFloat) -> Void
+    }
+
+    func place(_ key: String, _ frame: CGRect) {
+        let grew = abs((lines[key]?.height ?? 0) - frame.height) > 1
+        // Scrolled away from where it was put: whoever is reading it has it where they want it.
+        let moved = rest.map { abs(scroll.offset - $0) > 2 } ?? false
+        lines[key] = frame
+        guard grew, let opened, opened.key == key else { return }
+        guard !moved, opened.at.duration(to: .now) < .seconds(2) else { self.opened = nil; return }
+        DispatchQueue.main.async { if self.opened?.key == key { opened.fit(frame.height) } }
+    }
 }
 
 struct ScrollPlace: Equatable {
@@ -509,5 +595,27 @@ private struct UnfoldMenus: ViewModifier {
         guard open else { return CGRect(x: rect.maxX - columns.trailing - width + Space.m, y: rect.minY, width: 0, height: rect.height) }
         let y = min(max(rect.minY, Unfold.header + Unfold.action * row), size.height - Unfold.action)
         return CGRect(x: rect.minX - width, y: y - Space.s, width: 0, height: 0)
+    }
+}
+
+extension InboxGroups {
+    /// These groups with the row `key` where it was in `before`: in the same group, after the same line. A reply, or being read,
+    /// must not take an email from under the person reading it. It never stays among the folded ones it has left, as "Archive all"
+    /// acts on those.
+    func holding(_ key: String, asIn before: InboxGroups) -> InboxGroups {
+        let all: [WritableKeyPath<InboxGroups, [InboxRow]>] = [\.noReply, \.owed, \.silent, \.need, \.unread, \.fyi, \.bulk]
+        func home(_ groups: InboxGroups) -> (group: WritableKeyPath<InboxGroups, [InboxRow]>, index: Int)? {
+            for group in all { if let index = groups[keyPath: group].firstIndex(where: { $0.id == key }) { return (group, index) } }
+            return nil
+        }
+        guard let was = home(before), let now = home(self), was.group != \.bulk || now.group == \.bulk else { return self }
+        var out = self
+        let row = out[keyPath: now.group].remove(at: now.index)
+        let old = before[keyPath: was.group]
+        let places = Dictionary(out[keyPath: was.group].enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let above = old[..<was.index].reversed().lazy.compactMap { places[$0.id] }.first
+        let below = old[(was.index + 1)...].lazy.compactMap { places[$0.id] }.first
+        out[keyPath: was.group].insert(row, at: above.map { $0 + 1 } ?? below ?? 0)
+        return out
     }
 }

@@ -132,6 +132,7 @@ import {
 } from '../utils/flowLayout';
 import { buildHomeSnapshot } from '../utils/homeContent';
 import { sanitizeEmailHtml } from '../utils/htmlSanitizer';
+import { CROWD_THREADS, crowdEvents, crowdThread } from './demoCrowd';
 
 /** How far back "Anything left?" goes, and the days of silence before an email counts as unanswered (LooseEnds.swift). */
 const LOOSE_ENDS_DAYS = 60;
@@ -872,7 +873,7 @@ interface InternalProjectRecord {
   goal?: string | null;
 }
 
-export type DemoScenarioName = 'standard' | 'invites' | 'signedOut' | 'ftue' | 'aiAlert';
+export type DemoScenarioName = 'standard' | 'invites' | 'signedOut' | 'ftue' | 'aiAlert' | 'crowded';
 
 export interface DemoBridgeAdapterOptions {
   /** Enable BroadcastChannel cross-window sync between Main Window and Floating To-Do Bar. */
@@ -7065,6 +7066,38 @@ export class DemoBridgeAdapter {
     addEv({ cal: calPersonal, title: 'Surf with Jonah', start: at(5, 6, 30), end: at(5, 8, 30), location: 'Maroubra' });
     addEv({ cal: calFreelance, title: 'Hold for Fernhill follow-up', start: at(1, 15), end: at(1, 16), free: true });
     addEv({ cal: calFreelance, title: 'Fernhill invoice due', start: at(4, 0), end: at(5, 0), allDay: true });
+
+    if (this.scenario === 'crowded') {
+      const accounts = [freelance, personal, northfield];
+      for (let index = 0; index < CROWD_THREADS; index += 1) {
+        const { kind, ...mail } = crowdThread(index);
+        const thread = addThread({ ...mail, account: accounts[index % 3] });
+        if (kind) {
+          addBrief(thread, {
+            kind,
+            ask: `${mail.subject}, item ${index}`,
+            want: `${mail.name} wants a short answer about item ${index}.`,
+            deadline: null,
+            directions: [],
+            task: { title: `Answer ${mail.name}`, project: null, priority: 'medium' },
+            event: null,
+          });
+        }
+      }
+      const crowdCalendars = [calPersonal, calFreelance, calUni];
+      for (const ev of crowdEvents()) {
+        const { day, hour, minute, minutes, title, location } = ev;
+        addEv({
+          cal: crowdCalendars[ev.calendar],
+          title,
+          start: at(day, hour, minute),
+          end: at(day, hour, minute + minutes),
+          location,
+        });
+      }
+      this.calendarLoadedFrom = addLocalDays(monday, -28).toISOString();
+      this.calendarLoadedTo = addLocalDays(monday, 42).toISOString();
+    }
 
     // Seed Projects, DAG Steps, Loose Tasks & Stickies (matching DemoData.swift)
     const projectSeed: InternalProjectRecord[] = [

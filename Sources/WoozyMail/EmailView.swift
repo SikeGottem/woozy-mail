@@ -11,15 +11,15 @@ struct ReadingPane: View {
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The sheet's own width: its gutter narrows under 560, whatever the window does.
-    @State private var width: CGFloat = 800
-
-    private var gutter: CGFloat { Self.gutter(width) }
+    /// The sheet's own gutter: it narrows under 560, whatever the window does. The width itself is not kept, so dragging the
+    /// divider or the window's edge does not build the pane again at every point.
+    @State private var gutter = Edge.gutter
 
     /// `Edge.gutter`, or `Edge.gutterCompact` on a sheet under 560 wide.
     static func gutter(_ width: CGFloat) -> CGFloat { width < 560 ? Edge.gutterCompact : Edge.gutter }
 
     var body: some View {
+        let _ = Redraws.note("ReadingPane")
         VStack(alignment: .leading, spacing: 0) {
             if model.compose.isOpen {
                 ComposeView(model: model, compact: compact, gutter: gutter)
@@ -53,8 +53,10 @@ struct ReadingPane: View {
                 empty
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .animation(Moves.snappy(reduce: reduceMotion), value: model.openRow?.id)
+        .onGeometryChange(for: CGFloat.self) { Self.gutter($0.size.width) } action: { gutter = $0 }
+        // Opening the first email and closing the last fade. One email after another swaps at once: faded, both were laid out and
+        // drawn over each other for a third of a second at every step.
+        .animation(Moves.snappy(reduce: reduceMotion), value: model.openRow == nil)
         .overlay(alignment: .bottomLeading) { LinkStatusLine() }
         .overlay { LinkWarningCard() }
         .onChange(of: model.openRow?.id) { _, _ in LinkStatus.shared.reset() }
@@ -370,6 +372,7 @@ struct EmailView: View {
     private var brief: Brief? { freshBrief(row) }
 
     var body: some View {
+        let _ = Redraws.note("EmailView")
         VStack(alignment: .leading, spacing: 0) {
             // The subject wraps, never cut; Star sits at the end of its first line, amber when set.
             HStack(alignment: .top, spacing: Space.s) {
@@ -641,9 +644,12 @@ struct ThreadScroll<Content: View>: View {
 /// Which messages of a thread show whole and which fold to one line: with three or more, all but the last two fold, unless the
 /// user opened them.
 enum ThreadFold {
-    /// `whole` is how many of the newest always show: two, or only the newest where the email opens in the list itself.
-    static func folded(_ messages: [MailMessage], unfolded: Set<String>, whole: Int = 2) -> [(message: MailMessage, folded: Bool)] {
-        let foldable = messages.count > whole ? messages.count - whole : 0
+    /// `whole` is how many of the newest always show: two, or only the newest where the email opens in the list itself. `opened`
+    /// is how many messages there were when the thread was opened: a reply landing while it is read goes below, and what is
+    /// being read above it stays whole.
+    static func folded(_ messages: [MailMessage], unfolded: Set<String>, whole: Int = 2, opened: Int? = nil) -> [(message: MailMessage, folded: Bool)] {
+        let counted = min(opened ?? messages.count, messages.count)
+        let foldable = counted > whole ? counted - whole : 0
         return messages.enumerated().map { index, message in (message, index < foldable && !unfolded.contains(message.id)) }
     }
 
@@ -774,6 +780,17 @@ struct MessagesView: View {
     @Environment(\.reading) private var reading
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// How many messages there were when the thread was opened.
+    @State private var opened: Int
+
+    init(model: AppModel, row: InboxRow, now: Date, ruled: Bool = false, newestOnly: Bool = false) {
+        self.model = model
+        self.row = row
+        self.now = now
+        self.ruled = ruled
+        self.newestOnly = newestOnly
+        _opened = State(initialValue: row.thread.messages.count)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -786,7 +803,7 @@ struct MessagesView: View {
                 }
                 .padding(.bottom, Space.xl)
             } else {
-                let lines = ThreadFold.folded(row.thread.messages, unfolded: model.unfoldedMessages, whole: newestOnly ? 1 : 2)
+                let lines = ThreadFold.folded(row.thread.messages, unfolded: model.unfoldedMessages, whole: newestOnly ? 1 : 2, opened: opened)
                 let hidden = lines.filter(\.folded).count
                 // One earlier message is its own line already, so it needs no button as well.
                 if hidden > (newestOnly ? 1 : 0) {
@@ -884,7 +901,7 @@ struct MessagesView: View {
                 HTMLBody(page: page, key: message.id, showQuotes: QuoteChoices.shared.isShown(message.id)).id(message.id)
                 if model.hidesQuotes(for: message.id) { QuotedText(messageID: message.id, quoted: nil) }
             } else {
-                plainBody(message)
+                plainBody(message).modifier(HeldBack(until: isSnapshot || plain || model.bodyIsSettled(message)))
             }
         }
     }
@@ -915,6 +932,24 @@ struct MessagesView: View {
             LinkStatus.shared.clicked(url, shown: (BodyText.pieces(message.bodyText) + BodyText.pieces(message.quotedText ?? "")).firstNamed(url))
             return .handled
         })
+    }
+}
+
+/// Keeps its place but stays unseen until `ready`, or until waiting any longer would be felt.
+private struct HeldBack: ViewModifier {
+    var ready: Bool
+    @State private var waited = false
+
+    init(until ready: Bool) { self.ready = ready }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(ready || waited ? 1 : 0)
+            .task {
+                guard !ready else { return }
+                try? await Task.sleep(for: .milliseconds(200))
+                waited = true
+            }
     }
 }
 

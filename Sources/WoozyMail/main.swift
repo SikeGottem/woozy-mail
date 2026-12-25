@@ -1,4 +1,4 @@
-// Entry point: --snapshot <directory> renders the key screens to PNG, --liveshot <directory> captures the same screens from real windows, --smoke runs the read-only account check, --compare-local compares the on-device model with Claude on cached mail, --outlook-signin signs in to Outlook; otherwise starts the SwiftUI app (--demo for sample mail).
+// Entry point: --snapshot <directory> renders the key screens to PNG, --liveshot <directory> captures the same screens from real windows, --feel <file> measures how smoothly the window draws on a large made-up inbox, --smoke runs the read-only account check, --compare-local compares the on-device model with Claude on cached mail, --outlook-signin signs in to Outlook; otherwise starts the SwiftUI app (--demo for sample mail).
 import AppKit
 import WoozyMailCore
 
@@ -35,6 +35,14 @@ if let index = arguments.firstIndex(of: "--snapshot") {
     let directory = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
     _ = NSApplication.shared
     runAndExit { await runLiveShots(to: directory) }
+} else if let index = arguments.firstIndex(of: "--feel") {
+    guard arguments.indices.contains(index + 1) else {
+        FileHandle.standardError.write(Data("usage: WoozyMail --feel <file.json>\n".utf8))
+        exit(2)
+    }
+    let file = URL(fileURLWithPath: arguments[index + 1])
+    _ = NSApplication.shared
+    runAndExit { await runFeelCheck(to: file) }
 } else if arguments.contains("--smoke") {
     runAndExit { await CommandModes.smoke() }
 } else if arguments.contains("--calendar-check") {

@@ -19,6 +19,7 @@ import {
   startOfLocalDay,
 } from '../../utils/dateParser';
 import { stepCalendarAnchor } from '../../utils/calendarLayout';
+import { useUnchanged } from '../../utils/keepUnchanged';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
 import {
   canEditEvent,
@@ -58,7 +59,7 @@ export interface CalendarScreenProps {
 export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React.ReactElement {
   const {
     bridge,
-    calendars,
+    calendars: latestCalendars,
     calendarEvents,
     calendarSpan: chosenSpan,
     setCalendarSpan,
@@ -87,6 +88,9 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     linkWarning,
     pushToast,
   } = useApp();
+
+  // A refresh brings every calendar and event back as a new object; the ones that say the same stay as they were.
+  const calendars = useUnchanged(latestCalendars);
 
   const ink = useInk();
   const columns = useColumns();
@@ -163,7 +167,11 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
       if (sheetRef.current) {
         const rect = sheetRef.current.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
-          setSheetSize({ width: rect.width, height: rect.height });
+          setSheetSize((prev) =>
+            prev.width === rect.width && prev.height === rect.height
+              ? prev
+              : { width: rect.width, height: rect.height }
+          );
         }
       }
     };
@@ -264,10 +272,11 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
   }, [calendarEvents, extraRangeEvents, pendingDeleteIds]);
 
   const hiddenSet = useMemo(() => new Set(hiddenCalendarIds), [hiddenCalendarIds]);
-  const visibleEvents = useMemo(
+  const shownEvents = useMemo(
     () => mergedEvents.filter((ev) => !hiddenSet.has(ev.calendarId)),
     [mergedEvents, hiddenSet]
   );
+  const visibleEvents = useUnchanged(shownEvents);
 
   // C-17: Detect whether current visible span has events on hidden calendars
   const hasHiddenEventsInSpan = useMemo(() => {

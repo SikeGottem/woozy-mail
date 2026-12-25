@@ -1,5 +1,5 @@
 // Scrollable 24-hour TimeGridView (Day / 3 days / Week) with All-day row, Second Time Zone ruler, live Now line, exact cascading overlap layout, theme faces, and direct manipulation.
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, MailIcon } from '../../components/ui';
 import type { EventFormState } from '../../state/AppContext';
 import {
@@ -30,6 +30,8 @@ import {
   type PositionedDayEvent,
 } from '../../utils/calendarLayout';
 import { addLocalDays, formatIsoDate, startOfLocalDay } from '../../utils/dateParser';
+import { sameValues } from '../../utils/keepUnchanged';
+import { useStableCallback } from '../../utils/useStableCallback';
 import {
   ALL_DAY_ROW_HEIGHT,
   CALENDAR_TASK_DND_MIME,
@@ -175,14 +177,17 @@ export function TimeGridView({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [gestureActive]);
 
-  const today = useMemo(() => startOfLocalDay(now), [now]);
+  // Keyed by the time and not the Date, which is a new object at every clock tick: the same days keep their columns undrawn.
+  const todayMs = startOfLocalDay(now).getTime();
+  const today = useMemo(() => new Date(todayMs), [todayMs]);
+  const anchorMs = anchorDate.getTime();
   const days = useMemo(
     () =>
-      getVisibleSpanDays(anchorDate, span, {
+      getVisibleSpanDays(new Date(anchorMs), span, {
         weekStart: preferences.weekStart,
         showsWeekends: preferences.showsWeekends,
       }),
-    [anchorDate, span, preferences.weekStart, preferences.showsWeekends]
+    [anchorMs, span, preferences.weekStart, preferences.showsWeekends]
   );
 
   // Determine optional second time zone gutter
@@ -346,6 +351,139 @@ export function TimeGridView({
     const startMin = Math.max(0, Math.min(maxStart, rawMin));
     return { day: targetDay, dayIso: formatIsoDate(targetDay), startMin };
   };
+
+  // The day columns are memoised, so these keep one identity: a drag, a hover or typing in the form draws the columns it
+  // touches and leaves the rest of the week alone.
+  const dayAt = (day: Date, minutes: number): Date =>
+    new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(minutes / 60), minutes % 60);
+
+  /** True once when Escape already ended this gesture, so letting go afterwards does nothing. */
+  const takeCancelled = (): boolean => {
+    const cancelled = cancelledGestureRef.current;
+    cancelledGestureRef.current = false;
+    return cancelled;
+  };
+
+  const startSketch = useStableCallback((day: Date, startMin: number, endMin: number): void => {
+    cancelledGestureRef.current = false;
+    setSketch({ dayIso: formatIsoDate(day), day, startMin, endMin });
+  });
+  const updateSketch = useStableCallback((endMin: number): void =>
+    setSketch((prev) => (prev && prev.endMin !== endMin ? { ...prev, endMin } : prev))
+  );
+  const cancelSketch = useStableCallback((): void => setSketch(null));
+  const finishSketch = useStableCallback(
+    (day: Date, startMin: number, endMin: number, rect: DOMRect): void => {
+      setSketch(null);
+      if (takeCancelled()) return;
+      const minA = Math.min(startMin, endMin);
+      const minB = Math.max(startMin, endMin);
+      const start = dayAt(day, minA);
+      const dur = minB - minA >= 15 ? minB - minA : defaultLenMinutes;
+      onEmptySlotClick(day, start, new Date(start.getTime() + dur * 60_000), toSheetRect(rect));
+    }
+  );
+  const clickSlot = useStableCallback((day: Date, snappedMin: number, rect: DOMRect): void => {
+    const start = dayAt(day, snappedMin);
+    onEmptySlotClick(day, start, new Date(start.getTime() + defaultLenMinutes * 60_000), toSheetRect(rect));
+  });
+  const clickEvent = useStableCallback((ev: CalendarEvent, rect: DOMRect): void =>
+    onEventClick(ev, toSheetRect(rect))
+  );
+  const openEventMenu = useStableCallback(onEventContextMenu);
+
+  const startMove = useStableCallback(
+    (ev: CalendarEvent, clientX: number, clientY: number, grabOffsetMin: number, durationMin: number): void => {
+      cancelledGestureRef.current = false;
+      const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
+      if (!target) return;
+      setMoving({
+        event: ev,
+        targetDayIso: target.dayIso,
+        targetDay: target.day,
+        startMin: target.startMin,
+        durationMin,
+      });
+    }
+  );
+  const updateMove = useStableCallback(
+    (clientX: number, clientY: number, grabOffsetMin: number, durationMin: number): void => {
+      const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
+      if (!target) return;
+      // Nothing is drawn until the pointer reaches another quarter hour or another day.
+      setMoving((prev) =>
+        prev && (prev.targetDayIso !== target.dayIso || prev.startMin !== target.startMin)
+          ? { ...prev, targetDayIso: target.dayIso, targetDay: target.day, startMin: target.startMin }
+          : prev
+      );
+    }
+  );
+  const cancelMove = useStableCallback((): void => setMoving(null));
+  const finishMove = useStableCallback(
+    (ev: CalendarEvent, clientX: number, clientY: number, grabOffsetMin: number, durationMin: number): void => {
+      setMoving(null);
+      if (takeCancelled()) return;
+      const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
+      if (!target || !onMoveEvent) return;
+      const nextStart = dayAt(target.day, target.startMin);
+      const nextEnd = new Date(nextStart.getTime() + durationMin * 60_000);
+      if (nextStart.getTime() !== Date.parse(ev.start) || nextEnd.getTime() !== Date.parse(ev.end)) {
+        onMoveEvent(ev, nextStart, nextEnd);
+      }
+    }
+  );
+
+  const startResize = useStableCallback(
+    (ev: CalendarEvent, dayStartMs: number, initialEndMin: number): void => {
+      cancelledGestureRef.current = false;
+      setResizing({ event: ev, dayStartMs, endMin: initialEndMin });
+    }
+  );
+  const updateResize = useStableCallback((nextEndMin: number): void =>
+    setResizing((prev) => (prev && prev.endMin !== nextEndMin ? { ...prev, endMin: nextEndMin } : prev))
+  );
+  const cancelResize = useStableCallback((): void => setResizing(null));
+  const finishResize = useStableCallback((ev: CalendarEvent, nextEnd: Date): void => {
+    setResizing(null);
+    if (takeCancelled()) return;
+    onResizeEventEnd(ev, nextEnd);
+  });
+
+  const taskDragOver = useStableCallback((day: Date, minutes: number, payload: TaskDragPayload): void => {
+    const next = {
+      dayIso: formatIsoDate(day),
+      minutes,
+      title: payload.title,
+      durationMinutes: payload.estimatedMinutes ?? defaultLenMinutes,
+    };
+    // `dragover` fires many times a second with the pointer still.
+    setTaskDropPreview((cur) =>
+      cur &&
+      cur.dayIso === next.dayIso &&
+      cur.minutes === next.minutes &&
+      cur.title === next.title &&
+      cur.durationMinutes === next.durationMinutes
+        ? cur
+        : next
+    );
+  });
+  const taskDragLeave = useStableCallback((day: Date): void => {
+    const iso = formatIsoDate(day);
+    setTaskDropPreview((cur) => (cur?.dayIso === iso ? null : cur));
+  });
+  const dropTask = useStableCallback(
+    (day: Date, payload: TaskDragPayload, minutes: number, rect: DOMRect): void => {
+      setTaskDropPreview(null);
+      onTaskDrop(payload, day, dayAt(day, minutes), toSheetRect(rect));
+    }
+  );
+
+  // The one day a timed event being made or changed falls on: only its column needs the form.
+  const formDayIso = useMemo(() => {
+    if (!eventForm || !eventForm.open || eventForm.draft.isAllDay) return null;
+    const start = new Date(eventForm.draft.start);
+    return Number.isFinite(start.getTime()) ? formatIsoDate(start) : null;
+  }, [eventForm]);
 
   return (
     <div
@@ -760,149 +898,34 @@ export function TimeGridView({
                   events={events}
                   clock={preferences.clock}
                   defaultLenMinutes={defaultLenMinutes}
+                  todayMs={todayMs}
                   selectedEventId={selectedEventId}
-                  eventForm={eventForm}
+                  editingEventId={eventForm?.eventId ?? null}
+                  eventForm={formDayIso === iso ? eventForm : null}
                   sketch={sketch?.dayIso === iso ? sketch : null}
-                  resizing={resizing}
-                  moving={moving}
+                  resizing={resizing && eventOccursOnDay(resizing.event, day) ? resizing : null}
+                  movingEventId={moving?.event.id ?? null}
                   moveGhostOnThisDay={moving?.targetDayIso === iso ? moving : null}
                   taskDropPreview={taskDropPreview?.dayIso === iso ? taskDropPreview : null}
                   squareMarks={squareMarks}
-                  onStartSketch={(startMin, endMin) => {
-                    cancelledGestureRef.current = false;
-                    setSketch({ dayIso: iso, day, startMin, endMin });
-                  }}
-                  onUpdateSketch={(endMin) =>
-                    setSketch((prev) => (prev ? { ...prev, endMin } : null))
-                  }
-                  onCancelSketch={() => setSketch(null)}
-                  onFinishSketch={(startMin, endMin, rect) => {
-                    if (cancelledGestureRef.current) {
-                      cancelledGestureRef.current = false;
-                      setSketch(null);
-                      return;
-                    }
-                    setSketch(null);
-                    const minA = Math.min(startMin, endMin);
-                    const minB = Math.max(startMin, endMin);
-                    const start = new Date(
-                      day.getFullYear(),
-                      day.getMonth(),
-                      day.getDate(),
-                      Math.floor(minA / 60),
-                      minA % 60
-                    );
-                    const dur = minB - minA >= 15 ? minB - minA : defaultLenMinutes;
-                    const end = new Date(start.getTime() + dur * 60_000);
-                    onEmptySlotClick(day, start, end, toSheetRect(rect));
-                  }}
-                  onClickSlot={(snappedMin, rect) => {
-                    const start = new Date(
-                      day.getFullYear(),
-                      day.getMonth(),
-                      day.getDate(),
-                      Math.floor(snappedMin / 60),
-                      snappedMin % 60
-                    );
-                    const end = new Date(start.getTime() + defaultLenMinutes * 60_000);
-                    onEmptySlotClick(day, start, end, toSheetRect(rect));
-                  }}
-                  onEventClick={(ev, rect) => onEventClick(ev, toSheetRect(rect))}
-                  onEventContextMenu={onEventContextMenu}
-                  onStartMove={(ev, clientX, clientY, grabOffsetMin, durationMin) => {
-                    cancelledGestureRef.current = false;
-                    const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
-                    if (target) {
-                      setMoving({
-                        event: ev,
-                        targetDayIso: target.dayIso,
-                        targetDay: target.day,
-                        startMin: target.startMin,
-                        durationMin,
-                      });
-                    }
-                  }}
-                  onUpdateMove={(clientX, clientY, grabOffsetMin, durationMin) => {
-                    const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
-                    if (target) {
-                      setMoving((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              targetDayIso: target.dayIso,
-                              targetDay: target.day,
-                              startMin: target.startMin,
-                            }
-                          : null
-                      );
-                    }
-                  }}
-                  onCancelMove={() => setMoving(null)}
-                  onFinishMove={(ev, clientX, clientY, grabOffsetMin, durationMin) => {
-                    if (cancelledGestureRef.current) {
-                      cancelledGestureRef.current = false;
-                      setMoving(null);
-                      return;
-                    }
-                    const target = resolvePointerTarget(clientX, clientY, grabOffsetMin, durationMin);
-                    setMoving(null);
-                    if (!target || !onMoveEvent) return;
-                    const nextStart = new Date(
-                      target.day.getFullYear(),
-                      target.day.getMonth(),
-                      target.day.getDate(),
-                      Math.floor(target.startMin / 60),
-                      target.startMin % 60,
-                      0,
-                      0
-                    );
-                    const nextEnd = new Date(nextStart.getTime() + durationMin * 60_000);
-                    if (
-                      nextStart.getTime() !== Date.parse(ev.start) ||
-                      nextEnd.getTime() !== Date.parse(ev.end)
-                    ) {
-                      onMoveEvent(ev, nextStart, nextEnd);
-                    }
-                  }}
-                  onStartResize={(ev, dayStartMs, initialEndMin) => {
-                    cancelledGestureRef.current = false;
-                    setResizing({ event: ev, dayStartMs, endMin: initialEndMin });
-                  }}
-                  onUpdateResize={(nextEndMin) =>
-                    setResizing((prev) => (prev ? { ...prev, endMin: nextEndMin } : null))
-                  }
-                  onCancelResize={() => setResizing(null)}
-                  onFinishResize={(ev, nextEnd) => {
-                    if (cancelledGestureRef.current) {
-                      cancelledGestureRef.current = false;
-                      setResizing(null);
-                      return;
-                    }
-                    setResizing(null);
-                    onResizeEventEnd(ev, nextEnd);
-                  }}
-                  onTaskDragOver={(minutes, payload) =>
-                    setTaskDropPreview({
-                      dayIso: iso,
-                      minutes,
-                      title: payload.title,
-                      durationMinutes: payload.estimatedMinutes ?? defaultLenMinutes,
-                    })
-                  }
-                  onTaskDragLeave={() =>
-                    setTaskDropPreview((cur) => (cur?.dayIso === iso ? null : cur))
-                  }
-                  onTaskDrop={(payload, minutes, rect) => {
-                    setTaskDropPreview(null);
-                    const start = new Date(
-                      day.getFullYear(),
-                      day.getMonth(),
-                      day.getDate(),
-                      Math.floor(minutes / 60),
-                      minutes % 60
-                    );
-                    onTaskDrop(payload, day, start, toSheetRect(rect));
-                  }}
+                  onStartSketch={startSketch}
+                  onUpdateSketch={updateSketch}
+                  onCancelSketch={cancelSketch}
+                  onFinishSketch={finishSketch}
+                  onClickSlot={clickSlot}
+                  onEventClick={clickEvent}
+                  onEventContextMenu={openEventMenu}
+                  onStartMove={startMove}
+                  onUpdateMove={updateMove}
+                  onCancelMove={cancelMove}
+                  onFinishMove={finishMove}
+                  onStartResize={startResize}
+                  onUpdateResize={updateResize}
+                  onCancelResize={cancelResize}
+                  onFinishResize={finishResize}
+                  onTaskDragOver={taskDragOver}
+                  onTaskDragLeave={taskDragLeave}
+                  onTaskDrop={dropTask}
                 />
               );
             })}
@@ -1227,17 +1250,14 @@ interface TimeGridDayColumnProps {
   readonly events: readonly CalendarEvent[];
   readonly clock: Preferences['clock'];
   readonly defaultLenMinutes: number;
+  readonly todayMs: number;
   readonly selectedEventId: string | null;
+  readonly editingEventId: string | null;
+  /** Only on the day the form's timed event falls on; null on every other day. */
   readonly eventForm: EventFormState | null;
   readonly sketch: { startMin: number; endMin: number } | null;
   readonly resizing: { event: CalendarEvent; dayStartMs: number; endMin: number } | null;
-  readonly moving: {
-    event: CalendarEvent;
-    targetDayIso: string;
-    targetDay: Date;
-    startMin: number;
-    durationMin: number;
-  } | null;
+  readonly movingEventId: string | null;
   readonly moveGhostOnThisDay: {
     event: CalendarEvent;
     startMin: number;
@@ -1249,11 +1269,11 @@ interface TimeGridDayColumnProps {
     durationMinutes: number;
   } | null;
   readonly squareMarks: boolean;
-  readonly onStartSketch: (startMin: number, endMin: number) => void;
+  readonly onStartSketch: (day: Date, startMin: number, endMin: number) => void;
   readonly onUpdateSketch: (endMin: number) => void;
   readonly onCancelSketch: () => void;
-  readonly onFinishSketch: (startMin: number, endMin: number, rect: DOMRect) => void;
-  readonly onClickSlot: (snappedMin: number, rect: DOMRect) => void;
+  readonly onFinishSketch: (day: Date, startMin: number, endMin: number, rect: DOMRect) => void;
+  readonly onClickSlot: (day: Date, snappedMin: number, rect: DOMRect) => void;
   readonly onEventClick: (event: CalendarEvent, rect: DOMRect) => void;
   readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
   readonly onStartMove: (
@@ -1281,12 +1301,12 @@ interface TimeGridDayColumnProps {
   readonly onUpdateResize: (nextEndMin: number) => void;
   readonly onCancelResize: () => void;
   readonly onFinishResize: (event: CalendarEvent, nextEnd: Date) => void;
-  readonly onTaskDragOver: (minutes: number, payload: TaskDragPayload) => void;
-  readonly onTaskDragLeave: () => void;
-  readonly onTaskDrop: (payload: TaskDragPayload, minutes: number, rect: DOMRect) => void;
+  readonly onTaskDragOver: (day: Date, minutes: number, payload: TaskDragPayload) => void;
+  readonly onTaskDragLeave: (day: Date) => void;
+  readonly onTaskDrop: (day: Date, payload: TaskDragPayload, minutes: number, rect: DOMRect) => void;
 }
 
-function TimeGridDayColumn({
+const TimeGridDayColumn = memo(function TimeGridDayColumn({
   day,
   dayIso,
   isToday,
@@ -1297,11 +1317,13 @@ function TimeGridDayColumn({
   events,
   clock,
   defaultLenMinutes,
+  todayMs,
   selectedEventId,
+  editingEventId,
   eventForm,
   sketch,
   resizing,
-  moving,
+  movingEventId,
   moveGhostOnThisDay,
   taskDropPreview,
   squareMarks,
@@ -1473,7 +1495,7 @@ function TimeGridDayColumn({
       if (!drag.moved) {
         drag.moved = true;
         setHoverMinutes(null);
-        onStartSketch(drag.startMin, nextMin);
+        onStartSketch(day, drag.startMin, nextMin);
       } else {
         onUpdateSketch(nextMin);
       }
@@ -1491,10 +1513,10 @@ function TimeGridDayColumn({
     if (drag.moved) {
       const a = Math.min(drag.startMin, drag.currentMin);
       const b = Math.max(drag.startMin, drag.currentMin);
-      onFinishSketch(a, b, makeSlotRect(a, Math.max(b - a, 15)));
+      onFinishSketch(day, a, b, makeSlotRect(a, Math.max(b - a, 15)));
     } else {
       const snapped = yToHalfMinutes(e.clientY);
-      onClickSlot(snapped, makeSlotRect(snapped, defaultLenMinutes));
+      onClickSlot(day, snapped, makeSlotRect(snapped, defaultLenMinutes));
     }
   };
 
@@ -1516,7 +1538,7 @@ function TimeGridDayColumn({
     const minutes = yToQuarterMinutes(e.clientY);
     const activeDrag = getActiveTaskDrag();
     const title = activeDrag?.title || e.dataTransfer.getData('text/plain') || 'Task';
-    onTaskDragOver(minutes, {
+    onTaskDragOver(day, minutes, {
       taskId: activeDrag?.taskId ?? 0,
       title,
       estimatedMinutes: activeDrag?.estimatedMinutes ?? null,
@@ -1533,9 +1555,9 @@ function TimeGridDayColumn({
       const payload = raw ? (JSON.parse(raw) as TaskDragPayload) : activeDrag!;
       const minutes = yToQuarterMinutes(e.clientY);
       const dur = payload.estimatedMinutes ?? defaultLenMinutes;
-      onTaskDrop(payload, minutes, makeSlotRect(minutes, dur));
+      onTaskDrop(day, payload, minutes, makeSlotRect(minutes, dur));
     } catch {
-      onTaskDragLeave();
+      onTaskDragLeave(day);
     }
   };
 
@@ -1552,13 +1574,14 @@ function TimeGridDayColumn({
       ref={colRef}
       data-testid={`day-column-${dayIso}`}
       onDragOver={handleDragOver}
-      onDragLeave={onTaskDragLeave}
+      onDragLeave={() => onTaskDragLeave(day)}
       onDrop={handleDrop}
       style={{
         position: 'relative',
         height: 24 * HOUR_HEIGHT,
         borderLeft: 'var(--unfold-rule)',
         backgroundColor: isToday ? rgbaToCss(todayTint(ink)) : 'transparent',
+        ...(nowY === null ? null : ({ '--now-y': `${nowY}px` } as React.CSSProperties)),
       }}
     >
       {/* Empty Slot Interactive Background (Click or Drag to create event) */}
@@ -1636,8 +1659,8 @@ function TimeGridDayColumn({
 
       {/* Timed Events with Exact Cascading Overlap Layout */}
       {positioned.map((item) => {
-        const isEditing = eventForm?.eventId === item.event.id;
-        const isMovingThis = moving?.event.id === item.event.id;
+        const isEditing = editingEventId === item.event.id;
+        const isMovingThis = movingEventId === item.event.id;
         const isResizingThis = resizing?.event.id === item.event.id;
         const effectiveHeight = isResizingThis
           ? Math.max((resizing.endMin / 60) * HOUR_HEIGHT - item.top - 2, 18)
@@ -1649,10 +1672,12 @@ function TimeGridDayColumn({
             item={item}
             height={effectiveHeight}
             wide={wide}
-            now={now}
-            nowAt={nowY !== null && nowY > item.top && nowY < item.top + effectiveHeight ? nowY - item.top : null}
+            past={Date.parse(item.event.end) < now.getTime()}
+            todayMs={todayMs}
+            crossed={nowY !== null && nowY >= item.top && nowY < item.top + effectiveHeight}
             clock={clock}
-            calendars={calendars}
+            color={getCalendarColorRgba(item.event.calendarId, calendars)}
+            changeable={canEditEvent(item.event, calendars)}
             open={selectedEventId === item.event.id}
             faded={isEditing || isMovingThis}
             colRef={colRef}
@@ -1773,7 +1798,7 @@ function TimeGridDayColumn({
       )}
     </div>
   );
-}
+});
 
 // MARK: - Timed Event Block
 
@@ -1781,11 +1806,14 @@ interface TimedEventBlockProps {
   readonly item: PositionedDayEvent;
   readonly height: number;
   readonly wide: boolean;
-  readonly now: Date;
-  /** How far down the line for now crosses it, when it does. */
-  readonly nowAt: number | null;
+  readonly past: boolean;
+  /** The start of today, for the words of the day in the tooltip. */
+  readonly todayMs: number;
+  /** The line for now runs across it. Where is the column's `--now-y`, so a passing minute moves the line and draws no event. */
+  readonly crossed: boolean;
   readonly clock: Preferences['clock'];
-  readonly calendars: readonly CalendarItem[];
+  readonly color: ReturnType<typeof getCalendarColorRgba>;
+  readonly changeable: boolean;
   readonly open: boolean;
   readonly faded: boolean;
   readonly colRef: React.RefObject<HTMLDivElement | null>;
@@ -1819,14 +1847,30 @@ interface TimedEventBlockProps {
   readonly onFinishResize: (event: CalendarEvent, nextEnd: Date) => void;
 }
 
-function TimedEventBlock({
+/** Two sets of props draw the same block: a refresh that brings the same event back as a new object draws nothing. */
+export function sameEventBlock(a: TimedEventBlockProps, b: TimedEventBlockProps): boolean {
+  const { item: itemA, color: colorA, ...restA } = a;
+  const { item: itemB, color: colorB, ...restB } = b;
+  const { event: eventA, ...placeA } = itemA;
+  const { event: eventB, ...placeB } = itemB;
+  return (
+    sameValues(restA, restB) &&
+    sameValues(placeA, placeB) &&
+    sameValues(eventA, eventB) &&
+    sameValues(colorA, colorB)
+  );
+}
+
+const TimedEventBlock = memo(function TimedEventBlock({
   item,
   height,
   wide,
-  now,
-  nowAt,
+  past,
+  todayMs,
+  crossed,
   clock,
-  calendars,
+  color,
+  changeable,
   open,
   faded,
   colRef,
@@ -1845,9 +1889,6 @@ function TimedEventBlock({
   const ink = useInk();
   const [hovering, setHovering] = useState(false);
   const { event } = item;
-  const color = getCalendarColorRgba(event.calendarId, calendars);
-  const past = Date.parse(event.end) < now.getTime();
-  const changeable = canEditEvent(event, calendars);
 
   const face = resolveEventFaceStyle({
     ink,
@@ -1987,7 +2028,7 @@ function TimedEventBlock({
       data-event-ruled={face.isRuledLeadingBar ? 'true' : 'false'}
       data-event-dashed={face.look.dashed ? 'true' : 'false'}
       aria-label={`${event.title}, ${range}${event.location ? `, ${event.location}` : ''}${event.meetingUrl ? ', video call' : ''}${face.look.spoken ? `, ${face.look.spoken}` : ''}`}
-      title={`${event.title}, ${formatEventTimeWords(event, now, clock)}${event.location ? `, ${event.location}` : ''}`}
+      title={`${event.title}, ${formatEventTimeWords(event, new Date(todayMs), clock)}${event.location ? `, ${event.location}` : ''}`}
       onPointerDown={handleBodyPointerDown}
       onPointerMove={handleBodyPointerMove}
       onPointerUp={handleBodyPointerUp}
@@ -2051,10 +2092,10 @@ function TimedEventBlock({
         />
       )}
 
-      {nowAt !== null && (
+      {crossed && (
         <span
           aria-hidden="true"
-          style={{ position: 'absolute', top: nowAt - 2, left: 0, right: 0, height: 2, backgroundColor: rgbaToCss(ink.red), pointerEvents: 'none' }}
+          style={{ position: 'absolute', top: `calc(var(--now-y) - ${item.top + 2}px)`, left: 0, right: 0, height: 2, backgroundColor: rgbaToCss(ink.red), pointerEvents: 'none' }}
         />
       )}
       <EventWords
@@ -2066,7 +2107,7 @@ function TimedEventBlock({
         color={words}
         struck={face.look.struck}
         // The line for now passes behind the words, never through them.
-        ground={nowAt !== null ? face.containerStyle.background : undefined}
+        ground={crossed ? face.containerStyle.background : undefined}
       />
 
       {/* Bottom 6px Resize Edge for editable events */}
@@ -2091,7 +2132,7 @@ function TimedEventBlock({
       )}
     </div>
   );
-}
+}, sameEventBlock);
 
 // MARK: - Ghost Block (Sketch / Form / Task Drop)
 

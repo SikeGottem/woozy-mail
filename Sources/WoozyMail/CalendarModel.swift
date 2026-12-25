@@ -255,8 +255,14 @@ final class CalendarModel {
     /// change on every layout and nothing draws from them.
     @ObservationIgnored var swipeArea: CGRect = .zero
     @ObservationIgnored var miniMonthArea: CGRect = .zero
-    /// One day column's width on the time grid, for turning a scroll in points into days.
-    @ObservationIgnored var dayWidth: CGFloat = 0
+    /// The width all the day columns share on the time grid.
+    @ObservationIgnored var stripWidth: CGFloat = 0
+    /// One day column's width, for turning a scroll or a drag in points into days. Worked out from the days on show, so it is
+    /// right the moment they change and not one layout later.
+    var dayWidth: CGFloat {
+        get { stripWidth / CGFloat(max(days.count, 1)) }
+        set { stripWidth = newValue * CGFloat(max(days.count, 1)) }
+    }
     @ObservationIgnored private var loadingAhead = false
     /// The hour at the top of the time grid, and how many hours it shows, kept as it scrolls.
     @ObservationIgnored var scrollHour: Double?

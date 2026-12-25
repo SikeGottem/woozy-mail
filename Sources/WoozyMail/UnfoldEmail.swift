@@ -35,6 +35,7 @@ struct OpenEmail: View {
         .padding(.leading, columns.leading).padding(.trailing, columns.trailing)
         .padding(.top, Space.xs)
         .padding(.bottom, Space.xxl)
+        .background { if Redraws.marksEmails { OpenEmailMarker() } }
     }
 
     // MARK: Details

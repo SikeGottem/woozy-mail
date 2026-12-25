@@ -28,6 +28,7 @@ import type { UnfoldLeft } from './UnfoldLeft';
 import {
   dueFollowUp,
   groupUnfoldRows,
+  holdOpenRow,
   type LineKind,
   type LineState,
   type UnfoldGroups,
@@ -283,11 +284,21 @@ export function useUnfoldInbox(): UnfoldInbox {
 
   const showsLeft = mailFilter === 'left' && !label;
   const grouped = !label && (mailFilter === 'all' || mailFilter === 'unread' || mailFilter === 'needsYou');
-  const groups = useMemo<UnfoldGroups>(() => {
+  const latestGroups = useMemo<UnfoldGroups>(() => {
     if (mailFilter === 'scheduled') return NONE;
     if (showsLeft) return { ...NONE, ...groupLeftRows(rows, new Set((looseEnds?.owed ?? []).map((r) => r.id))) };
     return grouped ? groupUnfoldRows(rows, { followUps, now, smartAutoSort, promoAutoFold }) : { ...NONE, fyi: [...rows] };
   }, [mailFilter, showsLeft, looseEnds, grouped, rows, followUps, now, smartAutoSort, promoAutoFold]);
+  // The open email stays where it was opened, whatever it has become since; it finds its new place once it closes.
+  const shown = useRef<{ list: string; groups: UnfoldGroups } | null>(null);
+  const list = `${mailFilter}|${activeUserLabelKey ?? ''}|${accountFilter ?? ''}|${query}`;
+  const groups = useMemo<UnfoldGroups>(() => {
+    const last = shown.current;
+    return openThreadKey && last?.list === list && !showsLeft ? holdOpenRow(latestGroups, openThreadKey, last.groups) : latestGroups;
+  }, [latestGroups, openThreadKey, list, showsLeft]);
+  useLayoutEffect(() => {
+    shown.current = { list, groups };
+  }, [list, groups]);
 
   // MARK: Anything left?
 

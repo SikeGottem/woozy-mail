@@ -1,5 +1,5 @@
 // Crisp 5/6-row MonthGridView with themed dot+title event rows, all-day bars, +N more overflow popover, day-switch header clicks, and quick slot creation.
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, FloatingCard, IconButton, TextButton } from '../../components/ui';
 import {
   calendarMark,
@@ -15,6 +15,8 @@ import { SPACE, STROKE } from '../../theme/types';
 import type { CalendarEvent, CalendarItem, Preferences } from '../../types/models';
 import { getSpanDays } from '../../utils/calendarLayout';
 import { formatIsoDate, startOfLocalDay } from '../../utils/dateParser';
+import { sameValues } from '../../utils/keepUnchanged';
+import { useStableCallback } from '../../utils/useStableCallback';
 import {
   canEditEvent,
   computeEventLook,
@@ -83,20 +85,31 @@ export function MonthGridView({
   const [draggingEvent, setDraggingEvent] = useState<CalendarEvent | null>(null);
   const [dropTargetIso, setDropTargetIso] = useState<string | null>(null);
 
-  const today = useMemo(() => startOfLocalDay(now), [now]);
+  const todayMs = startOfLocalDay(now).getTime();
+  const today = useMemo(() => new Date(todayMs), [todayMs]);
+  // The clock ticks twice a minute, but a month looks different only once an event ends or the day does.
+  const endedCount = useMemo(
+    () => events.reduce((count, ev) => (Date.parse(ev.end) <= now.getTime() ? count + 1 : count), 0),
+    [events, now]
+  );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const shownNow = useMemo(() => now, [endedCount, todayMs]);
   const weekdayNames = useMemo(
     () => getWeekdayShortNames(preferences.weekStart),
     [preferences.weekStart]
   );
 
   // Build 5 or 6 week rows (drop 6th row when it belongs wholly to the next month)
+  const anchorYear = anchorDate.getFullYear();
+  const monthIndex = anchorDate.getMonth();
   const { days, rowCount } = useMemo(() => {
-    const all42 = getSpanDays(anchorDate, 'month', { weekStart: preferences.weekStart });
-    const monthIndex = anchorDate.getMonth();
+    const all42 = getSpanDays(new Date(anchorYear, monthIndex, 1), 'month', {
+      weekStart: preferences.weekStart,
+    });
     const lastRowHasMonthDay = all42.slice(35, 42).some((d) => d.getMonth() === monthIndex);
     const trimmed = lastRowHasMonthDay ? all42 : all42.slice(0, 35);
     return { days: trimmed, rowCount: trimmed.length / 7 };
-  }, [anchorDate, preferences.weekStart]);
+  }, [anchorYear, monthIndex, preferences.weekStart]);
 
   // Measure header bottom and grid height for crisp dynamic row overflow calculation
   useLayoutEffect(() => {
@@ -179,6 +192,66 @@ export function MonthGridView({
   const rowHeight = gridHeight / Math.max(rowCount, 5);
   // Reserve 32px for day number + 18px for "+N more" line, 20px per event row, capped 1..4
   const maxRowsPerCell = Math.max(1, Math.min(4, Math.floor((rowHeight - 50) / 20)));
+
+  // One set of handlers for every cell, the same at each draw, so a cell is drawn again only when it looks different.
+  const showDay = useStableCallback(onShowDay);
+  const createOnDay = useStableCallback((day: Date, rect: DOMRect): void =>
+    onCreateOnDay(day, toSheetRect(rect))
+  );
+  const openEvent = useStableCallback((ev: CalendarEvent, rect: DOMRect): void => {
+    setOverflowDay(null);
+    onEventClick(ev, toSheetRect(rect));
+  });
+  const openEventMenu = useStableCallback(onEventContextMenu);
+  const startDrag = useStableCallback((ev: CalendarEvent): void => setDraggingEvent(ev));
+  const endDrag = useStableCallback((): void => {
+    setDraggingEvent(null);
+    setDropTargetIso(null);
+  });
+  const dragOverDay = useStableCallback((iso: string, e: React.DragEvent<HTMLDivElement>): void => {
+    if (!onMoveEvent) return;
+    const hasPayload =
+      draggingEvent !== null ||
+      Array.from(e.dataTransfer.types ?? []).includes(MONTH_EVENT_DND_MIME);
+    if (!hasPayload) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dropTargetIso !== iso) setDropTargetIso(iso);
+  });
+  const dragLeaveDay = useStableCallback((iso: string): void => {
+    setDropTargetIso((cur) => (cur === iso ? null : cur));
+  });
+  const dropOnDay = useStableCallback((day: Date, e: React.DragEvent<HTMLDivElement>): void => {
+    if (!onMoveEvent) return;
+    const rawId = e.dataTransfer.getData(MONTH_EVENT_DND_MIME);
+    const moved =
+      draggingEvent ?? (rawId ? events.find((ev) => ev.id === rawId) ?? null : null);
+    setDraggingEvent(null);
+    setDropTargetIso(null);
+    if (!moved || !canEditEvent(moved, calendars)) return;
+    e.preventDefault();
+    const origStart = new Date(moved.start);
+    const origEnd = new Date(moved.end);
+    if (Number.isNaN(origStart.getTime()) || Number.isNaN(origEnd.getTime())) return;
+    if (isSameLocalDay(origStart, day)) return;
+    const durationMs = Math.max(15 * 60_000, origEnd.getTime() - origStart.getTime());
+    const nextStart = moved.isAllDay
+      ? startOfLocalDay(day)
+      : new Date(
+          day.getFullYear(),
+          day.getMonth(),
+          day.getDate(),
+          origStart.getHours(),
+          origStart.getMinutes(),
+          origStart.getSeconds(),
+          0
+        );
+    const nextEnd = new Date(nextStart.getTime() + durationMs);
+    onMoveEvent(moved, nextStart, nextEnd);
+  });
+  const openOverflow = useStableCallback((day: Date, rect: DOMRect): void =>
+    setOverflowDay({ day, anchor: toSheetRect(rect) })
+  );
 
   const squareMarks = isSquareMark(ink);
 
@@ -270,10 +343,7 @@ export function MonthGridView({
           const inMonth = day.getMonth() === anchorDate.getMonth();
           const isFocused = isSameLocalDay(day, anchorDate);
           const dayEvents = eventsByDayIso.get(iso) ?? [];
-          const hasOverflow = dayEvents.length > maxRowsPerCell;
-          const shownEvents = hasOverflow
-            ? dayEvents.slice(0, maxRowsPerCell)
-            : dayEvents;
+          const shownEvents = dayEvents.slice(0, maxRowsPerCell);
           const hiddenCount = dayEvents.length - shownEvents.length;
 
           return (
@@ -291,66 +361,20 @@ export function MonthGridView({
               hiddenCount={hiddenCount}
               totalCount={dayEvents.length}
               calendars={calendars}
-              now={now}
+              now={shownNow}
               clock={preferences.clock}
-              selectedEventId={selectedEventId}
+              selectedEventId={shownEvents.some((ev) => ev.id === selectedEventId) ? selectedEventId : null}
               canDragMove={Boolean(onMoveEvent)}
-              onShowDay={() => onShowDay(day)}
-              onCreateOnDay={(rect) => onCreateOnDay(day, toSheetRect(rect))}
-              onEventClick={(ev, rect) => {
-                setOverflowDay(null);
-                onEventClick(ev, toSheetRect(rect));
-              }}
-              onEventContextMenu={onEventContextMenu}
-              onEventDragStart={(ev) => setDraggingEvent(ev)}
-              onEventDragEnd={() => {
-                setDraggingEvent(null);
-                setDropTargetIso(null);
-              }}
-              onCellDragOver={(e) => {
-                if (!onMoveEvent) return;
-                const hasPayload =
-                  draggingEvent !== null ||
-                  Array.from(e.dataTransfer.types ?? []).includes(MONTH_EVENT_DND_MIME);
-                if (!hasPayload) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                if (dropTargetIso !== iso) setDropTargetIso(iso);
-              }}
-              onCellDragLeave={() => {
-                setDropTargetIso((cur) => (cur === iso ? null : cur));
-              }}
-              onCellDrop={(e) => {
-                if (!onMoveEvent) return;
-                const rawId = e.dataTransfer.getData(MONTH_EVENT_DND_MIME);
-                const moved =
-                  draggingEvent ?? (rawId ? events.find((ev) => ev.id === rawId) ?? null : null);
-                setDraggingEvent(null);
-                setDropTargetIso(null);
-                if (!moved || !canEditEvent(moved, calendars)) return;
-                e.preventDefault();
-                const origStart = new Date(moved.start);
-                const origEnd = new Date(moved.end);
-                if (Number.isNaN(origStart.getTime()) || Number.isNaN(origEnd.getTime())) return;
-                if (isSameLocalDay(origStart, day)) return;
-                const durationMs = Math.max(15 * 60_000, origEnd.getTime() - origStart.getTime());
-                const nextStart = moved.isAllDay
-                  ? startOfLocalDay(day)
-                  : new Date(
-                      day.getFullYear(),
-                      day.getMonth(),
-                      day.getDate(),
-                      origStart.getHours(),
-                      origStart.getMinutes(),
-                      origStart.getSeconds(),
-                      0
-                    );
-                const nextEnd = new Date(nextStart.getTime() + durationMs);
-                onMoveEvent(moved, nextStart, nextEnd);
-              }}
-              onOpenOverflow={(rect) =>
-                setOverflowDay({ day, anchor: toSheetRect(rect) })
-              }
+              onShowDay={showDay}
+              onCreateOnDay={createOnDay}
+              onEventClick={openEvent}
+              onEventContextMenu={openEventMenu}
+              onEventDragStart={startDrag}
+              onEventDragEnd={endDrag}
+              onCellDragOver={dragOverDay}
+              onCellDragLeave={dragLeaveDay}
+              onCellDrop={dropOnDay}
+              onOpenOverflow={openOverflow}
             />
           );
         })}
@@ -428,19 +452,30 @@ interface MonthDayCellProps {
   readonly clock: Preferences['clock'];
   readonly selectedEventId: string | null;
   readonly canDragMove: boolean;
-  readonly onShowDay: () => void;
-  readonly onCreateOnDay: (rect: DOMRect) => void;
+  readonly onShowDay: (day: Date) => void;
+  readonly onCreateOnDay: (day: Date, rect: DOMRect) => void;
   readonly onEventClick: (event: CalendarEvent, rect: DOMRect) => void;
   readonly onEventContextMenu: (event: CalendarEvent, clientX: number, clientY: number) => void;
   readonly onEventDragStart: (event: CalendarEvent) => void;
   readonly onEventDragEnd: () => void;
-  readonly onCellDragOver: (e: React.DragEvent<HTMLDivElement>) => void;
-  readonly onCellDragLeave: () => void;
-  readonly onCellDrop: (e: React.DragEvent<HTMLDivElement>) => void;
-  readonly onOpenOverflow: (rect: DOMRect) => void;
+  readonly onCellDragOver: (iso: string, e: React.DragEvent<HTMLDivElement>) => void;
+  readonly onCellDragLeave: (iso: string) => void;
+  readonly onCellDrop: (day: Date, e: React.DragEvent<HTMLDivElement>) => void;
+  readonly onOpenOverflow: (day: Date, rect: DOMRect) => void;
 }
 
-function MonthDayCell({
+/** Two sets of props draw the same day: a refresh that brings its events back as new objects draws nothing. */
+function sameMonthDay(a: MonthDayCellProps, b: MonthDayCellProps): boolean {
+  const { shownEvents: eventsA, ...restA } = a;
+  const { shownEvents: eventsB, ...restB } = b;
+  return (
+    sameValues(restA, restB) &&
+    eventsA.length === eventsB.length &&
+    eventsA.every((event, index) => sameValues(event, eventsB[index]))
+  );
+}
+
+const MonthDayCell = memo(function MonthDayCell({
   day,
   iso,
   hasLeftBorder,
@@ -478,12 +513,12 @@ function MonthDayCell({
     <div
       role="gridcell"
       data-testid={`month-cell-${iso}`}
-      onDragOver={onCellDragOver}
-      onDragLeave={onCellDragLeave}
-      onDrop={onCellDrop}
+      onDragOver={(e) => onCellDragOver(iso, e)}
+      onDragLeave={() => onCellDragLeave(iso)}
+      onDrop={(e) => onCellDrop(day, e)}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          onCreateOnDay(e.currentTarget.getBoundingClientRect());
+          onCreateOnDay(day, e.currentTarget.getBoundingClientRect());
         }
       }}
       style={{
@@ -509,7 +544,7 @@ function MonthDayCell({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            onShowDay();
+            onShowDay(day);
           }}
           onMouseEnter={() => setHoverDayNum(true)}
           onMouseLeave={() => setHoverDayNum(false)}
@@ -562,7 +597,7 @@ function MonthDayCell({
           data-testid={`month-more-${iso}`}
           onClick={(e) => {
             e.stopPropagation();
-            onOpenOverflow(e.currentTarget.getBoundingClientRect());
+            onOpenOverflow(day, e.currentTarget.getBoundingClientRect());
           }}
           onMouseEnter={() => setHoverMore(true)}
           onMouseLeave={() => setHoverMore(false)}
@@ -588,7 +623,7 @@ function MonthDayCell({
       )}
     </div>
   );
-}
+}, sameMonthDay);
 
 interface MonthEventLineProps {
   readonly event: CalendarEvent;

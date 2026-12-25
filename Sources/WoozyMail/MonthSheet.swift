@@ -8,6 +8,10 @@ import WoozyMailCore
 /// click on an event opens its card.
 struct MonthSheet: View {
     @Bindable var model: AppModel
+    /// The grid's days and the month they are for. Handed in, not read from the model: a month fading out after a change of view
+    /// is still alive, and reading the model it would shrink to the new view's days while it leaves.
+    var days: [Date]
+    var periodStart: Date
     var slide: AnyTransition
     @Environment(\.ink) private var ink
 
@@ -38,20 +42,18 @@ struct MonthSheet: View {
                     .padding(.bottom, Space.s)
             }
             GeometryReader { geometry in
-                let days = calendar.days
                 let rowHeight = geometry.size.height / 6
                 VStack(spacing: 0) {
                     ForEach(0..<6, id: \.self) { row in
                         HStack(spacing: 0) {
-                            // While the view changes away from Month this is drawn once more with fewer days.
                             ForEach(days[min(days.count, row * 7)..<min(days.count, row * 7 + 7)], id: \.self) { day in
-                                MonthCell(model: model, day: day, height: rowHeight)
+                                MonthCell(model: model, day: day, inMonth: CalendarPeriod.contains(day, start: periodStart, span: .month), height: rowHeight)
                                     .frame(width: geometry.size.width / 7, height: rowHeight, alignment: .top)
                             }
                         }
                     }
                 }
-                .id(calendar.periodStart)
+                .id(periodStart)
                 .transition(slide)
             }
             .clipped()
@@ -89,6 +91,7 @@ private struct MonthLines: View {
 private struct MonthCell: View {
     @Bindable var model: AppModel
     var day: Date
+    var inMonth: Bool
     var height: CGFloat
     @Environment(\.ink) private var ink
     @State private var hovering = false
@@ -98,7 +101,6 @@ private struct MonthCell: View {
     var body: some View {
         let today = LocalTime.calendar.startOfDay(for: calendar.now)
         let isToday = day == today
-        let inMonth = calendar.contains(day)
         let focused = day == calendar.focusDay
         let items = calendar.agenda(on: day)
         // Room for the number and a "+N more" line; the rest holds event lines, at most three.

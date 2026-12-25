@@ -1,5 +1,5 @@
 // Sandboxed email HTML iframe viewer (strict CSP, zero iframe JS, remote images blocked by default, tracker badge, persistent QuotedText.swift toggle, mailto + quoted-text links, truncation notice, and hardened LinkSafety banner).
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { EyeOff, ImageOff, ShieldAlert } from 'lucide-react';
 import { InfoCard, TextButton } from '../../components/ui';
 import { rgbaToCss, withAlpha } from '../../theme/contrast';
@@ -21,6 +21,25 @@ import {
 } from '../../utils/htmlSanitizer';
 import { checkHardenedLinkSafety, scanHardenedHtmlLinks } from './linkSafety';
 import { openExternalUrlSafely } from './mailHelpers';
+
+/** How long an email's words are held back while its layout is on the way. Any longer would be felt. */
+const HTML_WAIT_MS = 200;
+/** How long the card waits for its page before showing anyway. */
+const FRAME_WAIT_MS = 400;
+
+/** True once `waiting` has gone on for `ms`. */
+function useWaited(waiting: boolean, ms: number): boolean {
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    if (!waiting) {
+      setWaited(false);
+      return undefined;
+    }
+    const id = setTimeout(() => setWaited(true), ms);
+    return () => clearTimeout(id);
+  }, [waiting, ms]);
+  return waited;
+}
 
 // MARK: - Persistent per-message QuoteChoices (mirrors Sources/WoozyMail/QuotedText.swift)
 
@@ -309,6 +328,9 @@ export function EmailHtmlFrame({
   const ink = useInk();
   const [showQuotes, setShowQuotes] = useState<boolean>(() => isMessageQuotedShown(message.id));
   const [expanded, setExpanded] = useState(false);
+  // An email known to have a layout holds its words back for a moment, so it never shows its text first and then swaps.
+  const awaitingHtml = message.hasHtml && !messageHtml;
+  const waitedForHtml = useWaited(awaitingHtml, HTML_WAIT_MS);
 
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 500, 'label');
@@ -404,6 +426,13 @@ export function EmailHtmlFrame({
       estimatedHeight: estimateIframeHeight(safeSrcDoc, isDesigned, remoteImagesLoaded),
     };
   }, [messageHtml, remoteImagesLoaded, blockTrackers, showQuotes]);
+
+  const showsFrame = Boolean(prepared) && !plainTextMode;
+  const [frameLoaded, setFrameLoaded] = useState(false);
+  const waitedForFrame = useWaited(showsFrame && !frameLoaded, FRAME_WAIT_MS);
+  useEffect(() => {
+    if (!showsFrame) setFrameLoaded(false);
+  }, [showsFrame]);
 
   // Also check plain text (including quoted text) for suspicious links
   const plainTextWarnings = useMemo(() => {
@@ -604,7 +633,10 @@ export function EmailHtmlFrame({
       {hasHtml && !plainTextMode && prepared ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
           <div
+            data-testid={`email-card-${message.id}`}
             style={{
+              // Not drawn until its page is in: an empty white card used to stand there first, a flash in a dark theme.
+              opacity: frameLoaded || waitedForFrame ? 1 : 0,
               width: '100%',
               borderRadius: ink.radius.card,
               overflow: 'hidden',
@@ -617,6 +649,7 @@ export function EmailHtmlFrame({
               sandbox="allow-popups allow-popups-to-escape-sandbox"
               referrerPolicy="no-referrer"
               srcDoc={prepared.documentHtml}
+              onLoad={() => setFrameLoaded(true)}
               style={{
                 display: 'block',
                 width: '100%',
@@ -637,16 +670,21 @@ export function EmailHtmlFrame({
           )}
         </div>
       ) : (
-        <PlainTextBody
-          messageId={message.id}
-          text={message.bodyText}
-          quotedText={message.quotedText}
-          webUrl={webUrl}
-          providerLabel={providerLabel}
-          onInspectLink={onInspectLink}
-          onHoverLink={onHoverLink}
-          onClickMailto={onClickMailto}
-        />
+        <div
+          data-testid={`email-words-${message.id}`}
+          style={{ opacity: !awaitingHtml || waitedForHtml || plainTextMode ? 1 : 0 }}
+        >
+          <PlainTextBody
+            messageId={message.id}
+            text={message.bodyText}
+            quotedText={message.quotedText}
+            webUrl={webUrl}
+            providerLabel={providerLabel}
+            onInspectLink={onInspectLink}
+            onHoverLink={onHoverLink}
+            onClickMailto={onClickMailto}
+          />
+        </div>
       )}
     </div>
   );

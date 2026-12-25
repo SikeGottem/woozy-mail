@@ -28,8 +28,10 @@ import type {
   InviteAnswer,
   MailAttachment,
   TaskPriority,
+  SanitizedMessageHtml,
 } from '../../types/models';
 import { formatIsoDate, parseIsoDate } from '../../utils/dateParser';
+import { keepUnchangedByKey } from '../../utils/keepUnchanged';
 import { ScheduledReplyLine } from '../compose/WaitingReplyCard';
 import type { AnswerPick, MailActions } from '../unfold/mailActions';
 import { EmailActions } from '../unfold/UnfoldActions';
@@ -208,9 +210,16 @@ export function ReadingPane({
     return openThreadDetail.invite;
   }, [row, openThreadDetail]);
 
+  // Every sync brings the open thread back as new objects. A message whose HTML is the same keeps the one it had, so a long
+  // email is not sanitised and laid out again while it is being read.
+  const drawnHtmlRef = useRef<Readonly<Record<string, SanitizedMessageHtml>>>({});
   const messagesHtml = useMemo(() => {
-    if (!row || !openThreadDetail || openThreadDetail.row.id !== row.id) return {};
-    return openThreadDetail.messagesHtml;
+    const latest =
+      !row || !openThreadDetail || openThreadDetail.row.id !== row.id
+        ? {}
+        : openThreadDetail.messagesHtml;
+    drawnHtmlRef.current = keepUnchangedByKey(drawnHtmlRef.current, latest);
+    return drawnHtmlRef.current;
   }, [row, openThreadDetail]);
 
   // Intercept zero-JS Electron main-process `email-link-click` & `hover-url` commands (P0 LinkSafety)
@@ -235,6 +244,17 @@ export function ReadingPane({
     });
     return unsub;
   }, [messagesHtml, setLinkWarning]);
+
+  // How many messages the thread had when it was opened. A reply landing while it is read goes below and folds nothing that is
+  // being read (EmailView.swift, ThreadFold). The list's own scrolling is HoldPlace's.
+  const shownKey = row?.id ?? null;
+  const messageCount = row?.thread.messages.length ?? 0;
+  const [opened, setOpened] = useState<{ key: string; count: number } | null>(null);
+  if (!shownKey && opened) setOpened(null);
+  if (shownKey && messageCount > 0 && opened?.key !== shownKey) {
+    setOpened({ key: shownKey, count: messageCount });
+  }
+  const openedCount = opened?.key === shownKey ? opened?.count ?? 0 : messageCount;
 
   const scheduledForThread = useMemo(
     () => (row ? scheduledSends.find((s) => s.threadKey === row.id) ?? null : null),
@@ -669,7 +689,7 @@ export function ReadingPane({
       )}
       {messages.map((msg, index) => {
         const newest = index === messages.length - 1;
-        const folded = !newest && !unfoldedMessages[msg.id];
+        const folded = !newest && !(unfoldedMessages[msg.id] ?? index >= openedCount - 1);
         const msgHtml = messagesHtml[msg.id] ?? null;
         const designed = Boolean(msgHtml?.sanitizedHtml) && !plainTextPref;
         const name = msg.isFromMe ? 'You replied' : msg.from.displayName;

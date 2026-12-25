@@ -48,7 +48,7 @@ struct UnfoldBand: View {
         .clipped()
         .overlay(alignment: .bottom) { BandRule() }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(LinePlaces.space)) } action: { frame in
-            places.lines[row.id] = frame
+            places.place(row.id, frame)
             if height != frame.height { height = frame.height }
         }
         .onDisappear { places.lines[row.id] = nil }

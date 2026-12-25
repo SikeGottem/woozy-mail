@@ -20,13 +20,13 @@ Everything is a line, and a line opens where it sits. This section wins where an
 - **Top bar** (`UnfoldTopBar`, 46 tall): the places as words (Home only when it is on, Mail, Calendar, Projects), then which mail is on show (or Calendars), Find, and the one thing made here. Settings, Check for new mail, accounts and labels are in the mail menu. The current place is `primary` and semibold; the others are `secondary`. There is no rail.
 - **Columns** (`UnfoldColumns`): who, what, and one fact or the actions. 156, the middle, 118 from 940 wide; tighter from 640; under 640 they stack and the actions become one row along the bottom.
 - **Lines** (`UnfoldBand`): 64 tall with a 21 pt headline when the mail needs you, 42 tall in quiet 15 pt words when it is only for reading. One full-width rule under each. One fact at the end. Under the pointer it gives way to Archive.
-- **The open email** (`OpenBand`): a full-width band in `ink.openTint`, headline at 35. The headline and actions stay in view while the email scrolls. The line you clicked stays where it was. Clicking the headline, Esc or Close shuts it.
+- **The open email** (`OpenBand`): a full-width band in `ink.openTint`, headline at 35. The headline and actions stay in view while the email scrolls. The line you clicked stays where it was, and while it is open nothing takes it from there: not being read, not a reply, not new mail above it. It finds its new place once it closes. Clicking the headline, Esc or Close shuts it.
 - **Anything left?** (`UnfoldLeft`): the count is the first line's headline, with what was checked and what wasn't under it. Who is waiting and who hasn't answered are ordinary big lines; under the pointer the fact gives way to No reply needed, and a silent one always says Nudge. Unsent drafts are small lines with their own words. **Clear the pile** sits in the task list, behind "4 tasks to do" under today's name, which says "3 in the pile" when nothing is on today.
 - **Answers** (`UnfoldReply`): numbered lines under the email, 1 to 4 on the keyboard, the last one always your own words. An answer opens into a draft in its own place. Only Send sends. Nothing is written until an answer is picked.
 - **Accent means open, unread or Send.** Everything else you can press is a quiet word with its key beside it, not an icon. Amber is for a due day, red for the time line and faults.
 - **Calendar** (`CalendarHeader`): the same header over an ordinary week. The headline says when today is free (`FreeWords`). Today's column carries the open tint. An event opens in a panel of the same tint.
 - **Headlines** use `ink.headline`: the system face set wide, or the theme's own display face.
-- **Motion**: opening and closing take 0.3 s with no bounce (`Unfold.motion`), and only fade under Reduce Motion.
+- **Motion**: opening and closing take 0.3 s with no bounce (`Unfold.motion`), and only fade under Reduce Motion. One email giving way to the next swaps at once, so two are never laid out together.
 - **VoiceOver**: a line is one element with one press, and its other actions are in the actions list. Focus goes to the headline on open and back to the line on close.
 
 ## Tokens
@@ -273,7 +273,7 @@ A surface is never faded while it loads. Past and declined events fade their fil
 - Hover fills, focus rings and colour: ease out, 120 ms. Press: 80 ms, buttons scale to 0.96.
 - Appearing (a row, a banner, a busy label, a floating card or toast): fade plus a 4 pt rise on `Moves.spring` (0.26, no bounce). Leaving: fade only, 120 ms. A row leaving a list: its neighbours close the gap on one spring.
 - The only loops: `ProgressDot` breathing, the send countdown ring, and the Tasks tree's step in progress: every 2 s a `Stroke.ring` accent ring leaves its marker and grows 10 pt past it on each side (its frame grows, so the line stays thin) as it fades from 0.6, and the step's raised card (or its stage) takes an accent edge at 0.45 that fades by mid-beat. None of them runs under Reduce Motion or in a still, and the tree's stops while the app is in the background.
-- Never animated: the first draw of a screen, text size, rows already on screen when a batch lands below them, a grid while it fetches, anything that bounces. Under Reduce Motion everything is opacity only, 120 ms.
+- Never animated: the first draw of a screen, one email giving way to the next, text size, rows already on screen when a batch lands below them, a grid while it fetches, anything that bounces. Under Reduce Motion everything is opacity only, 120 ms.
 
 ## Themes
 
