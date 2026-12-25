@@ -7,7 +7,6 @@ import {
   Dropdown,
   FilledField,
   FilledWord,
-  FloatingCard,
   IconButton,
   LineField,
   MailButton,
@@ -46,7 +45,6 @@ import {
   canEditEvent,
   computeDefaultNewEventTimes,
   EVENT_CARD_LABEL_WIDTH,
-  EVENT_CARD_WIDTH,
   formatClock,
   formatDayWell,
   formatDurationWords,
@@ -65,6 +63,10 @@ import {
   REPEAT_OPTIONS,
   setLastUsedEventDuration,
 } from './calendarHelpers';
+
+import { EventWay, OpenCard } from '../unfold/OpenCard';
+import { useNoteStyle } from '../unfold/UnfoldKit';
+import { headlineStyle, wordsStyle } from '../unfold/unfoldStyle';
 
 type DetailKey = 'place' | 'notes' | 'repeat' | 'alert';
 type LengthPreset = '30' | '60' | '120' | 'allDay' | 'custom';
@@ -236,10 +238,7 @@ function ReadOnlyEventCard({
   }, [event.id, event.myResponse]);
 
   const cal = getCalendarForEvent(event, calendars);
-  const color = getCalendarColorRgba(event.calendarId, calendars);
-  const titleTypo = resolveRoleTypography(ink, 'title', 600, 'display');
-  const bodyTypo = resolveRoleTypography(ink, 'body', 400, 'body');
-  const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
+  const quiet = { ...useNoteStyle(), lineHeight: 1.35 };
 
   const hasGuests = event.guestCount > 0;
   // C-12: Only show RSVP chips when the user is an invitee (`myResponse !== null`), never for organizers or view-only shared calendars.
@@ -271,147 +270,37 @@ function ReadOnlyEventCard({
   };
 
   return (
-    <FloatingCard
-      width={EVENT_CARD_WIDTH}
-      role="dialog"
-      aria-label="Event details"
-      style={{
-        maxHeight,
-        overflowY: 'auto',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: SPACE.m,
-      }}
-    >
-      {/* Title + Close Button (read-only card has no commit footer unless Join exists) */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: SPACE.s }}>
-        <h3
-          style={{
-            margin: 0,
-            flex: 1,
-            minWidth: 0,
-            fontFamily: titleTypo.fontFamily,
-            fontSize: titleTypo.fontSizePx,
-            fontWeight: titleTypo.fontWeight,
-            letterSpacing: titleTypo.letterSpacingPx,
-            lineHeight: titleTypo.lineHeightCss,
-            color: rgbaToCss(ink.primary),
-            display: '-webkit-box',
-            WebkitLineClamp: 3,
-            WebkitBoxOrient: 'vertical',
-            overflow: 'hidden',
-          }}
-        >
-          {event.title}
-        </h3>
-        <IconButton
-          icon="xmark"
-          label="Close"
-          help="Close, Esc"
-          size="compact"
-          onClick={onClose}
-          style={{ marginRight: -SPACE.xs }}
-        />
-      </div>
+    <OpenCard aria-label="Event details" style={{ maxHeight, overflowY: 'auto' }}>
+      <h3 className="woozy-role-display unfold-card-title" style={{ ...headlineStyle(ink, 20, 600), color: rgbaToCss(ink.primary) }}>
+        {event.title}
+      </h3>
 
-      {/* Plain Text Detail Rows */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.hair }}>
-        <div
-          style={{
-            minHeight: HEIGHT.compact,
-            display: 'flex',
-            alignItems: 'center',
-            fontFamily: bodyTypo.fontFamily,
-            fontSize: bodyTypo.fontSizePx,
-            lineHeight: bodyTypo.lineHeightCss,
-            color: rgbaToCss(ink.primary),
-          }}
-        >
-          {formatEventTimeWords(event, now, preferences.clock)}
-        </div>
-
-        <div
-          style={{
-            minHeight: HEIGHT.compact,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-          }}
-        >
-          <Dot color={calendarMark(ink, color)} size={8} />
-          <span
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              lineHeight: noteTypo.lineHeightCss,
-              color: rgbaToCss(ink.secondary),
-            }}
-          >
-            {calMetaParts.join(', ')}
-          </span>
-        </div>
-
-        {event.location && (
-          <CardDetailRow label="At">
-            <span
-              style={{
-                fontFamily: noteTypo.fontFamily,
-                fontSize: noteTypo.fontSizePx,
-                lineHeight: noteTypo.lineHeightCss,
-                color: rgbaToCss(ink.primary),
-                userSelect: 'text',
-              }}
-            >
-              {event.location}
-            </span>
-          </CardDetailRow>
-        )}
-
+      <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs, marginTop: SPACE.s, color: rgbaToCss(ink.primary) }}>
+        <span style={wordsStyle(ink, 15)}>{formatEventTimeWords(event, now, preferences.clock)}</span>
+        {event.location && <span style={{ ...wordsStyle(ink, 15), userSelect: 'text' }}>{event.location}</span>}
+        <span style={quiet}>{calMetaParts.join(', ')}</span>
         {event.notes && (
-          <CardDetailRow label="Notes">
-            <span
-              style={{
-                fontFamily: noteTypo.fontFamily,
-                fontSize: noteTypo.fontSizePx,
-                lineHeight: noteTypo.lineHeightCss,
-                color: rgbaToCss(ink.primary),
-                userSelect: 'text',
-                display: '-webkit-box',
-                WebkitLineClamp: 8,
-                WebkitBoxOrient: 'vertical',
-                overflow: 'hidden',
-                whiteSpace: 'pre-wrap',
-              }}
-            >
-              {event.notes}
-            </span>
-          </CardDetailRow>
+          <span className="unfold-card-notes" style={{ ...quiet, color: rgbaToCss(ink.primary), marginTop: SPACE.xs }}>
+            {event.notes}
+          </span>
+        )}
+        {(hasGuests || viewOnly) && (
+          <span style={quiet}>
+            {hasGuests
+              ? 'It has guests, so change it in Google Calendar: they may be emailed.'
+              : 'This calendar is view only.'}
+          </span>
         )}
       </div>
 
-      {/* RSVP Answer Chips for Guest Invites (strictly gated on myResponse !== null per C-12) */}
+      {/* Answers, only when you are the one invited (C-12) */}
       {canRsvp && (
         <div
           role="group"
           aria-label="Your answer"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: SPACE.xl,
-            minHeight: HEIGHT.compact,
-          }}
+          style={{ display: 'flex', alignItems: 'center', gap: SPACE.l, minHeight: HEIGHT.compact, marginTop: SPACE.m }}
         >
-          <span
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              lineHeight: noteTypo.lineHeightCss,
-              color: rgbaToCss(ink.secondary),
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Going?
-          </span>
+          <span style={{ ...quiet, whiteSpace: 'nowrap' }}>Going?</span>
           {(
             [
               ['accepted', 'Accept'],
@@ -432,62 +321,27 @@ function ReadOnlyEventCard({
         </div>
       )}
 
-      {/* Link Row & Read-Only Explanation */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
-        {safeWebUrl ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: SPACE.l }}>
-            <TextButton
-              title={hasGuests ? 'Change in Google Calendar' : 'Open in Google Calendar'}
-              tone="accent"
-              leaves
-              help={
-                hasGuests
-                  ? 'It has guests, so change it there: they may be emailed about a change.'
-                  : viewOnly
-                    ? 'This calendar is view only'
-                    : undefined
-              }
-              onClick={() => openSafeExternalUrl(safeWebUrl, false)}
-            />
-          </div>
-        ) : (
-          <span
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              lineHeight: noteTypo.lineHeightCss,
-              color: rgbaToCss(ink.secondary),
-            }}
-          >
-            {hasGuests
-              ? 'It has guests, so change it in Google Calendar.'
-              : 'This calendar is view only.'}
-          </span>
-        )}
-
-        {linkedEmail && (
-          <TextButton
-            title={`From an email: ${linkedEmail.thread.subject}`}
-            tone="accent"
-            cuts
-            onClick={() => onOpenEmail(linkedEmail.id)}
-          />
-        )}
-      </div>
-
-      {/* Footer: ONLY when a valid https meeting link can be joined */}
-      {safeMeetUrl && (
-        <div style={{ display: 'flex', alignItems: 'center', paddingTop: SPACE.xs }}>
-          <MailButton
-            title="Join"
-            role="primary"
-            size="compact"
+      <div style={{ marginTop: SPACE.m }}>
+        {safeMeetUrl && (
+          <EventWay
+            title="Join call"
+            strong
             help={`Join the call: ${new URL(safeMeetUrl).host}`}
             onClick={() => openSafeExternalUrl(safeMeetUrl, true)}
           />
-        </div>
-      )}
-    </FloatingCard>
+        )}
+        {linkedEmail && (
+          <EventWay title={`From an email: ${linkedEmail.thread.subject}`} onClick={() => onOpenEmail(linkedEmail.id)} />
+        )}
+        {safeWebUrl && (
+          <EventWay
+            title={hasGuests ? 'Change in Google Calendar' : 'Open in Google Calendar'}
+            onClick={() => openSafeExternalUrl(safeWebUrl, false)}
+          />
+        )}
+        <EventWay title="Close" shortcut="Esc" onClick={onClose} />
+      </div>
+    </OpenCard>
   );
 }
 
@@ -963,6 +817,14 @@ function EditableEventFormCard({
   const bodyTypo = resolveRoleTypography(ink, 'body', 400, 'body');
   const bodySemiTypo = resolveRoleTypography(ink, 'body', 600, 'display');
 
+  const name = headlineStyle(ink, 20, 600);
+  const nameVars = {
+    '--name-family': name.fontFamily,
+    '--name-size': `${name.fontSize}px`,
+    '--name-weight': name.fontWeight,
+    '--name-stretch': name.fontStretch ?? 'normal',
+  } as React.CSSProperties;
+
   const safeMeetUrl = editingEvent ? getSafeExternalUrl(editingEvent.meetingUrl, true) : null;
   const safeWebUrl = editingEvent ? getSafeExternalUrl(editingEvent.webUrl, false) : null;
 
@@ -970,9 +832,7 @@ function EditableEventFormCard({
     errorText ?? (startUnreadable || endUnreadable ? 'Type a time like 3pm, 15:30 or noon' : null);
 
   return (
-    <FloatingCard
-      width={EVENT_CARD_WIDTH}
-      role="dialog"
+    <OpenCard
       aria-label={isCreate ? 'New event' : 'Change event'}
       style={{
         maxHeight,
@@ -992,6 +852,8 @@ function EditableEventFormCard({
         {/* GROUP 1: Title + When + Length + Calendar */}
         <LineField
           label="Title"
+          className="unfold-name-field"
+          style={nameVars}
           value={draft.title}
           onChange={(v) => {
             if (errorText) setErrorText(null);
@@ -1698,7 +1560,7 @@ function EditableEventFormCard({
           )}
         </div>
       </div>
-    </FloatingCard>
+    </OpenCard>
   );
 }
 

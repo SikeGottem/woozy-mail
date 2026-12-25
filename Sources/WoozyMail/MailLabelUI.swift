@@ -236,6 +236,8 @@ struct MailLabelSuggestionChip: View {
 struct MailLabelBar: View {
     @Bindable var model: AppModel
     var row: InboxRow
+    /// The "+ Label" chip. Off where Labels… is among the actions already.
+    var adds = true
     @Environment(\.ink) private var ink
     @State private var hoveringAdd = false
 
@@ -265,7 +267,7 @@ struct MailLabelBar: View {
                 )
             }
 
-            Button {
+            if adds { Button {
                 if model.labelPickerKey == row.id {
                     model.closeLabelPicker()
                 } else {
@@ -302,7 +304,7 @@ struct MailLabelBar: View {
             .animation(Moves.hover, value: hoveringAdd)
             .help("Add or remove labels, L")
             .accessibilityLabel("Add label")
-            .anchorPreference(key: LabelPickerAnchorKey.self, value: .bounds) { ["bar": $0] }
+            .anchorPreference(key: LabelPickerAnchorKey.self, value: .bounds) { ["bar": $0] } }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Labels")

@@ -1,5 +1,5 @@
 // Portalled floating Label Picker popover with instant search, checkboxes, keyboard navigation, and inline create with color swatches.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Dot, FloatingCard, MailButton, MailIcon, TextButton } from '../../components/ui';
 import { useApp } from '../../state/AppContext';
@@ -24,6 +24,7 @@ export interface MailLabelPickerProps {
 }
 
 const PICKER_WIDTH = 272;
+/** Its height before it has been drawn. */
 const ESTIMATED_HEIGHT = 330;
 
 function normalizeFold(text: string): string {
@@ -56,6 +57,11 @@ export function MailLabelPicker({
   const [saving, setSaving] = useState(false);
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [height, setHeight] = useState(ESTIMATED_HEIGHT);
+  useLayoutEffect(() => {
+    const drawn = popoverRef.current?.offsetHeight ?? 0;
+    if (drawn > 0) setHeight(drawn);
+  });
   const searchRef = useRef<HTMLInputElement | null>(null);
   const createInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -243,10 +249,10 @@ export function MailLabelPicker({
   if (anchorRect && (anchorRect.width > 0 || anchorRect.height > 0 || anchorRect.left > 0 || anchorRect.top > 0)) {
     left = Math.max(12, Math.min(anchorRect.left, vw - PICKER_WIDTH - 12));
     const spaceBelow = vh - anchorRect.bottom - 12;
-    if (spaceBelow >= ESTIMATED_HEIGHT || anchorRect.top < ESTIMATED_HEIGHT) {
-      top = Math.min(anchorRect.bottom + 6, Math.max(12, vh - ESTIMATED_HEIGHT - 12));
+    if (spaceBelow >= height || anchorRect.top < height) {
+      top = Math.min(anchorRect.bottom + 6, Math.max(12, vh - height - 12));
     } else {
-      top = Math.max(12, anchorRect.top - ESTIMATED_HEIGHT - 6);
+      top = Math.max(12, anchorRect.top - height - 6);
     }
   }
 

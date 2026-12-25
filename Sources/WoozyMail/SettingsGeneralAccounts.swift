@@ -68,7 +68,7 @@ struct GeneralSettings: View {
         SettingsCardSection(
             icon: "square.grid.2x2",
             title: "Workspace & Places",
-            subtitle: "Choose where Woozy Mail opens and which places stay in your sidebar."
+            subtitle: "Choose where Woozy Mail opens and which places are in the top bar."
         ) {
             VStack(alignment: .leading, spacing: Space.s) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s) {
@@ -97,16 +97,16 @@ struct GeneralSettings: View {
             VisualCardDivider()
 
             VStack(alignment: .leading, spacing: Space.m) {
-                Text("Places in your sidebar")
+                Text("Places in the top bar")
                     .type(.note, .semibold)
                     .foregroundStyle(ink.primary)
 
                 VisualToggleRow(
                     icon: "house",
                     title: "Home Dashboard",
-                    subtitle: "A screen of the day's top things, first in the places at the left.",
+                    subtitle: "A screen of the day's top things, first in the top bar.",
                     on: model.showsHome,
-                    help: "Home is a screen of the day's top things, first in the places at the left"
+                    help: "Home is a screen of the day's top things, first in the top bar"
                 ) {
                     model.setShowsHome(!model.showsHome)
                 }
@@ -134,19 +134,6 @@ struct GeneralSettings: View {
                     enabled: model.projects.isOn
                 ) {
                     prefs.showsTasks.toggle()
-                }
-
-                VisualCardDivider(inset: 40)
-
-                VisualToggleRow(
-                    icon: "sidebar.left",
-                    title: "Active projects in rail",
-                    subtitle: "Your active projects under Tasks, a click from each one's tree.",
-                    on: prefs.railProjects,
-                    key: .railProjects,
-                    enabled: model.projects.isOn && prefs.showsTasks
-                ) {
-                    prefs.railProjects.toggle()
                 }
             }
         }

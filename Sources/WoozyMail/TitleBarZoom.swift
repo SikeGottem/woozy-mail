@@ -8,7 +8,7 @@ final class TitleBarZoom {
     static let shared = TitleBarZoom()
     private var token: Any?
     /// The strip that counts as the title bar, from the window's top edge.
-    static let height: CGFloat = 32
+    static let height: CGFloat = Unfold.bar
 
     enum Action: Equatable { case zoom, minimise, none }
 

@@ -1,36 +1,24 @@
-// Complete 2-pane Calendar screen: resizable CalendarSidebar + main Calendar sheet with toolbar, TimeGridView, MonthGridView, floating EventFormCard, and FreeTimesModal.
+// The Calendar page: its header, the day, week or month under it across the window, the open event's card over it, and the free times sheet.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  Banner,
-  BoxField,
-  IconButton,
-  MailButton,
-  MailIcon,
-  PaneMath,
-  PaneResizeHandle,
-  ProgressDot,
-  Segmented,
-  TextButton,
-} from '../../components/ui';
+import { Banner } from '../../components/ui';
 import { useApp } from '../../state/AppContext';
 import { boxEdge, boxEdgeWidth, rgbaToCss } from '../../theme/contrast';
 import { resolveRoleTypography, shadowsToCss } from '../../theme/themes';
 import { useInk } from '../../theme/ThemeProvider';
 import {
-  EDGE,
   HEIGHT,
-  ICON_SIZE,
   ROOT_LAYOUT,
   SPACE,
   STROKE,
 } from '../../theme/types';
-import type { CalendarEvent, CalendarSpan, InboxRow, SeriesScope } from '../../types/models';
+import type { CalendarEvent, InboxRow, SeriesScope } from '../../types/models';
 import {
   addLocalDays,
   formatIsoDate,
   parseIsoDate,
   startOfLocalDay,
 } from '../../utils/dateParser';
+import { stepCalendarAnchor } from '../../utils/calendarLayout';
 import { isImeComposing, isTypingTarget } from '../../utils/shortcuts';
 import {
   canEditEvent,
@@ -44,21 +32,23 @@ import {
   isAnchorShowingToday,
   isSameLocalDay,
   isSecondTimeZoneActive,
-  parseCalendarQuickAddSafe,
+  LONG_MONTHS,
   placeCardBeside,
   PRIMARY_GUTTER_WIDTH,
-  resolveCalendarQuickAddSafe,
   resolveEventDurationMinutes,
   SECOND_GUTTER_WIDTH,
-  spanNoun,
   type RectBox,
   type TaskDragPayload,
 } from './calendarHelpers';
-import { CalendarSidebar } from './CalendarSidebar';
 import { EventFormCard } from './EventFormCard';
 import { FreeTimesModal } from './FreeTimesModal';
 import { MonthGridView } from './MonthGridView';
 import { TimeGridView } from './TimeGridView';
+import { useCalendarCommands } from '../unfold/calendarCommands';
+import { CalendarHeader } from '../unfold/CalendarHeader';
+import { useColumns } from '../unfold/UnfoldKit';
+import { pageFill } from '../unfold/unfoldStyle';
+import { freeTodayWords } from '../unfold/unfoldWords';
 
 export interface CalendarScreenProps {
   /** Optional clock override (primarily for deterministic testing/snapshots). */
@@ -70,11 +60,10 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     bridge,
     calendars,
     calendarEvents,
-    calendarSpan,
+    calendarSpan: chosenSpan,
     setCalendarSpan,
     calendarAnchorDate,
     setCalendarAnchorDate,
-    stepCalendarPeriod,
     goToCalendarToday,
     hiddenCalendarIds,
     showAllCalendars,
@@ -90,24 +79,20 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     refreshCalendar,
     status,
     preferences,
-    paneWidths,
-    setPaneWidth,
-    resetPaneWidth,
     settingsOpen,
     commandBarOpen,
     shortcutsOpen,
     accountsModalOpen,
-    composeOpen,
     ftueOpen,
     linkWarning,
     pushToast,
   } = useApp();
 
   const ink = useInk();
+  const columns = useColumns();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
-  const prevCompactRef = useRef(false);
 
   const [now, setNow] = useState<Date>(() => nowOverride ?? new Date());
   const [rootWidth, setRootWidth] = useState<number>(1240);
@@ -121,7 +106,6 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
   const [shakeKey, setShakeKey] = useState<number>(0);
   const [initialConfirmMode, setInitialConfirmMode] = useState<'delete' | 'seriesDelete' | null>(null);
   const [freeTimesOpen, setFreeTimesOpen] = useState<boolean>(false);
-  const [quickAddText, setQuickAddText] = useState<string>('');
   const [contextMenu, setContextMenu] = useState<{
     event: CalendarEvent;
     x: number;
@@ -191,9 +175,18 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     return () => ro.disconnect();
   }, []);
 
+  const compact = rootWidth < ROOT_LAYOUT.compactBreakpoint;
+  // Week shows as three days in a narrow window; the choice itself stays Week.
+  const calendarSpan = compact && chosenSpan === 'week' ? 'threeDay' : chosenSpan;
+
   const anchorDate = useMemo(
     () => parseIsoDate(calendarAnchorDate) ?? startOfLocalDay(now),
     [calendarAnchorDate, now]
+  );
+
+  const stepCalendarPeriod = useCallback(
+    (direction: -1 | 1): void => setCalendarAnchorDate(formatIsoDate(stepCalendarAnchor(anchorDate, calendarSpan, direction))),
+    [anchorDate, calendarSpan, setCalendarAnchorDate]
   );
 
   // C-1: Dynamic range expansion when browsing beyond loaded dates or requested by FreeTimesModal
@@ -296,23 +289,6 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     hiddenSet,
   ]);
 
-  const compact = rootWidth < ROOT_LAYOUT.compactBreakpoint;
-
-  // C-15: Auto-switch Week -> 3 days when window shrinks below compact breakpoint
-  useEffect(() => {
-    if (compact && !prevCompactRef.current && calendarSpan === 'week') {
-      setCalendarSpan('threeDay');
-    }
-    prevCompactRef.current = compact;
-  }, [compact, calendarSpan, setCalendarSpan]);
-  const sidebarRange = useMemo(
-    () => PaneMath.range('calendarColumn', rootWidth),
-    [rootWidth]
-  );
-  const sidebarWidth = useMemo(
-    () => PaneMath.width('calendarColumn', rootWidth, paneWidths.calendarColumn),
-    [rootWidth, paneWidths.calendarColumn]
-  );
 
   const atToday = useMemo(
     () =>
@@ -777,44 +753,6 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     [now, setCalendarAnchorDate, openNewWithDefaults]
   );
 
-  // C-13: Safe natural-language Quick Add preview + submit
-  const quickAddPreview = useMemo(() => {
-    const raw = quickAddText.trim();
-    if (!raw) return null;
-    const parsed = parseCalendarQuickAddSafe(raw, now, preferences.clock === 'twentyFourHour');
-    return resolveCalendarQuickAddSafe(parsed, {
-      now,
-      fallbackDay: anchorDate,
-      defaultStartHour: preferences.newEventHour || 9,
-      defaultLengthMinutes: resolveEventDurationMinutes(preferences.eventLength),
-      is24Hour: preferences.clock === 'twentyFourHour',
-    });
-  }, [quickAddText, now, anchorDate, preferences]);
-
-  const handleQuickAddSubmit = (): void => {
-    const raw = quickAddText.trim();
-    if (!raw) return;
-    const parsed = parseCalendarQuickAddSafe(raw, now, preferences.clock === 'twentyFourHour');
-    const resolved = resolveCalendarQuickAddSafe(parsed, {
-      now,
-      fallbackDay: anchorDate,
-      defaultStartHour: preferences.newEventHour || 9,
-      defaultLengthMinutes: resolveEventDurationMinutes(preferences.eventLength),
-      is24Hour: preferences.clock === 'twentyFourHour',
-    });
-    const endDate = resolved.isAllDay ? addLocalDays(resolved.end, 1) : resolved.end;
-    setCalendarAnchorDate(formatIsoDate(resolved.start));
-    setCardAnchor(null);
-    openNewWithDefaults({
-      title: resolved.title || raw,
-      start: resolved.start.toISOString(),
-      end: endDate.toISOString(),
-      isAllDay: resolved.isAllDay,
-      repeatRule: resolved.repeatRule,
-    });
-    setQuickAddText('');
-  };
-
   // Close context menu on outside click
   useEffect(() => {
     if (!contextMenu) return undefined;
@@ -823,7 +761,7 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     return () => window.removeEventListener('mousedown', onDown);
   }, [contextMenu]);
 
-  // Calendar keyboard shortcuts (respecting typing/IME/modal guards including composeOpen & linkWarning — UX-024, UX-026)
+  // Calendar keyboard shortcuts (respecting typing/IME/modal guards including linkWarning — UX-024, UX-026)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || isImeComposing(e)) return;
@@ -832,7 +770,6 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         commandBarOpen ||
         shortcutsOpen ||
         accountsModalOpen ||
-        composeOpen ||
         ftueOpen ||
         linkWarning !== null
       ) {
@@ -989,7 +926,6 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     commandBarOpen,
     shortcutsOpen,
     accountsModalOpen,
-    composeOpen,
     ftueOpen,
     linkWarning,
     contextMenu,
@@ -1111,19 +1047,20 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
     preferences.dayStartsHour,
   ]);
 
-  // Typography for toolbar title
-  const toolbarTitleTypo = resolveRoleTypography(
-    ink,
-    compact ? 'title' : 'body',
-    compact ? 700 : 600,
-    'display'
-  );
-  const showToolbarTitle = true;
-  const showQuickAdd = !compact && sheetSize.width >= 960;
-  const showFreeTimesWord = sheetSize.width >= 700;
-  const showNewEventWord = sheetSize.width >= 560;
-  const gutterPad = compact ? EDGE.gutterCompact : EDGE.gutter;
-  const noun = spanNoun(calendarSpan);
+  // With today on show the headline says when you are free; any other period says which it is.
+  const headline =
+    calendarSpan === 'month'
+      ? `${LONG_MONTHS[anchorDate.getMonth()]} ${anchorDate.getFullYear()}`
+      : atToday && !status.calendar.syncing
+        ? freeTodayWords(visibleEvents, now, preferences.clock === 'twentyFourHour')
+        : periodTitle;
+
+  // What the top bar asks for: a new event, the free times sheet, or a date found in an email.
+  useCalendarCommands((command) => {
+    if (command.kind === 'new') handleOpenNewDefault();
+    else if (command.kind === 'freeTimes') setFreeTimesOpen(true);
+    else handleAddMailSuggestion(command.row);
+  });
 
   return (
     <div
@@ -1139,256 +1076,44 @@ export function CalendarScreen({ nowOverride }: CalendarScreenProps = {}): React
         position: 'relative',
       }}
     >
-      {/* Left Pane: CalendarSidebar (hidden in compact <760px windows) */}
-      {!compact && (
-        <>
-          <CalendarSidebar
-            width={sidebarWidth}
-            now={now}
-            visibleEvents={visibleEvents}
-            onOpenFreeTimes={() => setFreeTimesOpen(true)}
-            onAddMailEventSuggestion={handleAddMailSuggestion}
-          />
-          <PaneResizeHandle
-            boundary="calendarColumn"
-            current={sidebarWidth}
-            min={sidebarRange.min}
-            max={sidebarRange.max}
-            topOffset={0}
-            onResize={(w) => setPaneWidth('calendarColumn', w, false)}
-            onResizeEnd={(w) => setPaneWidth('calendarColumn', w, true)}
-            onReset={() => resetPaneWidth('calendarColumn')}
-          />
-        </>
-      )}
-
       {/* Right Pane: Main Calendar Sheet */}
       <main
         ref={sheetRef}
         aria-label="Calendar"
-        className="woozy-sheet"
         style={{
+          ...pageFill(ink),
           flex: 1,
           minWidth: 0,
-          height: `calc(100% - ${ROOT_LAYOUT.sheetGap * 2}px)`,
-          marginTop: ROOT_LAYOUT.sheetGap,
-          marginRight: ROOT_LAYOUT.sheetGap,
-          marginBottom: ROOT_LAYOUT.sheetGap,
-          marginLeft: compact ? ROOT_LAYOUT.sheetGap : 0,
+          height: '100%',
           display: 'flex',
           flexDirection: 'column',
           position: 'relative',
           overflow: 'hidden',
         }}
       >
-        {/* Main Toolbar (Height.regular = 36px per DESIGN.md:124) */}
-        <header
-          role="toolbar"
-          aria-label="Calendar toolbar"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && isCardOpen) tryDismissCard();
+        <CalendarHeader
+          now={now}
+          headline={headline}
+          atToday={atToday}
+          fetching={status.calendar.syncing}
+          span={calendarSpan}
+          narrow={compact}
+          onStep={stepCalendarPeriod}
+          onToday={goToCalendarToday}
+          onSpan={setCalendarSpan}
+          onEmpty={() => {
+            if (isCardOpen) tryDismissCard();
           }}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: SPACE.m,
-            minHeight: HEIGHT.regular,
-            paddingLeft: gutterPad,
-            paddingRight: compact ? SPACE.m : SPACE.l,
-            paddingTop: SPACE.l,
-            paddingBottom: SPACE.m,
-            flexShrink: 0,
-          }}
-        >
-          {/* Period Title & Sync Dot */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.s, minWidth: 0 }}>
-            {showToolbarTitle && (
-              <h1
-                data-testid="calendar-period-title"
-                className="woozy-role-display"
-                style={{
-                  margin: 0,
-                  fontFamily: toolbarTitleTypo.fontFamily,
-                  fontSize: toolbarTitleTypo.fontSizePx,
-                  fontWeight: toolbarTitleTypo.fontWeight,
-                  letterSpacing: toolbarTitleTypo.letterSpacingPx,
-                  lineHeight: toolbarTitleTypo.lineHeightCss,
-                  color: rgbaToCss(ink.primary),
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {periodTitle}
-              </h1>
-            )}
-            {status.calendar.syncing && <ProgressDot label="Fetching your calendar" />}
-          </div>
-
-          <div style={{ flex: 1, minWidth: 0 }} />
-
-          {/* Optional Quick-Add BoxField when room permits (with live parsed preview — C-13) */}
-          {showQuickAdd && (
-            <div style={{ width: 220, flexShrink: 1, position: 'relative' }}>
-              <BoxField
-                label="Quick add an event"
-                value={quickAddText}
-                onChange={setQuickAddText}
-                placeholder="Quick add: lunch fri 1pm"
-                typeStyle="note"
-                leading={
-                  <MailIcon
-                    icon="plus"
-                    size={ICON_SIZE.control}
-                    weight={500}
-                    color={rgbaToCss(ink.secondary)}
-                  />
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleQuickAddSubmit();
-                  } else if (e.key === 'Escape') {
-                    setQuickAddText('');
-                    e.currentTarget.blur();
-                  }
-                }}
-              />
-              {quickAddPreview && (
-                <div
-                  data-testid="calendar-quickadd-preview"
-                  style={{
-                    position: 'absolute',
-                    left: 0,
-                    right: 0,
-                    top: 'calc(100% + 4px)',
-                    zIndex: 55,
-                    padding: '4px 8px',
-                    borderRadius: ink.radius.compact,
-                    backgroundColor: rgbaToCss(ink.raised),
-                    border: `1px solid ${rgbaToCss(ink.rule)}`,
-                    boxShadow: shadowsToCss(ink.floatingShadows),
-                    fontSize: 11,
-                    lineHeight: '15px',
-                    color: rgbaToCss(ink.secondary),
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  <strong style={{ color: rgbaToCss(ink.primary), fontWeight: 600 }}>
-                    {quickAddPreview.title || quickAddText.trim()}
-                  </strong>
-                  {' · '}
-                  {quickAddPreview.previewLine}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Today quiet button — hidden when already on today, room preserved! */}
-          <div
-            data-testid="calendar-today-slot"
-            aria-hidden={atToday || undefined}
-            style={{
-              opacity: atToday ? 0 : 1,
-              visibility: atToday ? 'hidden' : 'visible',
-              pointerEvents: atToday ? 'none' : 'auto',
-              flexShrink: 0,
-              transition: 'opacity 120ms ease-out',
-            }}
-          >
-            <TextButton
-              title="Today"
-              tone="quiet"
-              size="regular"
-              disabled={atToday}
-              help={calendarSpan === 'day' ? 'Today, T' : `This ${noun}, T`}
-              onClick={goToCalendarToday}
-            />
-          </div>
-
-          {/* Prev / Next Period Arrows */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-            <IconButton
-              icon="chevron.left"
-              label={`Previous ${noun}`}
-              help={`Previous ${noun}, K`}
-              size="regular"
-              onClick={() => stepCalendarPeriod(-1)}
-            />
-            <IconButton
-              icon="chevron.right"
-              label={`Next ${noun}`}
-              help={`Next ${noun}, J`}
-              size="regular"
-              onClick={() => stepCalendarPeriod(1)}
-            />
-          </div>
-
-          {/* Span Switcher Segmented (Day | 3 days | Week | Month) */}
-          <Segmented<CalendarSpan>
-            label="Calendar view"
-            size="regular"
-            value={calendarSpan}
-            options={[
-              { value: 'day', title: 'Day', help: 'Day, D' },
-              { value: 'threeDay', title: '3 days', help: '3 days' },
-              { value: 'week', title: 'Week', help: 'Week, W' },
-              { value: 'month', title: 'Month', help: 'Month, M' },
-            ]}
-            onChange={setCalendarSpan}
-          />
-
-          {/* Share Free Times Button */}
-          {showFreeTimesWord ? (
-            <TextButton
-              title="Share free times"
-              tone="quiet"
-              size="regular"
-              icon="clock"
-              help="Pick and share open time slots"
-              onClick={() => setFreeTimesOpen(true)}
-            />
-          ) : (
-            <IconButton
-              icon="clock"
-              label="Share free times"
-              help="Share free times"
-              size="regular"
-              onClick={() => setFreeTimesOpen(true)}
-            />
-          )}
-
-          {/* Compact-only Refresh Button */}
-          {compact && (
-            <IconButton
-              icon="arrow.clockwise"
-              label="Refresh calendar"
-              help="Fetch your calendar again, Ctrl+R"
-              size="regular"
-              onClick={() => void refreshCalendar()}
-            />
-          )}
-
-          {/* Primary Action: New Event */}
-          <MailButton
-            title="New event"
-            icon="plus"
-            role="primary"
-            size="regular"
-            iconOnly={!showNewEventWord}
-            help="New event, N"
-            onClick={handleOpenNewDefault}
-          />
-        </header>
+        />
 
         {/* Calendar Sync Error Banner */}
         {status.calendar.error && (
           <div
             style={{
-              paddingLeft: gutterPad + EDGE.hang,
-              paddingRight: SPACE.l + EDGE.hang,
-              paddingBottom: SPACE.s,
+              paddingLeft: columns.leading,
+              paddingRight: columns.trailing,
+              paddingTop: SPACE.m,
+              paddingBottom: SPACE.m,
               flexShrink: 0,
             }}
           >

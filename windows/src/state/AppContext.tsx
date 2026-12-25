@@ -4045,6 +4045,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         ...prev,
         ...prefill,
       }));
+      // It is written in Mail, wherever it was asked for.
+      setActivePlaceState('mail');
       setComposeOpen(true);
     },
     [accounts, preferences.newMailFrom]
@@ -4139,6 +4141,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         } catch (err) {
           composeDirtyRef.current = true;
           setComposeDraft(snapshot);
+          // It is written in Mail, wherever it was asked for.
+          setActivePlaceState('mail');
           setComposeOpen(true);
           pushToast({
             text: err instanceof Error ? err.message : 'Email could not be sent.',
@@ -4178,6 +4182,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         timer,
         restore: () => {
           setComposeDraft(snapshot);
+          // It is written in Mail, wherever it was asked for.
+          setActivePlaceState('mail');
           setComposeOpen(true);
         },
       });
@@ -5868,6 +5874,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
             subject: cmd.mailto.subject,
             body: cmd.mailto.body,
           });
+          // It is written in Mail, wherever it was asked for.
+          setActivePlaceState('mail');
           setComposeOpen(true);
           break;
         }

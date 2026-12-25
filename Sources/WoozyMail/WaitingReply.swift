@@ -89,7 +89,7 @@ extension WaitingReplyCard {
     }
 }
 
-/// Under a reply in the pane: change it by asking. Three accent doing words, then a blank for anything else, on one line
+/// Under a reply in the pane: change it by asking. Three quiet doing words, then a blank for anything else, on one line
 /// while there is room. The reply stays on
 /// show while the change is made.
 struct AdjustLine<F: Hashable>: View {
@@ -126,7 +126,7 @@ struct AdjustLine<F: Hashable>: View {
 
     @ViewBuilder private var chips: some View {
         ForEach(AppModel.quickChanges, id: \.self) { change in
-            TextButton(title: change, tone: .accent, busy: adjusting == change, help: "Make the reply \(change.lowercased())") {
+            TextButton(title: change, tone: .quiet, busy: adjusting == change, help: "Make the reply \(change.lowercased())") {
                 Task { await model.adjustDraft(change) }
             }
             // The one on its way keeps full strength; busy already takes no clicks.

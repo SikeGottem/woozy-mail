@@ -28,7 +28,6 @@ export const PREFERENCE_KEYS_BY_TAB: Record<SettingsTab, ReadonlyArray<keyof Pre
     'checksForUpdates',
     'showsCalendar',
     'showsTasks',
-    'railProjects',
     'notifications',
     'quietHours',
     'quietFrom',
@@ -55,8 +54,6 @@ export const PREFERENCE_KEYS_BY_TAB: Record<SettingsTab, ReadonlyArray<keyof Pre
     'snoozeMorningHour',
     'snoozeWeekendHour',
     'snoozeLaterHours',
-    'todayBesideMail',
-    'secondLine',
   ],
   calendar: [
     'weekStart',

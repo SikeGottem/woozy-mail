@@ -795,6 +795,11 @@ func stageCases() -> [StageCase] {
             model.compose.body = "Hi Maren,\n\nThe invoice and the print-ready files are attached.\n\nKind Regards,\nAlex"
             model.compose.addFiles(stillFiles())
         },
+        StageCase(name: "label-edit", liveOnly: true) { model, _ in
+            try? await Task.sleep(for: .milliseconds(400))
+            model.labelEditorTarget = model.visibleLabels.first
+            try? await Task.sleep(for: .milliseconds(500))
+        },
         StageCase(name: "list-filters-more", width: 780) { model, _ in model.filter = .sent; await model.loadSent() },
         StageCase(name: "snooze-menu-row") { model, _ in
             model.moveSelection(by: 1)
@@ -1324,6 +1329,7 @@ func localProjectsModel(seeded: Bool) async -> ProjectsModel {
 /// Brings the Tasks screen forward on one project, read in full.
 @MainActor
 private func showHome(_ model: AppModel) async {
+    model.showsHome = true
     model.show(.home)
     await model.projects.refresh()
 }

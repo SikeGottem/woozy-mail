@@ -20,16 +20,14 @@ struct MonthSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(Array(calendar.preferences.weekStart.columnNames.enumerated()), id: \.offset) { _, name in
-                    // Centred over the day numbers under it.
-                    Text(name).type(.note).foregroundStyle(ink.secondary)
+                    // On the day numbers' edge.
+                    Text(name).font(ink.words(15)).foregroundStyle(ink.secondary)
                         .fixedSize()
-                        .frame(width: DayNumber.size)
-                        .padding(.leading, Self.inset)
+                        .padding(.leading, Self.inset + Space.hair)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.bottom, Space.s)
-            .padding(.horizontal, Space.m)
+            .frame(height: 36)
             .accessibilityHidden(true)
             // Cards sit below the weekday names.
             .background { Color.clear.anchorPreference(key: EventAnchorKey.self, value: .bounds) { [CardLayer.headerKey: $0] } }
@@ -58,8 +56,6 @@ struct MonthSheet: View {
             }
             .clipped()
             .overlay { MonthLines().allowsHitTesting(false) }
-            .padding(.horizontal, Space.m)
-            .padding(.bottom, Space.m)
         }
     }
 }
@@ -111,15 +107,18 @@ private struct MonthCell: View {
         let more = items.count - shown.count
         VStack(alignment: .leading, spacing: Space.hair) {
             Button { calendar.showDay(day) } label: {
-                DayNumber(day: day, isToday: isToday, washed: focused && !isToday, outside: !inMonth, hovering: hovering)
-                    .contentShape(Circle())
+                Text("\(LocalTime.calendar.component(.day, from: day))").font(ink.words(15, inMonth ? .semibold : .regular)).monospacedDigit()
+                    .foregroundStyle(inMonth || hovering ? ink.primary : ink.secondary)
+                    .underline(focused && !isToday, color: ink.primary)
+                    .frame(minWidth: DayNumber.size, minHeight: DayNumber.size, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(RowPressStyle(radius: DayNumber.size / 2))
             .onHover { hovering = $0 }
             .help("Show this day")
             .accessibilityLabel("\(Words.weekday(day, long: true)) \(Words.dayMonth(day, now: calendar.now))\(isToday ? ", today" : ""), \(items.count == 1 ? "1 event" : "\(items.count) events")")
             .padding(.top, Space.xs)
-            .padding(.leading, MonthSheet.inset - Space.hair)
+            .padding(.leading, MonthSheet.inset)
             ForEach(shown) { event in
                 MonthLine(model: model, event: event, day: day)
             }
@@ -134,6 +133,8 @@ private struct MonthCell: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, Space.hair)
+        // Today is the tinted day, as in the week.
+        .background { if isToday { OpenBand() } }
         .contentShape(Rectangle())
         .onTapGesture { calendar.clickEmpty(day: day, at: nil) }
     }

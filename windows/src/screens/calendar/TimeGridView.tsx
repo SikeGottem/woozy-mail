@@ -6,7 +6,6 @@ import {
   calendarMark,
   eventBlock,
   eventEdge,
-  eventFill,
   eventLookTint,
   isSquareMark,
   liftedFill,
@@ -16,7 +15,7 @@ import {
 } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
 import { useInk } from '../../theme/ThemeProvider';
-import { EDGE, HEIGHT, ICON_SIZE, SPACE, STROKE } from '../../theme/types';
+import { ICON_SIZE, SPACE, STROKE } from '../../theme/types';
 import type {
   CalendarEvent,
   CalendarItem,
@@ -39,12 +38,13 @@ import {
   formatClock,
   formatEventTimeWords,
   formatHourLabel,
-  formatShortTimeRange,
+  formatSpokenTimeRange,
   getAllDayRunEnds,
   getAllDaySpanDays,
   getActiveTaskDrag,
   getCalendarColorRgba,
   getVisibleSpanDays,
+  GUTTER_GAP,
   HOUR_HEIGHT,
   isSameLocalDay,
   isSecondTimeZoneActive,
@@ -59,6 +59,10 @@ import {
   type RectBox,
   type TaskDragPayload,
 } from './calendarHelpers';
+
+import { EventWords } from './EventWords';
+import { TasksToDo, useTasksToDo } from '../unfold/TasksToDo';
+import { openBandFill, todayTint, wordsStyle } from '../unfold/unfoldStyle';
 
 export interface TimeGridViewProps {
   readonly span: Exclude<CalendarSpan, 'month'>;
@@ -85,6 +89,9 @@ export interface TimeGridViewProps {
   readonly onOpenNewDefault: () => void;
   readonly onBackgroundClick: () => void;
 }
+
+/** A day's name row at the top of its column. */
+const DAY_NAME_HEIGHT = 36;
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 
@@ -120,6 +127,8 @@ export function TimeGridView({
   const wheelAccumRef = useRef(0);
   const wheelCooldownRef = useRef(0);
 
+  // The scrollbar's room, so the names above keep to the columns under them.
+  const [barWidth, setBarWidth] = useState<number>(0);
   const [stripWidth, setStripWidth] = useState<number>(680);
   const [allDayExpanded, setAllDayExpanded] = useState<boolean>(false);
   const [sketch, setSketch] = useState<{
@@ -212,6 +221,7 @@ export function TimeGridView({
         const w = stripRef.current.getBoundingClientRect().width;
         if (w > 0) setStripWidth(w);
       }
+      if (scrollRef.current) setBarWidth(Math.max(0, scrollRef.current.offsetWidth - scrollRef.current.clientWidth));
     };
     updateMetrics();
 
@@ -236,7 +246,8 @@ export function TimeGridView({
       !hasAutoScrolledRef.current && nowHour < defaultStart && nowHour > 1
         ? Math.max(0, nowHour - 1)
         : defaultStart;
-    el.scrollTop = Math.round(targetHour * HOUR_HEIGHT);
+    // Two short of the line, so the first hour's label is whole.
+    el.scrollTop = Math.max(0, Math.round(targetHour * HOUR_HEIGHT) - 2);
     hasAutoScrolledRef.current = true;
   }, [span, preferences.dayStartsHour]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -286,6 +297,7 @@ export function TimeGridView({
   );
 
   const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
+  const gridWords = wordsStyle(ink, 13);
   const smallSemiTypo = resolveRoleTypography(ink, 'small', 600, 'label');
   const refDay = days[0] ?? now;
   const squareMarks = isSquareMark(ink);
@@ -295,6 +307,8 @@ export function TimeGridView({
     if (!eventForm || !eventForm.open || !eventForm.draft.isAllDay) return null;
     return getAllDaySpanDays({ start: eventForm.draft.start, end: eventForm.draft.end });
   }, [eventForm]);
+
+  const showsTasksToDo = useTasksToDo() > 0;
 
   const defaultLenMinutes = resolveEventDurationMinutes(preferences.eventLength);
 
@@ -351,9 +365,8 @@ export function TimeGridView({
         }}
         style={{
           flexShrink: 0,
-          borderBottom: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
-          paddingBottom: SPACE.s,
-          paddingRight: 6,
+          borderBottom: 'var(--unfold-rule)',
+          paddingRight: barWidth,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'flex-start' }}>
@@ -364,7 +377,6 @@ export function TimeGridView({
               flexShrink: 0,
               display: 'flex',
               flexDirection: 'column',
-              justifyContent: 'space-between',
               alignSelf: 'stretch',
             }}
           >
@@ -372,7 +384,7 @@ export function TimeGridView({
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                height: HEIGHT.compact,
+                height: DAY_NAME_HEIGHT,
               }}
             >
               {activeSecondZone !== null ? (
@@ -397,7 +409,7 @@ export function TimeGridView({
                     data-testid="local-tz-header"
                     title={`Local time zone: ${localZone}`}
                     style={{
-                      width: PRIMARY_GUTTER_WIDTH - 8,
+                      width: PRIMARY_GUTTER_WIDTH - GUTTER_GAP,
                       textAlign: 'right',
                       fontFamily: smallSemiTypo.fontFamily,
                       fontSize: smallSemiTypo.fontSizePx,
@@ -415,19 +427,17 @@ export function TimeGridView({
             <div
               aria-hidden="true"
               style={{
-                width: totalGutter - 8,
+                width: totalGutter - GUTTER_GAP,
                 height: ALL_DAY_ROW_HEIGHT,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'flex-end',
-                fontFamily: smallTypo.fontFamily,
-                fontSize: smallTypo.fontSizePx,
-                lineHeight: smallTypo.lineHeightCss,
+                ...gridWords,
                 color: rgbaToCss(ink.secondary),
-                marginTop: 'auto',
+                marginTop: 2,
               }}
             >
-              all-day
+              All day
             </div>
           </div>
 
@@ -460,17 +470,20 @@ export function TimeGridView({
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: SPACE.xs,
+                    gap: SPACE.hair,
                     minWidth: 0,
+                    paddingBottom: SPACE.hair,
+                    borderLeft: 'var(--unfold-rule)',
+                    ...(isToday ? openBandFill(ink) : null),
                   }}
                 >
                   <DayColumnHeaderButton
                     day={day}
                     isToday={isToday}
-                    isFocused={isFocused}
-                    squareMarks={squareMarks}
+                    isFocused={isFocused && span !== 'day'}
                     onClick={() => onDayHeaderClick(day)}
                   />
+                  {isToday && <TasksToDo now={now} />}
 
                   {/* All-day Event Chips sitting neatly above the All-day Add row (C-19: fold >3 behind +N more) */}
                   {(dayAllDayEvents.length > 0 || showFormAllDayGhost) && (
@@ -479,8 +492,8 @@ export function TimeGridView({
                         display: 'flex',
                         flexDirection: 'column',
                         gap: SPACE.hair,
-                        paddingLeft: 2,
-                        paddingRight: 2,
+                        paddingLeft: 3,
+                        paddingRight: 3,
                       }}
                     >
                       {(allDayExpanded ? dayAllDayEvents : dayAllDayEvents.slice(0, 3)).map((ev) => {
@@ -544,10 +557,11 @@ export function TimeGridView({
                     </div>
                   )}
 
-                  {/* 22px All-day Add Row under every day header (pinned to bottom so every day aligns with the 'all-day' gutter label) */}
-                  <div style={{ paddingLeft: 2, paddingRight: 2, marginTop: 'auto' }}>
+                  {/* The rest of the all-day row takes a click for a new all-day event */}
+                  <div style={{ paddingLeft: 3, paddingRight: 3, flex: 1, display: 'flex' }}>
                     <AllDayAddCell
                       day={day}
+                      under={dayAllDayEvents.length > 0 || showFormAllDayGhost || (isToday && showsTasksToDo)}
                       onClick={(rect) => onAllDayClick(day, toSheetRect(rect))}
                     />
                   </div>
@@ -605,7 +619,6 @@ export function TimeGridView({
             display: 'flex',
             alignItems: 'flex-start',
             paddingTop: 8,
-            paddingRight: 6,
             height: 24 * HOUR_HEIGHT + 16,
           }}
         >
@@ -616,7 +629,7 @@ export function TimeGridView({
               position: 'absolute',
               top: 8,
               left: totalGutter,
-              right: 6,
+              right: 0,
               height: 24 * HOUR_HEIGHT,
               pointerEvents: 'none',
             }}
@@ -655,12 +668,11 @@ export function TimeGridView({
                   className="woozy-tabular-nums"
                   style={{
                     position: 'absolute',
-                    top: hour * HOUR_HEIGHT - 7,
+                    top: hour * HOUR_HEIGHT - 8,
                     width: SECOND_GUTTER_WIDTH - 6,
                     textAlign: 'right',
-                    fontFamily: smallTypo.fontFamily,
-                    fontSize: smallTypo.fontSizePx,
-                    lineHeight: smallTypo.lineHeightCss,
+                    ...gridWords,
+                    lineHeight: '16px',
                     color: rgbaToCss(withAlpha(ink.secondary, ink.secondary.a * 0.8)),
                     whiteSpace: 'nowrap',
                   }}
@@ -706,12 +718,11 @@ export function TimeGridView({
                 className="woozy-tabular-nums"
                 style={{
                   position: 'absolute',
-                  top: hour * HOUR_HEIGHT - 7,
-                  width: PRIMARY_GUTTER_WIDTH - 8,
+                  top: hour * HOUR_HEIGHT - 8,
+                  width: PRIMARY_GUTTER_WIDTH - GUTTER_GAP,
                   textAlign: 'right',
-                  fontFamily: smallTypo.fontFamily,
-                  fontSize: smallTypo.fontSizePx,
-                  lineHeight: smallTypo.lineHeightCss,
+                  ...gridWords,
+                  lineHeight: '16px',
                   color: rgbaToCss(ink.secondary),
                   whiteSpace: 'nowrap',
                 }}
@@ -907,99 +918,62 @@ export function TimeGridView({
 interface DayColumnHeaderButtonProps {
   readonly day: Date;
   readonly isToday: boolean;
+  /** The day the keys act on: underlined. */
   readonly isFocused: boolean;
-  readonly squareMarks: boolean;
   readonly onClick: () => void;
 }
 
-function DayColumnHeaderButton({
-  day,
-  isToday,
-  isFocused,
-  squareMarks,
-  onClick,
-}: DayColumnHeaderButtonProps): React.ReactElement {
+function DayColumnHeaderButton({ day, isToday, isFocused, onClick }: DayColumnHeaderButtonProps): React.ReactElement {
   const ink = useInk();
   const [hovering, setHovering] = useState(false);
-  const wdTypo = resolveRoleTypography(ink, 'note', isToday ? 600 : 400, 'label');
-  const numTypo = resolveRoleTypography(ink, 'note', isToday ? 600 : 400, 'body');
-  const outline = ink.style.outline;
-
   return (
-    <div style={{ display: 'flex', alignItems: 'center' }}>
-      <button
-        type="button"
-        onClick={onClick}
-        onMouseEnter={() => setHovering(true)}
-        onMouseLeave={() => setHovering(false)}
-        title="Show this day"
-        aria-label={`${LONG_WEEKDAYS[day.getDay()]} ${day.getDate()} ${SHORT_MONTHS[day.getMonth()]}${isToday ? ', today' : ''}`}
-        className="woozy-focusable"
+    <button
+      type="button"
+      onClick={onClick}
+      onMouseEnter={() => setHovering(true)}
+      onMouseLeave={() => setHovering(false)}
+      title="Show this day"
+      aria-label={`${LONG_WEEKDAYS[day.getDay()]} ${day.getDate()} ${SHORT_MONTHS[day.getMonth()]}${isToday ? ', today' : ''}`}
+      className="woozy-focusable unfold-inset"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 5,
+        width: '100%',
+        height: DAY_NAME_HEIGHT,
+        padding: '0 4px 0 10px',
+        border: 'none',
+        background: 'transparent',
+        whiteSpace: 'nowrap',
+        cursor: 'pointer',
+      }}
+    >
+      <span style={{ ...wordsStyle(ink, 15, isToday ? 600 : 400), color: rgbaToCss(isToday || hovering ? ink.primary : ink.secondary) }}>
+        {SHORT_WEEKDAYS[day.getDay()]}
+      </span>
+      <span
+        className="woozy-tabular-nums"
         style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: SPACE.xs,
-          minHeight: HEIGHT.compact,
-          paddingLeft: EDGE.word,
-          paddingRight: SPACE.hair,
-          border: 'none',
-          borderRadius: ink.radius.compact,
-          backgroundColor: hovering ? rgbaToCss(ink.hover) : 'transparent',
-          cursor: 'pointer',
-          transition: 'background-color 120ms ease-out',
+          ...wordsStyle(ink, 15, 600),
+          color: rgbaToCss(ink.primary),
+          textDecoration: isFocused && !isToday ? 'underline' : 'none',
+          textUnderlineOffset: 3,
         }}
       >
-        <span
-          className="woozy-role-label"
-          style={{
-            fontFamily: wdTypo.fontFamily,
-            fontSize: wdTypo.fontSizePx,
-            fontWeight: wdTypo.fontWeight,
-            letterSpacing: wdTypo.letterSpacingPx,
-            lineHeight: wdTypo.lineHeightCss,
-            color: rgbaToCss(isToday ? ink.primary : ink.secondary),
-          }}
-        >
-          {SHORT_WEEKDAYS[day.getDay()]}
-        </span>
-        <span
-          className="woozy-tabular-nums"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 26,
-            height: 26,
-            borderRadius: squareMarks ? 0 : '9999px',
-            backgroundColor: isToday
-              ? rgbaToCss(ink.accent)
-              : isFocused
-                ? rgbaToCss(ink.wash)
-                : 'transparent',
-            border:
-              isToday && ink.style.loud !== null && outline
-                ? `${Math.min(outline.width, 1.5)}px solid ${rgbaToCss(outline.colour)}`
-                : 'none',
-            fontFamily: numTypo.fontFamily,
-            fontSize: numTypo.fontSizePx,
-            fontWeight: numTypo.fontWeight,
-            lineHeight: 1,
-            color: rgbaToCss(isToday ? ink.onAccent : ink.primary),
-          }}
-        >
-          {day.getDate()}
-        </span>
-      </button>
-    </div>
+        {day.getDate()}
+      </span>
+    </button>
   );
 }
 
 interface AllDayAddCellProps {
   readonly day: Date;
+  /** Something is in the row already, so this is only the room left under it. */
+  readonly under: boolean;
   readonly onClick: (rect: DOMRect) => void;
 }
 
-function AllDayAddCell({ day, onClick }: AllDayAddCellProps): React.ReactElement {
+function AllDayAddCell({ day, under, onClick }: AllDayAddCellProps): React.ReactElement {
   const ink = useInk();
   const [hovering, setHovering] = useState(false);
 
@@ -1017,7 +991,7 @@ function AllDayAddCell({ day, onClick }: AllDayAddCellProps): React.ReactElement
         display: 'flex',
         alignItems: 'center',
         width: '100%',
-        height: ALL_DAY_ROW_HEIGHT,
+        minHeight: under ? SPACE.xs : ALL_DAY_ROW_HEIGHT,
         paddingLeft: 6,
         paddingRight: 6,
         border: 'none',
@@ -1027,7 +1001,7 @@ function AllDayAddCell({ day, onClick }: AllDayAddCellProps): React.ReactElement
         transition: 'background-color 120ms ease-out',
       }}
     >
-      <span style={{ opacity: hovering ? 1 : 0, transition: 'opacity 120ms ease-out', display: 'inline-flex' }}>
+      <span style={{ opacity: hovering && !under ? 1 : 0, height: under ? 0 : undefined, transition: 'opacity 120ms ease-out', display: 'inline-flex' }}>
         <MailIcon icon="plus" size={ICON_SIZE.inline} weight={600} color={rgbaToCss(ink.secondary)} />
       </span>
     </button>
@@ -1077,7 +1051,6 @@ function AllDayEventChip({
     hovering,
     radiusCss,
   });
-  const smallMedTypo = resolveRoleTypography(ink, 'small', 500, 'body');
 
   return (
     <button
@@ -1103,8 +1076,8 @@ function AllDayEventChip({
         width: `calc(100% + ${(openLeading ? 2 : 0) + (openTrailing ? 2 : 0)}px)`,
         marginLeft: openLeading ? -2 : 0,
         marginRight: openTrailing ? -2 : 0,
-        minHeight: 22,
-        padding: '2px 6px',
+        minHeight: ALL_DAY_ROW_HEIGHT,
+        padding: '3px 6px',
         paddingLeft: face.isRuledLeadingBar && !openLeading ? 8 : 6,
         overflow: 'hidden',
         cursor: 'pointer',
@@ -1128,11 +1101,9 @@ function AllDayEventChip({
       )}
       <span
         style={{
-          fontFamily: smallMedTypo.fontFamily,
-          fontSize: smallMedTypo.fontSizePx,
-          fontWeight: smallMedTypo.fontWeight,
-          lineHeight: smallMedTypo.lineHeightCss,
-          color: face.titleColor,
+          ...wordsStyle(ink, 13, 600),
+          lineHeight: '16px',
+          color: past ? face.metaColor : face.titleColor,
           textDecoration: face.look.struck ? 'line-through' : 'none',
           whiteSpace: 'nowrap',
           overflow: 'hidden',
@@ -1199,7 +1170,7 @@ function FormAllDayGhostChip({
         position: 'relative',
         display: 'flex',
         alignItems: 'center',
-        minHeight: 22,
+        minHeight: ALL_DAY_ROW_HEIGHT,
         padding: isRuled ? '2px 6px 2px 9px' : '2px 6px',
         marginLeft: ends.openLeading ? -2 : 0,
         marginRight: ends.openTrailing ? -2 : 0,
@@ -1385,7 +1356,7 @@ function TimeGridDayColumn({
         const endMs = Math.max(e.getTime(), s.getTime() + 15 * 60_000);
         ghostMeta = {
           title: eventForm.draft.title.trim() || null,
-          range: formatShortTimeRange(s, new Date(endMs), clock),
+          range: formatSpokenTimeRange(s, new Date(endMs), clock),
           color: getCalendarColorRgba(eventForm.calendarId, calendars),
           isEdit: eventForm.mode === 'edit',
         };
@@ -1573,7 +1544,6 @@ function TimeGridDayColumn({
     ? (now.getHours() + now.getMinutes() / 60) * HOUR_HEIGHT
     : null;
 
-  const todayTintAlpha = (ink.isDark ? 0.07 : 0.035) * eventFill(ink);
   const tinyMedTypo = resolveRoleTypography(ink, 'tiny', 500, 'body');
   const homeColor = getCalendarColorRgba(calendars[0]?.id ?? 'primary', calendars);
 
@@ -1587,10 +1557,8 @@ function TimeGridDayColumn({
       style={{
         position: 'relative',
         height: 24 * HOUR_HEIGHT,
-        borderLeft: `var(--ink-hairline) solid ${rgbaToCss(withAlpha(ink.rule, ink.rule.a * 0.7))}`,
-        backgroundColor: isToday
-          ? rgbaToCss(withAlpha(ink.accent, todayTintAlpha))
-          : 'transparent',
+        borderLeft: 'var(--unfold-rule)',
+        backgroundColor: isToday ? rgbaToCss(todayTint(ink)) : 'transparent',
       }}
     >
       {/* Empty Slot Interactive Background (Click or Drag to create event) */}
@@ -1682,6 +1650,7 @@ function TimeGridDayColumn({
             height={effectiveHeight}
             wide={wide}
             now={now}
+            nowAt={nowY !== null && nowY > item.top && nowY < item.top + effectiveHeight ? nowY - item.top : null}
             clock={clock}
             calendars={calendars}
             open={selectedEventId === item.event.id}
@@ -1707,7 +1676,7 @@ function TimeGridDayColumn({
         <GhostEventBlock
           testId="calendar-move-ghost"
           title={moveGhostOnThisDay.event.title}
-          range={formatShortTimeRange(
+          range={formatSpokenTimeRange(
             new Date(dayStart.getTime() + moveGhostOnThisDay.startMin * 60_000),
             new Date(
               dayStart.getTime() +
@@ -1726,7 +1695,7 @@ function TimeGridDayColumn({
       {sketch && (
         <GhostEventBlock
           title={null}
-          range={formatShortTimeRange(
+          range={formatSpokenTimeRange(
             new Date(dayStart.getTime() + Math.min(sketch.startMin, sketch.endMin) * 60_000),
             new Date(
               dayStart.getTime() +
@@ -1749,7 +1718,7 @@ function TimeGridDayColumn({
       {taskDropPreview && (
         <GhostEventBlock
           title={taskDropPreview.title}
-          range={formatShortTimeRange(
+          range={formatSpokenTimeRange(
             new Date(dayStart.getTime() + taskDropPreview.minutes * 60_000),
             new Date(
               dayStart.getTime() +
@@ -1778,39 +1747,29 @@ function TimeGridDayColumn({
         />
       )}
 
-      {/* Crisp Live Red Now Line & Dot on Today */}
+      {/* Now: a red line under the events, and its dot on the day's line over them */}
       {nowY !== null && (
-        <div
-          aria-hidden="true"
-          data-testid="calendar-now-line"
-          style={{
-            position: 'absolute',
-            top: nowY - 3.5,
-            left: -3,
-            right: 0,
-            display: 'flex',
-            alignItems: 'center',
-            pointerEvents: 'none',
-            zIndex: 30,
-          }}
-        >
+        <>
           <span
+            aria-hidden="true"
+            data-testid="calendar-now-line"
+            style={{ position: 'absolute', top: nowY - 1, left: 0, right: 0, height: 2, backgroundColor: rgbaToCss(ink.red), pointerEvents: 'none', zIndex: 5 }}
+          />
+          <span
+            aria-hidden="true"
             style={{
-              width: 7,
-              height: 7,
+              position: 'absolute',
+              top: nowY - 5,
+              left: -6,
+              width: 10,
+              height: 10,
               borderRadius: squareMarks ? 0 : '9999px',
               backgroundColor: rgbaToCss(ink.red),
-              flexShrink: 0,
+              pointerEvents: 'none',
+              zIndex: 30,
             }}
           />
-          <span
-            style={{
-              flex: 1,
-              height: 1.5,
-              backgroundColor: rgbaToCss(ink.red),
-            }}
-          />
-        </div>
+        </>
       )}
     </div>
   );
@@ -1823,6 +1782,8 @@ interface TimedEventBlockProps {
   readonly height: number;
   readonly wide: boolean;
   readonly now: Date;
+  /** How far down the line for now crosses it, when it does. */
+  readonly nowAt: number | null;
   readonly clock: Preferences['clock'];
   readonly calendars: readonly CalendarItem[];
   readonly open: boolean;
@@ -1863,6 +1824,7 @@ function TimedEventBlock({
   height,
   wide,
   now,
+  nowAt,
   clock,
   calendars,
   open,
@@ -1895,15 +1857,12 @@ function TimedEventBlock({
     open,
     hovering,
     cascaded: item.liesOver,
+    radiusCss: `${Math.min(ink.radius.compact, 5)}px`,
   });
 
-  const smallMedTypo = resolveRoleTypography(ink, 'small', 500, 'body');
-  const tinyTypo = resolveRoleTypography(ink, 'tiny', 400, 'body');
-  const range = formatShortTimeRange(new Date(event.start), new Date(event.end), clock);
-  const detailLine = wide && event.location ? `${range}, ${event.location}` : range;
-  const showDetail = height >= 36;
-  const titleLines = height >= 56 ? 3 : height >= 34 ? 2 : 1;
-
+  const range = formatSpokenTimeRange(new Date(event.start), new Date(event.end), clock);
+  const said = face.look.spoken === 'maybe' ? `Maybe, ${range}` : range;
+  const words = past ? face.metaColor : face.titleColor;
   const resizeRef = useRef<{ startMin: number; lastEndMin: number } | null>(null);
   const moveDragRef = useRef<{
     pointerId: number;
@@ -2063,10 +2022,8 @@ function TimedEventBlock({
         width: item.width,
         height,
         zIndex: 10 + item.layer,
+        padding: `${height > 26 ? 4 : 0}px 6px`,
         paddingLeft: face.isRuledLeadingBar ? 8 : 6,
-        paddingRight: 6,
-        paddingTop: height > 26 ? SPACE.xs : 1,
-        paddingBottom: height > 26 ? SPACE.xs : 1,
         overflow: 'hidden',
         cursor: 'pointer',
         opacity: faded ? 0.35 : 1,
@@ -2094,64 +2051,23 @@ function TimedEventBlock({
         />
       )}
 
-      {/* Title Line (+ optional meeting video dot) */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'baseline',
-          gap: SPACE.xs,
-          minWidth: 0,
-        }}
-      >
-        {event.meetingUrl && (
-          <svg
-            aria-hidden="true"
-            width={10}
-            height={10}
-            viewBox="0 0 16 16"
-            fill={face.metaColor}
-            style={{ flexShrink: 0, transform: 'translateY(1px)' }}
-          >
-            <rect x="1.5" y="4" width="9" height="8" rx="1.5" />
-            <polygon points="11.2,6.5 14.8,4.3 14.8,11.7 11.2,9.5" />
-          </svg>
-        )}
+      {nowAt !== null && (
         <span
-          style={{
-            fontFamily: smallMedTypo.fontFamily,
-            fontSize: smallMedTypo.fontSizePx,
-            fontWeight: smallMedTypo.fontWeight,
-            lineHeight: smallMedTypo.lineHeightCss,
-            color: face.titleColor,
-            textDecoration: face.look.struck ? 'line-through' : 'none',
-            display: '-webkit-box',
-            WebkitLineClamp: titleLines,
-            WebkitBoxOrient: 'vertical',
-            overflow: 'hidden',
-            wordBreak: 'break-word',
-          }}
-        >
-          {event.title}
-        </span>
-      </div>
-
-      {/* Time (& Place in Day view) */}
-      {showDetail && (
-        <div
-          className="woozy-tabular-nums"
-          style={{
-            fontFamily: tinyTypo.fontFamily,
-            fontSize: tinyTypo.fontSizePx,
-            lineHeight: tinyTypo.lineHeightCss,
-            color: face.metaColor,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          {detailLine}
-        </div>
+          aria-hidden="true"
+          style={{ position: 'absolute', top: nowAt - 2, left: 0, right: 0, height: 2, backgroundColor: rgbaToCss(ink.red), pointerEvents: 'none' }}
+        />
       )}
+      <EventWords
+        title={event.title}
+        when={wide && event.location ? `${said}, ${event.location}` : said}
+        starts={formatClock(new Date(event.start), clock)}
+        height={height}
+        width={item.width}
+        color={words}
+        struck={face.look.struck}
+        // The line for now passes behind the words, never through them.
+        ground={nowAt !== null ? face.containerStyle.background : undefined}
+      />
 
       {/* Bottom 6px Resize Edge for editable events */}
       {changeable && (
@@ -2250,7 +2166,7 @@ function GhostEventBlock({
         height,
         zIndex: 25,
         padding: `${height > 26 ? 4 : 1}px 6px ${height > 26 ? 4 : 1}px ${isRuled ? 9 : 6}px`,
-        borderRadius: ink.style.squareShapes ? 0 : ink.radius.compact,
+        borderRadius: ink.style.squareShapes ? 0 : Math.min(ink.radius.compact, 5),
         background: bg,
         border: `${STROKE.focus}px solid ${rgbaToCss(edgeCol)}`,
         boxShadow: 'var(--shadow-floating)',

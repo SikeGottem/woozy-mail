@@ -641,8 +641,9 @@ struct ThreadScroll<Content: View>: View {
 /// Which messages of a thread show whole and which fold to one line: with three or more, all but the last two fold, unless the
 /// user opened them.
 enum ThreadFold {
-    static func folded(_ messages: [MailMessage], unfolded: Set<String>) -> [(message: MailMessage, folded: Bool)] {
-        let foldable = messages.count >= 3 ? messages.count - 2 : 0
+    /// `whole` is how many of the newest always show: two, or only the newest where the email opens in the list itself.
+    static func folded(_ messages: [MailMessage], unfolded: Set<String>, whole: Int = 2) -> [(message: MailMessage, folded: Bool)] {
+        let foldable = messages.count > whole ? messages.count - whole : 0
         return messages.enumerated().map { index, message in (message, index < foldable && !unfolded.contains(message.id)) }
     }
 
@@ -767,7 +768,10 @@ struct MessagesView: View {
     var now: Date
     /// A one-message email under a reply: a hairline above its words, still with no name or time.
     var ruled = false
+    /// Every message but the newest folds to its line.
+    var newestOnly = false
     @Environment(\.ink) private var ink
+    @Environment(\.reading) private var reading
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -782,11 +786,12 @@ struct MessagesView: View {
                 }
                 .padding(.bottom, Space.xl)
             } else {
-                let lines = ThreadFold.folded(row.thread.messages, unfolded: model.unfoldedMessages)
+                let lines = ThreadFold.folded(row.thread.messages, unfolded: model.unfoldedMessages, whole: newestOnly ? 1 : 2)
                 let hidden = lines.filter(\.folded).count
-                if hidden > 0 {
+                // One earlier message is its own line already, so it needs no button as well.
+                if hidden > (newestOnly ? 1 : 0) {
                     // On the folded lines' text edge, where the names start.
-                    TextButton(title: "Show all \(row.thread.messages.count) messages", tone: .accent, icon: "chevron.down") { model.unfoldAll(row) }
+                    TextButton(title: newestOnly ? "Open \(hidden) earlier messages" : "Show all \(row.thread.messages.count) messages", tone: .accent, icon: "chevron.down") { model.unfoldAll(row) }
                         .padding(.bottom, Space.s)
                 }
                 ForEach(lines, id: \.message.id) { line in
@@ -890,7 +895,7 @@ struct MessagesView: View {
 
     private func plainBody(_ message: MailMessage) -> some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text(linked(message.bodyText, accent: ink.style.links == .underlinedInk ? ink.primary : ink.accentText, underlined: ink.style.links == .underlinedInk))
+            Text(linked(message.bodyText, accent: ink.style.links == .underlinedInk ? ink.primary : ink.accentText, underlined: ink.style.links == .underlinedInk).underlining(reading.quote, in: ink.amber))
                 .type(.body)
                 .lineSpacing(5)
                 .foregroundStyle(ink.primary)
@@ -904,7 +909,7 @@ struct MessagesView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: reading.width, alignment: .leading)
         .environment(\.openURL, OpenURLAction { url in
             // A link whose words name another site asks first; every other link opens as before.
             LinkStatus.shared.clicked(url, shown: (BodyText.pieces(message.bodyText) + BodyText.pieces(message.quotedText ?? "")).firstNamed(url))

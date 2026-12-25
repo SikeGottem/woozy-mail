@@ -304,10 +304,11 @@ export function BoxField({
 
   const borderColor = bad
     ? ink.red
-    : focused
+    : focused && !multiline
       ? choiceMark(ink)
-      : boxEdge(ink, hovering ? ink.secondary : ink.rule);
-  const borderWidth = boxEdgeWidth(ink, focused || bad ? STROKE.focus : STROKE.outline);
+      : // A writing box in use is edged in ink: accent is kept for what is open, unread or Send.
+        boxEdge(ink, hovering || focused ? ink.secondary : ink.rule);
+  const borderWidth = boxEdgeWidth(ink, (focused && !multiline) || bad ? STROKE.focus : STROKE.outline);
 
   const inputStyle: CSSProperties = {
     flex: 1,

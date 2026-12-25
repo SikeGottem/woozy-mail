@@ -243,7 +243,8 @@ export const SHORTCUT_CATALOG: readonly ShortcutCatalogEntry[] = [
   { id: 'mail-esc', group: 'mailList', chord: 'Esc', description: 'Clear the search' },
 
   // Open Email
-  { id: 'email-reply', group: 'openEmail', chord: 'R', description: 'Reply' },
+  { id: 'email-answers', group: 'openEmail', chord: '1 / 2 / 3 / 4', description: 'Start that answer as a draft' },
+  { id: 'email-reply', group: 'openEmail', chord: 'R', description: 'Write your own reply' },
   { id: 'email-labels', group: 'openEmail', chord: 'L', description: 'Labels' },
   { id: 'email-forward', group: 'openEmail', chord: 'F', description: 'Forward' },
   { id: 'email-task', group: 'openEmail', chord: 'T', description: 'Add a task from it' },
@@ -362,7 +363,8 @@ const RAW_SETTINGS_SHORTCUT_GROUPS: readonly RawShortcutGroupDef[] = [
     icon: 'envelope.open',
     subtitle: 'Reply, triage, or create a task from an open message.',
     rows: [
-      { id: 'oe-reply', chords: ['R'], description: 'Reply' },
+      { id: 'oe-answers', chords: ['1', '2', '3', '4'], description: 'Start that answer as a draft' },
+      { id: 'oe-reply', chords: ['R'], description: 'Write your own reply' },
       { id: 'oe-fwd', chords: ['F'], description: 'Forward' },
       { id: 'oe-task', chords: ['T'], description: 'Add a task from it' },
       { id: 'oe-archive', chords: ['E'], description: 'Archive' },
@@ -374,7 +376,7 @@ const RAW_SETTINGS_SHORTCUT_GROUPS: readonly RawShortcutGroupDef[] = [
       { id: 'oe-handled', chords: ['H'], description: 'Mark as handled, or not handled' },
       { id: 'oe-nav', chords: ['J', 'K', 'Down', 'Up'], description: 'Next and previous email' },
       { id: 'oe-next', chords: ['N'], description: 'Open the next one that needs you' },
-      { id: 'oe-print', chords: ['Mod+P'], description: 'Print it. Save as PDF is in the menu' },
+      { id: 'oe-print', chords: ['Mod+P'], description: 'Print it. Save as PDF is in the ⋯ menu' },
       { id: 'oe-add-task', chords: ['Enter'], description: 'Add the task, in the task strip' },
       { id: 'oe-esc', chords: ['Esc'], description: 'Back to the list' },
     ],

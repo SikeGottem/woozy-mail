@@ -1,4 +1,4 @@
-// Left Projects Column on window ground: All Tasks/Inbox quick view, status tabs, FNV-1a colored dots, progress fractions, archived toggle, New project, and loose tasks with drag-and-drop.
+// Left Projects column on the page: All tasks, status tabs, FNV-1a colored dots, progress fractions, archived toggle, New project, and loose tasks with drag-and-drop.
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Archive, Inbox, MoreHorizontal, Plus } from 'lucide-react';
@@ -12,6 +12,7 @@ import {
 import {
   boxEdge,
   boxEdgeWidth,
+  composite,
   rgbaToCss,
   withAlpha,
 } from '../../theme/contrast';
@@ -21,6 +22,7 @@ import { EDGE, HEIGHT, ICON_SIZE, SPACE, STROKE } from '../../theme/types';
 import { computeRowSurface } from '../shell/shellChrome';
 import type { Project, ProjectStatus, ProjectStep } from '../../types/models';
 import { formatWhereItsAt } from '../../utils/flowLayout';
+import { openTint } from '../unfold/unfoldStyle';
 import { ProjectIconTile } from './ProjectIcon';
 import {
   PROJECT_STATUS_WORDS,
@@ -87,7 +89,6 @@ export function ProjectsColumn({
   const [newProjHover, setNewProjHover] = useState(false);
   const [archivedHover, setArchivedHover] = useState(false);
 
-  const titleTypo = resolveRoleTypography(ink, 'title', 700, 'display');
   const bodyTypo = resolveRoleTypography(ink, 'body', 400, 'body');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const noteSemiTypo = resolveRoleTypography(ink, 'note', 600, 'label');
@@ -100,6 +101,7 @@ export function ProjectsColumn({
     open: isAllTasksActive,
     hovering: allTasksHover,
     radius: ink.radius.control,
+    openFill: composite(openTint(ink), ink.paper),
   });
   const allTasksFg = allTasksSurface.foregroundOverride ?? ink.primary;
   const allTasksSec = allTasksSurface.foregroundOverride
@@ -141,36 +143,8 @@ export function ProjectsColumn({
         </div>
       )}
 
-      {/* Column Heading */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          minHeight: HEIGHT.regular,
-          paddingLeft: EDGE.text,
-          paddingRight: EDGE.box + SPACE.s,
-          paddingTop: SPACE.s,
-        }}
-      >
-        <h2
-          className="woozy-role-display"
-          style={{
-            margin: 0,
-            fontFamily: titleTypo.fontFamily,
-            fontSize: titleTypo.fontSizePx,
-            fontWeight: titleTypo.fontWeight,
-            letterSpacing: titleTypo.letterSpacingPx,
-            lineHeight: titleTypo.lineHeightCss,
-            color: rgbaToCss(ink.primary),
-          }}
-        >
-          Projects
-        </h2>
-      </div>
-
       {/* All Tasks / Inbox Quick View */}
-      <div style={{ padding: `${SPACE.s}px ${EDGE.box}px ${SPACE.xs}px` }}>
+      <div style={{ padding: `${SPACE.l}px ${EDGE.box}px ${SPACE.s}px` }}>
         <button
           type="button"
           onClick={onSelectAllTasks}
@@ -229,7 +203,7 @@ export function ProjectsColumn({
               whiteSpace: 'nowrap',
             }}
           >
-            All Tasks / Inbox
+            All tasks
           </span>
           <span
             className="woozy-tabular-nums"
@@ -625,6 +599,7 @@ function ProjectListRow({
     open: selected,
     hovering,
     radius: ink.radius.control,
+    openFill: composite(openTint(ink), ink.paper),
   });
   const rowFg = rowSurface.foregroundOverride ?? ink.primary;
   const rowSec = rowSurface.foregroundOverride

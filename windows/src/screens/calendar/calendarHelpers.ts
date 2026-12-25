@@ -52,11 +52,13 @@ import {
 
 // MARK: - Constants & Shared Types
 
-export const HOUR_HEIGHT = 50;
-export const PRIMARY_GUTTER_WIDTH = 54;
+export const HOUR_HEIGHT = 40;
+export const PRIMARY_GUTTER_WIDTH = 78;
 export const SECOND_GUTTER_WIDTH = 46;
-export const ALL_DAY_ROW_HEIGHT = 22;
-export const EVENT_CARD_WIDTH = 344;
+export const ALL_DAY_ROW_HEIGHT = 24;
+/** The hour labels' distance from the first day's line. */
+export const GUTTER_GAP = 12;
+export const EVENT_CARD_WIDTH = 364;
 export const EVENT_CARD_LABEL_WIDTH = 52;
 export const CALENDAR_TASK_DND_MIME = 'application/x-woozy-task';
 
@@ -271,6 +273,11 @@ export function formatShortTimeRange(
   return a.mer === b.mer
     ? `${a.text} – ${b.text} ${b.mer}`
     : `${a.text} ${a.mer} – ${b.text} ${b.mer}`;
+}
+
+/** The same with "to" for the dash: "4 to 5:30 pm". */
+export function formatSpokenTimeRange(start: Date, end: Date, clock: Preferences['clock'] = 'twelveHour'): string {
+  return formatShortTimeRange(start, end, clock).replace(' – ', ' to ');
 }
 
 export function formatDayMonth(date: Date, now: Date = new Date()): string {

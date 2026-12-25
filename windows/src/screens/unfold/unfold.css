@@ -1,0 +1,631 @@
+/* Unfold's layout classes: full-width lines, their three columns, the sticky open header and actions, word buttons, and the open/close motion. Colours come from the theme's variables. */
+
+.unfold-line {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--unfold-left) minmax(0, 1fr) var(--unfold-right);
+  column-gap: var(--unfold-gap);
+  align-items: center;
+  width: 100%;
+  padding: 0 var(--unfold-trailing) 0 var(--unfold-leading);
+  text-align: left;
+}
+
+.unfold-line[data-stacked='true'] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  row-gap: 4px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.unfold-line[data-stacked='true'] > .unfold-middle {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.unfold-line > .unfold-who,
+.unfold-line > .unfold-middle {
+  min-width: 0;
+}
+
+.unfold-line > .unfold-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.unfold-plain {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px var(--unfold-trailing) 8px var(--unfold-middle);
+}
+
+.unfold-ruled {
+  border-bottom: var(--unfold-rule);
+}
+
+.unfold-cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The line's button fills it; its quick action lies over it, never inside. */
+.unfold-linebutton {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.unfold-linebutton:focus-visible,
+.unfold-inset:focus-visible {
+  outline-offset: -3px !important;
+}
+
+.unfold-linebutton[data-quiet='true']:focus-visible {
+  outline: none !important;
+}
+
+.unfold-paper textarea {
+  field-sizing: content;
+  max-height: 440px;
+}
+
+.unfold-band {
+  position: relative;
+  border-bottom: var(--unfold-rule);
+}
+
+.unfold-band[data-open='false'] {
+  transition: background-color var(--move-hover, 120ms ease-out);
+}
+
+.unfold-band[data-open='false']:hover {
+  background-color: var(--ink-hover);
+}
+
+.unfold-band[data-open='false'][data-selected='true'] {
+  background-color: var(--ink-wash);
+}
+
+.unfold-quick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: var(--unfold-trailing);
+  display: flex;
+  align-items: center;
+}
+
+.unfold-quick[data-always='false'] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.unfold-band:hover > .unfold-head .unfold-quick {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.unfold-band[data-open='false']:hover > .unfold-head .unfold-fact[data-gives='true'],
+.unfold-fact[data-hidden='true'] {
+  opacity: 0;
+}
+
+.unfold-headline {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.unfold-two {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* An answer: its number, which is also its key, and what it says. */
+.unfold-answer-line {
+  border-top: var(--unfold-rule);
+}
+
+.unfold-answer {
+  display: flex;
+  align-items: baseline;
+  width: 100%;
+  margin: 0;
+  padding: 7px 0;
+  border: none;
+  background: none;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.unfold-answer[aria-pressed='false']:hover {
+  background-color: var(--ink-hover);
+}
+
+.unfold-free {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+.unfold-free:hover {
+  color: var(--ink-primary);
+}
+
+/* One message of a thread: a line on its own while folded, a header once it is open. */
+.unfold-message-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  margin: 0;
+  padding: 10px 0 8px;
+  border: none;
+  border-top: var(--unfold-rule);
+  background: none;
+  text-align: left;
+}
+
+button.unfold-message-head {
+  cursor: pointer;
+}
+
+button.unfold-message-head:hover {
+  background-color: var(--ink-hover);
+}
+
+/* The words an email's due day came from, marked where they stand. */
+::highlight(unfold-quote) {
+  text-decoration: underline;
+  text-decoration-color: var(--ink-amber);
+  text-decoration-thickness: 1px;
+}
+
+.unfold-head {
+  position: relative;
+}
+
+.unfold-band[data-open='true'] > .unfold-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+.unfold-body {
+  display: grid;
+  grid-template-columns: var(--unfold-left) minmax(0, 1fr) var(--unfold-right);
+  column-gap: var(--unfold-gap);
+  align-items: start;
+  padding: 4px var(--unfold-trailing) 32px var(--unfold-leading);
+  animation: unfold-open 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.unfold-body[data-stacked='true'] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.unfold-actions {
+  position: sticky;
+}
+
+@keyframes unfold-open {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes unfold-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.unfold-word,
+.unfold-action {
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: min(5px, var(--radius-compact, 5px));
+  background: none;
+  cursor: pointer;
+}
+
+.unfold-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+}
+
+.unfold-word[data-on='true'],
+.unfold-word:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+
+.unfold-word:disabled,
+.unfold-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* The heavier word's width is kept whichever is on, so the words beside it never shift. */
+.unfold-word-face {
+  display: inline-grid;
+}
+
+.unfold-word-face > * {
+  grid-area: 1 / 1;
+}
+
+.unfold-word-face > [aria-hidden='true'] {
+  visibility: hidden;
+}
+
+.unfold-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  color: var(--ink-primary);
+}
+
+.unfold-action > .unfold-action-title {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.unfold-action:hover:not(:disabled) > .unfold-action-title,
+.unfold-underline:hover:not(:disabled) .unfold-underline-text {
+  text-decoration: underline;
+  text-decoration-color: var(--ink-rule);
+  text-underline-offset: 3px;
+}
+
+.unfold-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 10px 3px 6px;
+  border: none;
+  border-radius: var(--radius-compact, 7px);
+  background: none;
+  color: var(--ink-primary);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.unfold-menu-item:focus,
+.unfold-menu-item[aria-expanded='true'] {
+  background-color: var(--ink-selection);
+}
+
+.unfold-menu-item:disabled,
+.unfold-menu-item[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.unfold-scroller {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+}
+
+.unfold-trouble {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px var(--unfold-trailing) 12px var(--unfold-leading);
+}
+
+.unfold-search {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  outline: none;
+}
+
+.unfold-search::placeholder,
+.unfold-headline-field::placeholder {
+  color: var(--ink-secondary);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unfold-body {
+    animation: unfold-fade 120ms linear backwards;
+  }
+}
+
+[data-reduce-motion='true'] .unfold-body {
+  animation: unfold-fade 120ms linear backwards;
+}
+
+/* An event's words in the week: what shows depends on the room its block has. */
+.unfold-event-words {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  gap: 1px;
+}
+
+.unfold-event-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.unfold-event-when {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unfold-event-starts,
+.unfold-event-words:not([data-fit='full']) .unfold-event-when {
+  display: none;
+}
+
+.unfold-event-words[data-fit='line'] {
+  flex-direction: row;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.unfold-event-words[data-fit='line'] > .unfold-event-title,
+.unfold-event-words[data-fit='line'] > .unfold-event-starts {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.unfold-event-words[data-fit='two'] > .unfold-event-title {
+  -webkit-line-clamp: 2;
+}
+
+.unfold-event-words[data-fit='one'] > .unfold-event-title {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unfold-tasks {
+  display: block;
+  min-height: 22px;
+  margin: 0 3px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.unfold-tasks:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--ink-secondary);
+  text-underline-offset: 3px;
+}
+
+/* The calendar's header keeps to the mail list's three columns. */
+.unfold-calendar-header {
+  display: flex;
+  align-items: center;
+  gap: var(--unfold-gap);
+  min-height: 80px;
+  padding: 0 var(--unfold-trailing) 0 var(--unfold-leading);
+  border-bottom: var(--unfold-rule);
+  flex-shrink: 0;
+}
+
+.unfold-calendar-today {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: var(--unfold-left);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.unfold-calendar-title {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.unfold-calendar-title > h1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-wrap: balance;
+}
+
+.unfold-calendar-words {
+  display: flex;
+  gap: 40px;
+  flex-shrink: 0;
+}
+
+.unfold-calendar-steps {
+  display: flex;
+  gap: 20px;
+}
+
+.unfold-calendar-header[data-stacked='true'] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.unfold-calendar-header[data-stacked='true'] > .unfold-calendar-today {
+  flex-direction: row;
+  gap: 8px;
+  width: auto;
+}
+
+.unfold-calendar-header[data-stacked='true'] > .unfold-calendar-title {
+  flex: none;
+}
+
+.unfold-calendar-header[data-stacked='true'] > .unfold-calendar-words {
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.unfold-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  margin: 0;
+  overflow: hidden;
+}
+
+.unfold-card-notes {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+  overflow: hidden;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.unfold-way {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: none;
+  border-top: var(--unfold-rule);
+  background: transparent;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.unfold-way:hover .unfold-action-title {
+  text-decoration: underline;
+  text-decoration-color: var(--ink-secondary);
+  text-underline-offset: 3px;
+}
+
+/* A field that holds a name is set as the headline it will be. */
+.unfold-name-field > textarea,
+.unfold-name-field > input,
+.unfold-name-field > span[aria-hidden='true'] {
+  font-family: var(--name-family) !important;
+  font-size: var(--name-size) !important;
+  font-stretch: var(--name-stretch) !important;
+  font-weight: var(--name-weight) !important;
+  line-height: 1.25 !important;
+}
+
+/* A new email: a page in the open band's tint, on the middle column. */
+.unfold-compose {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+}
+
+.unfold-compose-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+  padding: 32px var(--unfold-trailing) 32px 0;
+  margin-left: var(--unfold-middle);
+}
+
+.unfold-title-menu {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.unfold-title-menu > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Said by a screen reader, not drawn. */
+.unfold-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

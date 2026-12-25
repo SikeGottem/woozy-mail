@@ -1262,48 +1262,6 @@ export function ClockFormatMiniPreview({
   );
 }
 
-export function SecondLineWireframe({
-  enabled,
-}: {
-  readonly enabled: boolean;
-}): React.ReactElement {
-  const ink = useInk();
-  return (
-    <div style={{ width: 86, display: 'flex', flexDirection: 'column', gap: 4, padding: 6 }}>
-      <div style={{ height: 4, width: '62%', borderRadius: 99, backgroundColor: rgbaToCss(ink.primary), opacity: 0.8 }} />
-      {enabled ? (
-        <div style={{ height: 3, width: '92%', borderRadius: 99, backgroundColor: rgbaToCss(ink.accent), opacity: 0.7 }} />
-      ) : (
-        <div style={{ height: 3, width: '48%', borderRadius: 99, backgroundColor: rgbaToCss(ink.secondary), opacity: 0.25 }} />
-      )}
-    </div>
-  );
-}
-
-export function TodayBesideMailWireframe({
-  enabled,
-}: {
-  readonly enabled: boolean;
-}): React.ReactElement {
-  const ink = useInk();
-  return (
-    <div style={{ display: 'flex', gap: 3, width: 84, height: 34, padding: 5 }}>
-      <div style={{ width: 18, borderRadius: 2, backgroundColor: rgbaToCss(withAlpha(ink.secondary, 0.28)) }} />
-      <div style={{ flex: 1, borderRadius: 2, backgroundColor: rgbaToCss(ink.paper), border: `1px solid ${rgbaToCss(ink.rule)}` }} />
-      {enabled && (
-        <div
-          style={{
-            width: 20,
-            borderRadius: 2,
-            backgroundColor: rgbaToCss(withAlpha(ink.accent, 0.24)),
-            border: `1px solid ${rgbaToCss(withAlpha(ink.accent, 0.5))}`,
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
 export function ReceiptsFoldDiagram({
   mode,
 }: {

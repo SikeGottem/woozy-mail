@@ -27,6 +27,12 @@ struct InlineUnderline: View {
     }
 }
 
+/// Sets a font when there is one, and otherwise leaves the one around it. Nearest the words, it wins over the style's.
+private struct OwnFace: ViewModifier {
+    var face: Font?
+    func body(content: Content) -> some View { if let face { content.font(face) } else { content } }
+}
+
 /// A short typed value drawn as words on a hairline: no box, the line turns accent while it has the keyboard. `lines` lets it
 /// grow downwards as the words wrap, up to that many lines.
 struct LineField<F: Hashable>: View {
@@ -51,6 +57,8 @@ struct LineField<F: Hashable>: View {
     var restLine = true
     /// The placeholder's weight, when it should read lighter than typed words. Nil uses `weight`.
     var placeholderWeight: Font.Weight?
+    /// A face of its own for typed words, in place of the style's.
+    var face: Font?
     @Environment(\.ink) private var ink
     @Environment(\.isSnapshot) private var isSnapshot
     @State private var hovering = false
@@ -60,6 +68,7 @@ struct LineField<F: Hashable>: View {
         Group {
             if isSnapshot {
                 Text(text.isEmpty ? placeholder : text)
+                    .modifier(OwnFace(face: face))
                     .type(style, text.isEmpty ? (placeholderWeight ?? weight) : weight)
                     .monospacedDigit(digits)
                     .foregroundStyle(text.isEmpty ? (bad ? ink.red : ink.secondary) : (bad ? ink.red : ink.primary))
@@ -72,6 +81,7 @@ struct LineField<F: Hashable>: View {
                 // drawn behind instead.
                 TextField(text: $text, prompt: placeholderWeight == nil ? clearPrompt : ownPrompt, axis: .vertical) { Text(label) }
                     .textFieldStyle(.plain)
+                    .modifier(OwnFace(face: face))
                     .type(style, text.isEmpty ? (placeholderWeight ?? weight) : weight)
                     .lineLimit(lines)
                     .foregroundStyle(bad ? ink.red : ink.primary)
@@ -730,8 +740,8 @@ struct BoxField: ViewModifier {
             .frame(maxWidth: .infinity, minHeight: max(Height.regular, minHeight ?? 0), alignment: multiline ? .topLeading : .leading)
             .background(shape.fill(ink.paper))
             .overlay(shape
-                .strokeBorder(focused ? ink.choiceMark : ink.boxEdge(hovering ? ink.secondary : ink.rule),
-                              lineWidth: ink.boxEdgeWidth(focused ? Stroke.focus : Stroke.outline))
+                .strokeBorder(focused ? (multiline ? ink.boxEdge(ink.secondary) : ink.choiceMark) : ink.boxEdge(hovering ? ink.secondary : ink.rule),
+                              lineWidth: ink.boxEdgeWidth(focused && !multiline ? Stroke.focus : Stroke.outline))
                 .animation(Moves.hover, value: focused)
                 .animation(Moves.hover, value: hovering))
             .hardShadow(ink, shape: shape)

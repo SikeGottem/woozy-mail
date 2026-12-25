@@ -1,4 +1,4 @@
-// Inline Reply Pane rendered inside Reading Pane with AI Health Banner, AI Writer Picker, Writing Tone Chips & Inline Rewrite, Cross-Thread Context & Voice Match pills, Stop cancel button, debounced Draft Autosave, portalled SendLaterPopover & Slash Snippets, safety guardrails, and Undo Send.
+// The reply draft: the words on paper, what can be changed about them, then Send, Cancel and who it goes to. Holds the drafting, rewriting, autosave, send-later and guardrail logic; only Send sends.
 import React, {
   useCallback,
   useEffect,
@@ -8,11 +8,8 @@ import React, {
   type CSSProperties,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Layers } from 'lucide-react';
 import {
   BoxField,
-  Chip,
-  InfoCard,
   LineField,
   MailButton,
   MenuWord,
@@ -26,7 +23,6 @@ import {
   SPACE,
   STROKE,
   useInk,
-  withAlpha,
 } from '../../theme';
 import type {
   ComposeFile,
@@ -73,6 +69,12 @@ import {
   type WritingToneStarter,
 } from './v14WritingBridge';
 import { WritingToneChips } from './WritingToneChips';
+import { BarWord } from '../unfold/UnfoldKit';
+
+/** The quick changes under a draft with words in it. */
+const QUICK_CHANGES = ['Shorter', 'More formal', 'Friendlier'] as const;
+const CUSTOM_CHANGE = 'Your change';
+const INSET_VERB: CSSProperties = { position: 'absolute', right: 0, top: 0, bottom: 0, display: 'flex', alignItems: 'center' };
 
 export interface ReplyPaneProps {
   /** Thread row being replied to. Defaults to `openThreadDetail?.row` or matching row in `mailRows`. */
@@ -83,6 +85,8 @@ export interface ReplyPaneProps {
   readonly onReviewNewerMessage?: () => void;
   /** Optional v0.14 AI health alert override (Phase 4 forward compat). */
   readonly aiHealthAlert?: AIHealthAlert | null;
+  /** An answer's line was picked: write it into this draft. Null words mean your own reply. A new tick is a new pick. */
+  readonly pick?: { readonly answer: string | null; readonly tick: number; readonly fresh?: boolean } | null;
   readonly className?: string;
   readonly style?: CSSProperties;
 }
@@ -94,16 +98,13 @@ interface DraftAttributionMeta {
   readonly voiceSamplesUsed: number;
 }
 
-/**
- * Inline Reply Pane inside the Reading Pane.
- * Respects docs/DESIGN.md: NO duplicate close button inside this pane — the Reading Pane
- * toolbar holds the single close/back button (and Esc keeps the draft parked).
- */
+/** The draft under the answer that opened it. Its Cancel and Esc keep the words; only Send sends. */
 export function ReplyPane({
   row: rowProp,
   onDidSend,
   onReviewNewerMessage,
   aiHealthAlert,
+  pick = null,
   className,
   style,
 }: ReplyPaneProps): React.ReactElement | null {
@@ -154,7 +155,6 @@ export function ReplyPane({
   }, [rowProp, replyDraft, startReply]);
 
   const [customInstruction, setCustomInstruction] = useState(replyDraft?.direction ?? '');
-  const [activeDirection, setActiveDirection] = useState<string | null>(null);
   const [writerOverride, setWriterOverride] = useState<WriterOverride | null>(null);
   const [activeToneId, setActiveToneId] = useState<string>(defaultTonePreset);
   const [useCrossThread, setUseCrossThread] = useState<boolean>(
@@ -171,6 +171,8 @@ export function ReplyPane({
   const [slashTrigger, setSlashTrigger] = useState<SlashSnippetTrigger | null>(null);
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [customChange, setCustomChange] = useState('');
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   const pendingSendAfterNewerRef = useRef(false);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
@@ -179,6 +181,8 @@ export function ReplyPane({
   const aiSeqRef = useRef(0);
   const lastAiActionRef = useRef<(() => Promise<void>) | null>(null);
   const autoSaveReadyRef = useRef(false);
+  /** The words AI last wrote here, so a new pick knows whether they were changed. */
+  const machineTextRef = useRef<string | null>(null);
 
   const threadKey = replyDraft?.threadKey ?? row?.id ?? '';
   const bodyText = replyDraft?.text ?? '';
@@ -249,17 +253,6 @@ export function ReplyPane({
     return recipients.latestIncoming.id !== replyDraft.answering;
   }, [replyDraft?.answering, recipients.latestIncoming]);
 
-  // Fresh brief check (CONTRACT.md: never show stale brief direction chips as current)
-  const freshBrief = useMemo(() => {
-    const b = row?.brief ?? null;
-    if (!b) return null;
-    if (recipients.latestIncoming && b.messageId !== recipients.latestIncoming.id) {
-      return null;
-    }
-    return b;
-  }, [row?.brief, recipients.latestIncoming]);
-
-  const directions = freshBrief?.directions ?? [];
   const totalBytes = useMemo(() => totalAttachmentBytes(files), [files]);
   const overAttachmentLimit = totalBytes > ATTACHMENT_LIMIT_BYTES;
   const engineReady = engineStatus.state === 'ready' || writerOverride !== null;
@@ -267,10 +260,6 @@ export function ReplyPane({
   const isGenerating = Boolean(replyDraft?.generating) || localGenerating;
   const isAdjusting = Boolean(replyDraft?.adjusting) || rewritingLabel !== null;
   const isMaySent = Boolean(replyDraft?.maySent);
-
-  useEffect(() => {
-    if (!isGenerating) setActiveDirection(null);
-  }, [isGenerating]);
 
   // Slash snippets matching current `/query`
   const slashMatches = useMemo(
@@ -294,6 +283,17 @@ export function ReplyPane({
     setRewritingLabel(null);
     updateReplyDraft({ generating: false, adjusting: false });
   }, [bridge, updateReplyDraft]);
+
+  // A draft that closes takes its request with it, so a late answer never lands in another reply.
+  useEffect(
+    () => () => {
+      const active = activeAiReqRef.current;
+      aiSeqRef.current += 1;
+      activeAiReqRef.current = null;
+      if (active) void bridge.cancelRequest(active.id).catch(() => {});
+    },
+    [bridge]
+  );
 
   // File picker (Electron native dialog or web <input type="file"> fallback)
   const handleAddFiles = useCallback(
@@ -329,6 +329,7 @@ export function ReplyPane({
     (nextText: string) => {
       if (localGenerating) {
         stopAiWork();
+        if (bodyText.trim() && bodyText !== machineTextRef.current) setUndoRewriteText(bodyText);
       }
       setLocalError(null);
       const expanded = expandShortcutInText(nextText, snippets);
@@ -356,7 +357,7 @@ export function ReplyPane({
           : nextText.length;
       setSlashTrigger(detectSlashSnippetQuery(nextText, caret));
     },
-    [localGenerating, stopAiWork, snippets, updateReplyDraft, replyDraft?.missingAttachmentPrompt]
+    [localGenerating, stopAiWork, bodyText, snippets, updateReplyDraft, replyDraft?.missingAttachmentPrompt]
   );
 
   const handleInsertSnippet = useCallback(
@@ -399,20 +400,21 @@ export function ReplyPane({
 
   // Explicit v0.14 AI drafting (NEVER called automatically — click or Enter only!)
   const runV14Draft = useCallback(
-    async (direction: string, mirrorToLine: boolean) => {
+    async (direction: string, mirrorToLine: boolean, replacing = false) => {
       const clean = direction.trim();
-      if (!threadKey || !clean || isGenerating || isAdjusting || !engineReady) return;
+      if (!threadKey || !clean || !engineReady) return;
+      if (!replacing && (isGenerating || isAdjusting)) return;
+      const before = bodyText;
       const seq = ++aiSeqRef.current;
       const reqId = nextAiRequestId('reply');
       activeAiReqRef.current = { id: reqId, seq };
 
       setLocalError(null);
       setAiError(null);
-      setActiveDirection(clean);
       if (mirrorToLine) setCustomInstruction(clean);
       setLocalGenerating(true);
       updateReplyDraft({ direction: clean, generating: true });
-      lastAiActionRef.current = () => runV14Draft(clean, mirrorToLine);
+      lastAiActionRef.current = () => runV14Draft(clean, mirrorToLine, replacing);
 
       try {
         const res = await callV14MailDraft(
@@ -441,7 +443,9 @@ export function ReplyPane({
           crossThreadCount: res.crossThreadCount,
           voiceSamplesUsed: res.voiceSamplesUsed,
         });
-        setUndoRewriteText(null);
+        // Words you had written yourself can be put back.
+        setUndoRewriteText(before.trim() && before !== machineTextRef.current ? before : null);
+        machineTextRef.current = res.draft;
       } catch (err) {
         if (aiSeqRef.current !== seq) return;
         const msg = err instanceof Error ? err.message : 'Could not draft reply.';
@@ -457,6 +461,7 @@ export function ReplyPane({
     },
     [
       threadKey,
+      bodyText,
       isGenerating,
       isAdjusting,
       engineReady,
@@ -471,6 +476,38 @@ export function ReplyPane({
       pushToast,
     ]
   );
+
+  // A picked answer writes its draft here, over one still on its way. Picking the open one again only puts the caret back.
+  const pickRef = useRef<(answer: string | null) => void>(() => {});
+  pickRef.current = (answer) => {
+    const same = !pick?.fresh && answer !== null && replyDraft?.direction === answer && (hasWords || isGenerating);
+    if (answer === null || same) {
+      if (
+        answer === null &&
+        replyDraft?.direction &&
+        (isGenerating || (hasWords && bodyText === machineTextRef.current))
+      ) {
+        if (isGenerating) stopAiWork();
+        const own = isGenerating && bodyText !== machineTextRef.current ? bodyText : '';
+        updateReplyDraft({ text: own, direction: '', generating: false });
+        setCustomInstruction('');
+        setUndoRewriteText(null);
+      }
+      bodyWrapRef.current?.querySelector('textarea')?.focus();
+      return;
+    }
+    if (!engineReady) {
+      setAiError('AI drafting is off right now. Write your own reply here.');
+      return;
+    }
+    if (isGenerating || isAdjusting) stopAiWork();
+    void runV14Draft(answer, false, true);
+    bodyWrapRef.current?.querySelector('textarea')?.focus();
+  };
+  const pickTick = pick?.tick ?? 0;
+  useEffect(() => {
+    if (pickTick > 0) pickRef.current(pick?.answer ?? null);
+  }, [pickTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Inline tone/quick rewrite via v0.14 `writing.rewrite` (keeps current reply visible while rewriting!)
   const handleRewrite = useCallback(
@@ -504,6 +541,7 @@ export function ReplyPane({
         if (aiSeqRef.current !== seq) return;
         setUndoRewriteText(res.originalText || currentText);
         updateReplyDraft({ text: res.text, adjusting: false });
+        machineTextRef.current = res.text;
         setDraftMeta((prev) => ({
           writerUsed: res.writerUsed,
           modelUsed: res.modelUsed,
@@ -781,29 +819,16 @@ export function ReplyPane({
 
   if (!replyDraft) return null;
 
-  const bodyTypo = resolveRoleTypography(ink, 'body', 400, 'body');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
-  const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
 
   // Strictly Windows keycaps (zero Mac Command glyphs)
   const sendShortcut = formatShortcut('Mod+Enter', 'windows');
   const sendLaterShortcut = formatShortcut('Mod+Shift+Enter', 'windows');
 
   const replyModeOptions = [
-    {
-      value: 'replyAll',
-      label: recipients.hasOthers
-        ? `Reply all (${recipients.everyoneLabel})`
-        : `Reply all (${recipients.senderName})`,
-    },
-    {
-      value: 'sender',
-      label: `Reply to sender (${recipients.senderName})`,
-    },
+    { value: 'replyAll', label: recipients.everyoneLabel },
+    { value: 'sender', label: `Just ${recipients.senderName}` },
   ];
-
-  const isCustomDrafting =
-    isGenerating && activeDirection !== null && !directions.includes(activeDirection);
 
   const metaParts: string[] = [];
   if (draftMeta) {
@@ -826,6 +851,21 @@ export function ReplyPane({
     }
   }
 
+  const accountLabel = row?.account.label ?? activeAccount?.label ?? '';
+  const hidden = isGenerating && !localError;
+  const quiet: CSSProperties = {
+    fontFamily: noteTypo.fontFamily,
+    fontSize: noteTypo.fontSizePx,
+    lineHeight: noteTypo.lineHeightCss,
+    color: rgbaToCss(ink.secondary),
+  };
+  const customReady = customChange.trim().length > 0;
+  const runCustomChange = (): void => {
+    const words = customChange.trim();
+    if (!words) return;
+    void handleRewrite({ instruction: words, label: CUSTOM_CHANGE }).then(() => setCustomChange(''));
+  };
+
   return (
     <section
       aria-label="Reply"
@@ -839,8 +879,7 @@ export function ReplyPane({
         display: 'flex',
         flexDirection: 'column',
         gap: SPACE.m,
-        paddingTop: SPACE.l,
-        borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
+        paddingBottom: SPACE.l,
         borderRadius: dragOver ? ink.radius.box : 0,
         outline: dragOver ? `${STROKE.focus}px dashed ${rgbaToCss(ink.accent)}` : undefined,
         outlineOffset: dragOver ? SPACE.xs : undefined,
@@ -850,227 +889,39 @@ export function ReplyPane({
     >
       {fileInputElement}
 
-      {/* Top row: Reply All toggle + Cross-Thread Context pill + AI Writer Picker (NO duplicate close button!) */}
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: SPACE.s,
-        }}
-      >
-        <MenuWord
-          label="Reply recipients mode"
-          value={replyDraft.replyAll ? 'replyAll' : 'sender'}
-          title={
-            replyDraft.replyAll
-              ? recipients.hasOthers
-                ? `Reply all: ${recipients.everyoneLabel}`
-                : `Reply to ${recipients.senderName}`
-              : `Reply to ${recipients.senderName}`
-          }
-          typeStyle="body"
-          options={replyModeOptions}
+      {/* The words, on paper. Typing while a draft is on its way calls it off. */}
+      <div ref={bodyWrapRef} style={{ position: 'relative' }}>
+        <BoxField
+          label="Your reply"
+          value={hidden ? '' : bodyText}
+          onChange={handleBodyChange}
+          placeholder={isGenerating ? '' : `Write to ${recipients.senderName}`}
+          multiline
+          minHeight={120}
+          rows={Math.min(18, Math.max(5, (hidden ? '' : bodyText).split('\n').length))}
+          autoFocus
           disabled={scheduling}
-          onChange={(val) => updateReplyDraft({ replyAll: val === 'replyAll' })}
+          onKeyDown={handleEditorKeyDown}
+          className="unfold-paper"
         />
-
-        {recipients.recipientLine && (
-          <span
-            title={replyDraft.replyAll ? recipients.recipientLine : recipients.senderEmail}
-            style={{
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              lineHeight: noteTypo.lineHeightCss,
-              color: rgbaToCss(ink.secondary),
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              maxWidth: '100%',
-            }}
-          >
-            {replyDraft.replyAll ? recipients.recipientLine : recipients.senderEmail}
-          </span>
-        )}
-
-        <div style={{ flex: 1, minWidth: SPACE.s }} />
-
-        {/* Toggleable Cross-Thread Context pill */}
-        <button
-          type="button"
-          data-testid="reply-cross-thread-toggle"
-          aria-pressed={useCrossThread}
-          title={
-            useCrossThread
-              ? 'Cross-thread context on: AI reads up to 4 prior threads with this sender'
-              : 'Cross-thread context off: AI reads only this thread'
-          }
-          onClick={() => setUseCrossThread((v) => !v)}
-          className="woozy-focusable"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            height: 24,
-            padding: '0 8px',
-            borderRadius: ink.style.squareShapes ? 0 : ink.radius.compact,
-            border: `1px solid ${rgbaToCss(useCrossThread ? withAlpha(ink.accent, 0.45) : ink.rule)}`,
-            backgroundColor: useCrossThread
-              ? rgbaToCss(withAlpha(ink.accent, ink.isDark ? 0.18 : 0.1))
-              : 'transparent',
-            color: rgbaToCss(useCrossThread ? ink.accentText : ink.secondary),
-            fontFamily: smallTypo.fontFamily,
-            fontSize: 11,
-            fontWeight: 600,
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <Layers size={11} strokeWidth={2} aria-hidden="true" />
-          <span>Past threads</span>
-        </button>
-
-        {/* Per-draft AI Writer Picker */}
-        <AIWriterPicker
-          value={writerOverride}
-          onChange={setWriterOverride}
-          disabled={isGenerating || isAdjusting || scheduling}
-          compact
-        />
-      </div>
-
-      {/* Direction chips + optional AI draft instruction, clearly distinct from writing below. */}
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: SPACE.s,
-        }}
-      >
-        {directions.length > 0 && (
-          <div
-            role="group"
-            aria-label="Reply directions"
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              gap: SPACE.xl,
-              rowGap: SPACE.s,
-            }}
-          >
-            {directions.map((direction) => {
-              const isSelected =
-                replyDraft.direction.trim().toLowerCase() === direction.trim().toLowerCase();
-              const isChipBusy = isGenerating && activeDirection === direction;
-              return (
-                <Chip
-                  key={direction}
-                  kind="choice"
-                  title={direction}
-                  on={isSelected}
-                  busy={isChipBusy}
-                  disabled={!engineReady || (isGenerating && !isChipBusy) || scheduling}
-                  help={`Write a reply: ${direction}`}
-                  onClick={() => void runV14Draft(direction, true)}
-                />
-              );
-            })}
-          </div>
-        )}
-
-        {/* An explicit action above the field keeps the full prompt readable in narrow replies. */}
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.s }}>
-            <span className="woozy-type-note" style={{ fontWeight: 600, color: rgbaToCss(ink.secondary) }}>
-              Draft with AI (optional)
-            </span>
-            {isGenerating ? (
-              <TextButton
-                title="Stop"
-                tone="accent"
-                help="Stop drafting. Your own words stay."
-                onClick={stopAiWork}
-              />
-            ) : (
-              <TextButton
-                title={isCustomDrafting ? 'Writing…' : 'Write reply'}
-                tone="accent"
-                busy={isCustomDrafting}
-                disabled={!engineReady || !customInstruction.trim() || isGenerating || scheduling}
-                help="Ask AI to write a reply from your instruction, Enter"
-                onClick={() => void runV14Draft(customInstruction, false)}
-              />
-            )}
-          </div>
-          <LineField
-            label="Say what the reply should say"
-            value={customInstruction}
-            onChange={setCustomInstruction}
-            placeholder={`Reply to ${recipients.senderName}, saying…`}
-            typeStyle="body"
-            disabled={!engineReady || isGenerating || scheduling}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-                if (customInstruction.trim()) {
-                  e.preventDefault();
-                  void runV14Draft(customInstruction, false);
-                }
-              }
-            }}
-          />
-        </div>
-
-        {!engineReady && (
-          <span
-            style={{
-              fontFamily: smallTypo.fontFamily,
-              fontSize: smallTypo.fontSizePx,
-              lineHeight: smallTypo.lineHeightCss,
-              color: rgbaToCss(ink.secondary),
-            }}
-          >
-            AI drafting is unavailable right now — you can still write and send your reply below, or choose another writer above.
-          </span>
-        )}
-      </div>
-
-      {/* Multi-line BoxField editor + portalled slash snippets picker + Voice Profile sign-off preview */}
-      <div
-        ref={bodyWrapRef}
-        style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: SPACE.xs }}
-      >
         {isGenerating && (
           <div
             role="status"
             style={{
+              ...quiet,
+              position: 'absolute',
+              top: SPACE.s + 2,
+              left: SPACE.m,
               display: 'inline-flex',
               alignItems: 'center',
               gap: SPACE.s,
-              fontFamily: noteTypo.fontFamily,
-              fontSize: noteTypo.fontSizePx,
-              color: rgbaToCss(ink.secondary),
             }}
           >
             <ProgressDot decorative />
-            <span>Writing reply…</span>
-            <TextButton title="Stop" tone="accent" size="compact" onClick={stopAiWork} />
+            <span>Writing a reply…</span>
+            <TextButton title="Stop" size="compact" help="Stop drafting. Your own words stay." onClick={stopAiWork} />
           </div>
         )}
-
-        <BoxField
-          label="Your reply"
-          value={bodyText}
-          onChange={handleBodyChange}
-          placeholder="Write your reply, or type / for snippets…"
-          multiline
-          minHeight={136}
-          rows={5}
-          autoFocus
-          disabled={scheduling}
-          onKeyDown={handleEditorKeyDown}
-        />
 
         {slashTrigger &&
           typeof document !== 'undefined' &&
@@ -1106,105 +957,107 @@ export function ReplyPane({
             })(),
             document.body
           )}
-
-        {/* Voice Profile sign-off preview */}
-        <VoiceSignOffPreview
-          voiceProfile={voiceProfile}
-          accountSignature={accountSignature}
-          bodyText={bodyText}
-          onInsertSignOff={handleInsertSignOff}
-          disabled={isGenerating || scheduling}
-        />
       </div>
 
-      {/* Post-draft cross-thread & voice-match attribution pill */}
-      {metaParts.length > 0 && (
-        <div
-          data-testid="reply-context-meta"
-          style={{
-            fontFamily: smallTypo.fontFamily,
-            fontSize: smallTypo.fontSizePx,
-            color: rgbaToCss(ink.secondary),
-          }}
-        >
-          {metaParts.join(' · ')}
+      {/* With words: what to change about them. Empty: say what it should say, and only then is it drafted. */}
+      {!isGenerating && !scheduling && hasWords && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: SPACE.l, rowGap: SPACE.s }}>
+          {QUICK_CHANGES.map((change) => (
+            <TextButton
+              key={change}
+              title={change}
+              busy={rewritingLabel === change}
+              disabled={!engineReady || (isAdjusting && rewritingLabel !== change)}
+              help={`Make the reply ${change.toLowerCase()}`}
+              onClick={() => void handleRewrite({ instruction: change, label: change })}
+            />
+          ))}
+          {undoRewriteText !== null && !isAdjusting && (
+            <TextButton title="Undo" help="Put back the words from before" onClick={handleUndoRewrite} />
+          )}
+          {isAdjusting && <TextButton title="Stop" help="Stop changing it. Your words stay." onClick={stopAiWork} />}
+          <div style={{ position: 'relative', flex: `1 1 ${customChange ? 260 : 150}px`, minWidth: 0 }}>
+            <LineField
+              label="Say what to change"
+              value={customChange}
+              onChange={setCustomChange}
+              placeholder="or say what to change"
+              typeStyle="body"
+              trailingInset={customReady ? 84 : 0}
+              disabled={!engineReady || isAdjusting}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && customReady) {
+                  e.preventDefault();
+                  runCustomChange();
+                }
+              }}
+            />
+            {customReady && (
+              <span style={INSET_VERB}>
+                <TextButton
+                  title="Change it"
+                  tone="accent"
+                  busy={rewritingLabel === CUSTOM_CHANGE}
+                  help="Change it, Enter"
+                  onClick={runCustomChange}
+                />
+              </span>
+            )}
+          </div>
         </div>
       )}
-
-      {/* v0.14.3 Writing Tone Chips + Quick Rewrite bar (keeps existing text visible while rewriting!) */}
-      {!isGenerating && (
-        <WritingToneChips
-          tones={tones}
-          activeToneId={activeToneId}
-          onSelectTone={handleSelectToneStarter}
-          hasText={hasWords}
-          onRewrite={handleRewrite}
-          busyLabel={rewritingLabel}
-          onStopRewrite={stopAiWork}
-          canUndoRewrite={undoRewriteText !== null}
-          onUndoRewrite={handleUndoRewrite}
-          disabled={!engineReady || scheduling}
-        />
+      {!isGenerating && !scheduling && !hasWords && (
+        <div style={{ position: 'relative' }}>
+          <LineField
+            label="Say what the reply should say"
+            value={customInstruction}
+            onChange={setCustomInstruction}
+            placeholder="or say what to write, and AI drafts it"
+            typeStyle="body"
+            trailingInset={customInstruction.trim() ? 76 : 0}
+            disabled={!engineReady}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && customInstruction.trim()) {
+                e.preventDefault();
+                void runV14Draft(customInstruction, false);
+              }
+            }}
+          />
+          {customInstruction.trim() && (
+            <span style={INSET_VERB}>
+              <TextButton
+                title="Draft it"
+                tone="accent"
+                disabled={!engineReady}
+                help="Draft it, Enter"
+                onClick={() => void runV14Draft(customInstruction, false)}
+              />
+            </span>
+          )}
+        </div>
+      )}
+      {!engineReady && !aiError && (
+        <span style={quiet}>AI drafting is off right now. You can still write and send your own reply.</span>
       )}
 
-      {/* Inline AI Error card (Try again + AI Settings) or v0.14.3 AI Health Alert Banner */}
+      <AttachmentsBar files={files} onRemove={handleRemoveFile} disabled={scheduling} />
+
       {aiError ? (
-        <InfoCard tone="red" style={{ marginLeft: 0, marginRight: 0, width: '100%' }}>
-          <div
-            role="alert"
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              gap: SPACE.s,
-            }}
-          >
-            <span
-              style={{
-                flex: 1,
-                minWidth: 160,
-                fontFamily: noteTypo.fontFamily,
-                fontSize: noteTypo.fontSizePx,
-                color: rgbaToCss(ink.primary),
-              }}
-            >
-              {aiError}
-            </span>
-            {lastAiActionRef.current && (
-              <TextButton
-                title="Try again"
-                tone="accent"
-                size="compact"
-                onClick={() => void lastAiActionRef.current?.()}
-              />
-            )}
-            <TextButton
-              title="AI Settings"
-              tone="quiet"
-              size="compact"
-              onClick={() => openSettings('ai')}
-            />
-          </div>
-        </InfoCard>
+        <div role="alert" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: SPACE.l, rowGap: SPACE.xs }}>
+          <span style={{ ...quiet, flex: 1, minWidth: 160, color: rgbaToCss(ink.red) }}>{aiError}</span>
+          {lastAiActionRef.current && (
+            <TextButton title="Try again" onClick={() => void lastAiActionRef.current?.()} />
+          )}
+          <TextButton title="AI Settings" onClick={() => openSettings('ai')} />
+        </div>
       ) : (
         <AIHealthAlertBanner alert={aiHealthAlert} />
       )}
 
-      {/* Attachments bar (Chip(.file) + >15 MB amber warning) */}
-      <AttachmentsBar
-        files={files}
-        onRemove={handleRemoveFile}
-        disabled={scheduling}
-      />
+      {isMaySent && <MaySentCard onSendAnyway={() => void handleSendClick({ sendAnyway: true })} />}
 
-      {/* Guardrail 1: Uncertain-send (`maySent`) */}
-      {isMaySent && (
-        <MaySentCard
-          onSendAnyway={() => void handleSendClick({ sendAnyway: true })}
-        />
-      )}
-
-      {/* Guardrail 2: Newer message arrived on thread while drafting (`SendFailure.newerMessage`) */}
       {!isMaySent && hasNewerMessage && (
         <NewerMessageCard
           senderName={recipients.senderName}
@@ -1213,7 +1066,6 @@ export function ReplyPane({
         />
       )}
 
-      {/* Guardrail 3: Missing Attachment Guardrail */}
       {replyDraft.missingAttachmentPrompt && (
         <MissingAttachmentCard
           onAttach={() => void openFilePicker()}
@@ -1221,48 +1073,33 @@ export function ReplyPane({
         />
       )}
 
-      {/* Local validation error */}
       {localError && (
-        <span
-          role="alert"
-          style={{
-            fontFamily: bodyTypo.fontFamily,
-            fontSize: noteTypo.fontSizePx,
-            lineHeight: noteTypo.lineHeightCss,
-            color: rgbaToCss(ink.red),
-          }}
-        >
+        <span role="alert" style={{ ...quiet, color: rgbaToCss(ink.red) }}>
           {localError}
         </span>
       )}
 
-      {/* Action footer: Send (Ctrl+Enter), Send later (Ctrl+Shift+Enter, portalled!), Attach, Snippets, Free times, Discard draft */}
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          columnGap: SPACE.s,
-          rowGap: SPACE.xs,
-          paddingTop: SPACE.xs,
-        }}
-      >
+      {/* Send is the only thing here that sends. */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: SPACE.l, rowGap: SPACE.s }}>
         <MailButton
           title="Send"
-          icon="arrowshape.turn.up.right"
+          role="primary"
           size="regular"
           help={`Send, ${sendShortcut}`}
           disabled={!canSendPrimary}
           onClick={() => void handleSendClick()}
         />
-
-        {/* Portalled viewport-clamped SendLaterPopover (fixes clipping in ReadingPane scroll container) */}
+        <TextButton
+          title="Cancel"
+          size="regular"
+          disabled={scheduling}
+          help="Close it, Esc. What you wrote is kept."
+          onClick={() => void closeReplyPane(false)}
+        />
         <div ref={sendLaterAnchorRef} style={{ position: 'relative', display: 'inline-flex' }}>
           <TextButton
             title="Send later"
-            tone="quiet"
             size="regular"
-            icon="clock"
             disabled={!canSendPrimary}
             help={`Send later, ${sendLaterShortcut}`}
             onClick={() => setSendLaterOpen((prev) => !prev)}
@@ -1277,14 +1114,7 @@ export function ReplyPane({
                 const left = Math.max(8, Math.min(rect?.left ?? 24, vw - 302));
                 const bottom = Math.max(8, vh - (rect?.top ?? vh - 64) + SPACE.s);
                 return (
-                  <div
-                    style={{
-                      position: 'fixed',
-                      left,
-                      bottom,
-                      zIndex: 120,
-                    }}
-                  >
+                  <div style={{ position: 'fixed', left, bottom, zIndex: 120 }}>
                     <SendLaterPopover
                       onSchedule={handleScheduleSend}
                       onClose={() => setSendLaterOpen(false)}
@@ -1304,41 +1134,116 @@ export function ReplyPane({
               document.body
             )}
         </div>
-
         <TextButton
           title="Attach"
-          tone="quiet"
           size="regular"
-          icon="paperclip"
-          help="Attach files (or drop files onto the reply)"
+          help="Attach files. You can also drop them on the reply."
           disabled={scheduling}
           onClick={() => void openFilePicker()}
         />
-
+        {preferences.showsCalendar && (
+          <FreeTimesMenuButton onPickRange={handlePickFreeTimes} disabled={scheduling} />
+        )}
         <SnippetsMenuButton
           snippets={snippets}
           onSelectSnippet={(s) => handleInsertSnippet(s)}
           onManageSnippets={() => openSettings('writing')}
           disabled={scheduling}
         />
+      </div>
 
-        {preferences.showsCalendar && (
-          <FreeTimesMenuButton
-            onPickRange={handlePickFreeTimes}
-            disabled={scheduling}
-          />
-        )}
-
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: SPACE.l, rowGap: SPACE.xs }}>
+        <span style={{ ...quiet, flex: '1 1 260px', minWidth: 0 }}>
+          {'To '}
+          {recipients.hasOthers ? (
+            <MenuWord
+              label="Who the reply goes to"
+              value={replyDraft.replyAll ? 'replyAll' : 'sender'}
+              title={replyDraft.replyAll ? recipients.everyoneLabel : `just ${recipients.senderName}`}
+              typeStyle="note"
+              options={replyModeOptions}
+              disabled={scheduling}
+              onChange={(val) => updateReplyDraft({ replyAll: val === 'replyAll' })}
+              style={{ verticalAlign: 'baseline' }}
+            />
+          ) : (
+            <span title={recipients.recipientLine}>{recipients.senderName}</span>
+          )}
+          {accountLabel ? `, from ${accountLabel}` : ''}
+          {'. Nothing goes out until you press Send.'}
+        </span>
         <TextButton
-          title="Discard draft"
-          style={{ marginLeft: 'auto' }}
-          tone="destructive"
-          size="regular"
-          disabled={scheduling}
-          help="Discard this reply draft"
-          onClick={() => void closeReplyPane(true)}
+          title={optionsOpen ? 'Fewer options' : 'Writing options'}
+          help="Tone, sign-off, past threads, which AI writes, and discard"
+          onClick={() => setOptionsOpen((open) => !open)}
         />
       </div>
+
+      {optionsOpen && (
+        <div
+          role="group"
+          aria-label="Writing options"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: SPACE.m,
+            paddingTop: SPACE.m,
+            borderTop: `max(var(--ink-hairline), 1px) solid ${rgbaToCss(ink.rule)}`,
+          }}
+        >
+          <WritingToneChips
+            tones={tones}
+            activeToneId={activeToneId}
+            onSelectTone={handleSelectToneStarter}
+            hasText={hasWords}
+            onRewrite={handleRewrite}
+            busyLabel={rewritingLabel}
+            onStopRewrite={stopAiWork}
+            disabled={!engineReady || scheduling || isGenerating}
+            showQuickRewrite={false}
+          />
+          <VoiceSignOffPreview
+            voiceProfile={voiceProfile}
+            accountSignature={accountSignature}
+            bodyText={bodyText}
+            onInsertSignOff={handleInsertSignOff}
+            disabled={isGenerating || scheduling}
+          />
+          {metaParts.length > 0 && (
+            <div data-testid="reply-context-meta" style={quiet}>
+              {metaParts.join('. ')}
+            </div>
+          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: SPACE.l, rowGap: SPACE.s }}>
+            <BarWord
+              title="Past threads"
+              on={useCrossThread}
+              aria-pressed={useCrossThread}
+              data-testid="reply-cross-thread-toggle"
+              help={
+                useCrossThread
+                  ? 'On: AI also reads up to 4 past threads with this sender'
+                  : 'Off: AI reads only this thread'
+              }
+              onClick={() => setUseCrossThread((v) => !v)}
+            />
+            <AIWriterPicker
+              value={writerOverride}
+              onChange={setWriterOverride}
+              disabled={isGenerating || isAdjusting || scheduling}
+              compact
+            />
+            <TextButton
+              title="Discard draft"
+              tone="destructive"
+              style={{ marginLeft: 'auto' }}
+              disabled={scheduling}
+              help="Discard this reply draft"
+              onClick={() => void closeReplyPane(true)}
+            />
+          </div>
+        </div>
+      )}
     </section>
   );
 }

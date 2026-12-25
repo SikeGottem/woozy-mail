@@ -84,14 +84,14 @@ describe('TasksScreen: 2-pane shell, ProjectsColumn, Tree, Board, Table & Modals
     expect(screen.getByRole('separator', { name: 'Resize projects list' })).toBeInTheDocument();
 
     // Active projects with progress fractions and All Tasks / Inbox quick view
-    expect(screen.getByText('All Tasks / Inbox')).toBeInTheDocument();
+    expect(screen.getByText('All tasks')).toBeInTheDocument();
     expect(screen.getByText('3/10')).toBeInTheDocument(); // Robot arm: 3 done / 10 non-idea steps (or open+done)
     expect(screen.getByText('Tidepool game')).toBeInTheDocument();
     expect(screen.getByText('Zine fair')).toBeInTheDocument();
 
     // Summary line displays N of M done · K can start
     const summary = screen.getByTestId('tasks-summary-line');
-    expect(summary.textContent).toMatch(/\d+ of \d+ done · \d+ can start/);
+    expect(summary.textContent).toMatch(/\d+ of \d+ done\d+ more can start/);
 
     // SVG orthogonal wire layer with 1.75px stroke and rounded elbows (Q commands)
     const wireSvg = screen.getByTestId('flow-wires-svg');
@@ -242,10 +242,10 @@ describe('TasksScreen: 2-pane shell, ProjectsColumn, Tree, Board, Table & Modals
   it('switches to Board view (4 columns: Waiting, Can start, Doing now, Done) and supports drag-drop & inline add', async () => {
     renderTasksScreen();
     await waitFor(() => {
-      expect(screen.getByRole('radio', { name: 'Board' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Board' })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('radio', { name: 'Board' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('project-board-view')).toBeInTheDocument();
@@ -277,10 +277,10 @@ describe('TasksScreen: 2-pane shell, ProjectsColumn, Tree, Board, Table & Modals
   it('switches to Table view with sorting, Hide done toggle, and quick-add row', async () => {
     renderTasksScreen();
     await waitFor(() => {
-      expect(screen.getByRole('radio', { name: 'Table' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Table' })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('radio', { name: 'Table' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Table' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('project-table-view')).toBeInTheDocument();
@@ -373,8 +373,8 @@ describe('TasksScreen: 2-pane shell, ProjectsColumn, Tree, Board, Table & Modals
       expect(screen.getByTestId('outside-card-52')).toBeInTheDocument();
     });
 
-    // Click Plan / Sort with AI -> non-destructive preview banner appears with Apply & Cancel
-    fireEvent.click(screen.getByRole('button', { name: 'Plan / Sort with AI' }));
+    // Click Sort with AI -> non-destructive preview banner appears with Apply & Cancel
+    fireEvent.click(screen.getByRole('button', { name: 'Sort with AI' }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
@@ -392,10 +392,10 @@ describe('TasksScreen: 2-pane shell, ProjectsColumn, Tree, Board, Table & Modals
     });
 
     // Switch to All Tasks / Inbox quick view
-    fireEvent.click(screen.getByText('All Tasks / Inbox'));
+    fireEvent.click(screen.getByText('All tasks'));
     await waitFor(() => {
       expect(
-        screen.getByRole('heading', { level: 1, name: 'All Tasks / Inbox' })
+        screen.getByRole('heading', { level: 1, name: 'All tasks' })
       ).toBeInTheDocument();
       expect(screen.getByTestId('project-table-view')).toBeInTheDocument();
     });
@@ -404,9 +404,14 @@ describe('TasksScreen: 2-pane shell, ProjectsColumn, Tree, Board, Table & Modals
   it('hides ProjectsColumn in compact mode and renders project switcher in header', async () => {
     renderTasksScreen({ compact: true });
     await waitFor(() => {
-      expect(screen.getByLabelText('Switch project')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Switch project, Robot arm' })).toBeInTheDocument();
     });
     expect(screen.queryByRole('separator', { name: 'Resize projects list' })).not.toBeInTheDocument();
+
+    // The title is a menu of the other projects
+    fireEvent.click(screen.getByRole('button', { name: 'Switch project, Robot arm' }));
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Switch project' })).getByText('Zine fair'));
+    expect(await screen.findByRole('heading', { level: 1, name: /Zine fair/ })).toBeInTheDocument();
   });
 
   it('normalizes Swift FlowLayoutSerializer payloads lacking cards/frames/levelEnd without crashing (CRITICAL-01)', () => {
@@ -603,9 +608,9 @@ describe('TasksScreen: 2-pane shell, ProjectsColumn, Tree, Board, Table & Modals
   it('renders Board columns in macOS order (Doing now -> Can start -> Waiting -> Done) and removes Delete step from StepPopover (P-8, P-10)', async () => {
     renderTasksScreen();
     await waitFor(() => {
-      expect(screen.getByRole('radio', { name: 'Board' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Board' })).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('radio', { name: 'Board' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
 
     const board = await screen.findByTestId('project-board-view');
     const columns = within(board).getAllByTestId(/^board-column-/);

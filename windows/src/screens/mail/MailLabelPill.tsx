@@ -340,6 +340,8 @@ function SuggestedLabelChip({
 export interface MailLabelBarProps {
   readonly row: InboxRow;
   readonly suggestedLabels?: readonly ResolvedSuggestedLabel[];
+  /** False leaves out the "+ Label" button, where labels are added from a menu. */
+  readonly adds?: boolean;
   readonly onAcceptSuggestion?: (label: MailLabel) => void;
   readonly onDismissSuggestion?: (label: MailLabel) => void;
   readonly onOpenPicker?: (anchorRect: DOMRect | null) => void;
@@ -354,6 +356,7 @@ export interface MailLabelBarProps {
 export function MailLabelBar({
   row,
   suggestedLabels: suggestedLabelsProp,
+  adds = true,
   onAcceptSuggestion,
   onDismissSuggestion,
   onOpenPicker,
@@ -429,38 +432,40 @@ export function MailLabelBar({
         />
       ))}
 
-      <button
-        ref={addBtnRef}
-        type="button"
-        data-testid="reading-pane-add-label-btn"
-        aria-label="Add or edit labels"
-        title="Add or edit labels, L"
-        onClick={handleOpen}
-        onMouseEnter={() => setAddHovered(true)}
-        onMouseLeave={() => setAddHovered(false)}
-        className="woozy-focusable"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 4,
-          height: 22,
-          padding: '0 8px',
-          borderRadius: radius,
-          border: `1px dashed ${rgbaToCss(addHovered ? ink.accentText : ink.rule)}`,
-          backgroundColor: addHovered ? rgbaToCss(ink.hover) : 'transparent',
-          color: rgbaToCss(addHovered ? ink.primary : ink.secondary),
-          fontFamily: labelTypo.fontFamily,
-          fontSize: 11,
-          fontWeight: 500,
-          lineHeight: 1.2,
-          cursor: 'pointer',
-          whiteSpace: 'nowrap',
-          transition: 'background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out',
-        }}
-      >
-        <MailIcon icon="tag" size={ICON_SIZE.inline - 1} color="currentColor" />
-        <span>+ Label</span>
-      </button>
+      {adds && (
+        <button
+          ref={addBtnRef}
+          type="button"
+          data-testid="reading-pane-add-label-btn"
+          aria-label="Add or edit labels"
+          title="Add or edit labels, L"
+          onClick={handleOpen}
+          onMouseEnter={() => setAddHovered(true)}
+          onMouseLeave={() => setAddHovered(false)}
+          className="woozy-focusable"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            height: 22,
+            padding: '0 8px',
+            borderRadius: radius,
+            border: `1px dashed ${rgbaToCss(addHovered ? ink.accentText : ink.rule)}`,
+            backgroundColor: addHovered ? rgbaToCss(ink.hover) : 'transparent',
+            color: rgbaToCss(addHovered ? ink.primary : ink.secondary),
+            fontFamily: labelTypo.fontFamily,
+            fontSize: 11,
+            fontWeight: 500,
+            lineHeight: 1.2,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            transition: 'background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out',
+          }}
+        >
+          <MailIcon icon="tag" size={ICON_SIZE.inline - 1} color="currentColor" />
+          <span>+ Label</span>
+        </button>
+      )}
     </div>
   );
 }

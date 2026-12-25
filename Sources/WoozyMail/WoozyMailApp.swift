@@ -74,6 +74,8 @@ struct WoozyMailApp: App {
         model.searchesAsYouType = true
         // Replies to mail that needs him are written ahead, so they are there to read. Nothing is sent without a click on Send.
         model.predrafting = true
+        // Reply opens an empty draft; an answer is only written out when its own line is picked.
+        model.autoDraft = false
         // The Tasks screen reads Woozy Todo's projects again every few seconds while it is on show.
         model.watchesProjects = true
         // Home is off until it is switched on in Settings: the app opens on Mail.
@@ -495,6 +497,10 @@ final class KeyMonitor {
         case "l": return .l
         case "h": return .h
         case "/": return .slash
+        case "1": return .one
+        case "2": return .two
+        case "3": return .three
+        case "4": return .four
         default: return nil
         }
     }

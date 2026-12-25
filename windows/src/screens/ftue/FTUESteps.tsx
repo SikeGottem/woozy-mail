@@ -15,10 +15,8 @@ import {
   NotifyBannerMiniDiagram,
   QuietHoursBar,
   ReceiptsFoldDiagram,
-  SecondLineWireframe,
   SettingsBadgePill,
   SettingsCardSection,
-  TodayBesideMailWireframe,
   TodoBarMiniIllustration,
   VisualChoiceCardGrid,
   VisualPillBar,
@@ -337,24 +335,7 @@ export function FTUEWorkspaceStep(): React.ReactElement {
       </SettingsCardSection>
 
       <SettingsCardSection icon="columns" title="Inbox layout & clock">
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: SPACE.s }}>
-          <VisualToggleRow
-            title="Second line summary"
-            switchTitle="FTUE Second line"
-            checked={preferences.secondLine}
-            onChange={(c) => void updatePreferences({ secondLine: c })}
-          />
-          <VisualToggleRow
-            title="Today beside Mail"
-            switchTitle="FTUE Today beside mail"
-            checked={preferences.todayBesideMail}
-            onChange={(c) => void updatePreferences({ todayBesideMail: c })}
-          />
-        </div>
-
         <div style={{ display: 'flex', gap: SPACE.m, flexWrap: 'wrap', alignItems: 'center' }}>
-          <SecondLineWireframe enabled={preferences.secondLine} />
-          <TodayBesideMailWireframe enabled={preferences.todayBesideMail} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs }}>
             <ReceiptsFoldDiagram mode={preferences.receiptsStartOpen} />
             <VisualPillBar<Preferences['receiptsStartOpen']>

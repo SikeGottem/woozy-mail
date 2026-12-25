@@ -1,4 +1,4 @@
-// New Email & Forward composer modal/sheet with header Close button, AI Health Banner, AI Writer Picker, Writing Tone Chips & Inline Rewrite, debounced Draft Autosave, From MenuWord, expandable To/Cc/Bcc autocomplete, Subject/Body validation, Stop button, Snippets, Attachments, Undo Send, and Send Later.
+// The new email and forward page, in the open band's tint on the middle column: AI Health Banner, AI Writer Picker, Writing Tone Chips & Inline Rewrite, debounced Draft Autosave, From MenuWord, expandable To/Cc/Bcc autocomplete, Subject/Body validation, Stop button, Snippets, Attachments, Undo Send, and Send Later.
 import React, {
   useCallback,
   useEffect,
@@ -10,8 +10,6 @@ import React, {
 import { createPortal } from 'react-dom';
 import {
   BoxField,
-  GlassIconButton,
-  IconButton,
   InfoCard,
   KeyCap,
   LineField,
@@ -24,17 +22,13 @@ import {
 import { useApp } from '../../state';
 import {
   accountDot,
-  boxEdge,
-  boxEdgeWidth,
   EDGE,
   HEIGHT,
   resolveRoleTypography,
   rgbaToCss,
-  shadowsToCss,
   SPACE,
   STROKE,
   useInk,
-  useTheme,
 } from '../../theme';
 import type {
   ComposeFile,
@@ -84,6 +78,8 @@ import {
   type WritingToneStarter,
 } from './v14WritingBridge';
 import { WritingToneChips } from './WritingToneChips';
+import { BarWord, useColumns } from '../unfold/UnfoldKit';
+import { headlineStyle, openBandFill } from '../unfold/unfoldStyle';
 
 type AddressFieldKind = 'to' | 'cc' | 'bcc';
 
@@ -92,10 +88,6 @@ export interface ComposeModalProps {
   readonly open?: boolean;
   /** Force Forward title & behavior; also auto-detected from `Fwd:` / forwarded files. */
   readonly isForward?: boolean;
-  /** Render as centered modal over veil (default) or inline inside the Reading Pane sheet. */
-  readonly presentation?: 'modal' | 'sheet';
-  /** Compact narrow window mode (uses back chevron in sheet mode). */
-  readonly compact?: boolean;
   /** Optional v0.14 AI health alert override (Phase 4 forward compatibility). */
   readonly aiHealthAlert?: AIHealthAlert | null;
   readonly className?: string;
@@ -104,17 +96,21 @@ export interface ComposeModalProps {
 
 const LABEL_COL_WIDTH = 64;
 
+/** Leaving a field can add a line under it. Keeping the focus until the click lands stops the button moving out from under the pointer. */
+function keepFieldFocus(event: React.MouseEvent): void {
+  if ((event.target as HTMLElement).closest('button')) event.preventDefault();
+}
+
 export function ComposeModal({
   open: openProp,
   isForward: isForwardProp,
-  presentation = 'modal',
-  compact = false,
   aiHealthAlert,
   className,
   style,
 }: ComposeModalProps): React.ReactElement | null {
   const ink = useInk();
-  const { reduceTransparency } = useTheme();
+  const columns = useColumns();
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const {
     bridge,
     accounts,
@@ -660,26 +656,6 @@ export function ComposeModal({
     [isAiBusy, scheduling, getBlocker, scheduleSend]
   );
 
-  // Save draft explicitly
-  const handleSaveDraft = useCallback(async () => {
-    if (scheduling) return;
-    try {
-      await bridge.mail.draftsSaveNewEmail({
-        ...composeDraft,
-        to: tidyAddressList(composeDraft.to),
-        cc: tidyAddressList(composeDraft.cc),
-        bcc: tidyAddressList(composeDraft.bcc),
-      });
-      await closeCompose(false);
-      pushToast({ text: 'Draft saved', tone: 'done' });
-    } catch (err) {
-      pushToast({
-        text: err instanceof Error ? err.message : 'Could not save draft.',
-        tone: 'failed',
-      });
-    }
-  }, [scheduling, bridge, composeDraft, closeCompose, pushToast]);
-
   // Keyboard shortcuts inside composer (accept Ctrl everywhere + Cmd on macOS preview — UX-021)
   const handleContainerKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -808,7 +784,6 @@ export function ComposeModal({
 
   if (!isOpen) return null;
 
-  const titleTypo = resolveRoleTypography(ink, 'title', ink.face.boldWeight, 'display');
   const bodyTypo = resolveRoleTypography(ink, 'body', 400, 'body');
   const noteTypo = resolveRoleTypography(ink, 'note', 400, 'body');
   const smallTypo = resolveRoleTypography(ink, 'small', 400, 'body');
@@ -816,9 +791,6 @@ export function ComposeModal({
   // Strictly Windows keycap strings (zero Mac Command glyphs)
   const sendShortcut = formatShortcut('Mod+Enter', 'windows');
   const sendLaterShortcut = formatShortcut('Mod+Shift+Enter', 'windows');
-
-  const edgeColor = boxEdge(ink, ink.isDark || ink.increaseContrast ? ink.rule : ink.rim);
-  const edgeWidth = boxEdgeWidth(ink, STROKE.edge(ink));
 
   const renderSuggestions = (field: AddressFieldKind): React.ReactElement | null => {
     if (focusedAddress !== field || activeSuggestions.length === 0) return null;
@@ -918,109 +890,40 @@ export function ComposeModal({
     </div>
   );
 
-  const composerSurface = (
+  return (
     <div
-      role={presentation === 'modal' ? 'dialog' : 'region'}
-      aria-modal={presentation === 'modal' ? true : undefined}
+      role="region"
       aria-label={isForwardMode ? 'Forward email' : 'New email'}
       data-testid="compose-modal"
       onKeyDown={handleContainerKeyDown}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={
-        className
-          ? `${presentation === 'modal' ? 'woozy-animate-modal' : 'woozy-animate-view'} ${className}`
-          : presentation === 'modal'
-            ? 'woozy-animate-modal'
-            : 'woozy-animate-view'
-      }
+      className={className ? `unfold-compose ${className}` : 'unfold-compose'}
       style={{
-        display: 'flex',
-        flexDirection: 'column',
-        width: '100%',
-        maxWidth: 720,
-        maxHeight: presentation === 'modal' ? 'calc(100vh - 48px)' : '100%',
-        backgroundColor: rgbaToCss(ink.paper),
-        borderRadius: presentation === 'modal' ? ink.radius.modal : ink.radius.sheet,
-        border:
-          presentation === 'modal'
-            ? `${edgeWidth}px solid ${rgbaToCss(edgeColor)}`
-            : undefined,
-        boxShadow:
-          presentation === 'modal' ? shadowsToCss(ink.modalShadows) : undefined,
+        ...openBandFill(ink),
         outline: dragOver ? `${STROKE.focus}px dashed ${rgbaToCss(ink.accent)}` : undefined,
         outlineOffset: dragOver ? -SPACE.xs : undefined,
-        overflow: 'hidden',
         ...style,
       }}
     >
       {fileInputElement}
-
-      {/* Header toolbar: title + AI Writer Picker + visible Close (X) button in modal mode */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: SPACE.m,
-          minHeight: HEIGHT.regular + SPACE.l * 2,
-          padding: `${SPACE.l}px ${EDGE.gutter}px ${SPACE.m}px`,
-          borderBottom: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
-          flexShrink: 0,
-        }}
-      >
-        {compact && presentation === 'sheet' && (
-          <GlassIconButton
-            icon="chevron.left"
-            label="Back to inbox"
-            help="Back, Esc. Draft is kept."
+      <div className="unfold-compose-column">
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: SPACE.m, marginBottom: SPACE.l }}>
+          <h1
+            className="woozy-role-display"
+            style={{ ...headlineStyle(ink, columns.open, 600), margin: 0, flex: 1, minWidth: 0, color: rgbaToCss(ink.primary) }}
+          >
+            {isForwardMode ? 'Forward' : 'New email'}
+          </h1>
+          <BarWord
+            title="Close"
+            shortcut="Esc"
+            help="Close, Esc. What you typed is kept."
             onClick={() => void closeCompose(false)}
           />
-        )}
-        <h2
-          className="woozy-type-title"
-          style={{
-            margin: 0,
-            flex: 1,
-            fontFamily: titleTypo.fontFamily,
-            fontSize: titleTypo.fontSizePx,
-            fontWeight: titleTypo.fontWeight,
-            letterSpacing: titleTypo.letterSpacingPx,
-            lineHeight: titleTypo.lineHeightCss,
-            color: rgbaToCss(ink.primary),
-          }}
-        >
-          {isForwardMode ? 'Forward' : 'New email'}
-        </h2>
+        </div>
 
-        <AIWriterPicker
-          value={writerOverride}
-          onChange={setWriterOverride}
-          disabled={isAiBusy || scheduling}
-          compact={compact}
-        />
-
-        {presentation === 'modal' && (
-          <IconButton
-            icon="xmark"
-            label="Close and keep draft"
-            help="Close and keep draft, Esc"
-            onClick={() => void closeCompose(false)}
-          />
-        )}
-      </div>
-
-      {/* Scrollable form fields & editor */}
-      <div
-        style={{
-          flex: 1,
-          overflowY: 'auto',
-          padding: `${SPACE.l}px ${EDGE.gutter}px ${SPACE.xl}px`,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: SPACE.m,
-        }}
-      >
         {/* v0.14.3 AI Health Alert Banner */}
         <AIHealthAlertBanner alert={aiHealthAlert} />
 
@@ -1262,6 +1165,7 @@ export function ComposeModal({
           )}
 
           <BoxField
+            className="unfold-paper"
             label="Email body"
             value={composeDraft.body}
             onChange={handleBodyChange}
@@ -1307,29 +1211,7 @@ export function ComposeModal({
               })(),
               document.body
             )}
-
-          <VoiceSignOffPreview
-            voiceProfile={voiceProfile}
-            accountSignature={accountSignature}
-            bodyText={composeDraft.body}
-            onInsertSignOff={handleInsertSignOff}
-            disabled={isAiBusy || scheduling}
-          />
         </div>
-
-        {/* v0.14.3 Writing Tone Chips + Quick Rewrite (`Shorter`, `Warmer`, `Direct`, `Polish`, custom + Undo rewrite) */}
-        <WritingToneChips
-          tones={tones}
-          activeToneId={activeToneId}
-          onSelectTone={handleSelectToneStarter}
-          hasText={composeDraft.body.trim().length > 0}
-          onRewrite={handleRewriteBody}
-          busyLabel={rewritingLabel}
-          onStopRewrite={stopAiWork}
-          canUndoRewrite={undoRewriteText !== null}
-          onUndoRewrite={handleUndoRewrite}
-          disabled={!engineReady || generating || scheduling}
-        />
 
         {lastWriterUsed && (
           <div
@@ -1414,24 +1296,10 @@ export function ComposeModal({
             {validationError}
           </span>
         )}
-      </div>
-
-      {/* Action footer */}
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          columnGap: SPACE.s,
-          rowGap: SPACE.xs,
-          padding: `${SPACE.m}px ${EDGE.gutter}px ${SPACE.l}px`,
-          borderTop: `var(--ink-hairline) solid ${rgbaToCss(ink.rule)}`,
-          flexShrink: 0,
-        }}
-      >
+        <div onMouseDown={keepFieldFocus} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: SPACE.l, rowGap: SPACE.xs }}>
         <MailButton
           title="Send"
-          icon="arrowshape.turn.up.right"
+          role="primary"
           size="regular"
           help={`Send, ${sendShortcut}`}
           disabled={isAiBusy || scheduling || overAttachmentLimit}
@@ -1444,7 +1312,6 @@ export function ComposeModal({
             title="Send later"
             tone="quiet"
             size="regular"
-            icon="clock"
             disabled={isAiBusy || scheduling || overAttachmentLimit}
             help={`Send later, ${sendLaterShortcut}`}
             onClick={() => setSendLaterOpen((prev) => !prev)}
@@ -1491,17 +1358,9 @@ export function ComposeModal({
           title="Attach"
           tone="quiet"
           size="regular"
-          icon="paperclip"
           help="Attach files (or drop files here)"
           disabled={scheduling}
           onClick={() => void openFilePicker()}
-        />
-
-        <SnippetsMenuButton
-          snippets={snippets}
-          onSelectSnippet={(s) => handleInsertSnippet(s)}
-          onManageSnippets={() => openSettings('writing')}
-          disabled={scheduling}
         />
 
         {preferences.showsCalendar && (
@@ -1510,6 +1369,13 @@ export function ComposeModal({
             disabled={scheduling}
           />
         )}
+
+        <SnippetsMenuButton
+          snippets={snippets}
+          onSelectSnippet={(s) => handleInsertSnippet(s)}
+          onManageSnippets={() => openSettings('writing')}
+          disabled={scheduling}
+        />
 
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: SPACE.m }}>
           {autoSavedHint && (
@@ -1526,16 +1392,7 @@ export function ComposeModal({
           )}
 
           <TextButton
-            title="Save draft"
-            tone="quiet"
-            size="regular"
-            disabled={scheduling}
-            help="Save this draft and close"
-            onClick={() => void handleSaveDraft()}
-          />
-
-          <TextButton
-            title="Discard"
+            title="Discard draft"
             tone="destructive"
             size="regular"
             disabled={scheduling}
@@ -1543,39 +1400,44 @@ export function ComposeModal({
             onClick={() => void closeCompose(true)}
           />
         </div>
+        </div>
+
+        <div onMouseDown={keepFieldFocus} style={{ display: 'flex' }}>
+          <TextButton
+            title={optionsOpen ? 'Fewer options' : 'Writing options'}
+            help="Tone, sign-off and which AI writes"
+            onClick={() => setOptionsOpen((open) => !open)}
+          />
+        </div>
+        {optionsOpen && (
+          <div
+            role="group"
+            aria-label="Writing options"
+            style={{ display: 'flex', flexDirection: 'column', gap: SPACE.m, paddingTop: SPACE.m, borderTop: 'var(--unfold-rule)' }}
+          >
+            <WritingToneChips
+              tones={tones}
+              activeToneId={activeToneId}
+              onSelectTone={handleSelectToneStarter}
+              hasText={composeDraft.body.trim().length > 0}
+              onRewrite={handleRewriteBody}
+              busyLabel={rewritingLabel}
+              onStopRewrite={stopAiWork}
+              canUndoRewrite={undoRewriteText !== null}
+              onUndoRewrite={handleUndoRewrite}
+              disabled={!engineReady || generating || scheduling}
+            />
+            <VoiceSignOffPreview
+              voiceProfile={voiceProfile}
+              accountSignature={accountSignature}
+              bodyText={composeDraft.body}
+              onInsertSignOff={handleInsertSignOff}
+              disabled={isAiBusy || scheduling}
+            />
+            <AIWriterPicker value={writerOverride} onChange={setWriterOverride} disabled={isAiBusy || scheduling} />
+          </div>
+        )}
       </div>
-    </div>
-  );
-
-  if (presentation === 'sheet') {
-    return composerSurface;
-  }
-
-  return (
-    <div
-      data-testid="compose-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          void closeCompose(false);
-        }
-      }}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 90,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: SPACE.xl,
-        backgroundColor:
-          !ink.isDark && ink.style.loud === null
-            ? 'rgba(15, 23, 42, 0.22)'
-            : rgbaToCss(ink.veil),
-        backdropFilter: reduceTransparency ? undefined : 'blur(3px)',
-        WebkitBackdropFilter: reduceTransparency ? undefined : 'blur(3px)',
-      }}
-    >
-      {composerSurface}
     </div>
   );
 }

@@ -244,6 +244,8 @@ final class AppModel {
         case commandLeftBracket, commandRightBracket
         case s, u, f, b, l
         case question, commandF
+        /// An open email's numbered answers.
+        case one, two, three, four
     }
 
     /// The key sheet, from ? or the Help menu: every key for what is on show.
@@ -3492,7 +3494,11 @@ final class AppModel {
             case .up, .k: guard pane == .none else { return false }; moveSelection(by: -1); openSelected()
             case .down, .j: guard pane == .none else { return false }; moveSelection(by: 1); openSelected()
             case .t where pane == .none: Task { await startTask() }
-            case .r where pane == .none: startDraft()
+            case .r where pane == .none: startOwnReply()
+            case .one: return pickAnswer(number: 1)
+            case .two: return pickAnswer(number: 2)
+            case .three: return pickAnswer(number: 3)
+            case .four: return pickAnswer(number: 4)
             case .e where pane == .none: Task { await archive() }
             case .s where pane == .none: Task { await toggleStar() }
             case .u where pane == .none: Task { await toggleUnread() }

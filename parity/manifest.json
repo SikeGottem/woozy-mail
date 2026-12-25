@@ -633,6 +633,19 @@
       ]
     },
     {
+      "macos": "Sources/WoozyMail/AppModel+Unfold.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/unfoldWords.ts",
+        "windows/src/screens/unfold/mailActions.ts",
+        "windows/src/screens/mail/MailScreen.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
       "macos": "Sources/WoozyMail/AppModel+WritingTools.swift",
       "area": "AI & Writing",
       "kind": "state",
@@ -1241,7 +1254,9 @@
       "kind": "ui",
       "windows": [
         "windows/src/components/ui/Cards.tsx",
-        "windows/src/components/ui/Tooltip.tsx"
+        "windows/src/components/ui/Tooltip.tsx",
+        "windows/src/screens/unfold/UnfoldPopover.tsx",
+        "windows/src/screens/unfold/UnfoldMenu.tsx"
       ]
     },
     {
@@ -1737,7 +1752,8 @@
       "area": "Shell",
       "kind": "ui",
       "windows": [
-        "windows/src/screens/shell/TitleBar.tsx",
+        "windows/src/screens/unfold/WindowControls.tsx",
+        "windows/src/screens/unfold/UnfoldTopBar.tsx",
         "windows/electron/main.ts"
       ]
     },
@@ -1861,6 +1877,101 @@
         "windows/electron/main.ts",
         "windows/src/main.tsx"
       ]
+    },
+    {
+      "macos": "Sources/WoozyMail/UnfoldBand.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/UnfoldBand.tsx",
+        "windows/src/screens/unfold/emailMenus.ts",
+        "windows/src/screens/unfold/unfoldWords.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/UnfoldCalendar.swift",
+      "area": "Calendar",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/CalendarHeader.tsx",
+        "windows/src/screens/unfold/CalendarsMenu.tsx",
+        "windows/src/screens/unfold/TasksToDo.tsx",
+        "windows/src/screens/unfold/OpenCard.tsx",
+        "windows/src/screens/unfold/UnfoldPopover.tsx",
+        "windows/src/screens/unfold/calendarCommands.ts",
+        "windows/src/screens/calendar/CalendarTasks.tsx",
+        "windows/src/screens/calendar/EventWords.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/CalendarTasksHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/UnfoldEmail.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/UnfoldActions.tsx",
+        "windows/src/screens/unfold/useEmailPrint.ts",
+        "windows/src/screens/mail/ReadingPane.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/UnfoldMail.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/UnfoldMail.tsx",
+        "windows/src/screens/unfold/HoldPlace.tsx",
+        "windows/src/screens/unfold/useUnfoldInbox.ts",
+        "windows/src/screens/mail/MailScreen.tsx",
+        "windows/src/screens/compose/ComposeModal.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/UnfoldReply.swift",
+      "area": "Compose",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/UnfoldReply.tsx",
+        "windows/src/screens/compose/ReplyPane.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/UnfoldStyle.swift",
+      "area": "Shell",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/unfoldStyle.ts",
+        "windows/src/screens/unfold/unfold.css",
+        "windows/src/screens/unfold/UnfoldKit.tsx"
+      ],
+      "bridge": []
+    },
+    {
+      "macos": "Sources/WoozyMail/UnfoldTopBar.swift",
+      "area": "Shell",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/UnfoldTopBar.tsx",
+        "windows/src/screens/unfold/MailMenu.tsx",
+        "windows/src/screens/unfold/LabelCard.tsx",
+        "windows/src/screens/unfold/UnfoldMenu.tsx",
+        "windows/src/screens/unfold/WindowControls.tsx"
+      ],
+      "bridge": []
     },
     {
       "macos": "Sources/WoozyTodo/Anchor+UI.swift",

@@ -26,6 +26,8 @@ func runLiveShots(to directory: URL) async -> Int32 {
         await model.tasks.refresh()
         // Each case says when a draft is written, so the empty reply pane can still be shown.
         model.autoDraft = false
+        // Off until it is turned on, as in the app itself. Home's own cases turn it on.
+        model.showsHome = false
         model.setTheme(stageTheme(test))
         model.setAccent(test.accent ?? ProcessInfo.processInfo.environment["WOOZY_MAIL_ACCENT"])
         // `WOOZY_MAIL_LOOK=serif,larger,square,dark`: every screen wearing Settings' Look choices, by their kept names.
