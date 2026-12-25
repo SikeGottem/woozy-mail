@@ -16,6 +16,7 @@ final class FakeInbox: @unchecked Sendable {
     private let lock = NSLock()
     private var counts: [String: Int]
     private var limited: Set<String> = []
+    private var readsLeft: Int?
     let order: [String]
 
     init(ids: [String]) {
@@ -25,6 +26,8 @@ final class FakeInbox: @unchecked Sendable {
 
     func addMessage(to id: String) { lock.withLock { counts[id, default: 1] += 1 } }
     func rateLimit(_ ids: Set<String>) { lock.withLock { limited = ids } }
+    /// Answers this many more reads, whichever come first, then limits the rest. Reads run side by side, so no one thread is sure to be first.
+    func rateLimit(afterReads count: Int) { lock.withLock { readsLeft = count } }
 
     var searchJSON: String {
         lock.withLock {
@@ -34,7 +37,15 @@ final class FakeInbox: @unchecked Sendable {
         }
     }
 
-    func isLimited(_ id: String) -> Bool { lock.withLock { limited.contains(id) } }
+    func isLimited(_ id: String) -> Bool {
+        lock.withLock {
+            if let left = readsLeft {
+                readsLeft = max(0, left - 1)
+                return left == 0
+            }
+            return limited.contains(id)
+        }
+    }
 
     var runner: FakeRunner {
         FakeRunner { [self] args in
@@ -109,12 +120,13 @@ struct RateLimitTests {
         let gmail = provider(runner, clock: clock)
         _ = try await gmail.fetchInbox(limit: 50)
         for id in ids { inbox.addMessage(to: id) }
-        inbox.rateLimit(Set(ids.dropFirst()))
+        inbox.rateLimit(afterReads: 1)
         let before = gets(runner).count
         do {
             _ = try await gmail.fetchInbox(limit: 50)
             Issue.record("held back threads must be named")
         } catch let partial as PartialInboxFetch {
+            #expect(!partial.threads.isEmpty)
             #expect(partial.threads.count + partial.failedThreadIDs.count == 10)
             #expect(partial.failedThreadIDs.count >= 6)
             #expect(partial.message.contains("rate limiting"))
