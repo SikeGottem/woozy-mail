@@ -68,6 +68,9 @@ final class SampleCalendarSource: CalendarSource, @unchecked Sendable {
         add(Self.uni, "Census date", at(8, 0), at(9, 0), allDay: true)
     }
 
+    /// More events in one go (SampleCrowd), for measuring.
+    func addCrowd(_ more: [CalendarEvent]) { lock.withLock { events += more } }
+
     func calendars() async throws -> [CalendarInfo] {
         if let reason = lock.withLock({ failure }) { throw Unreachable(reason: reason) }
         return [Self.personal, Self.uni, Self.freelance]

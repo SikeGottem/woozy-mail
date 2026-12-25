@@ -127,7 +127,7 @@ export interface BridgeClientOptions {
   handshakeRetryDelaysMs?: readonly number[];
   /** Enable BroadcastChannel cross-window demo sync when running in DemoBridgeAdapter. */
   crossWindowDemoSync?: boolean;
-  /** Optional demo scenario when running in DemoBridgeAdapter (`standard` | `invites` | `signedOut` | `ftue` | `aiAlert`). */
+  /** Optional demo scenario when running in DemoBridgeAdapter (`standard` | `invites` | `signedOut` | `ftue` | `aiAlert` | `crowded`). */
   demoScenario?: DemoScenarioName;
 }
 

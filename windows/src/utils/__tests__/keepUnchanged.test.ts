@@ -1,0 +1,35 @@
+// A refresh that brings the same things back leaves the list and its items as the objects already drawn.
+import { describe, expect, it } from 'vitest';
+import { keepUnchanged } from '../keepUnchanged';
+
+const list = (): Array<{ id: string; title: string }> => [
+  { id: 'a', title: 'One' },
+  { id: 'b', title: 'Two' },
+];
+
+describe('keepUnchanged', () => {
+  it('gives back the same list when nothing changed', () => {
+    const before = list();
+    expect(keepUnchanged(before, list())).toBe(before);
+  });
+
+  it('swaps only the item that changed', () => {
+    const before = list();
+    const after = keepUnchanged(before, [{ id: 'a', title: 'One' }, { id: 'b', title: 'New' }]);
+    expect(after).not.toBe(before);
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toEqual({ id: 'b', title: 'New' });
+  });
+
+  it('notices an item added, taken away or moved', () => {
+    const before = list();
+    expect(keepUnchanged(before, [...list(), { id: 'c', title: 'Three' }])).toHaveLength(3);
+    expect(keepUnchanged(before, list().slice(0, 1))).toEqual([before[0]]);
+    expect(keepUnchanged(before, list().reverse())).toEqual([before[1], before[0]]);
+  });
+
+  it('notices a field added', () => {
+    const before: Array<{ id: string; title?: string }> = [{ id: 'a' }];
+    expect(keepUnchanged(before, [{ id: 'a', title: undefined }])).not.toBe(before);
+  });
+});
