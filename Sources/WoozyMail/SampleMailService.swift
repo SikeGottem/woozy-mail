@@ -944,6 +944,19 @@ extension SampleMailService {
         lock.withLock { htmlBodies["\(threadKey)#\(messageID)"] = html }
     }
 
+    /// Puts `count` made-up threads in the inbox in one go, from `first` on (SampleCrowd), for measuring.
+    func addCrowd(_ range: Range<Int>, now: Date) {
+        let made = range.map { SampleCrowd.thread($0, now: now) }
+        lock.withLock {
+            for item in made {
+                threads.append(item.thread)
+                if let brief = item.brief { briefs[item.thread.key] = brief }
+                for (id, html) in item.html { htmlBodies["\(item.thread.key)#\(id)"] = html }
+            }
+        }
+        publish()
+    }
+
     /// The newsletter with a picture from the web at its top, for what Settings' "Pictures from the web" does.
     static let sampleNewsletterWithPicture = sampleNewsletter.replacingOccurrences(
         of: #"<tr><td class="h""#,
