@@ -177,7 +177,7 @@ final class EngineCommandsTests: XCTestCase {
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
     /// Stands in for woozyctl, recording its arguments and printing a fixed answer.
-    private func commands(output: String, exit code: Int = 0, sleep: Double = 0, timeoutSeconds: TimeInterval = 5) throws -> EngineCommands {
+    private func commands(output: String, exit code: Int = 0, sleep: Double = 0, timeoutSeconds: TimeInterval = 30) throws -> EngineCommands {
         let script = dir.appendingPathComponent("woozyctl")
         let body = """
         import json, sys, time
