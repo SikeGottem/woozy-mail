@@ -1,55 +1,63 @@
-<!-- Phase 1 of the visual and UX redesign: an audit of the app at 0.15.0 and the refined Unfold direction. Nothing here is built. -->
+<!-- Phase 1 of the visual and UX redesign: an audit of the app at 0.15.0 and the Unfold direction, thought through. Nothing here is built. -->
 # Redesign: Unfold
 
-State: Ethan chose Unfold to refine, and dropped Now line and Desks as confusing. This is the refined version, waiting for a yes before any app code changes.
+State: Ethan likes the look and simplicity of the first Unfold mockup and asked for it to be thought through. This is that, waiting for a yes before any app code changes. Now line, Desks and a softer card version of Unfold were dropped.
 
-- `unfold.html` is the mockup. Open it in a browser and click around: emails open, replies draft, keys work, nothing sends.
+- `unfold.html` is the mockup. Open it in a browser and click around: emails open, answers become drafts, keys work, nothing sends.
 - `mock/unfold/` has the same screens as pictures. `now/` has the app today.
 - `directions.html` and the other pictures in `mock/` are the first round, kept for reference only.
 
-## How it works
+## The one rule
 
-- **Mail is one list.** Click an email and that row becomes a card with the whole message in it. Click its title, the X or Esc to close it. The rest of the list stays where it was.
-- **The row you click doesn't move.** The card grows out from around it. If the email won't fit, the list scrolls just enough.
-- **Reply is always in reach.** The buttons stay at the bottom of the window on a long email, and the sender and title stay at the top.
-- **Suggested answers only start a draft.** The draft opens under their message and has its own Send.
-- **The calendar is a normal week.** Hours run down, days run across, and an event opens beside itself in the same white card.
+Everything is a line, and a line opens where it sits. An email is a line that opens into the email. An answer is a line that opens into the draft. Receipts are a line that opens into the receipts.
 
-## What changed from the first Unfold, and why
+## What stays exactly as it was
 
-| Was | Now | Why |
-|---|---|---|
-| Full-width blue band, 35 point wide headline | White card on a quiet grey window, 22 point title in the system face | It read as a giant selection, not an opened email |
-| Four numbered answers with no send step shown | "Start a reply" buttons, then a draft with Send | A fresh reader thought "Yes, Friday works" would send at once |
-| "Write your own" as the last answer | A blue Reply button | People look for Reply |
-| No close, next or previous | X, up and down, plus Esc, J and K | There was no visible way out |
-| AI headline with nothing to say so | "AI summary of “December posts”" under the title | It looked like the sender's words |
-| Deadline underlined | Deadline highlighted, in the same colour as the due label | The underline looked like a link |
-| No headings, no unread mark | "Needs you", "Just for reading", unread dots, All and Unread | The grouping wasn't explained |
-| Sent, accounts and labels had no home | The Inbox menu in the toolbar | They couldn't be found |
-| Sideways week | Ordinary week grid | Slow to read, and no familiar way to add or move an event |
+The full-width bands and thin rules, the wide headline, the blue band for the open email, the three columns (who, what, actions), numbered answers, and plain words with their key instead of icons.
+
+## What was missing, and the answer
+
+| Question | Answer |
+|---|---|
+| How do I close it? | Click the headline again, press Esc, or click Close at the end of the actions. |
+| How do I get to the next one? | Click its line, press J, or click Next. The line you click stays where it is. |
+| Does an answer send straight away? | No. Its line opens into a draft you can edit, with Send under it. The heading says "Start a reply". |
+| How do I write my own? | Reply (R) is the first action, and "Write your own" is the last answer. Both open the same empty draft. |
+| Did Nadia write that headline? | The left column says "AI summary of “December posts”". |
+| What is unread? | A blue dot beside the name. |
+| What needs me? | Big lines need you. Small grey lines are just for reading. |
+| Where are Sent, accounts and labels? | In the Inbox menu, top right. |
+| Am I free on the day they ask about? | One line above the answers says so, and opens the calendar. |
+| What about long emails? | The headline and the actions stay in view while the email scrolls. |
+| What about long threads? | The newest message shows whole and the older ones stay as lines. |
+| What about newsletters? | They keep their own design, in the middle column. |
+| What about a small window? | The columns tighten, then stack. The actions become one row along the bottom. |
+
+## Calendar
+
+The sideways week is gone. It was slow to read and gave no familiar way to add or move an event. The calendar keeps the same header (who, headline, actions) over an ordinary week: hours run down, days run across, and today is the blue column. The headline says when you're free. Click an event to open it, or an empty time to add one.
 
 ## Rules for building it
 
-- One accent colour. Amber is only for deadlines. Red is only for the now line and Delete.
-- Type: 22 for titles, 16 for email text, 15 for rows and buttons, 14 for quiet detail. The calendar grid also uses 13.
-- Rows are 56 points tall with no lines between them. The column is 760 points wide at most, and email text stops at 640.
-- The card is the theme's sheet: its corner, edge and shadow come from the theme. The window is the theme's ground. All 20 themes can stay.
+- Blue means open, unread or Send. Amber is only for deadlines. Red is only for the time line.
+- Headlines: 35 open, 21 for lines that need you, 15 for lines that don't. Email text is 16, answers 17, quiet detail 14. The calendar grid also uses 13.
+- Lines are 64 points tall when they need you and 42 when they don't. Email text stops at 660 wide.
 - Opening takes about 0.3 seconds. With Reduce Motion the text only fades.
-- Threads show the newest message whole and fold the older ones. Newsletters keep their own design at full card width.
-- Focus goes to the title on open and back to the row on close.
+- Focus goes to the headline on open and back to the line on close.
+- Themes keep their colours and type. Glass and sheet themes have less to draw on here, so each needs its own look at the open band.
 
 ## What it costs
 
-- **Skimming a big inbox is slower than a split view.** About ten rows fit at 1180 by 800, and a long email hides the rest of the list. Next and previous cover it at around 20 emails. Past about 50, some people would want a list beside the email.
-- The Today column beside an open email goes. In its place are the "Next up" line and, on emails about a day, what's on that day.
+- About fourteen lines fit at 1180 by 800 when six need you, and a long email hides the rest. That is slower to skim than a list beside the email once an inbox passes about 50.
+- The Today column beside an open email goes. The calendar line above the answers covers the day an email asks about, not the rest of your day.
 - Home folds into Mail, and the left rail goes.
+- The wide headline face is Apple's. Windows needs a close match chosen and checked.
 
 ## Checked and not checked
 
-- Checked in a browser: opening, closing, J, K, E and Esc, drafting, sending, Undo, filters, the menu, opening an event and adding one.
-- Text contrast in the five mocked themes is 5.0 to 1 or better for the pairs measured (quiet text, buttons, due labels, highlights, past events).
-- Not drawn yet: Tasks, search results, compose, Settings and the To-Do Bar. The other 15 themes haven't been tried.
+- Checked in a browser: opening, closing, J, K, E, R, 1 to 4 and Esc, drafting, sending, cancelling, Undo, the Inbox menu, opening an event and adding one.
+- Contrast on the open band, in the five mocked themes, is above 4.5 to 1 for quiet text and due labels.
+- Not drawn yet: Projects, search, new email, Settings and the To-Do Bar. The other 15 themes haven't been tried.
 - Not checked: VoiceOver, and how smoothly the opening runs in the real app with real HTML email.
 
 ## Audit of 0.15.0
