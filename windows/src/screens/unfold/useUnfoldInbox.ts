@@ -4,15 +4,18 @@ import { useApp } from '../../state/AppContext';
 import type { InboxRow, MailLabel, ScheduledSend } from '../../types/models';
 import { getV14Prefs } from '../compose/v14WritingBridge';
 import type { VisibleInbox } from '../mail/InboxPane';
+import { buildLeftHead, type LeftDraft } from '../mail/looseEnds';
 import { resolveLabelsForRow } from '../mail/labelPalette';
 import {
   buildAccountStatusBanners,
   formatLastCheckedFooter,
   getFreshBrief,
   getRowImportance,
+  groupLeftRows,
   is24HourClock,
   isPromoAutoFoldedRow,
   NO_ACCOUNTS_ERROR_KEY,
+  rowPrimaryAddress,
 } from '../mail/mailHelpers';
 import {
   buildScopedRemoteSearchQuery,
@@ -21,6 +24,7 @@ import {
   parseMailQuery,
 } from '../mail/mailQuery';
 import { FILTER_WORDS } from './MailMenu';
+import type { UnfoldLeft } from './UnfoldLeft';
 import {
   dueFollowUp,
   groupUnfoldRows,
@@ -42,6 +46,8 @@ export interface UnfoldInbox {
   readonly now: Date;
   readonly is24: boolean;
   readonly groups: UnfoldGroups;
+  /** "Anything left?": its first line and the unsent drafts. Null in any other list. */
+  readonly left: UnfoldLeft | null;
   /** What all mail holds for the words being searched, above the list's own matches. */
   readonly allMail: { readonly state: 'idle' | 'looking' | 'done'; readonly rows: readonly InboxRow[]; readonly search: () => void };
   /** Every row the keyboard moves through, top to bottom. */
@@ -57,11 +63,13 @@ export interface UnfoldInbox {
   readonly empty: { readonly words: string; readonly busy: boolean } | null;
   readonly footer: { readonly words: string; readonly late: boolean } | null;
   readonly isArchived: (row: InboxRow) => boolean;
+  /** False for mail "Anything left?" found in Sent or past the inbox's newest: there is nothing here to archive or snooze. */
+  readonly inReach: (row: InboxRow) => boolean;
   readonly lineState: (row: InboxRow, kind: LineKind) => LineState;
   readonly scheduledFor: (threadKey: string) => ScheduledSend | null;
 }
 
-const NONE: UnfoldGroups = { noReply: [], need: [], unread: [], fyi: [], bulk: [] };
+const NONE: UnfoldGroups = { owed: [], silent: [], noReply: [], need: [], unread: [], fyi: [], bulk: [] };
 
 function newestFirst(a: InboxRow, b: InboxRow): number {
   return Date.parse(b.thread.lastDate) - Date.parse(a.thread.lastDate);
@@ -106,6 +114,12 @@ export function useUnfoldInbox(): UnfoldInbox {
     activeUserLabelKey,
     userLabelRows,
     loadingUserLabelKey,
+    looseEnds,
+    looseEndsLooking,
+    looseEndsFailure,
+    lookForLeft,
+    draftNotNeeded,
+    composeDraft,
   } = app;
 
   const v14 = getV14Prefs(preferences);
@@ -220,6 +234,8 @@ export function useUnfoldInbox(): UnfoldInbox {
           return snoozedRows;
         case 'archived':
           return archivedRows;
+        case 'left':
+          return [...(looseEnds?.owed ?? []), ...(looseEnds?.silent ?? [])];
         case 'needsYou':
           return mailRows.filter(
             (r) =>
@@ -243,7 +259,7 @@ export function useUnfoldInbox(): UnfoldInbox {
       }
     };
     return pick().filter((r) => !accountFilter || r.account.id === accountFilter);
-  }, [mailFilter, snoozedRows, archivedRows, mailRows, accountFilter, promoAutoFold, openThreadKey]);
+  }, [mailFilter, snoozedRows, archivedRows, looseEnds, mailRows, accountFilter, promoAutoFold, openThreadKey]);
 
   const rows = useMemo<readonly InboxRow[]>(() => {
     const operators = parsed.hasOperators && !isMailQueryEmpty(parsed);
@@ -259,17 +275,78 @@ export function useUnfoldInbox(): UnfoldInbox {
       });
     }
     if (query && operators) {
-      const inInbox = mailFilter !== 'archived' && mailFilter !== 'sent';
+      const inInbox = mailFilter === 'left' ? null : mailFilter !== 'archived' && mailFilter !== 'sent';
       return filterRows.filter((r) => matchesMailQuery(r, parsed, { inInbox, now, labelNamesByID }));
     }
     return !query && (mailFilter === 'needsYou' || mailFilter === 'unread') ? filterRows : filteredMailRows;
   }, [labelRows, filterRows, filteredMailRows, parsed, query, mailFilter, now, labelNamesByID]);
 
+  const showsLeft = mailFilter === 'left' && !label;
   const grouped = !label && (mailFilter === 'all' || mailFilter === 'unread' || mailFilter === 'needsYou');
   const groups = useMemo<UnfoldGroups>(() => {
     if (mailFilter === 'scheduled') return NONE;
+    if (showsLeft) return { ...NONE, ...groupLeftRows(rows, new Set((looseEnds?.owed ?? []).map((r) => r.id))) };
     return grouped ? groupUnfoldRows(rows, { followUps, now, smartAutoSort, promoAutoFold }) : { ...NONE, fyi: [...rows] };
-  }, [mailFilter, grouped, rows, followUps, now, smartAutoSort, promoAutoFold]);
+  }, [mailFilter, showsLeft, looseEnds, grouped, rows, followUps, now, smartAutoSort, promoAutoFold]);
+
+  // MARK: Anything left?
+
+  // Unsent writing: here first, then the mailboxes'. A reply left on an email already listed is marked on its line instead.
+  const leftDrafts = useMemo<LeftDraft[]>(() => {
+    if (!showsLeft) return [];
+    const mine = (id: string): boolean => !accountFilter || id === accountFilter;
+    const listed = new Set([...(looseEnds?.owed ?? []), ...(looseEnds?.silent ?? [])].map((r) => r.id));
+    const out: LeftDraft[] = [];
+    const to = composeDraft.to.trim();
+    const subject = composeDraft.subject.trim();
+    if ((to || subject || composeDraft.body.trim() || composeDraft.files.length > 0) && mine(composeDraft.accountId)) {
+      out.push({ kind: 'newEmail', id: 'new-email', name: to ? `To ${to}` : 'New email', subject: subject || 'No subject' });
+    }
+    for (const key of Object.keys(parkedDrafts)) {
+      if (listed.has(key) || scheduledSends.some((s) => s.threadKey === key)) continue;
+      const row = [...mailRows, ...snoozedRows, ...archivedRows].find((r) => r.id === key);
+      if (!row || !mine(row.account.id)) continue;
+      out.push({
+        kind: 'reply',
+        id: `reply-${key}`,
+        name: `To ${rowPrimaryAddress(row).displayName}`,
+        subject: row.thread.subject || 'No subject',
+        row,
+      });
+    }
+    for (const draft of looseEnds?.drafts ?? []) {
+      if (!mine(draft.accountId)) continue;
+      out.push({
+        kind: 'mailbox',
+        id: draft.id,
+        name: draft.to.length > 0 ? `To ${draft.to.join(', ')}` : 'To no one yet',
+        subject: draft.subject || 'No subject',
+        draft,
+        account: accounts.find((a) => a.id === draft.accountId) ?? null,
+      });
+    }
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return out.filter((d) => words.every((w) => `${d.name} ${d.subject}`.toLowerCase().includes(w)));
+  }, [showsLeft, accountFilter, looseEnds, composeDraft, parkedDrafts, scheduledSends, mailRows, snoozedRows, archivedRows, accounts, query]);
+
+  const left: UnfoldLeft | null = showsLeft
+    ? {
+        head: buildLeftHead({
+          check: looseEnds,
+          failure: looseEndsFailure,
+          looking: looseEndsLooking,
+          accounts,
+          accountFilter,
+          owed: groups.owed.length,
+          silent: groups.silent.length,
+          drafts: leftDrafts.length,
+        }),
+        looking: looseEndsLooking,
+        tryAgain: () => void lookForLeft(true),
+        drafts: leftDrafts,
+        notNeeded: (id) => void draftNotNeeded(id),
+      }
+    : null;
 
   // A match inside the fold shows by itself, without changing how the fold is kept.
   const [matchesFolded, setMatchesFolded] = useState(false);
@@ -293,6 +370,8 @@ export function useUnfoldInbox(): UnfoldInbox {
   const ordered = useMemo(
     () => [
       ...allMailRows,
+      ...groups.owed,
+      ...groups.silent,
       ...groups.noReply,
       ...groups.need,
       ...groups.unread,
@@ -366,12 +445,20 @@ export function useUnfoldInbox(): UnfoldInbox {
       if (loadingUserLabelKey === label.key) return { words: `Getting ${label.name}`, busy: true };
       return { words: searching ? `Nothing in ${label.name} matches “${query}”` : `Nothing labelled “${label.name}”`, busy: false };
     }
+    // "Anything left?" says so in its own first line, but for a search that finds nothing.
+    if (showsLeft && (!searching || leftDrafts.length > 0)) return null;
     if (searching) {
-      const where = mailFilter === 'all' || mailFilter === 'unread' ? 'in your inbox' : FILTER_WORDS[mailFilter].toLowerCase();
+      const where =
+        mailFilter === 'all' || mailFilter === 'unread'
+          ? 'in your inbox'
+          : mailFilter === 'left'
+            ? 'left'
+            : FILTER_WORDS[mailFilter].toLowerCase();
       return { words: `Nothing ${where} matches “${query}”`, busy: false };
     }
     const words = {
       all: 'All clear',
+      left: 'Nothing left',
       needsYou: 'Nobody is waiting on you',
       unread: 'Nothing unread',
       important: 'Nothing is marked important in Gmail',
@@ -381,7 +468,7 @@ export function useUnfoldInbox(): UnfoldInbox {
       archived: 'Nothing archived',
     }[mailFilter];
     return { words, busy: false };
-  }, [mailFilter, rows.length, label, loadingUserLabelKey, searching, query]);
+  }, [mailFilter, rows.length, label, loadingUserLabelKey, showsLeft, leftDrafts.length, searching, query]);
 
   const footer = useMemo(() => {
     const checked = formatLastCheckedFooter(lastMailSync, now, is24);
@@ -406,6 +493,7 @@ export function useUnfoldInbox(): UnfoldInbox {
     (row: InboxRow) => !inboxKeys.has(row.id) && archivedKeys.has(row.id),
     [inboxKeys, archivedKeys]
   );
+  const inReach = useCallback((row: InboxRow) => mailFilter !== 'left' || inboxKeys.has(row.id), [mailFilter, inboxKeys]);
   const scheduledFor = useCallback(
     (threadKey: string) => scheduledSends.find((s) => s.threadKey === threadKey) ?? null,
     [scheduledSends]
@@ -416,7 +504,8 @@ export function useUnfoldInbox(): UnfoldInbox {
       return {
         kind,
         open: openThreadKey === row.id,
-        followUp: dueFollowUp(row, followUps, now),
+        // "Anything left?" says since when itself; its time is the check's, a moment ahead of this clock.
+        followUp: showsLeft ? row.followUp ?? null : dueFollowUp(row, followUps, now),
         scheduled: scheduledFor(row.id),
         hasDraft: kept,
         hasPredraft: !kept && Boolean(predrafts[row.id]),
@@ -426,13 +515,14 @@ export function useUnfoldInbox(): UnfoldInbox {
         is24,
       };
     },
-    [openThreadKey, followUps, now, scheduledFor, parkedDrafts, predrafts, userLabels, mailFilter, is24]
+    [openThreadKey, showsLeft, followUps, now, scheduledFor, parkedDrafts, predrafts, userLabels, mailFilter, is24]
   );
 
   return {
     now,
     is24,
     groups,
+    left,
     allMail: { state: looking ? 'looking' : remote ? 'done' : 'idle', rows: allMailRows, search: () => void searchAll() },
     visible,
     bulkShown,
@@ -440,13 +530,18 @@ export function useUnfoldInbox(): UnfoldInbox {
     trouble,
     searching,
     searchPrompt:
-      mailFilter === 'all' || mailFilter === 'unread' ? 'Search inbox' : `Search ${FILTER_WORDS[mailFilter].toLowerCase()}`,
+      mailFilter === 'all' || mailFilter === 'unread'
+        ? 'Search inbox'
+        : mailFilter === 'left'
+          ? "Search what's left"
+          : `Search ${FILTER_WORDS[mailFilter].toLowerCase()}`,
     clearSearch,
     firstSync,
     needsAccount,
     empty,
     footer,
     isArchived,
+    inReach,
     lineState,
     scheduledFor,
   };

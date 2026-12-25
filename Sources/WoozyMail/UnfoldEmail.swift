@@ -209,6 +209,10 @@ struct EmailActions: View {
                     ActionRow(title: handled ? "Not handled" : "Handled", key: "H", help: Verb.help(handled ? Verb.markNotHandled : Verb.markHandled, key: "H")) {
                         model.toggleHandled(row.id)
                     }
+                } else if model.isLeftOwed(row.id) {
+                    ActionRow(title: "Not needed", help: "No reply needed: take it off Anything left? until they write again") { letGo { await model.noReplyNeeded(row.id) } }
+                } else if model.isLeftSilent(row.id) {
+                    ActionRow(title: "Done waiting", help: "Take it off Anything left? until someone writes on it again") { letGo { await model.doneWaiting(row.id) } }
                 }
                 MoreActions(model: model, row: row) { ActionRowFace(title: "More") }
             }
@@ -223,6 +227,11 @@ struct EmailActions: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Actions")
+    }
+
+    /// Lets go of it and closes it, since its line leaves the list.
+    private func letGo(_ work: @escaping () async -> Void) {
+        Task { await work(); if model.openKey == row.id { model.back() } }
     }
 }
 
@@ -281,12 +290,14 @@ struct StackedActions: View {
                 Spacer(minLength: Space.s)
                 if model.movesToInbox(row.id) {
                     BarWord(title: "To inbox", help: Verb.moveToInbox) { Task { await model.unarchive() } }
-                } else {
+                } else if !model.isArchived(row.id) {
                     BarWord(title: Verb.archive, help: Verb.help(Verb.archive, key: "E")) { Task { await model.archive() } }
+                    Spacer(minLength: Space.s)
+                    BarWord(title: Verb.snooze, help: Verb.help(Verb.snooze, key: "B")) { model.openSnoozeMenu(row.id) }
+                        .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { ["toolbar": $0] }
+                } else if model.isLeftSilent(row.id) {
+                    BarWord(title: "Done waiting") { Task { await model.doneWaiting(row.id); if model.openKey == row.id { model.back() } } }
                 }
-                Spacer(minLength: Space.s)
-                BarWord(title: Verb.snooze, help: Verb.help(Verb.snooze, key: "B")) { model.openSnoozeMenu(row.id) }
-                    .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { ["toolbar": $0] }
                 Spacer(minLength: Space.s)
                 MoreActions(model: model, row: row) { BarWordFace(title: "More") }.fixedSize()
             }

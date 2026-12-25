@@ -14,6 +14,7 @@ import { HoldPlace } from './HoldPlace';
 import type { AnswerPick, MailActions } from './mailActions';
 import { StackedActions } from './UnfoldActions';
 import { UnfoldBand } from './UnfoldBand';
+import { LeftDraftLine, LeftHeadLine } from './UnfoldLeft';
 import { Chevron, PlainLine, UnfoldLine, useColumns, useNoteStyle } from './UnfoldKit';
 import { headlineStyle, pageFill, UNFOLD, wordsStyle } from './unfoldStyle';
 import { lineHeadline, type LineKind } from './unfoldWords';
@@ -336,15 +337,32 @@ export function UnfoldMail({
           </div>
         </PlainLine>
       )}
+      {inbox.left && !inbox.searching && <LeftHeadLine left={inbox.left} />}
       {/* One list, so an email that changes group while it is open keeps what is in it. The first is one opened from somewhere
           else, such as Find, that is not among these lines. */}
       {[
         ...(openRow && !inList ? [line(openRow, 'fyi')] : []),
+        ...groups.owed.map((row) => line(row, 'owed')),
+        ...groups.silent.map((row) => line(row, 'noReply')),
         ...groups.noReply.map((row) => line(row, 'noReply')),
         ...groups.need.map((row) => line(row, 'need')),
         ...groups.unread.map((row) => line(row, 'unread')),
         ...groups.fyi.map((row) => line(row, 'fyi')),
       ]}
+      {inbox.left?.drafts.map((draft) => (
+        <LeftDraftLine
+          key={draft.id}
+          draft={draft}
+          now={inbox.now}
+          is24={inbox.is24}
+          onOpen={() => {
+            if (draft.kind === 'newEmail') app.openCompose();
+            else if (draft.kind === 'reply') act.reply(draft.row.id);
+            else if (draft.draft.webUrl) void openExternalUrlSafely(draft.draft.webUrl);
+          }}
+          onNotNeeded={() => inbox.left?.notNeeded(draft.id)}
+        />
+      ))}
       {groups.bulk.length > 0 && (
         <BulkLine
           count={groups.bulk.length}

@@ -236,6 +236,7 @@ const MAIL_FILTER_COMMANDS: ReadonlyArray<{
   readonly filter: MailFilter;
   readonly label: string;
 }> = [
+  { filter: 'left', label: 'Anything left?' },
   { filter: 'needsYou', label: 'Show needs you' },
   { filter: 'important', label: 'Show important' },
   { filter: 'starred', label: 'Show starred' },
@@ -820,7 +821,10 @@ export function CommandBar({
         id: `act-filter-${entry.filter}`,
         group: 'Actions',
         label: entry.label,
-        searchText: `filter mail list ${entry.filter} ${entry.label}`,
+        searchText:
+          entry.filter === 'left'
+            ? 'anything left waiting on you reply owe unanswered no reply unsent drafts loose ends inbox zero filter list'
+            : `filter mail list ${entry.filter} ${entry.label}`,
         icon: <MailIcon icon="line.3.horizontal.decrease" size={ICON_SIZE.control} color={iconColor} />,
         run: () => {
           app.setActivePlace('mail');

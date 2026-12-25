@@ -10,6 +10,13 @@ export interface AnswerPick {
   readonly fresh?: boolean;
 }
 
+export interface LetGo {
+  readonly kind: 'owed' | 'silent';
+  readonly title: string;
+  readonly help: string;
+  readonly run: () => void;
+}
+
 export interface MailActions {
   readonly open: (key: string) => void;
   /** Closes the open email, keeping any reply on it. */
@@ -18,6 +25,10 @@ export interface MailActions {
   readonly back: () => void;
   readonly next: () => void;
   readonly archive: (row: InboxRow) => void;
+  /** False when there is nothing here to archive or snooze: mail found only in Sent, or past the inbox's newest. */
+  readonly inReach: (row: InboxRow) => boolean;
+  /** Under "Anything left?": takes the email off that list, by the words for its kind. Null anywhere else. */
+  readonly letGo: (row: InboxRow) => LetGo | null;
   /** Opens the email and starts your own reply to it. */
   readonly reply: (key: string) => void;
   readonly ownReply: () => void;

@@ -160,6 +160,10 @@ public actor BridgeServer {
     var demoMailService: DemoMailService?
     var latestMailSnapshot = InboxSnapshot()
     var knownAccounts: [MailAccount] = []
+    /// What the last "Anything left?" look brought back, sorted again from here as mail changes, without asking a mailbox.
+    var looseEndsCheck: LooseEndsCheck?
+    /// Threads archived or answered here since that look, and when.
+    var looseEndsDone: [String: Date] = [:]
     let writerChoice = WriterChoice()
     let aiConfig: AIConfigStore
     let aiKeys: AIKeyStore
@@ -624,6 +628,7 @@ public actor BridgeServer {
                 if let threadKey = item.threadKey {
                     let reply = OutgoingReply(threadKey: threadKey, body: item.body, replyAll: item.replyAll, attachments: urls, answering: item.answering)
                     try await service.send(reply)
+                    looseEndsDone[threadKey] = Date()
                 } else {
                     let email = OutgoingEmail(accountID: item.accountId, to: item.to, cc: item.cc, bcc: item.bcc, subject: item.subject, body: item.body, attachments: urls)
                     try await service.sendNew(email)
@@ -928,6 +933,8 @@ public actor BridgeServer {
         case "mail.undoTask": return try await handleMailUndoTask(params)
         case "mail.setFollowUp": return try await handleMailSetFollowUp(params)
         case "mail.clearFollowUp": return try await handleMailClearFollowUp(params)
+        case "mail.looseEnds": return try await handleMailLooseEnds(params)
+        case "mail.setLetGo": return try await handleMailSetLetGo(params)
         case "mail.setSenderRule": return try await handleMailSetSenderRule(params)
         case "mail.scheduled.list": return handleScheduledList()
         case "mail.scheduled.create": return try await handleScheduledCreate(params)

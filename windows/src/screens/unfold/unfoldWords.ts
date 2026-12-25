@@ -28,9 +28,12 @@ import {
   rowSenderDisplay,
 } from '../mail/mailHelpers';
 
-export type LineKind = 'noReply' | 'need' | 'unread' | 'fyi' | 'bulk';
+export type LineKind = 'owed' | 'noReply' | 'need' | 'unread' | 'fyi' | 'bulk';
 
 export interface UnfoldGroups {
+  /** "Anything left?" only: people waiting on him, then people who haven't answered him. */
+  readonly owed: InboxRow[];
+  readonly silent: InboxRow[];
   readonly noReply: InboxRow[];
   readonly need: InboxRow[];
   readonly unread: InboxRow[];
@@ -64,7 +67,7 @@ export function groupUnfoldRows(
     readonly promoAutoFold: boolean;
   }
 ): UnfoldGroups {
-  const out: UnfoldGroups = { noReply: [], need: [], unread: [], fyi: [], bulk: [] };
+  const out: UnfoldGroups = { owed: [], silent: [], noReply: [], need: [], unread: [], fyi: [], bulk: [] };
   for (const row of rows) {
     if (dueFollowUp(row, options.followUps, options.now)) {
       out.noReply.push(row);
@@ -106,7 +109,7 @@ export interface LineState {
 }
 
 export function isBig(kind: LineKind): boolean {
-  return kind === 'need' || kind === 'noReply';
+  return kind === 'need' || kind === 'owed' || kind === 'noReply';
 }
 
 /** The headline: what is asked, or the subject. */
@@ -123,7 +126,7 @@ export interface DueWords {
 
 /** The due day, only from a deadline the email states in its own words. */
 export function dueWords(row: InboxRow, state: Pick<LineState, 'kind' | 'now' | 'is24'>): DueWords | null {
-  if (state.kind !== 'need' || row.thread.isReplied) return null;
+  if ((state.kind !== 'need' && state.kind !== 'owed') || row.thread.isReplied) return null;
   const deadline = getFreshBrief(row)?.deadline;
   if (!deadline) return null;
   const info = formatDeadlineInfo(deadline, state.now, state.is24);
@@ -180,6 +183,7 @@ export function lineSpoken(row: InboxRow, state: LineState): string {
     rowSenderDisplay(row, state.filter),
     headline,
     state.kind === 'noReply' && state.followUp ? followUpWords(state.followUp, state.now) : null,
+    state.kind === 'owed' ? 'Waiting on you' : null,
     state.kind === 'unread' && !row.thread.isReplied ? 'Not sorted yet' : null,
     due?.spoken ?? null,
     headline !== row.thread.subject ? `Subject: ${row.thread.subject}` : null,

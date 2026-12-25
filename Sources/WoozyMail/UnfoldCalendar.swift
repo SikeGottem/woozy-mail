@@ -134,16 +134,22 @@ struct CalendarsMenu: View {
 /// "4 tasks to do" under today's name: opens the list, where they can be ticked off or dragged onto the day.
 struct TasksToDo: View {
     @Bindable var model: AppModel
+    /// What is on today, or with nothing on it the pile there is to clear. Nil when there is neither.
+    private var words: String? {
+        let count = model.tasks.openCount
+        if count > 0 { return count == 1 ? "1 task to do" : "\(count) tasks to do" }
+        let pile = model.tasks.pile.count
+        return pile > 0 && model.tasks.status == .ready ? ClearPile.lineWords(pile) : nil
+    }
     @Environment(\.ink) private var ink
     @State private var open = false
     @State private var tall: CGFloat = 240
     @State private var hovering = false
 
     var body: some View {
-        let count = model.tasks.openCount
-        if model.tasks.isOn, count > 0 {
+        if model.tasks.isOn, let words = words ?? (open ? "No tasks to do" : nil) {
             Button { open.toggle() } label: {
-                Text(count == 1 ? "1 task to do" : "\(count) tasks to do")
+                Text(words)
                     .font(ink.words(13)).foregroundStyle(ink.primary).lineLimit(1)
                     .underline(hovering, color: ink.secondary)
                     .padding(.horizontal, 7)

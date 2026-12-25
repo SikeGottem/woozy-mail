@@ -136,6 +136,7 @@ function Mail({ showToasts = true, aiHealthAlert }: Pick<MailScreenProps, 'showT
     unsnoozeThread,
     setFollowUp,
     clearFollowUp,
+    noReplyNeeded,
     setSenderRule,
     startReply,
     closeReplyPane,
@@ -204,11 +205,12 @@ function Mail({ showToasts = true, aiHealthAlert }: Pick<MailScreenProps, 'showT
     const start = openThreadKey ? ordered.findIndex((r) => r.id === openThreadKey) + 1 : 0;
     for (let offset = 0; offset < ordered.length; offset++) {
       const row = ordered[(start + offset) % ordered.length];
-      if (row.id === openThreadKey || !row.thread.isUnread) continue;
+      // Everything in "Anything left?" is waiting on something, read or not.
+      if (row.id === openThreadKey || (!inbox.left && !row.thread.isUnread)) continue;
       if (inbox.visible.scope || (!row.thread.isReplied && isRowNeedsYou(row, { promoAutoFold }))) return row;
     }
     return null;
-  }, [ordered, openThreadKey, inbox.visible.scope, promoAutoFold]);
+  }, [ordered, openThreadKey, inbox.left, inbox.visible.scope, promoAutoFold]);
 
   // MARK: What can be done
 
@@ -242,7 +244,34 @@ function Mail({ showToasts = true, aiHealthAlert }: Pick<MailScreenProps, 'showT
       const row = step(1);
       if (row && row.id !== openThreadKey) act.open(row.id);
     },
-    archive: (row) => void (inbox.isArchived(row) ? unarchiveThread(row.id) : archiveThread(row.id)),
+    archive: (row) => {
+      if (inbox.inReach(row)) void (inbox.isArchived(row) ? unarchiveThread(row.id) : archiveThread(row.id));
+    },
+    inReach: inbox.inReach,
+    letGo: (row) => {
+      // Its line leaves the list, so an open one closes with it.
+      const run = (work: Promise<void>): void => {
+        if (openThreadKey === row.id) closeThread();
+        void work;
+      };
+      if (inbox.groups.owed.some((r) => r.id === row.id)) {
+        return {
+          kind: 'owed',
+          title: 'No reply needed',
+          help: 'Take it off this list until they write again',
+          run: () => run(noReplyNeeded(row.id)),
+        };
+      }
+      if (inbox.groups.silent.some((r) => r.id === row.id)) {
+        return {
+          kind: 'silent',
+          title: 'Done waiting',
+          help: 'Take it off this list until someone writes on it again',
+          run: () => run(clearFollowUp(row.id)),
+        };
+      }
+      return null;
+    },
     reply: (key) => {
       withOpen(key, () => {
         setPick(null);
@@ -395,7 +424,7 @@ function Mail({ showToasts = true, aiHealthAlert }: Pick<MailScreenProps, 'showT
         act.task(row.id);
         return true;
       case 'b':
-        act.snooze(row.id);
+        if (inbox.inReach(row)) act.snooze(row.id);
         return true;
       case 'w':
         act.remind(row.id);

@@ -10,6 +10,7 @@ import {
   Tick,
 } from '../../components/ui';
 import { useApp } from '../../state/AppContext';
+import { ClearPile } from '../../components/tasks/ClearPile';
 import {
   parseHex,
   rgbaToCss,
@@ -879,6 +880,8 @@ export function TasksList({
           {overdueCount === 1 ? '1 from earlier' : `${overdueCount} from earlier`}
         </div>
       )}
+
+      <ClearPile margin={margin} />
 
       {openTasks.length === 0 ? (
         <div

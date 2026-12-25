@@ -22,7 +22,7 @@ struct UnfoldBand: View {
     private var open: Bool { state.isOpen }
     private var brief: Brief? { freshBrief(row) }
     /// Drawn big: someone is waiting, or the reply is with them.
-    private var needs: Bool { style == .need || style == .noReply }
+    private var needs: Bool { style == .need || style == .owed || style == .noReply }
     /// The headline: what is asked, or the subject.
     private var headline: String {
         let words = style == .noReply ? row.thread.subject : (brief?.ask ?? row.thread.subject)
@@ -77,7 +77,7 @@ struct UnfoldBand: View {
         .accessibilityActions { actions }
         .overlay(alignment: .trailing) { if !open, let quick { quick.padding(.trailing, columns.trailing) } }
         .onHover { hovering = $0 }
-        .contextMenu { LineMenu(model: model, row: row, state: state, waiting: style == .noReply) }
+        .contextMenu { LineMenu(model: model, row: row, state: state, waiting: style == .noReply, owed: style == .owed) }
         .anchorPreference(key: SnoozeAnchorKey.self, value: .bounds) { state.hasSnoozeMenu && !open ? [row.id: $0] : [:] }
         .anchorPreference(key: FollowUpAnchorKey.self, value: .bounds) { state.hasFollowUpMenu && !open ? [row.id: $0] : [:] }
         .anchorPreference(key: LabelPickerAnchorKey.self, value: .bounds) { state.hasLabelPicker && !open ? [row.id: $0] : [:] }
@@ -176,7 +176,7 @@ struct UnfoldBand: View {
     }
 
     private var dueWords: (words: String, tone: DeadlineTone)? {
-        guard style == .need, !row.thread.isReplied, let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) else { return nil }
+        guard style == .need || style == .owed, !row.thread.isReplied, let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) else { return nil }
         guard let day = LocalTime.date(fromDay: deadline.date) else { return nil }
         let days = Words.dayOffset(day, from: model.now)
         if days < 0 { return ("Was due \(label.short)", .late) }
@@ -209,6 +209,7 @@ struct UnfoldBand: View {
         }
         if style == .noReply { return TextButton(title: "Nudge", tone: .accent, help: "Write to them again") { model.nudge(row.id) } }
         guard hovering, !open else { return nil }
+        if style == .owed { return TextButton(title: "No reply needed", help: "Take it off this list until they write again") { Task { await model.noReplyNeeded(row.id) } } }
         if !state.isArchived { return TextButton(title: Verb.archive, help: Verb.help(Verb.archive, key: "E")) { Task { await model.archive(row.id) } } }
         if state.movesToInbox { return TextButton(title: Verb.moveToInbox) { Task { await model.unarchive(row.id) } } }
         return nil
@@ -234,8 +235,9 @@ struct UnfoldBand: View {
         if row.thread.isStarred { parts.append("Starred") }
         parts += [name, headline]
         if style == .noReply, let followUp = row.followUp { parts.append(FollowingUp.words(followUp, now: model.now)) }
+        if style == .owed { parts.append("Waiting on you") }
         if style == .unread, !row.thread.isReplied { parts.append("Not sorted yet") }
-        if style == .need, let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) { parts.append(label.spoken) }
+        if style == .need || style == .owed, let deadline = brief?.deadline, let label = deadlineLabel(deadline, now: model.now) { parts.append(label.spoken) }
         if headline != row.thread.subject { parts.append("Subject: \(row.thread.subject)") }
         parts += facts
         if let labels { parts.append(labels) }
@@ -250,6 +252,7 @@ struct UnfoldBand: View {
             Button("Nudge") { model.nudge(row.id) }
             Button("Done waiting") { Task { await model.doneWaiting(row.id) } }
         }
+        if style == .owed { Button("No reply needed") { Task { await model.noReplyNeeded(row.id) } } }
         if state.offersHandled { Button(Verb.markHandled) { model.markHandled(row.id) } }
         if !state.isArchived {
             Button(Verb.archive) { Task { await model.archive(row.id) } }
@@ -282,6 +285,8 @@ struct LineMenu: View {
     var row: InboxRow
     var state: InboxRowState
     var waiting: Bool
+    /// Under "Anything left?", waiting on him.
+    var owed = false
 
     var body: some View {
         Button("Open") { model.open(row.id) }
@@ -298,6 +303,7 @@ struct LineMenu: View {
         Button(row.thread.isStarred ? "Remove star" : "Star") { Task { await model.toggleStar(row.id) } }
         Button(row.thread.isUnread ? "Mark as read" : "Mark as unread") { Task { await model.toggleUnread(row.id) } }
         if state.canToggleHandled { Button(row.isHandled ? Verb.markNotHandled : Verb.markHandled) { model.toggleHandled(row.id) } }
+        if owed, !state.canToggleHandled { Button("No reply needed") { Task { await model.noReplyNeeded(row.id) } } }
         if waiting {
             Button("Nudge") { model.nudge(row.id) }
             Button("Done waiting") { Task { await model.doneWaiting(row.id) } }

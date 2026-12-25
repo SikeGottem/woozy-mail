@@ -805,6 +805,7 @@
       "area": "Tasks",
       "kind": "ui",
       "windows": [
+        "windows/src/screens/calendar/CalendarTasks.tsx",
         "windows/src/screens/calendar/CalendarSidebar.tsx",
         "windows/src/screens/tasks/tasksHelpers.ts"
       ]
@@ -815,6 +816,24 @@
       "kind": "theme",
       "windows": [
         "windows/src/theme/themesCore.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ClearPile.swift",
+      "area": "Tasks",
+      "kind": "state",
+      "windows": [
+        "windows/src/components/tasks/ClearPile.tsx",
+        "windows/src/components/tasks/pile.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ClearPileViews.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/calendar/CalendarTasks.tsx",
+        "windows/src/components/tasks/ClearPile.tsx"
       ]
     },
     {
@@ -935,6 +954,20 @@
       "bridge": [
         "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift",
         "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AnythingLeft.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/AnythingLeft.tsx",
+        "windows/src/screens/mail/looseEnds.ts",
+        "windows/src/screens/mail/InboxPane.tsx",
+        "windows/src/state/useLooseEnds.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
       ]
     },
     {
@@ -1645,6 +1678,7 @@
       "area": "Tasks",
       "kind": "ui",
       "windows": [
+        "windows/src/screens/calendar/CalendarTasks.tsx",
         "windows/src/screens/calendar/CalendarSidebar.tsx",
         "windows/src/screens/mail/TodayStrip.tsx"
       ]
@@ -1654,6 +1688,7 @@
       "area": "Tasks",
       "kind": "state",
       "windows": [
+        "windows/src/screens/calendar/CalendarTasks.tsx",
         "windows/src/screens/calendar/CalendarSidebar.tsx",
         "windows/src/screens/calendar/CalendarScreen.tsx"
       ]
@@ -1682,6 +1717,7 @@
       "area": "Tasks & Calendar",
       "kind": "ui",
       "windows": [
+        "windows/src/screens/calendar/CalendarTasks.tsx",
         "windows/src/screens/calendar/CalendarSidebar.tsx",
         "windows/src/screens/calendar/TimeGridView.tsx"
       ]
@@ -1917,6 +1953,18 @@
         "windows/src/screens/unfold/UnfoldActions.tsx",
         "windows/src/screens/unfold/useEmailPrint.ts",
         "windows/src/screens/mail/ReadingPane.tsx"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/UnfoldLeft.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/unfold/UnfoldLeft.tsx",
+        "windows/src/screens/unfold/useUnfoldInbox.ts"
       ],
       "bridge": [
         "Sources/WoozyMailBridge/MailHandlers.swift"

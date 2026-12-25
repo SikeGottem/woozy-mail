@@ -39,17 +39,12 @@ export default defineConfig({
           if (id.includes('/src/bridge/demoFallback')) {
             return 'demo-fallback';
           }
-          if (id.includes('/src/screens/calendar/')) {
-            return 'screen-calendar';
-          }
           if (id.includes('/src/screens/tasks/')) {
             return 'screen-tasks';
           }
-          if (id.includes('/src/screens/settings/')) {
-            return 'screen-settings';
-          }
-          if (id.includes('/src/screens/mail/')) {
-            return 'screen-mail';
+          // One chunk: these use each other, and chunks that import each other in a circle can leave the packaged app unable to start.
+          if (/\/src\/screens\/(mail|calendar|unfold|settings)\//.test(id)) {
+            return 'screens';
           }
           return undefined;
         },

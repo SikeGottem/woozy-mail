@@ -119,7 +119,9 @@ struct UnfoldMail: View {
 
     @ViewBuilder private var allLines: some View {
         let groups = model.groups
-        let nothing = groups.main.isEmpty && groups.fyi.isEmpty && groups.bulk.isEmpty && groups.noReply.isEmpty && model.filter != .scheduled
+        let left = model.showsLeft
+        // "Anything left?" says so in its own first line, but for a search that finds nothing.
+        let nothing = groups.navigable(bulkOpen: true).isEmpty && model.filter != .scheduled && !(left && (!model.searching || !model.leftDrafts.isEmpty))
         trouble
         if searchOpen { search }
         if model.isFirstSync || model.needsAccount {
@@ -130,10 +132,9 @@ struct UnfoldMail: View {
                 PlainLine(tall: true) { ScheduledList(model: model).padding(.leading, -(Edge.text - Edge.box)) }
             }
             if nothing, !(model.searching && model.allMailState != .idle) { empty }
-            ForEach(groups.noReply) { row in line(row, .noReply) }
-            ForEach(groups.need) { row in line(row, .need) }
-            ForEach(groups.unread) { row in line(row, .unread) }
-            ForEach(groups.fyi) { row in line(row, .fyi) }
+            if left, !model.searching { LeftHeadLine(model: model) }
+            ForEach(sorted(groups)) { line($0.row, $0.style) }
+            if left { LeftDraftLines(model: model) }
             if !groups.bulk.isEmpty {
                 BulkLine(model: model, count: groups.bulk.count)
                 if model.bulkShown { ForEach(groups.bulk) { row in line(row, .bulk) } }
@@ -145,6 +146,28 @@ struct UnfoldMail: View {
             }
             UnfoldFooter(model: model)
         }
+    }
+
+    private struct Line: Identifiable {
+        var row: InboxRow
+        var style: InboxRowView.Style
+        var id: String { row.id }
+    }
+
+    /// Every line but the folded ones, top to bottom. One list, so an email that changes group is drawn as its new kind: from a
+    /// list each, the stack goes on showing the line as it was.
+    private func sorted(_ groups: InboxGroups) -> [Line] {
+        // One that is open but not among these: from Find, or just answered or handled in a narrower list.
+        let away = openElsewhere(groups).map { [Line(row: $0, style: .fyi)] } ?? []
+        let kinds: [([InboxRow], InboxRowView.Style)] = [(groups.owed, .owed), (groups.silent, .noReply), (groups.noReply, .noReply),
+                                                        (groups.need, .need), (groups.unread, .unread), (groups.fyi, .fyi)]
+        return away + kinds.flatMap { rows, style in rows.map { Line(row: $0, style: style) } }
+    }
+
+    private func openElsewhere(_ groups: InboxGroups) -> InboxRow? {
+        guard let row = model.openRow else { return nil }
+        let listed = groups.navigable(bulkOpen: model.bulkShown) + (model.searching ? model.allMailResults : [])
+        return listed.contains { $0.id == row.id } ? nil : row
     }
 
     private func line(_ row: InboxRow, _ style: InboxRowView.Style) -> some View {
@@ -216,6 +239,7 @@ struct UnfoldMail: View {
     private var searchPrompt: String {
         switch model.filter {
         case .all, .unread: "Search inbox"
+        case .left: "Search what's left"
         default: "Search \(model.filter.rawValue.lowercased())"
         }
     }
@@ -284,11 +308,12 @@ extension AppModel {
         }
         if let list = filter.list, isGetting(list) { return list == .important ? "Getting what Gmail marks important" : "Getting \(list.mailWords)" }
         if searching {
-            return "Nothing \(filter == .all || filter == .unread ? "in your inbox" : filter.rawValue.lowercased()) matches “\(listQuery)”"
+            return "Nothing \(filter == .all || filter == .unread ? "in your inbox" : filter == .left ? "left" : filter.rawValue.lowercased()) matches “\(listQuery)”"
         }
         if let list = filter.list, case .failed(let why) = labelState(list) { return why }
         switch filter {
         case .all: return headlineText
+        case .left: return "Nothing left"
         case .unread: return "Nothing unread"
         case .starred: return "Nothing starred"
         case .important: return "Nothing is marked important in Gmail"

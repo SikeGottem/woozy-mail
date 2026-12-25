@@ -53,6 +53,7 @@ import {
   type MailBriefSingleResult,
   type MailDraftParams,
   type MailDraftResult,
+  type LooseEndsResponse,
   type MailLabel,
   type MailLabelsApplyResponse,
   type MailLabelsListResponse,
@@ -1036,6 +1037,11 @@ export class BridgeClient {
       this.rpc<{ ok: true; followUp: FollowUp }>('mail.setFollowUp', { threadKey, due }),
     clearFollowUp: (threadKey: string) =>
       this.rpc<{ ok: true; threadKey?: string }>('mail.clearFollowUp', { threadKey }),
+    /** With `look` every mailbox is read (reads only); without, what is already known is sorted again at once. */
+    looseEnds: (look: boolean) => this.rpc<LooseEndsResponse>('mail.looseEnds', { look }),
+    /** "Nothing more is needed" on a thread or a draft, or takes that back. Changes nothing in the mailbox. */
+    setLetGo: (key: string, on: boolean) =>
+      this.rpc<{ ok: true; key: string }>('mail.setLetGo', { key, on }),
     setSenderRule: (address: string, rule: SenderRule | null) =>
       this.rpc<{ ok: true; address?: string; rule?: SenderRule | null }>('mail.setSenderRule', {
         address,
@@ -1359,21 +1365,23 @@ export class BridgeClient {
       section?: string | null;
       recurring?: string | null;
       description?: string | null;
-    }) => this.rpc<{ ok?: true; task: TodoTask }>('tasks.update', params),
+      isIdea?: boolean;
+    }) => this.rpc<{ ok?: true; task: TodoTask; changeId?: string | null }>('tasks.update', params),
     softArchive: async (
       taskId: number,
       opts?: { changeId?: string | null }
     ): Promise<{
-      deleted: true;
-      archived: true;
-      mode: 'undoneCreate' | 'softArchived';
+      deleted: boolean;
+      archived: boolean;
+      /** `waitsForYes`: Woozy Todo keeps the drop until it is confirmed there, and nothing has changed yet. */
+      mode: 'undoneCreate' | 'softArchived' | 'waitsForYes';
       taskId: number;
       changeId: string | null;
     }> => {
       const res = await this.rpc<{
         deleted?: boolean;
         archived?: boolean;
-        mode?: 'undoneCreate' | 'softArchived';
+        mode?: 'undoneCreate' | 'softArchived' | 'waitsForYes';
         taskId?: number;
         changeId?: string | null;
       }>('tasks.delete', {
@@ -1381,9 +1389,10 @@ export class BridgeClient {
         confirmSoftArchive: true,
         ...(opts?.changeId ? { changeId: opts.changeId } : {}),
       });
+      const waits = res.mode === 'waitsForYes';
       return {
-        deleted: true,
-        archived: true,
+        deleted: !waits,
+        archived: !waits,
         mode: res.mode ?? 'softArchived',
         taskId: res.taskId ?? taskId,
         changeId: res.changeId ?? null,

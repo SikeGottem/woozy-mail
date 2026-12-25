@@ -21,6 +21,7 @@ export function canToggleHandled(row: InboxRow, archived: boolean): boolean {
 }
 
 export function EmailActions({ row, archived, busy, act }: EmailActionsProps): React.ReactElement {
+  const letGo = act.letGo(row);
   return (
     <div role="group" aria-label="Actions" data-unfold-actions="">
       <ActionRow
@@ -29,7 +30,7 @@ export function EmailActions({ row, archived, busy, act }: EmailActionsProps): R
         help="Write your own reply, R"
         onClick={act.ownReply}
       />
-      {archived ? (
+      {!act.inReach(row) ? null : archived ? (
         <ActionRow title="To inbox" aria-label="Move to inbox" help="Move to inbox, E" disabled={busy} onClick={() => act.archive(row)} />
       ) : (
         <>
@@ -47,6 +48,9 @@ export function EmailActions({ row, archived, busy, act }: EmailActionsProps): R
       )}
       {!row.link && (
         <ActionRow title="Add task" shortcut="T" help="Add a task from it, T" disabled={busy} onClick={() => act.task(row.id)} />
+      )}
+      {letGo && !canToggleHandled(row, archived) && (
+        <ActionRow title={letGo.kind === 'owed' ? 'Not needed' : letGo.title} aria-label={letGo.title} help={letGo.help} disabled={busy} onClick={letGo.run} />
       )}
       {canToggleHandled(row, archived) && (
         <ActionRow
@@ -82,6 +86,7 @@ export function EmailActions({ row, archived, busy, act }: EmailActionsProps): R
 
 export function StackedActions({ row, archived, busy, act }: EmailActionsProps): React.ReactElement {
   const ink = useInk();
+  const letGo = act.letGo(row);
   return (
     <div
       role="group"
@@ -101,14 +106,18 @@ export function StackedActions({ row, archived, busy, act }: EmailActionsProps):
       }}
     >
       <BarWord title="Reply" help="Write your own reply, R" onClick={act.ownReply} />
-      <BarWord
-        title={archived ? 'To inbox' : 'Archive'}
-        aria-label={archived ? 'Move to inbox' : 'Archive'}
-        help={archived ? 'Move to inbox, E' : 'Archive, E'}
-        disabled={busy}
-        onClick={() => act.archive(row)}
-      />
-      {!archived && (
+      {act.inReach(row) ? (
+        <BarWord
+          title={archived ? 'To inbox' : 'Archive'}
+          aria-label={archived ? 'Move to inbox' : 'Archive'}
+          help={archived ? 'Move to inbox, E' : 'Archive, E'}
+          disabled={busy}
+          onClick={() => act.archive(row)}
+        />
+      ) : (
+        letGo && <BarWord title={letGo.title} help={letGo.help} disabled={busy} onClick={letGo.run} />
+      )}
+      {!archived && act.inReach(row) && (
         <BarWord
           title="Snooze"
           help="Snooze, B"

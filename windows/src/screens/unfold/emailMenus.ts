@@ -88,13 +88,15 @@ export interface LineMenuParts {
 
 export function lineMenuItems(p: LineMenuParts): UnfoldMenuItem[] {
   const { row, act } = p;
+  const letGo = act.letGo(row);
+  const reach = act.inReach(row);
   const asleep = row.snooze !== null && Date.parse(row.snooze.until) > p.now.getTime();
   return [
     { label: 'Open', onSelect: () => act.open(row.id) },
     { label: 'Reply', onSelect: () => act.reply(row.id) },
     { label: 'Forward', onSelect: () => act.forward(row) },
     ...(row.link ? [] : [{ label: 'Add task', onSelect: () => act.task(row.id) }]),
-    { label: p.archived ? 'Move to inbox' : 'Archive', onSelect: () => act.archive(row) },
+    ...(reach ? [{ label: p.archived ? 'Move to inbox' : 'Archive', onSelect: () => act.archive(row) }] : []),
     { label: 'Labels…', onSelect: () => act.labels(row.id) },
     DIVIDER,
     { label: row.thread.isStarred ? 'Remove star' : 'Star', onSelect: p.star },
@@ -102,6 +104,7 @@ export function lineMenuItems(p: LineMenuParts): UnfoldMenuItem[] {
     ...(canToggleHandled(row, p.archived)
       ? [{ label: row.isHandled ? 'Mark not handled' : 'Mark handled', onSelect: () => act.handled(row.id) }]
       : []),
+    ...(letGo?.kind === 'owed' && !canToggleHandled(row, p.archived) ? [{ label: letGo.title, onSelect: letGo.run }] : []),
     ...(p.waiting
       ? [
           { label: 'Nudge', onSelect: () => act.reply(row.id) },
@@ -116,7 +119,7 @@ export function lineMenuItems(p: LineMenuParts): UnfoldMenuItem[] {
         ]),
     ...(asleep
       ? [{ label: 'Wake now', onSelect: () => act.wake(row.id) }]
-      : p.archived
+      : p.archived || !reach
         ? []
         : [
             {

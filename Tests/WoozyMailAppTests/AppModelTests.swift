@@ -36,6 +36,8 @@ final class SpyService: MailService, @unchecked Sendable {
         return try await inner.composeDraft(to: to, subject: subject, direction: direction)
     }
     func accounts() async -> [MailAccount] { await inner.accounts() }
+    func looseEnds() async -> LooseEndsCheck { bump("looseEnds"); return await inner.looseEnds() }
+    func setLetGo(threadKey: String, messageID: String?) async throws { bump("setLetGo"); try await inner.setLetGo(threadKey: threadKey, messageID: messageID) }
     func contacts() async -> [MailAddress] { await inner.contacts() }
     func makeTask(threadKey: String, task: NewTask) async throws -> TaskLink { bump("makeTask"); return try await inner.makeTask(threadKey: threadKey, task: task) }
     func completeTask(threadKey: String) async throws { bump("completeTask"); try await inner.completeTask(threadKey: threadKey) }

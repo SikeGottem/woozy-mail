@@ -239,6 +239,16 @@ enum GmailParsing {
         return URL(string: "https://mail.google.com/mail/u/?authuser=\(who)#inbox/\(threadID)")
     }
 
+    /// One unsent draft from its headers. Opens Gmail's Drafts list, where it can be finished and sent.
+    static func draft(_ message: GmailAPIMessage, id: String, account: MailAccount) -> UnsentDraft {
+        let to = addresses(header("To", in: message) ?? "").map { HeaderText.oneLine($0.displayName) }
+        var drafts = webURL(account: account, threadID: "").flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        drafts?.fragment = "drafts"
+        return UnsentDraft(id: "\(account.id)/\(id)", accountID: account.id, to: to,
+                           subject: HeaderText.oneLine(decodeWords(header("Subject", in: message) ?? "")),
+                           savedAt: internalDate(message) ?? .distantPast, webURL: drafts?.url)
+    }
+
     // MARK: Bulk
 
     static let bulkLabels: Set<String> = ["CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS", "CATEGORY_SOCIAL"]

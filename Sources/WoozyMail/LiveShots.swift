@@ -20,7 +20,7 @@ func runLiveShots(to directory: URL) async -> Int32 {
         let service = SampleMailService(scenario: test.scenario, now: snapshotNow, draftDelay: .zero, accountErrors: test.errors)
         let sampleCalendar = SampleCalendarSource(now: snapshotNow)
         let model = AppModel(service: service, calendar: CalendarModel(source: sampleCalendar, clock: { snapshotNow }),
-                             tasks: TasksModel(source: SampleTaskList(now: snapshotNow, calendar: sampleCalendar, earlier: test.earlierTasks), clock: { snapshotNow }),
+                             tasks: TasksModel(source: SampleTaskList(now: snapshotNow, calendar: sampleCalendar, earlier: test.earlierTasks, pile: test.piledTasks), clock: { snapshotNow }),
                              projects: await test.projects?() ?? ProjectsModel(source: SampleProjects(now: snapshotNow), planner: SampleProjectPlanner(), clock: { snapshotNow }), clock: { snapshotNow })
         await model.calendar.refresh()
         await model.tasks.refresh()

@@ -1,4 +1,4 @@
-// Moves a task's due day (the catch-up pass) and blocks time for a task on the calendar (a task dropped on the grid), each through Woozy Todo's engine with an argument array, on a click or a drop only.
+// Moves a task's due day (the catch-up pass and the pile), puts a task from the pile in Ideas or asks to drop it, and blocks time for a task on the calendar (a task dropped on the grid), each through Woozy Todo's engine with an argument array, on a click or a drop only.
 import Foundation
 import WoozyMailCore
 
@@ -6,6 +6,15 @@ extension WoozyTodoBridge {
     /// One `update-task`: the day, and the section when it changes too. Never a status, so nothing is ever completed here.
     public func reschedule(id: Int, day: String?, section: String?, clearsTime: Bool) async throws -> String? {
         try await call(Self.rescheduleArguments(id: id, day: day, section: section, clearsTime: clearsTime), timeout: 60)["change_id"] as? String
+    }
+
+    public func moveToIdeas(id: Int) async throws -> String? { try await setIdea(task: id, idea: true) }
+
+    /// The engine never takes a cancel from an app on its word: it keeps it for a yes in Woozy Todo. That is an answer here, not a failure.
+    public func drop(id: Int) async throws -> TaskDrop {
+        let result = try await run(Self.dropArguments(id: id), timeout: 60)
+        if Self.isParked(result) { return .waitsForYes }
+        return .dropped(changeID: try Self.read(result)["change_id"] as? String)
     }
 
     public var canBlockTime: Bool { true }
@@ -40,6 +49,11 @@ extension WoozyTodoBridge {
         if let section { arguments.append("--section=\(section)") }
         arguments.append("--note=Moved in Woozy Mail's catch-up.")
         return arguments
+    }
+
+    /// The click on Drop is the word the engine asks for, and the reason says so.
+    static func dropArguments(id: Int) -> [String] {
+        ["cancel-task", String(id), "--confirmed-by-ethan", "--reason=Dropped in Woozy Mail's Clear the pile."]
     }
 
     /// Times with the Sydney offset, as the engine writes them. Never `--allow-overlap`: a busy slot is refused, not doubled.

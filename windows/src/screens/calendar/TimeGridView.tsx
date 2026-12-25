@@ -61,7 +61,7 @@ import {
 } from './calendarHelpers';
 
 import { EventWords } from './EventWords';
-import { TasksToDo, useTasksToDo } from '../unfold/TasksToDo';
+import { TasksToDo, useTasksWord } from '../unfold/TasksToDo';
 import { openBandFill, todayTint, wordsStyle } from '../unfold/unfoldStyle';
 
 export interface TimeGridViewProps {
@@ -308,7 +308,7 @@ export function TimeGridView({
     return getAllDaySpanDays({ start: eventForm.draft.start, end: eventForm.draft.end });
   }, [eventForm]);
 
-  const showsTasksToDo = useTasksToDo() > 0;
+  const showsTasksToDo = useTasksWord() !== null;
 
   const defaultLenMinutes = resolveEventDurationMinutes(preferences.eventLength);
 

@@ -35,6 +35,9 @@ function quickFor(
   if (state.kind === 'noReply') {
     return { title: 'Nudge', help: 'Write to them again', accent: true, always: true, run: () => act.reply(row.id) };
   }
+  const letGo = act.letGo(row);
+  if (letGo) return { title: letGo.title, help: letGo.help, run: letGo.run };
+  if (!act.inReach(row)) return null;
   return archived
     ? { title: 'Move to inbox', help: 'Move to inbox', run: () => act.archive(row) }
     : { title: 'Archive', help: 'Archive, E', run: () => act.archive(row) };

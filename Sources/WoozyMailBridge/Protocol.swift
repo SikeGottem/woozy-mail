@@ -863,6 +863,7 @@ public enum BridgeWire {
             "inProgress": .bool(resolvedStatus == "in_progress"),
             "section": .optString(item.section),
             "estimatedMinutes": .optInt(item.estimatedMinutes),
+            "untouchedDays": .optInt(item.untouchedDays),
             "recurring": .optString(recurring),
             "description": .optString(description),
             "originSender": .optString(originSender),

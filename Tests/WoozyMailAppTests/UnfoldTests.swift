@@ -151,3 +151,30 @@ private func busy(_ from: Date, _ to: Date, free: Bool = false, response: String
         #expect(spokenRange(at(13), at(15)).contains(" to "))
     }
 }
+
+@MainActor
+@Suite struct UnfoldLists {
+    @Test func unreadKeepsTheOpenEmailUntilItCloses() {
+        let (model, _) = makeModel()
+        model.filter = .unread
+        #expect(model.navigable.contains { $0.id == nadia })
+        model.open(nadia)
+        #expect(model.openRow?.thread.isUnread == false)
+        #expect(model.navigable.contains { $0.id == nadia }, "opening marks it read, and it stays where it was")
+        model.back()
+        #expect(!model.navigable.contains { $0.id == nadia })
+    }
+
+    @Test func anythingLeftSaysWhichWayEachOneIsWaiting() async {
+        let (model, spy) = makeModel()
+        #expect(!model.isLeftOwed(nadia), "only in that list")
+        model.filter = .left
+        await model.lookForLeft(force: true)
+        #expect(model.isLeftOwed(nadia) && !model.isLeftSilent(nadia))
+        await model.noReplyNeeded(nadia)
+        #expect(!model.isLeftOwed(nadia))
+        model.runToastAction(model.toast?.id)
+        #expect(model.isLeftOwed(nadia), "Undo puts it back")
+        #expect(["send", "sendNew", "archive"].allSatisfy { spy.count($0) == 0 })
+    }
+}

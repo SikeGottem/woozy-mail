@@ -8,6 +8,7 @@ import { anchorOf, UnfoldMenu, type MenuAnchor, type UnfoldMenuItem } from './Un
 
 export const FILTER_WORDS: Record<MailFilter, string> = {
   all: 'Inbox',
+  left: 'Anything left?',
   needsYou: 'Needs you',
   unread: 'Unread',
   important: 'Important',
@@ -18,7 +19,7 @@ export const FILTER_WORDS: Record<MailFilter, string> = {
   archived: 'Archived',
 };
 
-const ORDER: readonly MailFilter[] = ['all', 'unread', 'important', 'starred', 'snoozed', 'scheduled', 'sent', 'archived'];
+const ORDER: readonly MailFilter[] = ['all', 'left', 'unread', 'important', 'starred', 'snoozed', 'scheduled', 'sent', 'archived'];
 
 /** What the list is showing, in one word: a label, a filter, an account, or the inbox. */
 export function useShownMail(): string {

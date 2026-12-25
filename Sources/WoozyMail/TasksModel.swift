@@ -36,6 +36,13 @@ final class TasksModel {
     var catchUp: CatchUpPass?
     /// Moved in the catch-up pass and on their way out of "from earlier", until the list comes back with their new day.
     var moved: Set<Int> = []
+    /// Tasks with no day that have sat untouched, as the list last had them, and the pass through them (ClearPile.swift).
+    private(set) var pileItems: [TodoItem] = []
+    var pilePass: CatchUpPass?
+    /// Dealt with in that pass, until the list comes back without them.
+    var cleared: Set<Int> = []
+    /// Put back by Undo while that pass is open. The list counts them as touched, so it no longer calls them the pile.
+    var putBack: [TodoItem] = []
     /// The task being dragged out of the list: the token a drop on the calendar must match before it makes a block.
     var dragging: TodoItem?
     /// Where the dragged task would land on the calendar, drawn there as a ghost. Nothing is written until the drop.
@@ -100,6 +107,9 @@ final class TasksModel {
             let today = LocalTime.dayString(clock())
             let stillMoved = moved.filter { id in day.tasks.contains { $0.id == id && CatchUp.isEarlier($0, today: today) } }
             if stillMoved != moved { moved = stillMoved }
+            if pileItems != day.pile { pileItems = day.pile }
+            let stillCleared = cleared.filter { id in day.pile.contains { $0.id == id } }
+            if stillCleared != cleared { cleared = stillCleared }
             if status != .ready { status = .ready }
         } catch {
             let why = Self.reason(error)

@@ -125,16 +125,20 @@ public struct GmailGogProvider: MailProvider {
     /// Searches all of Gmail. The query goes last, after "--", so text that starts with a dash is always words to search for and
     /// never a flag. Threads that can't be read are left out; if none can be, the first reason is thrown.
     public func search(_ query: String, limit: Int) async throws -> [MailThread] {
+        try await searchReading(query, limit: limit).threads
+    }
+
+    public func searchReading(_ query: String, limit: Int) async throws -> SearchReading {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty, limit > 0 else { return [] }
+        guard !words.isEmpty, limit > 0 else { return SearchReading(threads: []) }
         try checkCooldown()
         let out = try await run(["gmail", "search", "--max=\(limit)"] + flags + ["--", words], respectCooldown: true)
         let hits = try GmailParsing.decodeSearch(out)
-        guard !hits.isEmpty else { return [] }
-        let (threads, _, firstError) = await fetchThreads(hits)
+        guard !hits.isEmpty else { return SearchReading(threads: []) }
+        let (threads, failed, firstError) = await fetchThreads(hits)
         try Task.checkCancellation()
         if threads.isEmpty, let firstError { throw firstError }
-        return threads
+        return SearchReading(threads: threads, missed: failed.count)
     }
 
     /// How many threads the first batch of a progressive search waits for, and each later one after it.

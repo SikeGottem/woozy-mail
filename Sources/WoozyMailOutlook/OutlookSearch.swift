@@ -13,6 +13,13 @@ extension OutlookGraphProvider {
         return all
     }
 
+    public func searchReading(_ query: String, limit: Int) async throws -> SearchReading {
+        let gaps = SearchGaps()
+        var all: [MailThread] = []
+        for try await batch in searchProgressively(query, limit: limit, gaps: gaps) { all += batch }
+        return SearchReading(threads: all, missed: gaps.missed, cutShort: gaps.cutShort)
+    }
+
     /// Graph's `$search` on messages takes no `$orderby` and no `$filter`, and hands hits back newest sent first, so: one
     /// `$search` with `$top`, at most `searchPages` pages; is:unread and dates are checked here on each hit; the hits'
     /// conversations are then fetched whole (so the user's own replies are in them) three at a time, and each batch is
@@ -20,6 +27,10 @@ extension OutlookGraphProvider {
     /// queries and unsupported terms return nothing so local filtering handles them cleanly. A conversation that can't be
     /// fetched is left out, as in the inbox.
     public func searchProgressively(_ query: String, limit: Int) -> AsyncThrowingStream<[MailThread], Error> {
+        searchProgressively(query, limit: limit, gaps: nil)
+    }
+
+    private func searchProgressively(_ query: String, limit: Int, gaps: SearchGaps?) -> AsyncThrowingStream<[MailThread], Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -39,6 +50,7 @@ extension OutlookGraphProvider {
                         next = answer.nextLink.flatMap(Self.validatedGraphURL)
                         pages += 1
                     }
+                    if next != nil { gaps?.cut() }
                     let conversations = Array(GraphParsing.group(hits).prefix(limit))
                     let mine = await myAddresses()
                     var sent = 0
@@ -49,6 +61,7 @@ extension OutlookGraphProvider {
                         start += chunk.count
                         let (threads, error) = await wholeConversations(chunk, myAddresses: mine)
                         firstError = firstError ?? error
+                        if error != nil { gaps?.miss(chunk.count - threads.count) }
                         if !threads.isEmpty { continuation.yield(threads); sent += threads.count }
                     }
                     if sent == 0, let firstError { throw firstError }
@@ -56,6 +69,22 @@ extension OutlookGraphProvider {
                 } catch { continuation.finish(throwing: error) }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Who each draft is to, its subject and when it was last saved; its text is not asked for.
+    public func unsentDrafts(limit: Int) async throws -> [UnsentDraft]? {
+        guard limit > 0 else { return [] }
+        let page = try await getPage(URLBuilder.url(Self.graphBase + "/me/mailFolders/drafts/messages", [
+            ("$select", "id,subject,toRecipients,lastModifiedDateTime,receivedDateTime,sentDateTime,webLink,isDraft"),
+            ("$orderby", "lastModifiedDateTime desc"),
+            ("$top", String(min(100, limit))),
+        ]))
+        return page.value.filter { $0.isDraft != false }.map { draft in
+            UnsentDraft(id: "\(account.id)/\(draft.id)", accountID: account.id,
+                        to: (draft.toRecipients ?? []).compactMap { GraphParsing.address($0)?.displayName },
+                        subject: HeaderText.oneLine(draft.subject ?? ""), savedAt: GraphParsing.date(draft.lastModifiedDateTime) ?? draft.date,
+                        webURL: draft.webLink.flatMap(URL.init(string:)))
         }
     }
 

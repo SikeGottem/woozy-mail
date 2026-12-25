@@ -1,5 +1,6 @@
 // "4 tasks to do" under today's name in the calendar: opens the list, where they can be ticked off or dragged onto the day.
 import React, { useLayoutEffect, useRef, useState } from 'react';
+import { pileLineWords } from '../../components/tasks/pile';
 import { useApp } from '../../state/AppContext';
 import { rgbaToCss } from '../../theme/contrast';
 import { useInk } from '../../theme/ThemeProvider';
@@ -12,14 +13,22 @@ const LEAST = 120;
 const MOST = 420;
 
 /** How many of today's tasks are open, or 0 when tasks are off. */
-export function useTasksToDo(): number {
+function useTasksToDo(): number {
   const { preferences, todayTasks } = useApp();
   return preferences.showsTasks ? todayTasks.filter((task) => task.status !== 'done').length : 0;
 }
 
+/** The word under today's name: what is on today, or with nothing on it the pile there is to clear. Null when there is neither. */
+export function useTasksWord(): string | null {
+  const { preferences, taskPile } = useApp();
+  const count = useTasksToDo();
+  if (count > 0) return count === 1 ? '1 task to do' : `${count} tasks to do`;
+  return preferences.showsTasks && taskPile.length > 0 ? pileLineWords(taskPile.length) : null;
+}
+
 export function TasksToDo({ now }: { readonly now: Date }): React.ReactElement | null {
   const ink = useInk();
-  const count = useTasksToDo();
+  const title = useTasksWord();
   const word = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<MenuAnchor | null>(null);
@@ -38,8 +47,7 @@ export function TasksToDo({ now }: { readonly now: Date }): React.ReactElement |
     return () => watch.disconnect();
   }, [anchor]);
 
-  if (count === 0 && !anchor) return null;
-  const title = count === 1 ? '1 task to do' : `${count} tasks to do`;
+  if (title === null && !anchor) return null;
   return (
     <>
       <button
@@ -53,7 +61,7 @@ export function TasksToDo({ now }: { readonly now: Date }): React.ReactElement |
         className="unfold-tasks woozy-focusable unfold-inset"
         style={{ ...wordsStyle(ink, 13), color: rgbaToCss(ink.primary) }}
       >
-        {title}
+        {title ?? 'No tasks to do'}
       </button>
       {anchor && (
         <UnfoldPopover

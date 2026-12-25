@@ -6,7 +6,7 @@ import WoozyTodoCore
 /// Woozy Todo through `woozyctl`, the same engine its panel and every Claude session use. Never touches its database directly.
 public struct WoozyTodoBridge: TodoBridge {
     /// Recorded by the engine in its change log as "via woozy-todo engine (woozy-mail)". Deliberately not "panel": that name lifts the
-    /// engine's parking of cancel and deadline changes, which this app never asks for.
+    /// engine's parking of cancel and deadline changes. A task dropped here waits for a yes in Woozy Todo, and nothing gets round that.
     public static let actor = "woozy-mail"
 
     let runner: CommandRunning
@@ -128,17 +128,30 @@ public struct WoozyTodoBridge: TodoBridge {
     // MARK: - Running
 
     func call(_ arguments: [String], stdin: String? = nil, timeout: TimeInterval) async throws -> [String: Any] {
+        try Self.read(try await run(arguments, stdin: stdin, timeout: timeout))
+    }
+
+    func run(_ arguments: [String], stdin: String? = nil, timeout: TimeInterval) async throws -> ShellResult {
         guard FileManager.default.fileExists(atPath: woozyctl) else { throw MailError("Woozy Todo wasn't found at \(woozyctl).") }
         var env = environment
         env["WOOZY_TODO_ACTOR"] = Self.actor
-        let result = try await runner.run(python, [woozyctl, "--json"] + arguments, stdin: stdin, environment: env, timeout: timeout)
-        return try Self.read(result)
+        return try await runner.run(python, [woozyctl, "--json"] + arguments, stdin: stdin, environment: env, timeout: timeout)
+    }
+
+    private static func object(_ result: ShellResult) -> [String: Any]? {
+        let text = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+    }
+
+    /// The engine kept the change for a yes in Woozy Todo and changed nothing.
+    static func isParked(_ result: ShellResult) -> Bool {
+        guard let object = object(result) else { return false }
+        return object["needs_ethan"] != nil || object["confirmation_id"] != nil
     }
 
     static func read(_ result: ShellResult) throws -> [String: Any] {
-        let text = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let object = text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-        if let object, object["needs_ethan"] != nil || object["confirmation_id"] != nil {
+        let object = object(result)
+        if isParked(result) {
             throw MailError("Woozy Todo parked this for your approval in its panel. Nothing changed yet.")
         }
         if result.succeeded, let object, object["ok"] as? Bool != false { return object }

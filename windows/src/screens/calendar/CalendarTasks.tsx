@@ -1,6 +1,7 @@
 // Today's tasks in the calendar: tick one off, add one, drag one onto a day to give it a time, and move what is left from earlier days.
 import React, { useMemo, useState } from 'react';
 import { LineField, MailIcon, SectionHeader, TextButton, Tick } from '../../components/ui';
+import { ClearPile } from '../../components/tasks/ClearPile';
 import { useApp } from '../../state/AppContext';
 import { rgbaToCss } from '../../theme/contrast';
 import { resolveRoleTypography } from '../../theme/themes';
@@ -274,6 +275,7 @@ export function CalendarTasks({ now, inset: rowMargin }: CalendarTasksProps): Re
           )}
         </div>
       )}
+      <ClearPile margin={rowMargin} />
       {openTasks.length === 0 ? (
         <div
           style={{
