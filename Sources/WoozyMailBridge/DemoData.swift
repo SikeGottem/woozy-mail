@@ -25,6 +25,8 @@ final class DemoMailService: MailService, @unchecked Sendable {
     private var events: [String: EventLink] = [:]
     private var snoozes: [String: Snooze] = [:]
     private var followUps: [String: FollowUp] = [:]
+    /// What "Anything left?" was told needs nothing more.
+    private var letGo: [String: String] = [:]
     private var senderRules: [String: SenderRule] = [:]
     private var userLabels: [MailLabel] = []
     private var dismissedSuggestions: Set<String> = []
@@ -487,6 +489,31 @@ final class DemoMailService: MailService, @unchecked Sendable {
     func clearFollowUp(threadKey: String) async {
         lock.withLock { followUps[threadKey] = nil }
         publish()
+    }
+
+    /// The inbox, what was sent, and one draft left in Gmail.
+    func looseEnds() async -> LooseEndsCheck {
+        lock.withLock {
+            let at = clock()
+            let visible = accountList.filter { !hiddenAccounts.contains($0.id) }
+            var check = LooseEndsCheck(checked: visible, letGo: letGo, at: at)
+            check.inInbox = Set(threads.map(\.key))
+            check.rows = (threads + sentThreads).compactMap { thread in
+                visible.first { $0.id == thread.accountID }.map {
+                    InboxRow(thread: thread, account: $0, brief: briefs[thread.key], link: links[thread.key], event: events[thread.key])
+                }
+            }
+            if visible.contains(where: { $0.id == Self.freelance.id }) {
+                check.drafts = [UnsentDraft(id: "\(Self.freelance.id)/draft-tidepool", accountID: Self.freelance.id, to: ["Marek Nowak"],
+                                            subject: "Quote for the Tidepool store page", savedAt: at.addingTimeInterval(-5 * 86_400),
+                                            webURL: URL(string: "https://mail.google.com/mail/u/0/#drafts"))]
+            }
+            return check
+        }
+    }
+
+    func setLetGo(threadKey: String, messageID: String?) async throws {
+        lock.withLock { letGo[threadKey] = messageID }
     }
 
     func projects() async -> [String] {
@@ -1273,6 +1300,15 @@ final class DemoMailService: MailService, @unchecked Sendable {
         )
         let sentInvoice = MailThread(id: "sent-fernhill", accountID: Self.freelance.id, subject: "Invoice 0151, rebrand stage 2", messages: [sentInvoiceMsg])
         sentThreads.append(sentInvoice)
+        let sentPreviewMsg = MailMessage(
+            id: "sent-saltline-1", threadID: "sent-saltline",
+            from: MailAddress(name: "Alex Chen", email: Self.personal.email),
+            to: [MailAddress(name: "Jonah", email: "jonah@saltline.example")],
+            subject: "Saltline homepage first look", date: ago(60 * 24 * 6),
+            bodyText: "Hey Jonah,\n\nFirst pass of the homepage is up on the preview link. Tell me what you think.\n\nCheers,\nAlex C",
+            snippet: "First pass of the homepage is up on the preview link.", isFromMe: true
+        )
+        sentThreads.append(MailThread(id: "sent-saltline", accountID: Self.personal.id, subject: "Saltline homepage first look", messages: [sentPreviewMsg]))
         followUps[sentInvoice.key] = FollowUp(threadKey: sentInvoice.key, due: now.addingTimeInterval(2 * 86_400), since: sentInvoiceMsg.date)
 
         lastSync = now
@@ -1542,6 +1578,8 @@ final class DemoProjectsAndTasks: ProjectSource, TaskListSource, @unchecked Send
         var originSender: String?
         var originUrl: String?
         var stickyNote: String?
+        /// Days since anyone touched it. Any change to the task clears it.
+        var untouchedDays: Int?
     }
 
     private struct World: Equatable {
@@ -1584,11 +1622,11 @@ final class DemoProjectsAndTasks: ProjectSource, TaskListSource, @unchecked Send
             TaskRecord(id: 2, title: "Order parts", status: .done, sortOrder: 1, projectID: 1, after: [1]),
             TaskRecord(id: 3, title: "Print the base and shoulder", status: .done, sortOrder: 2, projectID: 1, after: [2]),
             TaskRecord(id: 4, title: "Wire the servo driver to the Pi", status: .inProgress, priority: "high", sortOrder: 3, projectID: 1, after: [3], section: "today", stickyNote: "Check 5V logic level shifter pinout"),
-            TaskRecord(id: 5, title: "Write the inverse kinematics", sortOrder: 4, projectID: 1, after: [1]),
+            TaskRecord(id: 5, title: "Write the inverse kinematics", sortOrder: 4, projectID: 1, after: [1], untouchedDays: 9),
             TaskRecord(id: 6, title: "Calibrate each servo's range", sortOrder: 5, projectID: 1, after: [4]),
             TaskRecord(id: 7, title: "First reach test", sortOrder: 6, projectID: 1, after: [6, 5]),
             TaskRecord(id: 8, title: "Design the gripper", sortOrder: 7, projectID: 1, after: [9]),
-            TaskRecord(id: 9, title: "Measure what it should lift", sortOrder: 8, projectID: 1),
+            TaskRecord(id: 9, title: "Measure what it should lift", sortOrder: 8, projectID: 1, untouchedDays: 12),
             TaskRecord(id: 10, title: "Pick up a cup and put it down", dueDate: day(12), sortOrder: 9, projectID: 1, after: [7, 8]),
             TaskRecord(id: 11, title: "Mount a camera", sortOrder: 10, isIdea: true, projectID: 1),
             TaskRecord(id: 12, title: "Voice control?", sortOrder: 11, isIdea: true, projectID: 1),
@@ -1604,7 +1642,7 @@ final class DemoProjectsAndTasks: ProjectSource, TaskListSource, @unchecked Send
             TaskRecord(id: 31, title: "Logo sketches", status: .done, sortOrder: 1, projectID: 3, after: [30]),
             TaskRecord(id: 32, title: "Fernhill signage proof", status: .inProgress, priority: "high", dueDate: today, sortOrder: 2, projectID: 3, after: [31], section: "today"),
             TaskRecord(id: 33, title: "Print the signage", sortOrder: 3, projectID: 3, after: [32]),
-            TaskRecord(id: 34, title: "Write the brand guide", sortOrder: 4, projectID: 3, after: [31]),
+            TaskRecord(id: 34, title: "Write the brand guide", sortOrder: 4, projectID: 3, after: [31], untouchedDays: 18),
             TaskRecord(id: 35, title: "Hand over the files", sortOrder: 5, projectID: 3, after: [33, 34]),
             // Site studio (with external dependency on loose task #52)
             TaskRecord(id: 40, title: "Visit the site", status: .done, sortOrder: 0, projectID: 4),
@@ -1630,7 +1668,7 @@ final class DemoProjectsAndTasks: ProjectSource, TaskListSource, @unchecked Send
             // Loose errands & Today tasks
             TaskRecord(id: 50, title: "Send Nadia the December drafts", priority: "high", dueDate: today, dueTime: "17:00", sortOrder: 0, section: "today"),
             TaskRecord(id: 51, title: "Economics quiz prep", dueDate: today, sortOrder: 1, section: "today"),
-            TaskRecord(id: 52, title: "Renew the library card", sortOrder: 2),
+            TaskRecord(id: 52, title: "Renew the library card", sortOrder: 2, untouchedDays: 23),
             TaskRecord(id: 53, title: "Pick a shop icon for Kofi", sortOrder: 3, section: "today", estimatedMinutes: 45),
             TaskRecord(id: 54, title: "Water the plants", dueDate: today, sortOrder: 4, section: "today"),
         ]
@@ -1787,6 +1825,7 @@ final class DemoProjectsAndTasks: ProjectSource, TaskListSource, @unchecked Send
             if descriptionUpdate.present { task.description = descriptionUpdate.value }
             if recurringUpdate.present { task.recurring = recurringUpdate.value }
             if estimatedMinutesUpdate.present { task.estimatedMinutes = estimatedMinutesUpdate.value }
+            task.untouchedDays = nil
             world.tasks[id] = task
             return task
         }
@@ -1843,13 +1882,27 @@ final class DemoProjectsAndTasks: ProjectSource, TaskListSource, @unchecked Send
                              project: task.projectID.flatMap { world.projects[$0]?.name },
                              inProgress: task.status == .inProgress, section: task.section, estimatedMinutes: task.estimatedMinutes)
                 }
-            return TodoDay(tasks: items, asOf: now)
+            let undated = world.tasks.values
+                .filter { task in
+                    task.status == .todo && !task.isIdea && task.recurring == nil
+                        && !task.after.contains { id in world.tasks[id].map { $0.status == .todo || $0.status == .inProgress } ?? false }
+                }
+                .sorted { $0.id < $1.id }
+                .map { task in
+                    TodoItem(id: task.id, title: task.title, dueDate: task.dueDate, project: task.projectID.flatMap { world.projects[$0]?.name },
+                             section: task.section, estimatedMinutes: task.estimatedMinutes, untouchedDays: task.untouchedDays)
+                }
+            return TodoDay(tasks: items, asOf: now, pile: TaskPile.pile(undated))
         }
     }
 
     func complete(id: Int) async throws -> String? {
         try await setStatus(task: id, status: .done)
     }
+
+    func moveToIdeas(id: Int) async throws -> String? { try await setIdea(task: id, idea: true) }
+
+    func drop(id: Int) async throws -> TaskDrop { .dropped(changeID: try softArchiveTask(id: id)) }
 
     func add(title: String) async throws -> CreatedTask {
         let res = try write { world -> TaskRecord in

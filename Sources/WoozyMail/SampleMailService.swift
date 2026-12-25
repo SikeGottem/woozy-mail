@@ -43,6 +43,14 @@ final class SampleMailService: MailService, @unchecked Sendable {
     private var snoozes: [String: Snooze] = [:]
     /// "Remind me if no reply" by thread key, kept here like the live service keeps them on this Mac.
     private var followUps: [String: FollowUp] = [:]
+    /// What "Anything left?" was told needs nothing more, kept here like the live service keeps it on this Mac.
+    private var letGo: [String: String] = [:]
+    /// Accounts "Anything left?" can't reach, with why, for the pictures and tests of that.
+    var looseEndProblems: [String: String] {
+        get { lock.withLock { _looseEndProblems } }
+        set { lock.withLock { _looseEndProblems = newValue } }
+    }
+    private var _looseEndProblems: [String: String] = [:]
     /// The replies sent here, newest last, so tests can see who each was meant for.
     private(set) var sentReplies: [OutgoingReply] {
         get { lock.withLock { _sentReplies } }
@@ -587,6 +595,30 @@ final class SampleMailService: MailService, @unchecked Sendable {
     func clearFollowUp(threadKey: String) async {
         lock.withLock { followUps[threadKey] = nil }
         publish()
+    }
+
+    /// The inbox, what was sent, and one draft left in Gmail.
+    func looseEnds() async -> LooseEndsCheck {
+        if draftDelay > .zero { try? await Task.sleep(for: draftDelay) }
+        return lock.withLock {
+            let at = clock()
+            let all = [Self.freelance, Self.personal, Self.northfield]
+            var check = LooseEndsCheck(checked: all.filter { _looseEndProblems[$0.id] == nil }, problems: _looseEndProblems, letGo: letGo, at: at)
+            check.inInbox = Set(threads.map(\.key))
+            check.rows = (threads + sentThreads).filter { _looseEndProblems[$0.accountID] == nil }.compactMap { thread in
+                accounts[thread.accountID].map { InboxRow(thread: thread, account: $0, brief: briefs[thread.key], link: links[thread.key], event: events[thread.key]) }
+            }
+            if _looseEndProblems[Self.freelance.id] == nil {
+                check.drafts = [UnsentDraft(id: "\(Self.freelance.id)/draft-tidepool", accountID: Self.freelance.id, to: ["Marek"],
+                                            subject: "Quote for the Tidepool store page", savedAt: at.addingTimeInterval(-5 * 86_400),
+                                            webURL: URL(string: "https://mail.google.com/mail/u/0/#drafts"))]
+            }
+            return check
+        }
+    }
+
+    func setLetGo(threadKey: String, messageID: String?) async throws {
+        lock.withLock { letGo[threadKey] = messageID }
     }
 
     /// A one-page PDF with no text worth reading: enough for Quick Look to open.

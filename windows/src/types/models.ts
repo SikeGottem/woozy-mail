@@ -38,6 +38,7 @@ export type AppPlace = 'home' | 'mail' | 'calendar' | 'tasks';
 
 export type MailFilter =
   | 'all'
+  | 'left'
   | 'needsYou'
   | 'unread'
   | 'important'
@@ -337,6 +338,38 @@ export interface InboxRow {
   promoAutoFolded?: boolean;
   smartLabel?: BriefLabel | null;
   importance?: BriefImportance | null;
+}
+
+/** An email started in the mailbox itself (Gmail, Outlook) and never sent. Its text is not read. */
+export interface UnsentDraft {
+  id: string;
+  accountId: string;
+  /** Names or addresses it is to. Empty when none was filled in. */
+  to: string[];
+  subject: string;
+  savedAt: string;
+  webUrl: string | null;
+  /** This saving of it: "Not needed" covers it until it is worked on again. */
+  version: string;
+}
+
+/** "Anything left?": what is still open, and exactly what the last look could and couldn't read. */
+export interface LooseEndsResponse {
+  owed: InboxRow[];
+  silent: InboxRow[];
+  drafts: UnsentDraft[];
+  /** Account ids that were read. */
+  checked: string[];
+  /** Account id to why it could not be read whole. */
+  problems: Record<string, string>;
+  /** Accounts with more mail in those days than one look reads. */
+  cutShort: string[];
+  /** Accounts whose own drafts can't be listed. */
+  draftsUnread: string[];
+  /** Null until a look has come back. */
+  lookedAt: string | null;
+  days: number;
+  limit: number;
 }
 
 // MARK: - Compose, Predraft, ParkedDraft & Scheduled Sends
@@ -1127,6 +1160,8 @@ export interface TodoTask {
   originSender: string | null;
   originUrl: string | null;
   stickyNote: string | null;
+  /** Whole days since anything about it changed. Only the pile's tasks say. */
+  untouchedDays?: number | null;
 }
 
 export type TodoItem = TodoTask;
@@ -1691,6 +1726,8 @@ export interface TasksSnapshot {
   available: boolean;
   today: TodoTask[];
   all: TodoTask[];
+  /** Tasks with no date that have sat untouched for a week or more, longest first. */
+  pile?: TodoTask[];
   projects: Project[];
   lastUndoChangeId: string | null;
   error: string | null;

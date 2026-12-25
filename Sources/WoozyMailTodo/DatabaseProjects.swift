@@ -313,6 +313,11 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
         try await writing { try $0.setDue(task: Int64(id), day: day, section: section, clearsTime: clearsTime) }
     }
 
+    public func moveToIdeas(id: Int) async throws -> String? { try await setIdea(task: id, idea: true) }
+
+    /// Kept and marked skipped, never deleted, so Undo puts it straight back.
+    public func drop(id: Int) async throws -> TaskDrop { .dropped(changeID: try await softArchiveTask(id: id)) }
+
     public func add(title: String) async throws -> CreatedTask {
         let made = try await writing { try $0.addToToday(title: title) }
         return CreatedTask(id: Int(made.value), title: TodoDatabase.cleanTitle(title), changeID: made.changeID)
@@ -626,7 +631,11 @@ public actor DatabaseProjects: ProjectSource, TaskListSource, TodoBridge {
                     TodoItem(id: Int(task.id), title: task.title, dueDate: task.dueDate, dueTime: task.dueTime, project: task.projectName,
                              inProgress: task.status == "in_progress", section: task.section, estimatedMinutes: task.estimatedMinutes)
                 }
-                let result = TodoDay(tasks: tasks, asOf: nil)
+                let pile = try store.undatedTasks(now: currentNow).map { task in
+                    TodoItem(id: Int(task.id), title: task.title, project: task.projectName, section: task.section,
+                             estimatedMinutes: task.estimatedMinutes, untouchedDays: task.untouchedDays)
+                }
+                let result = TodoDay(tasks: tasks, asOf: nil, pile: TaskPile.pile(pile))
                 todayCache = (fingerprint: fp, day: dayKey, value: result)
                 return result
             } catch {

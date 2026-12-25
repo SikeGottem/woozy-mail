@@ -1,4 +1,4 @@
-// Stages the Today list's planning moves for the live pictures: the catch-up pass open on its first task, a task being dragged over the week, and one dropped as a block.
+// Stages the Today list's planning moves for the live pictures: the catch-up pass open on its first task, "Clear the pile" on its second, a task being dragged over the week, and one dropped as a block.
 import Foundation
 import WoozyMailCore
 
@@ -7,6 +7,14 @@ import WoozyMailCore
 func stageCatchUpPass(_ model: AppModel) async {
     model.show(.calendar)
     model.tasks.openCatchUp()
+}
+
+/// The calendar with "Clear the pile" open on its second task, one with a project.
+@MainActor
+func stagePilePass(_ model: AppModel) {
+    model.show(.calendar)
+    model.tasks.openPile()
+    model.tasks.skipPile()
 }
 
 /// Friday 2 pm in the sample week: free, and still to come at the pictures' "now".

@@ -72,6 +72,7 @@ final class MailStore {
             CREATE TABLE IF NOT EXISTS snoozes (
                 thread_key TEXT PRIMARY KEY, until REAL NOT NULL, snoozed_at REAL NOT NULL, woke INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS follow_ups (thread_key TEXT PRIMARY KEY, due REAL NOT NULL, since REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS let_go (thread_key TEXT PRIMARY KEY, message_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS contacts (
                 account_id TEXT NOT NULL, email TEXT NOT NULL, name TEXT, raw_email TEXT NOT NULL,
                 last_date REAL NOT NULL, is_bulk INTEGER NOT NULL DEFAULT 0, has_incoming INTEGER NOT NULL DEFAULT 0,
@@ -440,6 +441,8 @@ final class MailStore {
             try db.run("DELETE FROM briefs WHERE thread_key IN (\(keys))", [.text(accountID)])
             try db.run("DELETE FROM snoozes WHERE thread_key IN (\(keys))", [.text(accountID)])
             try db.run("DELETE FROM follow_ups WHERE thread_key IN (\(keys))", [.text(accountID)])
+            // By prefix: it holds drafts too, which are not in `threads`.
+            try db.run("DELETE FROM let_go WHERE substr(thread_key, 1, length(?1) + 1) = ?1 || '/'", [.text(accountID)])
             if ftsEnabled {
                 try db.run("DELETE FROM threads_fts WHERE rowid IN (SELECT rowid FROM threads WHERE account_id = ?)", [.text(accountID)])
             }
@@ -1118,6 +1121,25 @@ final class MailStore {
 
     func deleteFollowUp(threadKey: String) throws {
         try db.run("DELETE FROM follow_ups WHERE thread_key = ?", [.text(threadKey)])
+    }
+
+    /// Thread key to the newest message he said needs nothing more ("Anything left?").
+    func letGo() -> [String: String] {
+        read("read letGo", default: [:]) {
+            let rows = try db.rows("SELECT thread_key, message_id FROM let_go") { ($0.text(0) ?? "", $0.text(1) ?? "") }
+            return Dictionary(rows, uniquingKeysWith: { _, last in last })
+        }
+    }
+
+    func setLetGo(threadKey: String, messageID: String?) throws {
+        guard let messageID else {
+            try db.run("DELETE FROM let_go WHERE thread_key = ?", [.text(threadKey)])
+            return
+        }
+        try db.run("""
+        INSERT INTO let_go (thread_key, message_id) VALUES (?, ?)
+        ON CONFLICT(thread_key) DO UPDATE SET message_id = excluded.message_id
+        """, [.text(threadKey), .text(messageID)])
     }
 
     /// Persists woken snoozes and clears answered follow-ups in one transaction.

@@ -805,6 +805,23 @@
       ]
     },
     {
+      "macos": "Sources/WoozyMail/ClearPile.swift",
+      "area": "Tasks",
+      "kind": "state",
+      "windows": [
+        "windows/src/components/tasks/ClearPile.tsx",
+        "windows/src/components/tasks/pile.ts"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/ClearPileViews.swift",
+      "area": "Tasks",
+      "kind": "ui",
+      "windows": [
+        "windows/src/components/tasks/ClearPile.tsx"
+      ]
+    },
+    {
       "macos": "Sources/WoozyMail/CommandBar.swift",
       "area": "Command Bar",
       "kind": "ui",
@@ -922,6 +939,20 @@
       "bridge": [
         "Sources/WoozyMailBridge/AIAndOAuthHandlers.swift",
         "Sources/WoozyMailBridge/SettingsStore.swift"
+      ]
+    },
+    {
+      "macos": "Sources/WoozyMail/AnythingLeft.swift",
+      "area": "Mail",
+      "kind": "ui",
+      "windows": [
+        "windows/src/screens/mail/AnythingLeft.tsx",
+        "windows/src/screens/mail/looseEnds.ts",
+        "windows/src/screens/mail/InboxPane.tsx",
+        "windows/src/state/useLooseEnds.ts"
+      ],
+      "bridge": [
+        "Sources/WoozyMailBridge/MailHandlers.swift"
       ]
     },
     {

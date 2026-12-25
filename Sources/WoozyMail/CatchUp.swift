@@ -81,15 +81,17 @@ enum CatchUp {
 
     /// The note after a move: "Tomorrow: Fernhill proof". Short, so it fits the toast.
     static func movedWords(_ choice: Choice, day: String?, title: String, now: Date) -> String {
-        let short = title.count > 40 ? String(title.prefix(39)) + "…" : title
         let when: String
         switch choice {
         case .today, .tomorrow, .noDate: when = choice.label
         case .nextWeek, .day:
             when = day.flatMap(LocalTime.date(fromDay:)).map { "\(Words.weekday($0)) \(Words.dayMonth($0, now: now))" } ?? choice.label
         }
-        return "\(when): \(short)"
+        return "\(when): \(short(title))"
     }
+
+    /// A title cut to fit the toast.
+    static func short(_ title: String) -> String { title.count > 40 ? String(title.prefix(39)) + "…" : title }
 
     static func isDay(_ text: String) -> Bool {
         text.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil

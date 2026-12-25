@@ -58,6 +58,17 @@ public struct StoreFullTask: Equatable, Sendable {
     public var stickyNote: String?
 }
 
+/// An open task with no day, and how long it has been left alone.
+public struct StoreUndatedTask: Equatable, Sendable {
+    public var id: Int64
+    public var title: String
+    public var projectName: String?
+    public var section: String?
+    public var estimatedMinutes: Int?
+    /// Whole Sydney days since it last changed; nil when its stamp can't be read.
+    public var untouchedDays: Int?
+}
+
 public struct StoreExternalStep: Equatable, Sendable {
     public var id: Int64
     public var title: String
@@ -228,6 +239,38 @@ public final class ProjectStore: @unchecked Sendable {
     /// The bar's Today lane, worked out by the bar's own Today query, so the two lists can't disagree.
     public func today(now: Date = Date()) throws -> [TodoTask] {
         try SQLiteConnection.retryingBusy(budgetMilliseconds: database.busyTimeoutMilliseconds) { try database.loadTodayTasks(now: now) }
+    }
+
+    /// Open tasks nobody has started that have no day, aren't pinned to Today or kept as ideas, and aren't held up, repeating, or tied to a
+    /// parent or subtask, with the whole days since each last changed. How many days makes a pile is the caller's rule.
+    public func undatedTasks(now: Date = Date()) throws -> [StoreUndatedTask] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TodoDatabase.timeZone
+        let formatter = Formatters.date("yyyy-MM-dd HH:mm:ss", locale: "en_US_POSIX", timeZone: TimeZone(identifier: "UTC"), gregorian: false)
+        let today = calendar.startOfDay(for: now)
+        return try reading { connection in
+            try connection.rows(
+                """
+                SELECT t.id, t.title, p.name, t.section, t.estimated_minutes, COALESCE(t.updated_at, t.created_at)
+                FROM tasks t
+                LEFT JOIN projects p ON p.id = t.project_id
+                WHERE t.status = 'todo' AND COALESCE(t.due_date, '') = '' AND COALESCE(t.section, '') NOT IN ('today', 'someday')
+                  AND TRIM(COALESCE(t.recurring, '')) = '' AND TRIM(COALESCE(t.blocked_reason, '')) = '' AND t.parent_id IS NULL
+                  AND COALESCE(p.status, 'active') != 'archived'
+                  AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_id = t.id AND child.status IN ('todo', 'in_progress'))
+                  AND NOT EXISTS (SELECT 1 FROM task_dependencies d JOIN tasks earlier ON earlier.id = d.dependency_task_id
+                                  WHERE d.task_id = t.id AND earlier.status IN ('todo', 'in_progress'))
+                ORDER BY COALESCE(t.sort_order, 0), t.id
+                """
+            ) { row in
+                let touched = row.text(5).flatMap { formatter.date(from: String($0.prefix(19))) }
+                return StoreUndatedTask(
+                    id: row.int(0), title: row.text(1) ?? "", projectName: row.text(2), section: row.text(3),
+                    estimatedMinutes: row.isNull(4) ? nil : Int(row.int(4)),
+                    untouchedDays: touched.flatMap { calendar.dateComponents([.day], from: calendar.startOfDay(for: $0), to: today).day }.map { max(0, $0) }
+                )
+            }
+        }
     }
 
     /// Reads one hydrated task record (all bridge TodoTask fields including project name and sticky note), or nil if absent.
