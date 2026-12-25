@@ -1,10 +1,10 @@
-<!-- Phase 1 of the visual and UX redesign: an audit of the app at 0.15.0 and the Unfold direction, thought through. Nothing here is built. -->
+<!-- Phase 1 of the visual and UX redesign: an audit of the app at 0.15.0 and the Unfold direction, thought through and then built. -->
 # Redesign: Unfold
 
-State: Ethan likes the look and simplicity of the first Unfold mockup and asked for it to be thought through. This is that, waiting for a yes before any app code changes. Now line, Desks and a softer card version of Unfold were dropped.
+State: built on `feat/visual-redesign` for the Mac and Windows. Ethan liked the look and simplicity of the first Unfold mockup, asked for it to be thought through, then asked for the app to look like it. Now line, Desks and a softer card version were dropped.
 
 - `unfold.html` is the mockup. Open it in a browser and click around: emails open, answers become drafts, keys work, nothing sends.
-- `mock/unfold/` has the same screens as pictures. `now/` has the app today.
+- `mock/unfold/` has the same screens as pictures. `now/` has the app before. `built/` has the app after, on sample data, at real size.
 - `directions.html` and the other pictures in `mock/` are the first round, kept for reference only.
 
 ## The one rule
@@ -55,10 +55,10 @@ The sideways week is gone. It was slow to read and gave no familiar way to add o
 
 ## Checked and not checked
 
-- Checked in a browser: opening, closing, J, K, E, R, 1 to 4 and Esc, drafting, sending, cancelling, Undo, the Inbox menu, opening an event and adding one.
+- All 20 themes, light and dark, at 1180, 1040, 700 and 560 wide, on sample data.
+- In the real Mac app: opening one email from another, drafting an answer, cancelling, scrolling with the headline held, resizing, the calendar's menus, and what VoiceOver reads for each.
 - Contrast on the open band, in the five mocked themes, is above 4.5 to 1 for quiet text and due labels.
-- Not drawn yet: Projects, search, new email, Settings and the To-Do Bar. The other 15 themes haven't been tried.
-- Not checked: VoiceOver, and how smoothly the opening runs in the real app with real HTML email.
+- Not checked: full screen, a person using VoiceOver from start to finish, and an inbox of hundreds.
 
 ## Audit of 0.15.0
 
