@@ -1684,6 +1684,7 @@ final class AppModel {
             let service = self.service
             Task { await service.markRead(threadKey: key) }
         }
+        prepareAround(row)
         // Cancel superseded HTML/readNow tasks when stepping rapidly with J/K.
         openThreadTask?.cancel()
         let nowInstant = ContinuousClock.now
@@ -1709,6 +1710,15 @@ final class AppModel {
                 if needsRead { await service.readNow(threadKey: key) }
             }
         }
+    }
+
+    /// The open email and the ones J and K reach next get their pages ready before anything else, so stepping shows each one whole.
+    private func prepareAround(_ row: InboxRow) {
+        let list = navigable
+        guard let index = list.firstIndex(where: { $0.id == row.id }) else { return }
+        let next = list[(index + 1)...].prefix(8)
+        let previous = list[..<index].suffix(2).reversed()
+        preparePages(for: [row] + next + previous, soon: true)
     }
 
     // MARK: Moving on
@@ -1848,6 +1858,19 @@ final class AppModel {
         return showPictures ? prepared.page : prepared.pageWithoutWebPictures
     }
 
+    /// Whether it is settled how this message shows, in its sender's layout or as words. Until it is, the email holds the words
+    /// back for a moment, so a designed one never shows its text first and its layout on top a beat later.
+    func bodyIsSettled(_ message: MailMessage) -> Bool {
+        _ = openPageRevision
+        return message.isFromMe || pagesChecked.contains(message.id)
+    }
+
+    /// Marks a message looked up. One without a layout stores no page, so the open email is told here that its words can show.
+    private func noteChecked(_ messageID: String, in key: String) {
+        pagesChecked.insert(messageID)
+        if key == openKey, preparedPages[messageID] == nil { openPageRevision += 1 }
+    }
+
     func showsPlainText(_ key: String) -> Bool { plainTextChoices[key] ?? preferences.plainTextFirst }
 
     func setPlainText(_ plain: Bool, for key: String) {
@@ -1874,33 +1897,38 @@ final class AppModel {
                 guard !self.pagesChecked.contains(id) else { continue }
                 await self.preparePage(threadKey: key, messageID: id, service: service)
                 guard !Task.isCancelled else { return }
-                self.pagesChecked.insert(id)
+                self.noteChecked(id, in: key)
             }
         }
     }
 
     /// The one task preparing pages ahead of time, so two syncs in a row don't both walk the inbox.
     @ObservationIgnored private var preparing: Task<Void, Never>?
+    /// What that task has still to do, soonest needed first.
+    @ObservationIgnored private var toPrepare: [(key: String, id: String)] = []
 
     /// Prepares the page of every designed email in the inbox before any is opened, newest first, so opening one shows it at
     /// once instead of text first and its layout a moment later. Only the stored HTML is read: nothing is fetched from a
-    /// sender until the email is really opened.
-    func preparePages(for rows: [InboxRow]) {
-        guard preparing == nil else { return }
+    /// sender until the email is really opened. `soon` puts these ahead of what is still waiting.
+    func preparePages(for rows: [InboxRow], soon: Bool = false) {
+        guard soon || toPrepare.isEmpty else { return }
         // Half of what is kept, so preparing ahead can never fill the store, empty it and start over.
         let wanted = rows.flatMap { row in
             row.thread.messages.filter { !$0.isFromMe && !pagesChecked.contains($0.id) }.map { (key: row.id, id: $0.id) }
         }.prefix(Self.pagesKept / 2)
         guard !wanted.isEmpty else { return }
+        let ids = Set(wanted.map(\.id))
+        toPrepare = Array((Array(wanted) + toPrepare.filter { !ids.contains($0.id) }).prefix(Self.pagesKept / 2))
+        guard preparing == nil else { return }
         let service = self.service
         preparing = Task { [weak self] in
-            for item in wanted {
-                guard !Task.isCancelled, let self else { return }
+            while !Task.isCancelled, let self, !self.toPrepare.isEmpty {
+                let item = self.toPrepare.removeFirst()
                 // Opened meanwhile: `loadPages` already has it.
                 guard !self.pagesChecked.contains(item.id) else { continue }
                 await self.preparePage(threadKey: item.key, messageID: item.id, service: service)
                 guard !Task.isCancelled else { return }
-                self.pagesChecked.insert(item.id)
+                self.noteChecked(item.id, in: item.key)
             }
             self?.preparing = nil
         }

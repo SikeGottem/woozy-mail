@@ -2541,9 +2541,64 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   // MARK: - Mail Actions (Optimistic + Rollback)
 
+  // The two emails J reaches next, fetched while the open one is read, and the one just left: each shows whole the moment it
+  // opens. The fetch on opening still runs and has the last word. Nothing here marks an email read or loads a picture.
+  const threadsAheadRef = useRef<Map<string, { how: string; detail: ThreadDetailResponse }>>(new Map());
+  /** How a thread's HTML would be prepared now: a change of the privacy settings makes what was fetched before unusable. */
+  const threadOptions = useCallback(
+    (threadKey: string): { loadRemoteImages: boolean; blockTrackers: boolean } => ({
+      loadRemoteImages:
+        preferencesRef.current.remoteImages === 'load' ||
+        Boolean(remoteImagesLoadedRef.current[threadKey]),
+      blockTrackers: preferencesRef.current.blockTrackers,
+    }),
+    []
+  );
+  const threadAhead = useCallback(
+    (threadKey: string): ThreadDetailResponse | null => {
+      const kept = threadsAheadRef.current.get(threadKey);
+      if (!kept || kept.how !== JSON.stringify(threadOptions(threadKey))) return null;
+      const row = filteredMailRowsRef.current.find((r) => r.id === threadKey);
+      return row && row.thread.lastDate === kept.detail.row.thread.lastDate ? kept.detail : null;
+    },
+    [threadOptions]
+  );
+  const fetchThreadsAhead = useCallback(
+    async (opened: ThreadDetailResponse, seq: number): Promise<void> => {
+      const list = filteredMailRowsRef.current;
+      const index = list.findIndex((r) => r.id === opened.row.id);
+      if (index < 0) return;
+      const keep = [index - 1, index + 1, index + 2].flatMap((at) => (list[at] ? [list[at].id] : []));
+      const ahead: typeof threadsAheadRef.current = new Map();
+      for (const key of keep) {
+        const kept = threadsAheadRef.current.get(key);
+        if (kept && threadAhead(key)) ahead.set(key, kept);
+      }
+      ahead.set(opened.row.id, { how: JSON.stringify(threadOptions(opened.row.id)), detail: opened });
+      threadsAheadRef.current = ahead;
+      for (const next of list.slice(index + 1, index + 3)) {
+        if (seq !== selectThreadSeqRef.current) return;
+        if (ahead.has(next.id)) continue;
+        const options = threadOptions(next.id);
+        try {
+          const detail = await client.mail.thread(next.id, { ...options, readBriefIfMissing: false });
+          ahead.set(next.id, {
+            how: JSON.stringify(options),
+            detail: { ...detail, row: normalizeInboxRowLabels(detail.row) },
+          });
+        } catch {
+          // It is fetched again when it is opened, which is where a failure is worth saying.
+        }
+      }
+    },
+    [client, threadAhead, threadOptions]
+  );
+
   const selectThread = useCallback(
     async (threadKey: string): Promise<void> => {
       const seq = ++selectThreadSeqRef.current;
+      const ahead = threadAhead(threadKey);
+      if (ahead) setOpenThreadDetail(ahead);
       openThreadKeyRef.current = threadKey;
       setOpenThreadKey(threadKey);
       setSelectedMailKey(threadKey);
@@ -2605,6 +2660,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           }
           void client.mail.markRead(threadKey);
         }
+        void fetchThreadsAhead(normalizedDetail, seq);
       } catch (err) {
         if (seq !== selectThreadSeqRef.current) return;
         pushToast({
@@ -2624,6 +2680,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       preferences.remoteImages,
       remoteImagesLoadedByThread,
       pushToast,
+      fetchThreadsAhead,
+      threadAhead,
     ]
   );
 
