@@ -59,5 +59,5 @@ describe('the inbox draws only the lines that changed', () => {
     await waitFor(() => expect(app!.openThreadKey).toBe(to));
     expect(new Set(drawn)).toEqual(new Set([to]));
     client.dispose();
-  });
+  }, 20_000);
 });

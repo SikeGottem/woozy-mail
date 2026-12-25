@@ -2163,8 +2163,9 @@ function GhostEventBlock({
   const isLoud = ink.style.loud !== null;
   const isRuled = ink.style.cards === 'ruled';
   const printed = eventBlock(ink, color, 1);
-  const smallMedTypo = resolveRoleTypography(ink, 'small', 500, 'body');
-  const tinyTypo = resolveRoleTypography(ink, 'tiny', title ? 400 : 600, 'body');
+  // The words of a block that is there, so opening or lifting one changes none of them.
+  const beside = height < 36;
+  const lines = beside ? 1 : Math.min(Math.max(Math.floor((height - 27) / 16), 1), 3);
   const tintCss = printed
     ? rgbaToCss(printed.colour)
     : isLoud
@@ -2189,10 +2190,10 @@ function GhostEventBlock({
       ? rgbaToCss(ink.style.loud!.words)
       : rgbaToCss(ink.primary);
   const rangeFg = printed
-    ? rgbaToCss(withAlpha(printed.words, title ? 0.82 : 1))
+    ? rgbaToCss(printed.words)
     : isLoud
       ? rgbaToCss(ink.style.loud!.words)
-      : rgbaToCss(title ? ink.secondary : ink.primary);
+      : rgbaToCss(ink.primary);
 
   return (
     <div
@@ -2206,7 +2207,8 @@ function GhostEventBlock({
         top,
         height,
         zIndex: 25,
-        padding: `${height > 26 ? 4 : 1}px 6px ${height > 26 ? 4 : 1}px ${isRuled ? 9 : 6}px`,
+        // The ring takes its own width of a standing block's 7 and 5.
+        padding: `${height > 26 ? 5 - STROKE.focus : 0}px ${7 - STROKE.focus}px ${height > 26 ? 5 - STROKE.focus : 0}px ${(isRuled ? 10 : 7) - STROKE.focus}px`,
         borderRadius: ink.style.squareShapes ? 0 : Math.min(ink.radius.compact, 5),
         background: bg,
         border: `${STROKE.focus}px solid ${rgbaToCss(edgeCol)}`,
@@ -2214,8 +2216,8 @@ function GhostEventBlock({
         pointerEvents: 'none',
         overflow: 'hidden',
         display: 'flex',
-        flexDirection: 'column',
-        gap: 1,
+        flexDirection: beside ? 'row' : 'column',
+        gap: beside ? 7 : 1,
       }}
     >
       {isRuled && (
@@ -2233,30 +2235,15 @@ function GhostEventBlock({
       )}
       {title && (
         <span
-          style={{
-            fontFamily: smallMedTypo.fontFamily,
-            fontSize: smallMedTypo.fontSizePx,
-            fontWeight: smallMedTypo.fontWeight,
-            lineHeight: smallMedTypo.lineHeightCss,
-            color: titleFg,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
+          className="unfold-event-title"
+          style={{ ...wordsStyle(ink, 13, 600), lineHeight: '16px', color: titleFg, WebkitLineClamp: lines, minWidth: 0 }}
         >
           {title}
         </span>
       )}
       <span
         className="woozy-tabular-nums"
-        style={{
-          fontFamily: tinyTypo.fontFamily,
-          fontSize: tinyTypo.fontSizePx,
-          fontWeight: tinyTypo.fontWeight,
-          lineHeight: tinyTypo.lineHeightCss,
-          color: rangeFg,
-          whiteSpace: 'nowrap',
-        }}
+        style={{ ...wordsStyle(ink, 13, title ? 400 : 600), lineHeight: '16px', color: rangeFg, whiteSpace: 'nowrap', flexShrink: 0 }}
       >
         {range}
       </span>

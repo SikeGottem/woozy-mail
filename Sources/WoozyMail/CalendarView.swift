@@ -1377,13 +1377,19 @@ struct Ghost: View {
     @Environment(\.ink) private var ink
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if let title { Text(title).type(.small, .medium).foregroundStyle(ink.primary).lineLimit(1) }
-            Text(range).type(.tiny, title == nil ? .semibold : .regular).foregroundStyle(title == nil ? ink.primary : ink.secondary)
-                .monospacedDigit().lineLimit(1)
+        // The words of a block that is there, so opening or lifting one changes none of them.
+        let beside = height < 36
+        let stack = beside ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: EventWordsLayout.beside)) : AnyLayout(VStackLayout(alignment: .leading, spacing: EventWordsLayout.gap))
+        stack {
+            if let title {
+                Text(title).font(ink.words(13, .semibold)).foregroundStyle(ink.primary)
+                    .lineLimit(beside ? 1 : min(max(Int((height - 27) / 16), 1), 3)).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(range).font(ink.words(13, title == nil ? .semibold : .regular)).foregroundStyle(ink.primary)
+                .monospacedDigit().lineLimit(1).layoutPriority(beside ? 1 : 0)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, height > 26 ? 4 : 1)
+        .padding(.horizontal, 7)
+        .padding(.vertical, height > 26 ? 5 : 0)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(height: height, alignment: .topLeading)
         .loudWords(ink)
